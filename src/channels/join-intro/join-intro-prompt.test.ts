@@ -6,8 +6,6 @@ describe("buildChannelJoinIntroPrompt", () => {
     const prompt = buildChannelJoinIntroPrompt({
       context: {
         title: "#releases",
-        // A full fetch of the 100-message limit at realistic length overruns the character
-        // budget, so this exercises the drop-oldest path rather than fitting inside it.
         recentMessages: Array.from({ length: 100 }, (_, index) => ({
           sender: `sender-${String(index).padStart(2, "0")}`,
           text: `message-${String(index).padStart(2, "0")} ${"details ".repeat(35)}`,
@@ -16,7 +14,6 @@ describe("buildChannelJoinIntroPrompt", () => {
     });
     const snapshot = prompt.split("\n\nRoom context:\n")[1];
 
-    expect(snapshot).toBeDefined();
     expect(snapshot?.length).toBeLessThanOrEqual(12_000);
     expect(snapshot).toContain("message-99");
     expect(snapshot).not.toContain("message-00");
@@ -35,7 +32,6 @@ describe("buildChannelJoinIntroPrompt", () => {
 
     expect(snapshot?.length).toBeLessThanOrEqual(12_000);
     expect(snapshot).toContain("🙂");
-    // In Unicode mode, this range matches only unpaired surrogate code units.
     expect(/[\uD800-\uDFFF]/u.test(prompt)).toBe(false);
   });
 

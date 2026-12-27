@@ -46,7 +46,6 @@ it("clears restored context usage after a live withdrawal and subsequent partial
     totalTokensFresh: false,
     contextTokens: 200_000,
   });
-  // Admission must hide the old ring even before its saved display is replaced.
   renderComposerInto(container, { ...props, selectedSession: unavailable });
   expect(container.querySelector(".context-ring")).toBeNull();
   const cleared = projectChatSessionStateSnapshot(state, unavailable, restored);
@@ -105,7 +104,8 @@ function usageProps(refreshed = false) {
 }
 
 it("keeps the context counter exempt and usage-link focus during refreshes", async () => {
-  const props = usageProps();
+  const onOpenContext = vi.fn();
+  const props = { ...usageProps(), onOpenContext };
   const container = document.body.appendChild(createComposerContainer());
   renderComposerInto(container, props);
   const query = container.querySelector.bind(container);
@@ -116,8 +116,9 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
   await waitForSolid(() =>
     expect(details.querySelector("[popover]")?.matches(":popover-open")).toBe(true),
   );
-  const usageLink = query<HTMLAnchorElement>("[data-chat-provider-usage]")!;
   await waitForSolid(() => expect(metrics.started).toBe(true));
+  const usageLink = query<HTMLAnchorElement>("[data-chat-provider-usage]")!;
+  expect(query(".context-usage__open")).not.toBeNull();
   expect(details.querySelectorAll(".context-usage__limit")).toHaveLength(1);
   expect(details.querySelector('[role="progressbar"]')).toBeNull();
   usageLink.focus();
@@ -126,13 +127,16 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
   expect(query<HTMLElement>(".oc-menu-heading__label")!.translate).toBe(true);
 
   const current = usageProps(true);
-  renderComposerInto(container, {
+  const updated = {
     ...props,
     composerControls: current.composerControls,
     selectedSession: current.selectedSession,
     providerUsage: current.providerUsage,
-  });
+    onOpenContext: undefined,
+  };
+  renderComposerInto(container, updated);
   flush();
+  expect(query(".context-usage__open")).toBeNull();
 
   expect(query(".context-usage details")).toBe(details);
   expect(details.open).toBe(true);
@@ -152,6 +156,8 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
     query(".context-usage__identity .provider-brand-icon")?.getAttribute("data-provider-icon"),
   ).toBe("claude");
   expect(query(".context-usage__usage")?.textContent).toContain("9k");
+  renderComposerInto(container, { ...updated, onOpenContext });
+  expect(query(".context-usage__open")).not.toBeNull();
   details.querySelector("summary")!.click();
   flush();
   expect(details.open).toBe(false);

@@ -78,7 +78,6 @@ async function maintain(workload: "fixture" | "full" | "mixed") {
 }
 
 beforeAll(async () => {
-  // Opt-in native work counting uses this same fixture, never a second maintenance implementation.
   if (countsPath) {
     const preload = fileURLToPath(
       new URL(
@@ -96,7 +95,6 @@ beforeAll(async () => {
   }
   state = await createOpenClawTestState({ scenario: "minimal" });
   fixture = await createSessionColdStorageFixture(state.statePath("externalization.sqlite"));
-  // Maintenance has a fixed 128-window pass, not a configurable small batch.
   addTinyWindows(Array.from({ length: 127 }, (_, index) => "tiny-" + index));
   await expect(maintain("fixture")).resolves.toEqual({
     archivedTranscripts: 128,

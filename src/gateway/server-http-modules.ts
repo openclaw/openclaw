@@ -8,7 +8,6 @@ const loadControlUiAssistantMediaHandler = createLazyRuntimeNamedExport(
 );
 
 export function getControlUiAssistantMediaHandler(urlRaw: string | undefined, basePath?: string) {
-  // Plugins can rewrite the URL after request stages are selected. Classify before importing.
   const url = urlRaw ? new URL(urlRaw, "http://localhost") : undefined;
   return url?.pathname === resolveAssistantMediaRoutePath(basePath)
     ? loadControlUiAssistantMediaHandler()

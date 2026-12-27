@@ -1,4 +1,3 @@
-/** Bind discovered native service selectors without granting lifecycle authority. */
 import path from "node:path";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveGatewayProfileSuffix } from "./constants.js";
@@ -17,7 +16,6 @@ export type ManagedGatewayBinding = {
   readonly launchAgentPlistPath?: string;
 };
 
-/** Inspect the exact discovered owner; Startup definitions must never borrow Task state. */
 export async function readManagedGatewayBindingState(
   binding: ManagedGatewayBinding,
   options: { timeoutMs?: number } = {},
@@ -90,9 +88,6 @@ function profileEnvFields(profile: string): GatewayServiceEnv {
   return profile === "default" ? {} : { OPENCLAW_PROFILE: profile };
 }
 
-/**
- * Enumerate installed managed Gateway selectors for runtime mutation checks.
- */
 export async function discoverManagedGatewayBindings(
   env: Record<string, string | undefined>,
   options: { requireComplete?: boolean; includeInvoking?: boolean } = {},
@@ -110,8 +105,6 @@ export async function discoverManagedGatewayBindings(
 
   if (options.includeInvoking) {
     const { hasSystemdManager } = await import("./systemd-loaded-unit-inventory.js");
-    // A container without either manager has no invoking native owner to inspect.
-    // Installed definitions are still inventoried below; failed manager reads stay unknown.
     if (
       process.platform !== "linux" ||
       (await hasSystemdManager("user", env)) ||
@@ -125,7 +118,6 @@ export async function discoverManagedGatewayBindings(
     if (options.requireComplete && errors.length > 0) {
       throw new Error("Managed Gateway inventory could not be completely inspected.");
     }
-    // Best-effort callers retain known bindings; automatic writers require complete discovery.
     for (const svc of services) {
       if (svc.platform === "linux") {
         const unitName = resolveSystemdTemplateInstanceName(svc.label, {
@@ -176,7 +168,6 @@ export async function discoverManagedGatewayBindings(
   return results;
 }
 
-/** Name an observed owner; these diagnostics confer no control authority. */
 export function describeManagedGatewayBinding(
   binding: ManagedGatewayBinding,
   state: LoadedLaunchAgentState,

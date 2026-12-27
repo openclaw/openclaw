@@ -8,7 +8,6 @@ export const RESOURCE_MARKER = "__OPENCLAW_IMPORT_RESOURCES__=";
 
 export type ImportResources = NonNullable<ReturnType<typeof parseImportResources>>;
 
-/** Accept only complete native counter observations; missing is never zero. */
 export function parseImportResources(line: string) {
   if (!line.startsWith(RESOURCE_MARKER)) {
     return null;
@@ -64,7 +63,6 @@ export function importCpuDelta(sample: ImportResources | null, baseline: ImportR
   if (!sample || !baseline || JSON.stringify(sample.runtime) !== JSON.stringify(baseline.runtime)) {
     return null;
   }
-  // Independent cold processes can have negative deltas. Never clamp or sum plugin rows.
   return {
     userCpuUs: sample.userCpuUs - baseline.userCpuUs,
     systemCpuUs: sample.systemCpuUs - baseline.systemCpuUs,
@@ -103,7 +101,6 @@ function readArtifact(root: string, relativePath: string) {
   }
 }
 
-/** Diagnostic snapshots, not an attestation of the transitive dependency/build closure. */
 export function captureImportIdentity(root: string, files: string[]) {
   const commit = readGit(root, ["rev-parse", "HEAD"]);
   const tree = readGit(root, ["rev-parse", "HEAD^{tree}"]);
@@ -117,9 +114,7 @@ export function captureImportIdentity(root: string, files: string[]) {
     if (typeof value?.commit === "string" && /^[0-9a-f]{40}$/iu.test(value.commit)) {
       declaredCommit = value.commit.toLowerCase();
     }
-  } catch {
-    // Package-local builds need not contain the host's canonical build metadata.
-  }
+  } catch {}
   return {
     source: {
       commit: commit && /^[0-9a-f]{40}$/u.test(commit) ? commit : null,

@@ -1,4 +1,3 @@
-// Verifies model-selection CLI provider detection from plugin metadata.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import { isCliProvider } from "./model-selection-cli.js";

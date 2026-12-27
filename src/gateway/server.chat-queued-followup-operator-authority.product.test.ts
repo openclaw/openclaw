@@ -1,4 +1,3 @@
-// Load real Gateway/model owners before the fixture deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -220,7 +219,6 @@ it(
         "Follow-up settled before executing its tool",
       );
       expect(await withinTest(firstTerminal, signal)).toBe("final");
-      // Cross the auto-fast cutoff without sleeping or changing timer scheduling.
       clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 2_000);
       releaseTool.resolve();
       expect(await withinTest(terminal, signal)).toBe("final");

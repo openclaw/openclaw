@@ -175,7 +175,7 @@ describe("managed attachment playback", () => {
     } as const;
     resolvePlaybackTranscodeMock.mockResolvedValueOnce(playback);
     const fixture = await playbackFixture(stateDir);
-    const requestPlayback = (options: Partial<Parameters<typeof requestManagedImage>[0]> = {}) =>
+    const requestPlayback = (options: Partial<Parameters<typeof requestManagedImage>[0]>) =>
       requestManagedImage({
         stateDir,
         pathName: `${mediaPath(fixture)}?playback=1`,
@@ -284,7 +284,6 @@ describe("managed attachment playback", () => {
     const safeFiles = await import("../infra/fs-safe.js");
     const open = safeFiles.openLocalFileSafely;
     resolvePlaybackTranscodeMock.mockImplementation(async (params) => {
-      // HTTP streaming closes its raw handle; only the resolver uses async disposal.
       const openedSources = vi
         .spyOn(safeFiles, "openLocalFileSafely")
         .mockImplementation((...args) => observePlaybackSourceOpen(open(...args)));

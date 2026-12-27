@@ -12,7 +12,9 @@ import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";
 
 const suiteArgv = ["pnpm", "openclaw", "qa", "suite"];
 type SuiteSelection = Parameters<typeof selectQaFlowSuiteScenarios>[0];
-type SuiteFilters = Partial<Pick<SuiteSelection, "providerMode" | "channel" | "channelDriver">>;
+type SuiteFilters = Partial<Pick<SuiteSelection, "providerMode" | "channel" | "channelDriver">> & {
+  model?: string;
+};
 
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
@@ -20,8 +22,6 @@ vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
 }));
 
 function captureReportedArgv(command: string): string[] {
-  // Previews use POSIX quoting; Windows test hosts need Git Bash's sh on PATH.
-  // Capture the shell-expanded arguments without starting pnpm or a QA provider.
   const argv = execFileSync("sh", ["-c", `pnpm() { printf '%s\\0' pnpm "$@"; }\n${command}`], {
     encoding: "utf8",
     timeout: 5_000,
@@ -50,7 +50,6 @@ function selectReportedCommands(scenarios: QaSeedScenarioWithSource[]) {
         name,
       );
     }
-    // Parse the real options without running the suite action or starting a provider.
     expect(suite.parseOptions(argv.slice(suiteArgv.length))).toEqual({ operands: [], unknown: [] });
     const opts = suite.opts<SuiteFilters & { scenario: string[] }>();
     expect(opts.scenario.length).toBeGreaterThan(0);
@@ -60,7 +59,7 @@ function selectReportedCommands(scenarios: QaSeedScenarioWithSource[]) {
       ...opts,
       scenarioIds: opts.scenario,
       providerMode,
-      primaryModel: defaultQaModelForMode(providerMode),
+      primaryModel: opts.model ?? defaultQaModelForMode(providerMode),
     });
     const ids = selected.map(({ id }) => id);
     expect(ids, command).toEqual(opts.scenario);
@@ -84,6 +83,15 @@ describe("QA coverage command selection", () => {
   ] as const)("selects exactly %s from its generated command", (input, driver) => {
     const scenario = typeof input === "string" ? readQaScenarioById(input) : input;
     expect(selectReportedCommands([scenario])).toEqual([{ driver, ids: [scenario.id] }]);
+  });
+
+  it("selects conflicting catalog model requirements through separate commands", () => {
+    const scenarioIds = ["gateway-restart-full-access-live", "gateway-restart-multi-live"];
+    const scenarios = scenarioIds.map((id) => readQaScenarioById(id));
+
+    expect(selectReportedCommands(scenarios)).toEqual(
+      scenarioIds.map((id) => ({ driver: "qa-channel", ids: [id] })),
+    );
   });
 
   it("separates conflicting drivers on the same channel and groups compatible scenarios", () => {

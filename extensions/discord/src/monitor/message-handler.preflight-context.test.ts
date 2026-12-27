@@ -46,7 +46,7 @@ it.each([true, false])(
       ...(bound ? { buildContext: runtime.buildContext } : {}),
     });
     expect(preflight).not.toBeNull();
-    expect(preflight?.buildContext).toBe(bound ? buildContext : undefined);
+    expect(preflight?.buildContext).toBe(bound ? buildContext : buildChannelInboundEventContext);
     if (!preflight) {
       throw new Error("Expected admitted Discord DM");
     }

@@ -1,23 +1,13 @@
-/**
- * Real SQLite deletion/reclamation retention probe; all data is synthetic.
- * Run: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-reclamation-retention.ts
- *   --output .local/lane1747/base-retention [--expect-released] [--snapshot]
- * Compare independent launches on base and candidate. The first deletion checks
- * cached-worker request retention; the second checks idle-timer async context.
- * Forced GC and snapshots stay outside CPU timing. Source-loader heap is context,
- * not packaged Gateway RSS. Acceptance: deletion succeeds, its worker stays warm,
- * and completed plans, decoded rows, and caller contexts have zero survivors.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { SqliteSessionReclamationDiagnostics } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { SqliteSessionReclamationPlan } from "../../src/config/sessions/session-accessor.sqlite-lifecycle-types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -122,7 +112,6 @@ async function remove(index: number) {
     { name: `plan-${index}`, value: new WeakRef(plan), payloadBytes: 0 },
     { name: `decoded-entry-${index}`, value: new WeakRef(entry), payloadBytes },
   );
-  // The first request exercises worker creation with no pre-existing host reader.
   if (index === 0) {
     await closeOpenClawAgentDatabasesAsync(env.OPENCLAW_STATE_DIR);
   }
@@ -154,13 +143,6 @@ function reclaimInCallerContext(
   return context.run(caller, runSqliteSessionReclamation, params);
 }
 
-async function collect() {
-  for (let index = 0; index < 5; index++) {
-    await yieldToEventLoop();
-    global.gc!();
-  }
-}
-
 try {
   await remove(0);
   await remove(1);
@@ -170,7 +152,7 @@ try {
     measurements[0]?.workerThreadId,
     "Worker must be reused",
   );
-  await collect();
+  await collectGarbage(5);
   if (values.snapshot) {
     writeHeapSnapshot(path.join(output, "retained.heapsnapshot"));
   }

@@ -155,8 +155,6 @@ export function createCodexNativeSubagentNotificationRouter(
             return undefined;
           }
         }
-        // Codex multi-agent V2 exposes the child only through this parent-scoped
-        // activity item; its later wait item has no receiver thread ids.
         if (
           notification.method === "item/completed" &&
           readString(item, "type") === "subAgentActivity" &&
@@ -175,17 +173,11 @@ export function createCodexNativeSubagentNotificationRouter(
           normalizeIdentifier(readString(item, "tool")) === "spawnagent" &&
           normalizeIdentifier(readString(item, "status")) === "completed";
         if (normalizeIdentifier(readString(item, "tool")) === "closeagent") {
-          // closeAgent names an existing child before shutdown; treating its
-          // receiver as discovery resurrects completed tasks and repins parents.
           return state;
         }
         if (parentThreadId !== state.parentThreadId && !isCompletedSpawnAgentTool) {
-          // Nested waits observe receivers; only accepted spawn/input paths claim them.
           return state;
         }
-        // Pinned Codex derives both fields from the spawn ID, but agentsStates is
-        // observational status metadata. Only receiverThreadIds is authoritative
-        // direct-spawn evidence and may mint retained child authority.
         const childThreadIds = new Set(readNativeSubagentThreadIds(item?.receiverThreadIds));
         let accepted = true;
         for (const childThreadId of childThreadIds) {

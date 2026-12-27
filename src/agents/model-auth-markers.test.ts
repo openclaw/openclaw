@@ -1,7 +1,3 @@
-/**
- * Regression coverage for non-secret model-auth marker helpers.
- * Verifies core, plugin, env-var, OAuth, AWS, and secret-ref marker handling.
- */
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";

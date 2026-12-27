@@ -1,5 +1,5 @@
-// Plugin runtime mock helpers build minimal runtime doubles for plugin SDK tests.
 import { vi } from "vitest";
+import { hasExecutableCommand } from "../../auto-reply/command-detection.js";
 import {
   resolveInboundDebounceMs,
   type InboundDebounceCreateParams,
@@ -265,6 +265,9 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         listSessionEntriesAsync: vi
           .fn<PluginRuntime["agent"]["session"]["listSessionEntriesAsync"]>()
           .mockResolvedValue([]),
+        listSessionEntriesByKeyAsync: vi
+          .fn<PluginRuntime["agent"]["session"]["listSessionEntriesByKeyAsync"]>()
+          .mockResolvedValue([]),
         withSessionEntriesAsync: vi.fn(async (_params, consume) =>
           consume([]),
         ) as PluginRuntime["agent"]["session"]["withSessionEntriesAsync"],
@@ -493,6 +496,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
             },
             flushKey: vi.fn(),
             cancelKey: vi.fn(() => false),
+            cancelKeyWhere: vi.fn(() => false),
             drain: async () => {
               await Promise.all(activeCompletions);
             },
@@ -504,6 +508,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
           ),
       },
       commands: {
+        hasExecutableCommand: vi.fn(hasExecutableCommand),
         resolveCommandAuthorizedFromAuthorizers: vi.fn<
           PluginRuntime["channel"]["commands"]["resolveCommandAuthorizedFromAuthorizers"]
         >(() => false),

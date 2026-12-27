@@ -1,5 +1,3 @@
-// Live proof for Codex native subagent monitoring against a real app-server:
-// spawned-child lineage, detached completion delivery, and repeated follow-ups.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -620,10 +618,6 @@ describeLive("codex native subagent monitor live", () => {
         const monitor = new CodexNativeSubagentMonitor(client as never, streamed.runtime);
         const parentRegistration = await monitor.registerParent(registration);
 
-        // Detached-child scenario: the parent replies immediately while the
-        // child still owes its own model round (plus a sleep for margin), so
-        // the parent turn completes first, like an OpenClaw run cleaning up
-        // after yield while its native subagent is still working.
         traceNativeLive("parent-turn-start-request", { parentThreadId });
         const turn = await client.request(
           "turn/start",
@@ -662,7 +656,6 @@ describeLive("codex native subagent monitor live", () => {
         expect(delivery.result).toMatch(/BANANA42/iu);
         expect(delivery.childSessionId).toBe(childThreadId);
 
-        // Canonical protocol shape: lineage plus terminal turn from history.
         const read = await client.request(
           "thread/read",
           { threadId: childThreadId, includeTurns: true },

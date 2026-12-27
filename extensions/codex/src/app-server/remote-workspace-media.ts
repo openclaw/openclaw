@@ -22,7 +22,6 @@ import type { CodexBindingAuthority } from "./session-binding.js";
 const REMOTE_WORKSPACE_MEDIA_TIMEOUT_MS = 60_000;
 const REMOTE_WORKSPACE_MEDIA_MAX_BYTES = 64 * 1024 * 1024;
 const REMOTE_WORKSPACE_MEDIA_MAX_ATTACHMENTS = 16;
-/** Adapts the current app-server connection without changing its Windows output cap. */
 export function createCodexRemoteWorkspaceFileReader(
   client: {
     request: (
@@ -47,7 +46,6 @@ export function createCodexRemoteWorkspaceFileReader(
           "command/exec",
           {
             command,
-            // Prevent inherited Node preload hooks from changing the fixed reader.
             env: { NODE_OPTIONS: null, NODE_PATH: null },
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
           },
@@ -79,7 +77,6 @@ export function createCodexRemoteWorkspaceFileReader(
   });
   return async (params) => {
     const bytes = await read(params);
-    // A final native response can arrive after the initiating lineage changes.
     return authority.withCurrent(() => {
       params.signal?.throwIfAborted();
       return bytes;
@@ -87,7 +84,6 @@ export function createCodexRemoteWorkspaceFileReader(
   };
 }
 
-/** Stages authoritative bounded remote bytes into immutable Gateway-owned media. */
 export async function prepareCodexRemoteWorkspaceMessageMedia(params: {
   args: Record<string, unknown>;
   localWorkspaceRoot?: string;
@@ -160,8 +156,6 @@ export async function prepareCodexRemoteWorkspaceMessageMedia(params: {
   const deadline = performance.now() + timeoutMs;
   const stagedPaths = new Map<string, string>();
   let totalBytes = 0;
-  // Read the authoritative remote descriptor, not an unverified synchronized
-  // path. The native command caps allocation and output before bytes travel.
   for (const [localPath, { remotePath, sourcePaths }] of remotePathsByLocalPath) {
     params.signal?.throwIfAborted();
     const remainingBytes = maxBytes - totalBytes;

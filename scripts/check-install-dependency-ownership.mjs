@@ -24,7 +24,6 @@ function inspectDirectory(directory, explicitTarget) {
   }
 }
 
-// pnpm can still reconcile workspace modules when its metadata directory is explicit.
 inspectDirectory(modules);
 const explicitTarget =
   configured && modules !== workspaceModules && lstatSync(modules, { throwIfNoEntry: false })

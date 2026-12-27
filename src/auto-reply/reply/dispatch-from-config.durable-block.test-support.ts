@@ -1,4 +1,3 @@
-// Registered inside the dispatch suite so its shared mocks and lifecycle stay authoritative.
 import { expect, it, vi } from "vitest";
 import { deliverAgentHarnessUserInputPrompt } from "../../agents/harness/user-input-bridge.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";

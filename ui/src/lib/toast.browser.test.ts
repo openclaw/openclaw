@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { showConfirmDialog } from "../components/confirm-dialog.ts";
 import "../styles.css";
+import "../styles/settings.css";
 import { i18n } from "../i18n/index.ts";
 import { waitForRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -62,7 +63,6 @@ async function settleAnimations(host: HTMLElement) {
     await Promise.all(
       animations.map((animation) =>
         animation.finished.catch((error: unknown) => {
-          // Replaced transitions reject; their replacements still need to settle.
           if (!(error instanceof DOMException && error.name === "AbortError")) {
             throw error;
           }
@@ -173,22 +173,80 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     );
     expect(rect(block.toast).width).toBeCloseTo(360, 0);
     expect(rect(block.action).top).toBeGreaterThan(rect(block.body).bottom);
-    expect(rect(block.action).right).toBeCloseTo(rect(block.toast).right - 10, 0);
+    expect(rect(block.action).right).toBeCloseTo(
+      rect(block.toast.querySelector(".app-toast__content")!).right,
+      0,
+    );
     expect(getComputedStyle(block.toast).paddingBlockStart).toBe("12px");
     expect(getComputedStyle(block.toast).paddingBlockEnd).toBe("12px");
     expect(getComputedStyle(block.toast).borderTopLeftRadius).toBe("28px");
     expect(block.action.classList.contains("app-toast__action--primary")).toBe(true);
   });
 
+  it.each([
+    ["shell--settings", 390, 38],
+    ["shell--settings", 1440, 22],
+    ["shell--embed-settings", 390, 44],
+  ] as const)("keeps text clear of dismiss in %s at %i", async (shellClass, width, minSize) => {
+    await useViewport(width, width === 390 ? 844 : 1050);
+    const shell = document.body.appendChild(document.createElement("div"));
+    shell.className = `shell ${shellClass}`;
+    const host = shell.appendChild(document.createElement("openclaw-toast-host"));
+    for (const [message, wraps] of [
+      ["Saved", false],
+      ["Synthetic microphone settings request refused.", undefined],
+      [
+        "The current microphone settings could not be saved because the audio device is unavailable",
+        true,
+      ],
+    ] as const) {
+      const {
+        toast,
+        body,
+        dismiss,
+        message: text,
+      } = await renderToast({ severity: "error", actionLabel: undefined, message }, host);
+      dismiss.focus();
+      await settleAnimations(host);
+      const button = rect(dismiss);
+      const hitSlop = getComputedStyle(dismiss, "::after");
+      expect(button.width).toBeGreaterThanOrEqual(minSize);
+      expect(button.height).toBeGreaterThanOrEqual(minSize);
+      expect(hitSlop.left).toBe("-4px");
+      expect(document.elementFromPoint(button.left - 2, button.top + button.height / 2)).toBe(
+        dismiss,
+      );
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const lines = [...range.getClientRects()];
+      expect(lines.length).toBeGreaterThan(0);
+      if (wraps !== undefined) {
+        expect(lines.length > 1).toBe(wraps);
+      }
+      const hitLeft = button.left + Number.parseFloat(hitSlop.left);
+      const hitBottom = button.bottom - Number.parseFloat(hitSlop.bottom);
+      expect(rect(body).right).toBeLessThanOrEqual(hitLeft);
+      for (const line of lines) {
+        expect(line.right <= hitLeft || line.top >= hitBottom, message).toBe(true);
+      }
+      dismiss.click();
+      await waitForSolid(() => expect(toast.dataset.active).toBe("false"));
+    }
+  });
+
   it("restores roomy padding when the title or action wraps after resizing", async () => {
+    root.style.setProperty("--font-body", "monospace");
+    await useViewport(1280);
     const { host, toast } = await renderToast({
-      message: "Sitzung wurde archiviert",
-      actionLabel: "Wiederherstellen",
+      message: "Sitzung archiviert",
+      actionLabel: "Rückgängig",
     });
     const padding = () => getComputedStyle(toast).paddingBlockStart;
-    for (const width of [1280, 320, 1280]) {
+    for (const width of [1280, 280, 1280]) {
       await useViewport(width);
-      await waitForSolid(() => expect(padding()).toBe(width === 320 ? "12px" : "8px"));
+      await waitForSolid(() =>
+        expect(padding(), "viewport width " + width).toBe(width === 280 ? "12px" : "8px"),
+      );
     }
     root.style.setProperty("--control-ui-text-scale", "1.6");
     await useViewport(390);
@@ -239,7 +297,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     await renderToast({ message: "Worktrees: release/readiness-check — live run active" }, host);
     const { toast: front } = await renderToast(archived, host);
     await renderToast({ message: "Waiting" }, host);
-    // A reused browser page can leave its real pointer over the new toast lane.
     const { page } = await import("vitest/browser");
     await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
     await waitForSolid(() => expect(lane.hasAttribute("data-open")).toBe(false));
@@ -362,7 +419,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       const { modal, dialog } = await waitForRenderedModalDialog(document.body);
       const onAction = vi.fn();
       const { toast, action } = await renderToast({ message: "Saved", onAction }, host);
-      // The replacement enters from 14px above its resting place.
       await vi.waitFor(() => expect(rect(toast).top).toBeCloseTo(restingBounds.top, 0));
       expect(host.parentElement).toBe(modal.getOverlayContainer());
       await Promise.all([
@@ -382,7 +438,6 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       await confirmation;
       await host.updateComplete;
       expect(host.parentElement).toBe(shell);
-      // Reinserting the host replays the short entry offset.
       await vi.waitFor(() => expect(rect(toast).top).toBeCloseTo(narrowBounds.top, 0));
       expect(rect(toast).right).toBeCloseTo(narrowBounds.right, 0);
       expect(host.textContent).toContain("Saved");
@@ -403,6 +458,8 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     );
     for (const { toast, action, dismiss } of [center, arrival]) {
       expect(dismiss.offsetHeight).toBe(22);
+      expect(dismiss.offsetTop).toBe(-8);
+      expect(dismiss.offsetLeft + dismiss.offsetWidth).toBe(toast.offsetWidth + 8);
       if (width === 390) {
         expect(getComputedStyle(dismiss).opacity).toBe("1");
       }

@@ -10,11 +10,6 @@ import {
 } from "./package-local-overrides.js";
 import type { StagedPackageSwapParams } from "./package-update-swap-contract.js";
 
-/**
- * Prepare before drain. `backupRoot` is where the old tree is when the returned
- * replay runs: its backup location once moved there, or the package path itself
- * when an atomic exchange publishes and the replay precedes it.
- */
 export async function preparePackageSwapLocalOverrides(
   params: Pick<
     StagedPackageSwapParams,
@@ -31,7 +26,6 @@ export async function preparePackageSwapLocalOverrides(
   if (!params.hadPackage || params.rootLinked || !options || !packageRoot) {
     return undefined;
   }
-  // Reject unsupported topology while the original service can still serve.
   await readPackageDistContentInventoryIfPresent(packageRoot);
   await collectPackageDistInventory(packageRoot, { includePackageExcludedFiles: true });
   const runtime = options.reapply
@@ -45,7 +39,6 @@ export async function preparePackageSwapLocalOverrides(
     path.relative(params.targetSwapRoot, packageRoot),
   );
   return async (roots) => {
-    // Capture only at replay time, so staging/drain-time edits are included.
     const plan = await captureLocalPackageOverrides({
       packageRoot: roots
         ? path.join(roots.backupRoot, path.relative(params.targetSwapRoot, packageRoot))

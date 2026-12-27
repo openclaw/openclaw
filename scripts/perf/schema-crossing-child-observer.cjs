@@ -1,4 +1,3 @@
-// Synthetic update benchmark preload. No product hooks or operator-state access.
 const fs = require("node:fs");
 const path = require("node:path");
 const { Session } = require("node:inspector");

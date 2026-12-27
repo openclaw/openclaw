@@ -6,9 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createGitBackup, restoreGitBackupRef, verifyGitBackupRef } from "./git-backup.js";
 import { createStateDatabaseFixture, withBackupStateEnv } from "./git-backup.test-support.js";
 
-// fs-safe owns how a workspace is removed (native owned-tree removal or the
-// compatible JS path), so failures are injected at its cleanup result. Native
-// stays on: Darwin private store creation requires the native ACL inspector.
 const workspaceCleanup = vi.hoisted(() => ({
   failure: undefined as
     | {
@@ -79,8 +76,6 @@ it.each([
       }
       const warning = vi.spyOn(console, "error").mockImplementation(() => {});
       if (!codec) {
-        // Mirrors fs-safe's outcomes: a failed quarantine rename leaves the
-        // removal indeterminate; a failed removal rejects with its I/O error.
         workspaceCleanup.failure = {
           prefix: `openclaw-git-${workspace}-`,
           retained,
@@ -125,7 +120,6 @@ it.each([
         expect(retained.size).toBeGreaterThan(0);
         for (const retainedPath of retained) {
           expect((await fs.lstat(retainedPath)).isDirectory()).toBe(true);
-          // Workspace warnings name the parent that holds the retained directory.
           expect(diagnostics).toContain(codec ? retainedPath : path.dirname(retainedPath));
         }
         if (codec) {

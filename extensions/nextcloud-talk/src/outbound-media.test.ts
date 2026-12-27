@@ -49,6 +49,42 @@ afterEach(() => {
 const send = (ctx: ChannelMessageSendMediaContext) =>
   nextcloudTalkPlugin.message!.send!.media!(ctx);
 
+it("propagates a server callback failure after the body consumes the send rejection", async () => {
+  const failure = new Error("synthetic upload handler failure");
+  let clientRejected = false;
+  await expect(
+    withTalk(async (fixture) => {
+      fixture.respond = (request) => {
+        if (request.method === "PUT") {
+          throw failure;
+        }
+        return false;
+      };
+      await expect(send(fixture.ctx)).rejects.toThrow();
+      clientRejected = true;
+      expect(fixture.requests.filter(({ method }) => method === "PUT")).toHaveLength(1);
+    }),
+  ).rejects.toBe(failure);
+  expect(clientRejected).toBe(true);
+});
+
+it("preserves both the body and server callback failures", async () => {
+  const handlerFailure = new Error("synthetic upload handler failure");
+  const bodyFailure = new Error("synthetic fixture body failure");
+  const result = withTalk(async (fixture) => {
+    fixture.respond = (request) => {
+      if (request.method === "PUT") {
+        throw handlerFailure;
+      }
+      return false;
+    };
+    await expect(send(fixture.ctx)).rejects.toThrow();
+    throw bodyFailure;
+  });
+  await expect(result).rejects.toBeInstanceOf(AggregateError);
+  await expect(result).rejects.toHaveProperty("errors", [handlerFailure, bodyFailure]);
+});
+
 function botOnlyConfig(ctx: ChannelMessageSendMediaContext) {
   const cfg = structuredClone(ctx.cfg) as CoreConfig;
   const account = cfg.channels?.["nextcloud-talk"]?.accounts?.work;
@@ -593,7 +629,6 @@ it.each([
           return false;
         }
         const component = decodeURIComponent(request.url.pathname.split("/").at(-1)!);
-        // Model the server's complete-component byte limit, not JS string length.
         if (Buffer.byteLength(component) > 250) {
           response.writeHead(400);
           response.end();
@@ -649,7 +684,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
     const files = new Map<string, Buffer>();
     fixture.respond = (request, response) => {
       if (request.method === "MKCOL" && !request.url.pathname.endsWith("/OpenClaw")) {
-        // A pre-existing child implies its parent collection already exists.
         files.set(request.url.pathname + "/existing.pdf", existing);
         response.writeHead(405);
         response.end();
@@ -657,7 +691,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
       }
       if (request.method === "PUT") {
         files.set(request.url.pathname, existing);
-        // The server rejected this create-only PUT with 412, but no ack arrives.
         response.destroy();
         return true;
       }

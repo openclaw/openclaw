@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { closeSync } from "node:fs";
 import { WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { isDirectRunUrl } from "./direct-run.mjs";
 import type { WindowsJobControlMessage, WindowsJobLaunch } from "./managed-windows-job.mts";
@@ -35,18 +36,20 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     try {
       job.assignCurrentProcess();
     } finally {
-      // The host is the sole handle owner; host death terminates this whole Job.
       job.close();
     }
     process.once("message", (launch: WindowsJobLaunch) => {
       try {
-        // The target inherits membership at creation, before any of its code can fork.
         const child = spawn(launch.command, launch.args, {
           ...launch.options,
           stdio: launch.stdio,
         });
         child.once("error", fail);
         child.once("spawn", () => {
+          const inputFd = launch.stdio[0];
+          if (typeof inputFd === "number" && inputFd > 2) {
+            closeSync(inputFd);
+          }
           process.send?.(
             { job: name, type: "spawned", pid: child.pid } satisfies WindowsJobControlMessage,
             (error) => {

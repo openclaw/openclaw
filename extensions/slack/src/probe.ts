@@ -19,8 +19,6 @@ export async function probeSlack(
   timeoutMs = 2500,
   opts?: { accountId?: string | null; identity?: "bot" | "user" },
 ): Promise<SlackProbe> {
-  // The probe owns a single absolute deadline: abort its fetch and never let
-  // retries or Slack's 429 queue outlive the shared health-check result.
   const dispatcher = createSlackProbeDispatcher(timeoutMs);
   const client = createSlackReadClient(
     token,
@@ -86,7 +84,6 @@ export async function probeSlack(
   try {
     return await probeResult;
   } finally {
-    // A probe owns no reusable pool; destroy it even when the SDK timeout wins the race.
     await dispatcher.destroy().catch(() => undefined);
   }
 }

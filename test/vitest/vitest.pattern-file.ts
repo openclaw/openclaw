@@ -1,9 +1,11 @@
-// Vitest pattern file helper reads include and exclude patterns from files.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
-import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
+import {
+  collectVitestFileFilters,
+  getVitestSubcommand,
+} from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   isPlainRepoRelativePath,
   narrowIncludePatterns,
@@ -14,7 +16,6 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const require = createRequire(import.meta.url);
 const globMatchers = new Map<string, Minimatch>();
 
-// Match Vitest's script-extension grammar so broad selectors cannot leak opt-in suites.
 export const vitestE2eTestGlob = "**/*.e2e.test.?(c|m)[jt]s?(x)";
 export const vitestLiveTestGlob = "**/*.live.test.?(c|m)[jt]s?(x)";
 
@@ -40,18 +41,15 @@ export function isSharedVitestExcludedPath(file: string, scopedDir = ""): boolea
 }
 
 export function matchesVitestGlob(value: string, pattern: string): boolean {
-  // Preserve the original Node/Bun spelling while native discovery uses the full basename.
   const nonBrowser = resolveNonBrowserTestPattern(pattern);
   if (nonBrowser) {
     return matchesVitestGlob(value, nonBrowser);
   }
-  // CI plans tests before installing dependencies; keep Node's matcher dependency-free.
   if (!process.versions.bun) {
     return path.matchesGlob(value, pattern);
   }
   let matcher = globMatchers.get(pattern);
   if (!matcher) {
-    // Keep Node's path.matchesGlob semantics when Bun does not support extglobs.
     const { Minimatch: Matcher }: typeof import("minimatch") = require("minimatch");
     matcher = new Matcher(pattern, {
       nocase: process.platform === "win32" || process.platform === "darwin",
@@ -174,7 +172,6 @@ function normalizeVitestPath(file: string): string {
 }
 
 function normalizeCliFileFilter(filter: string): string {
-  // Line qualifiers belong to native task selection, not physical discovery or wrapper routing.
   return normalizeVitestPath(filter.replace(/:\d+$/u, ""));
 }
 
@@ -197,12 +194,14 @@ export function narrowIncludePatternsForCli(
   argv: string[] = process.argv,
   options: { scopedDir?: string } = {},
 ): string[] | null {
+  if (getVitestSubcommand(argv.slice(2)) === "list") {
+    return null;
+  }
   const cliPatterns = loadPatternListFromArgvForScope(argv, options);
   if (!cliPatterns) {
     return null;
   }
 
-  // CLI operands may be absolute while canonical project ownership is repo-relative.
   return narrowIncludePatterns(includePatterns, cliPatterns, (value, pattern) =>
     matchesVitestGlob(path.resolve(repoRoot, value), path.resolve(repoRoot, pattern)),
   );
@@ -223,7 +222,6 @@ export function relativizeScopedPatterns(values: readonly string[], dir = ""): s
   });
 }
 
-/** Project one candidate through the same scoped include and CLI file filters as Vitest. */
 export function matchesVitestCliSelection(
   file: string,
   include: string[],
@@ -239,8 +237,6 @@ export function matchesVitestCliSelection(
     include;
   const relativeFile = path.posix.relative(scopedDir, file);
   const absoluteFile = normalizeVitestPath(path.resolve(repoRoot, file));
-  // Unscoped exact inventory membership needs no glob compilation. Keep wildcard paths
-  // on the matcher and still apply exclusions and CLI filters below.
   const includedLiteral = !scopedDir && isPlainRepoRelativePath(file) && patterns.includes(file);
   if (
     (!includedLiteral &&
@@ -255,7 +251,6 @@ export function matchesVitestCliSelection(
   }
   const filters = collectVitestFileFilters(args).map(normalizeCliFileFilter);
   const dir = path.resolve(repoRoot, scopedDir);
-  // Vitest filterFiles uses OR/substring matching, not glob matching, after discovery.
   return (
     filters.length === 0 ||
     filters.some((filter) => {

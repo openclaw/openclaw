@@ -4,7 +4,7 @@ import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import {
   bindGatewayContextResolver,
   getCanonicalGatewayContextResolver,
-} from "./runtime/gateway-request-scope.js";
+} from "./runtime/gateway-context-binding.js";
 
 // Channel incarnations on one Gateway root supersede each other across registries;
 // distinct Gateway roots keep independent owners for the same channel id.

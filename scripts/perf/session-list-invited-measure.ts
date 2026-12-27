@@ -1,8 +1,3 @@
-// Measure the sessions.list projection owner on 15,000 persisted rows, with no network or model I/O.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-invited-measure.ts \
-//   --state-dir <fresh-directory> [--source-ref <baseline>] [--calls 50] [--interval-ms 600]
-// Run serial A/A/B arms and reverse order between rounds. Require matching response digests,
-// bounded membership lookups, and lower invited CPU beyond A/A spread with stable sibling metrics.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -289,7 +284,6 @@ try {
       json = json.replaceAll(id, labels[i]!);
     });
     json = json.replaceAll(root, "<synthetic-state>");
-    // Fixture creation assigns new profile versions and row snapshot times in each arm.
     json = json
       .replace(/"snapshotAt":\d+/g, '"snapshotAt":0')
       .replace(/(\/api\/users\/[^"]+\/avatar\?v=)\d+/g, (_, prefix: string) => `${prefix}0`);

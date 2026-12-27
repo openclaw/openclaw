@@ -109,8 +109,6 @@ export function createPluginLifecycleLeaseTestClock() {
       if ((await Promise.race([settlement, backoffReady])) === "settled") {
         return await completion;
       }
-      // Worker replies can schedule lease backoff after a fake timer advance ends.
-      // Advance only for an observed lease delay; never poll a real clock for completion.
       const next = Math.min(...[...pendingBackoffs].map(({ dueAt }) => dueAt));
       if (Number.isFinite(next)) {
         await vi.advanceTimersByTimeAsync(Math.max(0, next - Date.now()));
@@ -370,7 +368,6 @@ export function getOnlyRestartCall(harness: ReloaderHarness) {
   return onlyReloadCall(harness.onRestart);
 }
 
-// Writer-focused cases own a persisted snapshot as well as the notification.
 export function createWriteReloaderHarness(
   options: Parameters<typeof createReloaderHarness>[1] = {},
 ) {

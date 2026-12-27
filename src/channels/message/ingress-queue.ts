@@ -1,10 +1,13 @@
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { retryIngressClaimWrite } from "./ingress-claim-writes.js";
 import { resolveChannelIngressStateEnv } from "./ingress-queue-client.js";
 import { invalidateChannelIngressHealth } from "./ingress-queue-health-cache.js";
 import {
@@ -65,7 +68,6 @@ function requiredRecord<TPayload, TMetadata>(
   return record;
 }
 
-/** Account discovery never creates or migrates a missing database. */
 export async function listChannelIngressQueueAccountIdsReadOnly(params: {
   channelId: string;
   stateDir?: string;
@@ -83,7 +85,6 @@ export async function listChannelIngressQueueAccountIdsReadOnly(params: {
   return reply.result;
 }
 
-/** Durable ingress decisions commit in the shared-state worker; channels retain payload policy. */
 export function createChannelIngressQueue<
   TPayload,
   TMetadata = unknown,
@@ -148,7 +149,6 @@ export function createChannelIngressQueue<
                     }
                     assertActive();
                     if (stage === "transaction" && claimClock && transitionClock) {
-                      // The grant publishes this sample after the command's FIFO wait.
                       transitionClock[0] = claimClock();
                     }
                     const selectionCurrent = isClaimSelectionCurrent?.() ?? true;
@@ -171,11 +171,9 @@ export function createChannelIngressQueue<
         type !== "channelIngress.claimSnapshot" &&
         type !== "channelIngress.staleClaims"
       ) {
-        // A failed reply may follow a committed write; refresh diagnostic facts either way.
         invalidateChannelIngressHealth(context);
       }
     });
-    // Mutations settle under their commit grant; prepared facts still need a live reader.
     if (
       type === "channelIngress.list" ||
       type === "channelIngress.claimSnapshot" ||
@@ -211,6 +209,7 @@ export function createChannelIngressQueue<
     const context = capture();
     const shouldRecover = recoverOptions?.shouldRecover;
     const shouldRecoverCorrupt = recoverOptions?.shouldRecoverCorrupt;
+    const omitMetadataKeys = recoverOptions?.omitMetadataKeysOnFailure?.slice();
     const current = recoverOptions?.now ?? now();
     const cutoff = current - Math.max(0, Math.floor(recoverOptions?.staleMs ?? 0));
     const rows = await execute("channelIngress.staleClaims", { queueName, cutoff }, context);
@@ -235,12 +234,12 @@ export function createChannelIngressQueue<
             continue;
           }
         } else if (shouldRecover) {
-          // A payload-aware policy cannot authorize recovery of unreadable data.
           continue;
         }
       }
       assertQueueCurrent(context);
-      if (await execute("channelIngress.recover", { row, cutoff, now: current }, context)) {
+      const input = { row, cutoff, now: current, omitMetadataKeys };
+      if (await execute("channelIngress.recover", input, context)) {
         recovered++;
       }
     }
@@ -298,7 +297,6 @@ export function createChannelIngressQueue<
     };
     while (true) {
       const snapshot = await execute("channelIngress.claimSnapshot", request, context);
-      // Native fingerprinting owns row freshness; retain only the lane observations to recheck.
       const preparedLanes: Array<{ row: ChannelIngressRow; laneKey: string | undefined }> = [];
       const selection = selectChannelIngressClaim(
         snapshot,
@@ -332,7 +330,6 @@ export function createChannelIngressQueue<
         }
         return result.row ? claimedRecord<TPayload, TMetadata>(result.row) : null;
       } catch (error) {
-        // Only our refused grant plus native rollback settlement permits another claim.
         if (
           error instanceof ChannelIngressClaimPolicyConflict &&
           (await error.settled).kind === "completed"
@@ -498,11 +495,38 @@ export function createChannelIngressQueue<
       });
       return row ? claimedRecord<TPayload, TMetadata>(row) : null;
     },
-    refreshClaim: async (claim, refreshOptions) =>
-      await execute(
-        "channelIngress.refresh",
-        mutation(claim, refreshOptions?.refreshedAt ?? now()),
-      ),
+    refreshClaim: async (claim, refreshOptions) => {
+      const context = capture();
+      const metadataJson =
+        refreshOptions?.metadata === undefined
+          ? undefined
+          : JSON.stringify(refreshOptions.metadata);
+      const input = { ...mutation(claim, refreshOptions?.refreshedAt ?? now()), metadataJson };
+      const write = () =>
+        execute(
+          "channelIngress.refresh",
+          {
+            ...input,
+            now: refreshOptions?.refreshedAt ?? now(),
+          },
+          context,
+        );
+      if (metadataJson === undefined) {
+        return write();
+      }
+      return retryIngressClaimWrite({
+        claim,
+        label: "checkpoint",
+        write,
+        falseMeansReclaimed: false,
+        isStopped: () => {
+          assertQueueCurrent(context);
+          return false;
+        },
+        formatError: formatErrorMessage,
+        log: (message) => diagnosticLogger.warn(message),
+      });
+    },
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
@@ -521,6 +545,8 @@ export function createChannelIngressQueue<
         ...mutation(value, failOptions.failedAt ?? now()),
         reason: failOptions.reason,
         message: failOptions.message,
+        omitMetadataKeys:
+          typeof value === "string" ? undefined : failOptions.omitMetadataKeys?.slice(),
       }),
     async resubmit(id, resubmitOptions) {
       const result = await execute("channelIngress.resubmit", {

@@ -5,7 +5,6 @@ type InitiatorStack = {
   parent?: InitiatorStack;
 };
 
-/** CDP request metadata only: never retain headers, cookies, or request bodies. */
 export type CriticalPathHttpRequest = {
   requestId: string;
   url: string;
@@ -61,7 +60,6 @@ function firstInitiatorFrame(stack: InitiatorStack | undefined): string | undefi
   return undefined;
 }
 
-/** Render after sampling; no browser calls, external assets, or payload contents. */
 export function renderCriticalPathWaterfall(
   capture: CriticalPathCapture,
   requests: CriticalPathHttpRequest[],
@@ -70,7 +68,6 @@ export function renderCriticalPathWaterfall(
     request.wallTime * 1000 - capture.timeOrigin;
   const unmatched = new Set(requests.filter((request) => /^https?:/.test(request.url)));
   const rows: Row[] = capture.resources.map((resource, index) => {
-    // CDP and Resource Timing have no shared request ID. Match repeated URLs by nearest start.
     const request = [...unmatched]
       .filter((entry) => entry.url === resource.name)
       .toSorted(
@@ -93,7 +90,6 @@ export function renderCriticalPathWaterfall(
       request,
     };
   });
-  // Retain observed requests lacking a completed Resource Timing entry (for example, failures).
   const intervalStart = capture.intentStartedMs ?? capture.startedMs;
   for (const request of unmatched) {
     const started = startOf(request);

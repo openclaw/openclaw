@@ -265,9 +265,7 @@ export async function runChannelTurn<
     };
     try {
       await params.adapter.onFinalize?.(failedResult);
-    } catch {
-      // Preserve the original dispatch error.
-    }
+    } catch {}
     emitFinalize({ event: "done" });
     throw err;
   }

@@ -11,7 +11,6 @@ import {
   generateOAuthState,
   generatePKCE,
   oauthErrorHtml,
-  parseOAuthAuthorizationInput,
   resolveOpenAICodexAuthIdentity,
   throwIfOAuthLoginAborted,
   withOAuthLoginAbort,
@@ -26,10 +25,8 @@ import { OPENAI_CODEX_CLIENT_ID } from "./openai-oauth-http.runtime.js";
 
 const LOOPBACK_CALLBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
-const loadOAuthCallbackServer = createLazyRuntimeModule(() =>
-  import("openclaw/plugin-sdk/provider-auth-runtime").then(
-    ({ startProviderOAuthLoopbackCallbackServer }) => startProviderOAuthLoopbackCallbackServer,
-  ),
+const loadOAuthCallbackRuntime = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/provider-auth-runtime"),
 );
 
 export function resolveOpenAICallbackHost(env: NodeJS.ProcessEnv = process.env): string {
@@ -40,7 +37,6 @@ export function resolveOpenAICallbackHost(env: NodeJS.ProcessEnv = process.env):
   return host;
 }
 
-/** Maps a token result to credentials; sign-in and refresh failures keep their own shapes. */
 export function resolveOpenAICredentials(
   result: Awaited<ReturnType<typeof refreshOpenAIAccessToken>>,
 ): OAuthCredentials {
@@ -88,10 +84,7 @@ export function resolveOpenAICredentials(
 
 export async function loginOpenAICodex(options: {
   onAuth: (info: { url: string; instructions?: string }) => Promise<void> | void;
-  // Manual entry races the browser callback; either can complete the login.
-  onManualCodeInput: (callback: { listening: boolean }) => Promise<string>;
-  // A browser refusal keeps the callback listening and a busy port leaves only manual entry;
-  // `reason` reports either while the manual entry prompt stays open.
+  onManualCodeInput: (signal: AbortSignal) => Promise<string>;
   onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   originator?: string;
   signal?: AbortSignal;
@@ -103,7 +96,6 @@ export async function loginOpenAICodex(options: {
   const redirectUri = `http://${callbackHost === "::1" ? "[::1]" : callbackHost}:1455/auth/callback`;
   const { verifier, challenge } = await generatePKCE();
   const state = generateOAuthState();
-  // Codex authorize parameters: its consent page rejects requests without them.
   const url = new URL("https://auth.openai.com/oauth/authorize");
   for (const [key, value] of Object.entries({
     response_type: "code",
@@ -119,13 +111,14 @@ export async function loginOpenAICodex(options: {
   })) {
     url.searchParams.set(key, value);
   }
-  const startCallbackServer = await loadOAuthCallbackServer();
+  const { startProviderOAuthLoopbackCallbackServer, waitForOAuthRedirect } =
+    await loadOAuthCallbackRuntime();
   options.assertCurrent?.();
   throwIfOAuthLoginAborted(options.signal);
-  let server: Awaited<ReturnType<typeof startCallbackServer>> | undefined;
+  let server: Awaited<ReturnType<typeof startProviderOAuthLoopbackCallbackServer>> | undefined;
   let portBusy = false;
   try {
-    server = await startCallbackServer({
+    server = await startProviderOAuthLoopbackCallbackServer({
       redirectUrl: redirectUri,
       expectedState: state,
       bindOnlyHostname: callbackHost,
@@ -140,7 +133,6 @@ export async function loginOpenAICodex(options: {
       }),
     });
   } catch (error) {
-    // An unavailable callback port still permits manual entry; retired owners do not.
     options.assertCurrent?.();
     throwIfOAuthLoginAborted(options.signal);
     portBusy = extractErrorCode(error) === "EADDRINUSE";
@@ -158,34 +150,28 @@ export async function loginOpenAICodex(options: {
       ),
     );
     throwIfOAuthLoginAborted(options.signal);
-    // onRefusal keeps the listener open after a refusal, so this settles with a code.
-    const callbackPromise = server?.waitForCallback().then((result) => {
-      if (result.type === "oauth_error") {
-        throw providerAuthFailureFromOAuthError(result.error);
-      }
-      return result.code;
+    const redirect = waitForOAuthRedirect({
+      server,
+      paste: options.onManualCodeInput,
+      expectedState: state,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-    // Closing the server after manual entry can reject the losing callback wait.
-    void callbackPromise?.catch(() => undefined);
-    const manualPromise = options
-      .onManualCodeInput({ listening: server !== undefined })
-      .then((input) => parseOAuthAuthorizationInput(input, { state }).code);
     if (portBusy) {
-      // Said once the manual entry prompt is open, so setup apps show it beside that field.
       options.onProgress?.(
         new ProviderAuthFailure("callback_port_busy").message,
         "callback_port_busy",
       );
     }
-    const code = await waitForLogin(
-      callbackPromise ? Promise.race([callbackPromise, manualPromise]) : manualPromise,
-    );
+    const answer = await waitForLogin(redirect);
+    if (answer.type === "oauth_error") {
+      throw providerAuthFailureFromOAuthError(answer.error);
+    }
+    const code = answer.code;
     const result = await exchangeOpenAIAuthorizationCode(code, verifier, redirectUri, {
       signal: options.signal,
       assertCurrent: options.assertCurrent,
     });
     if (result.type !== "success") {
-      // A retired owner's refused request reports the retirement, not a network failure.
       options.assertCurrent?.();
     }
     return resolveOpenAICredentials(result);

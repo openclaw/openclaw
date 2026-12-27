@@ -39,8 +39,6 @@ async function expectRecovery(source: string, index: number) {
 }
 
 beforeAll(async () => {
-  // Vite builds the classic bundle on its first request. Prepare that fixture
-  // before the native renderer's load watchdog, which still covers the iframe.
   const response = await fetch(peleScriptUrl);
   expect(response.ok).toBe(true);
   await response.arrayBuffer();
@@ -103,12 +101,30 @@ it("keeps syntax and raster-limit failures permanent and renders the next reques
   const source = "flowchart TB\nA[One] --> B[Two] --> C[Three] --> D[Four] --> E[Five] --> F[Six]";
   await render("oversized", source, 8_192);
   expect(replies).toEqual([
-    { id: "oversized", success: false, error: "Diagram image is too large.", retryable: false },
+    {
+      id: "oversized",
+      success: false,
+      error: "Diagram image is too large.",
+      retryable: false,
+      tooLarge: true,
+    },
   ]);
   expectFailure(0, "oversized", false);
   await render("invalid", "flowchart LR\nA -->");
   expectFailure(1, "invalid", false);
+  expect(replies[1]).not.toHaveProperty("tooLarge");
   await expectRecovery(source, 2);
+});
+
+it.each([
+  ["edge", `flowchart TD${"\nR-->N".repeat(201)}`],
+  ["output", `sequenceDiagram${"\nA->>B:x".repeat(2_400)}`],
+  ["source", `flowchart TD\nA[${"x".repeat(20_000)}]`],
+])("reports a diagram over the %s limit as too large", async (id, source) => {
+  await render(id, source);
+  expectFailure(0, id, false);
+  expect(replies[0]).toHaveProperty("tooLarge", true);
+  await expectRecovery("flowchart LR\nA --> B", 1);
 });
 
 it.each(["engine load", "engine render", "image decode"])(
@@ -153,8 +169,6 @@ it.each(["engine load", "engine render", "image decode"])(
       pending = render("timeout", source).finally(() => {
         settled = true;
       });
-      // Load/decode arm their watchdog after the intercepted call returns.
-      // Awaiting the stall lets that synchronous registration finish.
       await stalled.promise;
       expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), deadline);
       expect(vi.getTimerCount()).toBe(1);
@@ -168,7 +182,6 @@ it.each(["engine load", "engine render", "image decode"])(
       expectFailure(0, "timeout", true);
     } finally {
       try {
-        // A failed assertion must not strand the serialized native decode queue.
         decoding.resolve();
         if (pending && !settled) {
           window.dispatchEvent(new PageTransitionEvent("pagehide"));

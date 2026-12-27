@@ -37,7 +37,6 @@ export function resolveChannelSourceReplyDeliveryMode(params: {
 }
 
 export type ChannelReplyPipeline = ReplyPrefixOptions & {
-  /** Resolves a response prefix against the pipeline's live selected-model context. */
   resolveResponsePrefix?: () => string | undefined;
   typingCallbacks?: TypingCallbacks;
   transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
@@ -49,9 +48,7 @@ export type CreateChannelReplyPipelineParams = {
   channel?: string;
   accountId?: string;
   typing?: CreateTypingCallbacksParams;
-  /** Prebuilt typing callbacks that take precedence over `typing`. */
   typingCallbacks?: TypingCallbacks;
-  /** Explicit payload transform; avoids channel plugin lookup when provided. */
   transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
 };
 
@@ -64,9 +61,6 @@ export function createChannelReplyPipeline(
   let plugin: ReturnType<typeof getLoadedChannelPluginForRead> | undefined;
   let pluginMessagingResolved = false;
   const resolvePluginMessaging = () => {
-    // Load the channel plugin lazily so reply-pipeline construction stays cheap for hot turn paths.
-    // The resolved transform is process-stable for this pipeline; plugin registry
-    // changes require a new pipeline rather than repeated hot-path lookups.
     if (pluginMessagingResolved) {
       return plugin?.messaging;
     }

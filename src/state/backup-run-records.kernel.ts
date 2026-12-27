@@ -18,7 +18,6 @@ import type { DB as OpenClawStateDatabase } from "./openclaw-state-db.generated.
 type BackupRunDatabase = Pick<OpenClawStateDatabase, "backup_runs">;
 export type PreparedBackupRunRecord = Insertable<BackupRunDatabase["backup_runs"]>;
 
-/** The caller owns one transaction for both insertion and retention. */
 export function recordBackupRunInDatabase(
   db: EngineConnection,
   row: PreparedBackupRunRecord,
@@ -29,7 +28,6 @@ export function recordBackupRunInDatabase(
   const retainedIds = new Set(runs.slice(0, BACKUP_RUN_WINDOW).map((run) => run.id));
   const latestTargets = new Set<string>();
   const latestOkTargets = new Set<string>();
-  // Frequent jobs must not evict another target's last attempt or successful recovery point.
   for (const run of runs) {
     const target = JSON.stringify([
       run.kind,
@@ -51,7 +49,6 @@ export function recordBackupRunInDatabase(
   );
 }
 
-/** Reads only the bounded ledger, using facts captured by database admission. */
 export function readBackupRunsInDatabase(db: EngineConnection): BackupRunRecord[] {
   if (!tableExists(db, "backup_runs")) {
     return [];

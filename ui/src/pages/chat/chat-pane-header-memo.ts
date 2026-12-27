@@ -1,4 +1,3 @@
-/** One projection per pane; callers supply the facts consumed by the projection. */
 export class ChatPaneHeaderMemo<T> {
   private inputs?: readonly unknown[];
   private value!: T;

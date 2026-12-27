@@ -25,7 +25,6 @@ const PROFILE_DEPENDENT_CORE_PREFIXES = [
   "skills.library.",
 ] as const;
 
-/** Classifies session methods and core method families that depend on profile ownership. */
 export function isCoreGatewayMethodFamilyProfileDependent(method: string): boolean {
   return (
     isSessionProfileDependentMethod(method) ||

@@ -77,7 +77,6 @@ export default definePluginEntry({
     );
     const warnDeprecatedModelFallbackPolicy = (pluginConfig: unknown) => {
       if (hasDeprecatedModelFallbackPolicy(pluginConfig)) {
-        // modelFallback is a last model-selection candidate, never runtime failover.
         api.logger.warn?.(
           "active-memory: config.modelFallbackPolicy is deprecated and no longer changes runtime behavior. " +
             "config.modelFallback is a chain-resolution last-resort (consulted only when config.model, " +
@@ -87,8 +86,6 @@ export default definePluginEntry({
       }
     };
     warnDeprecatedModelFallbackPolicy(api.pluginConfig);
-    // A provider without protected transcript recall is a config fact: the skip repeats on every
-    // eligible turn until the config changes. Warn once per provider and agent, then debug.
     const warnedProductRecallSkips = new Set<string>();
     const warnProductRecallSkipOnce = (key: string, message: string) => {
       if (warnedProductRecallSkips.has(key)) {
@@ -211,11 +208,8 @@ export default definePluginEntry({
       },
     });
 
-    // Preflight and recall own separate deadlines. Reserve enough hook time for
-    // both maxima so preflight latency cannot consume recall settlement time.
     const beforePromptBuildTimeoutMs =
       MAX_TIMEOUT_MS + MAX_SETUP_GRACE_TIMEOUT_MS + HOOK_TIMEOUT_RECOVERY_GRACE_MS * 2;
-    // Actionable skips stay visible even when optional recall logging is off.
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
@@ -224,8 +218,6 @@ export default definePluginEntry({
       async (event, ctx) => {
         const toolAuthority = ctx.toolAuthority;
         if (!toolAuthority) {
-          // Defensive only: the host filters authority-required registrations
-          // out of the unauthorized pass, so this never runs in production.
           api.logger.debug?.(
             "active-memory: recall skipped because this prompt has no turn tool authority",
           );
@@ -234,7 +226,6 @@ export default definePluginEntry({
         toolAuthority.assertActive();
         refreshLiveConfigFromRuntime();
         const liveConfig = readCurrentConfig();
-        // Resolve the runner's CLI budget before arming any recall deadlines.
         const timeoutAgentId = resolveStatusUpdateAgentId(ctx);
         const timeoutModelRef =
           (timeoutAgentId
@@ -302,8 +293,6 @@ export default definePluginEntry({
             }
             const effectiveAgentId =
               resolvedAgentId || resolveStatusUpdateAgentId({ sessionKey: resolvedSessionKey });
-            // Publication is the final boundary: recall that settled after its deadline,
-            // tool authority, hook lifetime, or memory audience lapsed is never injected.
             const publishPrependContext = (parts: Array<string | undefined>) => {
               const prependContext = parts.filter(Boolean).join("\n");
               if (!prependContext) {
@@ -338,8 +327,6 @@ export default definePluginEntry({
               logRecallSkipped("harness-session");
               return undefined;
             }
-            // Status describes this turn. Clear it after the side-effect-free harness
-            // guard, before preflight can fail or time out without a replacement.
             await persistPluginStatusLines({
               api,
               agentId: effectiveAgentId,
@@ -368,14 +355,11 @@ export default definePluginEntry({
               ...sessionContext,
               mainKey: liveConfig.session?.mainKey ?? api.config.session?.mainKey,
             };
-            // Use the producer's request, never infer it from user-controlled envelope markers.
             const currentUserMessage = event.currentUserMessage ?? event.prompt;
             if (event.currentUserMessage !== undefined && !currentUserMessage.trim()) {
               api.logger.debug?.("active-memory: recall skipped reason=no-current-text");
               return undefined;
             }
-            // Omission preserves legacy producers. Explicit text without an admission ID
-            // cannot identify a request, even when the correlation runId and text match.
             const requestKey =
               event.currentUserMessage === undefined
                 ? undefined
@@ -405,8 +389,6 @@ export default definePluginEntry({
               hasStrongHit: false,
               injectedCount: 0,
             };
-            // Tool policy gates lane one on the slot owner's own recall tools: every recall
-            // tool a native provider declares, or a legacy owner's deterministic recall tool.
             const nativeRecallToolNames = memoryCapability?.providerRuntime
               ? (memoryCapability.recallToolNames ?? [])
               : undefined;
@@ -446,11 +428,10 @@ export default definePluginEntry({
               chatIdAllowed
             ) {
               toolAuthority.assertActive();
-              // Leave headroom to start model recall before the preflight watchdog;
-              // even a zero-delay trigger timeout can lose that race.
               const triggerLookupTimeoutMs =
                 hookDeadline.remainingMs() - TRIGGER_LOOKUP_SETTLE_RESERVE_MS;
               if (triggerLookupTimeoutMs > 0) {
+                const triggerDeadline = AbortSignal.timeout(triggerLookupTimeoutMs);
                 laneOne = await resolveTriggerRecall({
                   cfg: liveConfig,
                   agentId: effectiveAgentId,
@@ -458,13 +439,20 @@ export default definePluginEntry({
                   query: searchQuery,
                   message: currentUserMessage,
                   activeProjectKeys: ctx.activeProjectKeys,
-                  signal: AbortSignal.timeout(triggerLookupTimeoutMs),
+                  signal: triggerDeadline,
                   runId: ctx.runId,
                   requestKey,
                   authorityFingerprint: toolAuthority.fingerprint,
                   debug: (message) => api.logger.debug?.(message),
                 }).catch((error: unknown) => {
                   rethrowIncognitoSessionError(error);
+                  if (
+                    invocationConfig.logging &&
+                    triggerDeadline.aborted &&
+                    error === triggerDeadline.reason
+                  ) {
+                    api.logger.info?.("active-memory: trigger lookup timed out");
+                  }
                   api.logger.debug?.(
                     `active-memory: lane-1 trigger recall failed: ${toSingleLineErrorMessage(error)}`,
                   );
@@ -547,7 +535,6 @@ export default definePluginEntry({
               hasStrongLaneOneHit: laneOne.hasStrongHit,
             });
             if (escalationDecision !== "recall") {
-              // Ordinary turns intentionally skip recall in the default escalation mode.
               api.logger.debug?.(`active-memory: recall skipped reason=${escalationDecision}`);
               const outcomeContext =
                 escalationDecision === "no-recall-intent"
@@ -572,8 +559,6 @@ export default definePluginEntry({
               recentTurns,
               config: recallConfig,
             });
-            // Start recall with its full configured budget. The preceding
-            // session/config checks must not consume abort-settlement time.
             armHookDeadline(liveRecallTimeoutMs, "recall");
             const { maybeResolveActiveRecall } = await import("./recall.js");
             deadlineController.signal.throwIfAborted();
@@ -589,6 +574,7 @@ export default definePluginEntry({
               storePath,
               messageProvider: ctx.messageProvider,
               channelId: ctx.channelId,
+              senderId: ctx.senderId,
               query,
               requestKey,
               searchQuery,

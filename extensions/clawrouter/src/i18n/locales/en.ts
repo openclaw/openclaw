@@ -37,8 +37,8 @@ export default {
       modelsTitle: "Allowed models and headroom",
       modelsHint:
         "Eligibility reported by ClawRouter includes quota reserves and credential health.",
-      modelHeadroom: "{count} subscriptions with headroom",
-      modelHeadroomWithUnknown: "{count} subscriptions with headroom · {unknown} unknown",
+      modelHeadroom: "Subscriptions with headroom: {count}",
+      modelHeadroomWithUnknown: "Subscriptions with headroom: {count} · Unknown: {unknown}",
       noModels: "No allowed models reported for this policy.",
       trafficTitle: "Pool traffic",
       trafficTitleWithDays: "Pool traffic · last {days} days",

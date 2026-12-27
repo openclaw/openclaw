@@ -1,4 +1,3 @@
-/** Parses booleans and case-insensitive `true`/`false` string tokens. */
 export function parseBoolean(value: unknown): boolean | undefined {
   if (typeof value === "boolean") {
     return value;

@@ -1,5 +1,3 @@
-// Browser snapshot schemas project durable display data, stripping live-only
-// fields unless the owning envelope explicitly requires an exact shape.
 export type SnapshotReader<T> = { parse: (value: unknown) => T; optional?: true };
 export type SnapshotValue<R> = R extends SnapshotReader<infer T> ? T : never;
 
@@ -65,6 +63,13 @@ export function refine<T>(
     },
   };
 }
+
+export const nonnegative = refine(number, (value) => value >= 0);
+export const nonemptyText = refine(text, (value) => value.length > 0);
+export const optionalNonnegative = optional(nonnegative);
+export const optionalText = optional(text);
+export const optionalBoolean = optional(boolean);
+export const optionalTrue = optional(literal(true));
 
 export function array<T>(reader: SnapshotReader<T>, max = Infinity): SnapshotReader<T[]> {
   return {

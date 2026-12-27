@@ -1,6 +1,3 @@
-/**
- * Carries confirmed CLI messaging delivery across failed execution/finalization paths.
- */
 import type { CliOutput } from "../cli-output-contracts.js";
 
 type CliMessagingDeliveryEvidence = Pick<
@@ -52,7 +49,6 @@ function snapshotCliMessagingDeliveryEvidence(
     : undefined;
 }
 
-/** Attaches confirmed delivery evidence so caller retries cannot duplicate a visible send. */
 export function attachCliMessagingDeliveryEvidence(
   error: unknown,
   output: CliMessagingDeliveryEvidence,
@@ -67,7 +63,6 @@ export function attachCliMessagingDeliveryEvidence(
   return failure;
 }
 
-/** Reads confirmed delivery evidence from a failed CLI attempt. */
 export function getCliMessagingDeliveryEvidence(
   error: unknown,
 ): CliMessagingDeliveryEvidence | undefined {

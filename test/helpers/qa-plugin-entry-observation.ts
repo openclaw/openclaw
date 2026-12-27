@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Observe native entry bytes in the owned Gateway; diagnostic logs are redacted. */
 export async function createQaPluginEntryObservation(params: { directory: string; entry: string }) {
   const receipts = path.join(params.directory, "plugin-entry");
   await fs.mkdir(receipts, { mode: 0o700 });

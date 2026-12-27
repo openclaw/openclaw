@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Installed-package proof: real Gateway, paired node, npm, and supervisor processes.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -8,6 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -286,7 +286,6 @@ async function startNode(name, registryUrl, options = {}) {
     const connected = await nodeRow(name);
     assert(connected, `${name} is not paired and connected yet`);
     if (options.defaultPlugins) {
-      // Gateway policy filters both status and pairing commands; the node logs its declaration.
       const advertisedCommands = fs
         .readFileSync(running.logPath, "utf8")
         .match(/\[node-host\] advertised commands: (.*)/)?.[1]
@@ -383,6 +382,9 @@ try {
     [
       path.join(repository, "scripts/e2e/lib/plugins/npm-registry-server.mjs"),
       portFile,
+      "openclaw",
+      manifest.version,
+      tarball,
       ...versions.flatMap((version, index) => ["openclaw", version, variants[index]]),
     ],
     { ...cleanEnv, OPENCLAW_NPM_REGISTRY_UPSTREAM: upstream },
@@ -436,8 +438,69 @@ try {
   cliEntry = path.join(prefix, "lib/node_modules/openclaw/openclaw.mjs");
   const globalManifest = path.join(prefix, "lib/node_modules/openclaw/package.json");
   const globalHash = fileHash(globalManifest);
-  const gateway = await startGateway("gateway");
+  let gateway = await startGateway("gateway");
+  selectedVersion = manifest.version;
+  metadataReleased = true;
+  const reconnecting = await startNode("node-reconnect", proxyUrl);
+  await waitFor("node-reconnect first release check", () =>
+    servedMetadata.some((entry) => entry.version === manifest.version),
+  );
+  await delay(2_000);
+  assert.equal(readNodeUpdateFailure(reconnecting.logPath), undefined);
+  const helloCount = () =>
+    fs.readFileSync(reconnecting.logPath, "utf8").match(/node host gateway connected:/g)?.length ??
+    0;
+  const hellosBefore = helloCount();
+  const requestsBeforeReconnect = metadataRequests;
+  selectedVersion = versions[0];
+  await stop(gateway);
+  gateway = start(
+    "gateway-restarted",
+    process.execPath,
+    [cliEntry, "gateway", "run", "--port", String(gatewayPort)],
+    gatewayEnv,
+  );
+  await waitFor(
+    "restarted gateway health",
+    async () => (await fetch(`http://127.0.0.1:${gatewayPort}/healthz`)).ok,
+  );
+  await waitFor("node-reconnect reconnected", () => helloCount() > hellosBefore);
+  const reconnectedAt = Date.now();
+  const reconnectUpdated = await waitFor(
+    "release published after the first check activates after reconnect",
+    () => nodeRow(reconnecting.name, versions[0]),
+    300_000,
+    () => readNodeUpdateFailure(reconnecting.logPath),
+  );
+  assert.equal(reconnectUpdated.nodeId, reconnecting.row.nodeId);
+  record("reconnect-checked-for-update", {
+    before: manifest.version,
+    after: reconnectUpdated.version,
+    metadataRequestsAfterReconnect: metadataRequests - requestsBeforeReconnect,
+    secondsFromReconnectToActivation: Math.round((Date.now() - reconnectedAt) / 1000),
+  });
+  await stop(reconnecting);
+  selectedVersion = versions[0];
+  metadataReleased = false;
+  const leftoverAgentDatabase = path.join(
+    root,
+    "node-positive/.openclaw/agents/main/agent/openclaw-agent.sqlite",
+  );
+  fs.mkdirSync(path.dirname(leftoverAgentDatabase), { recursive: true });
+  const leftover = new DatabaseSync(leftoverAgentDatabase);
+  leftover.exec("PRAGMA user_version = 47; CREATE TABLE leftover (value TEXT);");
+  leftover.close();
+  const leftoverHash = fileHash(leftoverAgentDatabase);
   const positive = await startNode("node-positive", proxyUrl);
+  const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
+  const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
+    (version) => `${version}-${"0".repeat(64)}`,
+  );
+  for (const name of seededReleases) {
+    fs.mkdirSync(path.join(positiveReleases, name, "lib/node_modules/openclaw"), {
+      recursive: true,
+    });
+  }
   const stockCommand = await cli(
     "node-stock-command-preflight",
     [
@@ -548,7 +611,16 @@ try {
   }
   assert(updatedArguments.includes("--no-tls"));
   assert(updatedArguments.includes("--no-share-installed-apps"));
+  const prunedReleases = await waitFor("old node runtimes removed", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 ? names : undefined;
+  });
+  assert.equal(prunedReleases[0], seededReleases[2]);
+  assert(prunedReleases[1].startsWith(`${versions[0]}-`));
+  record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
   record("automatic-update-reconnected", {
+    leftoverAgentDatabaseUntouched: true,
     before: manifest.version,
     after: updated.version,
     sameNodeId: true,
@@ -579,6 +651,49 @@ try {
     globalVersion: manifest.version,
   });
   await stop(positive);
+  const backdated = new Date(Date.now() - 13 * 60 * 60 * 1000);
+  fs.lutimesSync(currentPath, backdated, backdated);
+  selectedVersion = versions[1];
+  const restarted = await startNode(positive.name, proxyUrl, { sharedEnv: positive.env });
+  const secondUpdate = await waitFor(
+    "second automatic activation",
+    () => nodeRow(positive.name, versions[1]),
+    300_000,
+    () => readNodeUpdateFailure(restarted.logPath),
+  );
+  assert.equal(secondUpdate.nodeId, positive.row.nodeId);
+  assert(JSON.stringify(await invoke(secondUpdate.nodeId)).includes("NODE_UPDATE_PING_OK"));
+  const secondReleases = await waitFor("rollback release kept after a second update", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 && !names.includes(seededReleases[2]) ? names : undefined;
+  });
+  assert(secondReleases[0].startsWith(`${versions[0]}-`));
+  assert(secondReleases[1].startsWith(`${versions[1]}-`));
+  assert(fs.readlinkSync(currentPath).includes(`${versions[1]}-`));
+  record("second-update-pruned", { retained: secondReleases });
+  await stop(restarted);
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
+  // Backup rejects this stub because it has no ownership metadata.
+  fs.rmSync(leftoverAgentDatabase);
+  const backupPath = path.join(root, "node-backup.tar.gz");
+  await command(
+    "node-backup-create",
+    process.execPath,
+    [cliEntry, "backup", "create", "--no-include-workspace", "--verify", "--output", backupPath],
+    positive.env,
+    600_000,
+  );
+  const archivedReleases = new Set(
+    execFileSync("tar", ["-tzf", backupPath], { encoding: "utf8", maxBuffer: 1 << 30 })
+      .split("\n")
+      .flatMap((entry) => /node-runtime\/releases\/([^/]+)\//u.exec(entry)?.[1] ?? []),
+  );
+  assert.deepEqual([...archivedReleases].toSorted(), secondReleases);
+  record("node-backup-after-prune", {
+    bytes: fs.statSync(backupPath).size,
+    archivedReleases: [...archivedReleases],
+  });
+  selectedVersion = versions[0];
 
   const legacyRoot = path.join(root, "legacy-plugin");
   fs.mkdirSync(legacyRoot);
@@ -657,7 +772,6 @@ try {
     120_000,
     requireLegacyRuntime,
   );
-  // Cross the next idle retry with no command or child work left to mask the missing hook.
   await delay(35_000);
   await assertLegacyRetained();
   record("legacy-plugin-missing-idle-hook-stays-deferred", {
@@ -809,7 +923,7 @@ try {
   gatewayEnv = primaryGateway.env;
   gatewayPort = primaryGateway.port;
 
-  const publishedVersion = "2026.9.4";
+  const publishedVersion = process.env.OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER ?? "2026.9.4";
   const publishedPrefix = path.join(root, "published-driver-prefix");
   const publishedPackage = path.join(publishedPrefix, "lib/node_modules/openclaw");
   const publishedPortProbe = http.createServer();
@@ -915,10 +1029,14 @@ try {
   await stop(registry);
   record("proof-passed", {
     checks: [
+      "reconnect-checks-for-update",
       "busy-deferral",
       "legacy-plugin-retained-work-deferral",
       "legacy-plugin-missing-idle-hook-deferral",
       "idle-activation",
+      "old-runtimes-pruned",
+      "second-update-pruned",
+      "node-backup-after-prune",
       "default-plugins-idle-activation",
       "pairing-preserved",
       "launch-surface-preserved",

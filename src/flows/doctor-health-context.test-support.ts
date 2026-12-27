@@ -19,6 +19,7 @@ export function createDoctorPrompterFixture(
     confirmAggressiveAutoFix: vi.fn(async () => shouldRepair),
     confirmRuntimeRepair: vi.fn(async () => shouldRepair),
     select: vi.fn(async (_params, fallback) => fallback),
+    requestRepairText: vi.fn(async () => undefined),
     selectRuntimeRepair: vi.fn(async (_params, fallback) => fallback),
     shouldRepair,
     shouldForce: false,
@@ -53,7 +54,6 @@ export function createDoctorHealthFlowContext(overrides: ContextFixture = {}): C
   };
 }
 
-/** Runs a contribution's owner check, as Doctor traces it under Gateway maintenance. */
 export async function decideDoctorContributionPending(
   contribution: DoctorHealthContribution,
   ctx: Context,

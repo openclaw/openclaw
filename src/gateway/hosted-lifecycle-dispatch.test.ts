@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { readLatestAssistantReply } from "../agents/run-wait.js";
 import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
@@ -10,9 +11,12 @@ import { resolveQuestionOverGateway } from "../infra/question-gateway-resolver.j
 import { listSpawnedSessionKeysWithResult } from "../plugin-sdk/session-visibility-internal.js";
 import { createOwnedInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
-import { withPluginRuntimeGatewayContextResolver as withinGateway } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getGatewayContextLifetime,
+  withPluginRuntimeGatewayContextResolver as withinGateway,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   buildTalkTestProviderConfig,
   readTalkTestProviderApiKey,
@@ -59,7 +63,7 @@ afterEach(() => {
   }
 });
 
-function createGateway(handlers: GatewayRequestHandlers) {
+function createGateway(handlers: GatewayRequestHandlers, isDispatchAvailable = () => true) {
   const registry = createGatewayMethodRegistry(
     Object.entries(handlers).map(([name, handler]) => {
       const scope = resolveLeastPrivilegeOperatorScopesForMethod(name)[0];
@@ -77,7 +81,7 @@ function createGateway(handlers: GatewayRequestHandlers) {
   const runtime = createGatewayInstanceRuntime({
     getContext: () => context,
     getMethodRegistry: () => registry,
-    isDispatchAvailable: () => true,
+    isDispatchAvailable,
   });
   context.lifecycleRuntime = runtime.lifecycle;
   runtimes.push(runtime);
@@ -103,6 +107,125 @@ describe("hosted lifecycle Gateway dispatch", () => {
   });
   afterEach(() => expect(socketCall.mock.calls.filter(([request]) => !request.url)).toEqual([]));
 
+  it.each([true, false])(
+    "records child deletion only after hosted admission (%s)",
+    async (admitted) => {
+      let available = true;
+      const events: string[] = [];
+      const deleted = vi.fn(() => events.push("delete"));
+      const onDispatch = vi.fn(() => events.push("dispatch"));
+      const onError = vi.fn();
+      const resolveContext = createGateway(
+        {
+          "sessions.delete": ({ respond }) => {
+            deleted();
+            respond(true, { key: childSession.childSessionKey, deleted: true });
+          },
+        },
+        () => available,
+      );
+      const result = await deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(resolveContext)(request),
+        ...childSession,
+        isCurrent: () => true,
+        prepareCurrent: async () => {
+          available = admitted;
+          return true;
+        },
+        onDispatch,
+        onError,
+      });
+      expect(result).toBe(admitted ? "deleted" : "failed");
+      expect(deleted).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      expect(onDispatch).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      expect(events).toEqual(admitted ? ["dispatch", "delete"] : []);
+      if (!admitted) {
+        expect(onError).toHaveBeenCalledWith(expect.any(Error), false);
+      }
+    },
+  );
+
+  it.for(["timeout", "retirement"] as const)(
+    "ends native child-deletion preparation on Gateway %s without a late deletion",
+    async (reason, { signal }) => {
+      const resolveContext = createGateway({});
+      const preparation = createEnteredGate();
+      const onError = vi.fn();
+      const retired = new Error("Gateway retired during deletion preparation");
+      deleteGatewaySession.mockImplementation(async ({ params }) => ({
+        ok: true,
+        result: { ok: true, key: params.key, deleted: true, archived: [] },
+      }));
+      const running = deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest()(request),
+        gatewayBinding: { resolveGatewayContext: resolveContext },
+        ...childSession,
+        isCurrent: () => true,
+        prepareCurrent: async () => {
+          await preparation.hold();
+          return true;
+        },
+        timeoutMs: reason === "timeout" ? 30 : 10_000,
+        onError,
+      });
+      try {
+        await preparation.waitForEntry(running, "deletion preparation did not start", signal);
+        if (reason === "retirement") {
+          getGatewayContextLifetime(resolveContext).abort(retired);
+        }
+        expect(await withinTest(running, signal)).toBe("failed");
+        expect(onError).toHaveBeenCalledWith(
+          reason === "retirement"
+            ? retired
+            : expect.objectContaining({ timeoutMs: 30, requestSent: false }),
+          false,
+        );
+        expect(deleteGatewaySession).not.toHaveBeenCalled();
+      } finally {
+        preparation.release();
+        await running;
+      }
+      expect(deleteGatewaySession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("ends hosted child-deletion preparation when its Gateway retires", async ({ signal }) => {
+    const deleted = vi.fn();
+    const resolveContext = createGateway({
+      "sessions.delete": ({ respond }) => {
+        deleted();
+        respond(true, { deleted: true });
+      },
+    });
+    const preparation = createEnteredGate();
+    const onDispatch = vi.fn();
+    const onError = vi.fn();
+    const retired = new Error("Gateway retired during hosted preparation");
+    const running = deleteSubagentSessionForCleanup({
+      callGateway: (request) => bindGatewayLifecycleRequest(resolveContext)(request),
+      ...childSession,
+      isCurrent: () => true,
+      prepareCurrent: async () => {
+        await preparation.hold();
+        return true;
+      },
+      onDispatch,
+      onError,
+    });
+    try {
+      await preparation.waitForEntry(running, "hosted preparation did not start", signal);
+      getGatewayContextLifetime(resolveContext).abort(retired);
+      expect(await withinTest(running, signal)).toBe("failed");
+      expect(onError).toHaveBeenCalledWith(retired, false);
+      expect(onDispatch).not.toHaveBeenCalled();
+      expect(deleted).not.toHaveBeenCalled();
+    } finally {
+      preparation.release();
+      await running;
+    }
+    expect(deleted).not.toHaveBeenCalled();
+  });
+
   it("reads cron/subagent history and session ownership without a transport", async () => {
     const resolveContext = createGateway({
       "chat.history": ({ respond }) =>
@@ -122,7 +245,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
     });
   });
 
-  it("keeps cron and detached subagent cleanup on their Gateway with lifecycle preconditions", async () => {
+  it("keeps cron and detached subagent cleanup on their Gateway for non-admin owners with lifecycle preconditions", async () => {
     const deletions: unknown[] = [];
     let current: GatewayRequestContext | undefined = createGateway({
       "sessions.delete": ({ params, respond }) => {
@@ -132,13 +255,20 @@ describe("hosted lifecycle Gateway dispatch", () => {
     })();
     const resolveGatewayContext = () => current;
     await withinGateway(resolveGatewayContext, () =>
-      expect(
-        deleteCronSessionViaGateway({
-          agentSessionKey: "agent:main:cron:job:run:one",
-          sessionId: "cron-session",
-          lifecycleRevision: "cron-revision",
-        }),
-      ).resolves.toBe(true),
+      withOperatorToolGatewayAuthority(
+        {
+          authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("owner@example.test").id),
+          scopes: ["operator.write"],
+        },
+        () =>
+          expect(
+            deleteCronSessionViaGateway({
+              agentSessionKey: "agent:main:cron:job:run:one",
+              sessionId: "cron-session",
+              lifecycleRevision: "cron-revision",
+            }),
+          ).resolves.toBe(true),
+      ),
     );
     await expect(cleanupChild(resolveGatewayContext)).resolves.toBe("deleted");
     expect(deletions).toMatchObject([
@@ -173,13 +303,11 @@ describe("hosted lifecycle Gateway dispatch", () => {
   );
 
   it("keeps transferred cleanup independent of expired tool authority and checks its owner before commit", async () => {
-    const beforeCommit = createDeferredCore();
-    const resumeCommit = createDeferredCore();
+    const commitGate = createEnteredGate();
     const mutate = vi.fn();
     const resolveContext = createGateway({});
     deleteGatewaySession.mockImplementation(async ({ params, assertCurrent }) => {
-      beforeCommit.resolve();
-      await resumeCommit.promise;
+      await commitGate.hold();
       assertCurrent?.();
       mutate();
       return { ok: true, result: { ok: true, key: params.key, deleted: true, archived: [] } };
@@ -195,14 +323,13 @@ describe("hosted lifecycle Gateway dispatch", () => {
     );
     const result = invoke(cleanup);
     try {
-      await awaitGateBeforeSettlement(
-        beforeCommit.promise,
+      await commitGate.waitForEntry(
         result,
         "Transferred cleanup settled before reaching the session deletion owner",
       );
       current = false;
     } finally {
-      resumeCommit.resolve();
+      commitGate.release();
     }
     await expect(result).resolves.toBe("failed");
     expect(mutate).not.toHaveBeenCalled();
@@ -218,15 +345,13 @@ describe("hosted lifecycle Gateway dispatch", () => {
       const staleCleanup = invocation.wrap(cleanupPlugin);
       const invoke = invocation.run(() => AsyncLocalStorage.snapshot());
       invocation.release();
-      const beforeCommit = createDeferredCore();
-      const resumeCommit = createDeferredCore();
+      const commitGate = createEnteredGate();
       const resolveContext = createGateway({
         "chat.history": ({ respond }) => respond(true, { messages: [cleanupPlugin()] }),
       });
       let current = true;
       deleteGatewaySession.mockImplementation(async ({ params, assertCurrent }) => {
-        beforeCommit.resolve();
-        await resumeCommit.promise;
+        await commitGate.hold();
         assertCurrent?.();
         cleanupPlugin();
         return { ok: true, result: { ok: true, key: params.key, deleted: true, archived: [] } };
@@ -234,13 +359,12 @@ describe("hosted lifecycle Gateway dispatch", () => {
       const result = invoke(() => cleanupChild(resolveContext, () => current));
       try {
         expect(() => staleCleanup()).toThrow("Plugin cleanup-owner consumer is closed");
-        await awaitGateBeforeSettlement(
-          beforeCommit.promise,
+        await commitGate.waitForEntry(
           result,
           "Transferred cleanup never reached its captured Gateway",
         );
         current = ownerStaysCurrent;
-        resumeCommit.resolve();
+        commitGate.release();
         await expect(result).resolves.toBe(ownerStaysCurrent ? "deleted" : "failed");
         expect(effect).toHaveBeenCalledTimes(ownerStaysCurrent ? 1 : 0);
         expect(() => staleCleanup()).toThrow("Plugin cleanup-owner consumer is closed");
@@ -249,7 +373,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
           invoke(() => readHistory({ method: "chat.history", params: {} })),
         ).resolves.toEqual({ messages: ["child history"] });
       } finally {
-        resumeCommit.resolve();
+        commitGate.release();
         invocation.release();
         await Promise.allSettled([result]);
         await instance.dispose();

@@ -66,7 +66,6 @@ function runtimeDependencies(
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
-/** Resolve manifest-owned runtime dependencies without importing package code. */
 export async function collectInstalledRuntimePackageGraph(params: {
   packageDir: string;
   additionalPackageDirs?: readonly string[];
@@ -137,7 +136,6 @@ export async function collectInstalledRuntimePackageGraph(params: {
       incomplete.set(current.packageDir, messages);
     };
     for (const { name, optional } of runtimeDependencies(manifest, reportIncomplete)) {
-      // Node resolves from the package's physical directory, including pnpm peer/hoist layouts.
       const candidate = await resolveDependency(current.realPath, name);
       if (candidate === "excluded") {
         continue;
@@ -145,7 +143,6 @@ export async function collectInstalledRuntimePackageGraph(params: {
       if (candidate && !visited.has(candidate.realPath)) {
         queue.push(candidate);
       } else if (!candidate && !optional && name !== "openclaw") {
-        // The host-link owner supplies absent OpenClaw dependencies after admission.
         reportIncomplete(
           `Missing required runtime dependency ${JSON.stringify(name)}; install package dependencies before qualification.`,
         );

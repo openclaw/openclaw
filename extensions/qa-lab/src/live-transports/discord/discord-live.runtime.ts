@@ -952,5 +952,3 @@ export async function assertDiscordApplicationCommandsRegistered(params: {
       .join(", ")} (registered: ${lastNames.join(", ") || "none"})`,
   );
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

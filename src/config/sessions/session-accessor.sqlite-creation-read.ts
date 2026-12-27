@@ -11,7 +11,6 @@ import {
   resolveSessionEntryCandidates,
 } from "./store-entry.js";
 
-/** Recheck the explicit claim inside the transaction that writes its session row. */
 export function assertSessionCreationLabelAvailable(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -35,7 +34,6 @@ export type SessionCreationSnapshot = SessionEntryCreateWithTranscriptContext & 
   legacyKeys: string[];
 };
 
-/** Target payload and the indexed label claim share one snapshot on the executing owner. */
 export function readSessionCreationSnapshotInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   sessionKey: string,

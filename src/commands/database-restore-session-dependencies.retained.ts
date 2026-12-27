@@ -10,7 +10,6 @@ import { normalizeCapabilityProviderId } from "../plugins/provider-registry-shar
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { readSessionRepositoryWorkspaceInDatabase } from "../state/session-repository-workspaces.kernel.js";
 
-/** Source and expected images use the current owners' codecs, never fork-era schema adapters. */
 export function readRetainedRecoveryRecords(
   db: EngineConnection,
   selection: {
@@ -74,14 +73,12 @@ export function readRetainedRecoverySource(
   };
 }
 
-/** Current operator configuration remains authoritative; recovery never restores provider settings. */
 export function assertRetainedRecoveryProfile(
   config: OpenClawConfig,
   source: RetainedWorkerOwnerRecoverySource,
 ) {
   const { environment } = source;
   const profile = config.cloudWorkers?.profiles?.[environment.profileId];
-  // Allocation selection and project metadata are historical custody, not configuration.
   const { install, settings, workspaceDurability } = environment.profileSnapshot;
   const configuredSnapshot = {
     install,

@@ -24,7 +24,6 @@ async function hasPendingLegacyDeliveryQueueEntries(stateEnv: NodeJS.ProcessEnv)
   );
 }
 
-/** Whether the delivery queue step has work: retired queue files or pending legacy entries. */
 export async function hasDoctorDeliveryQueueWork(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
@@ -36,7 +35,6 @@ export async function hasDoctorDeliveryQueueWork(params: {
   );
 }
 
-/** Doctor owns the retired raw queue; current delivery recovery never prepares old payloads. */
 export async function migrateDoctorDeliveryQueues(params: {
   cfg: OpenClawConfig;
   stateDir: string;
@@ -102,14 +100,11 @@ export async function migrateDoctorDeliveryQueues(params: {
         }
         let inspection: Awaited<ReturnType<typeof acquirePluginRegistryForInspection>> | undefined;
         let acquisitionFailure: unknown;
-        // A retained failure must keep the existing lock's physical exclusion,
-        // including failed acquisition that cannot return a release handle.
         maintenance.own({}, "agent-resources", async () => {
           if (inspection) {
             try {
               await inspection.release();
             } catch (error) {
-              // Settled callback errors are already reported by the operation.
               if (hasRetainedPluginRuntimeCloseError(error)) {
                 throw error;
               }

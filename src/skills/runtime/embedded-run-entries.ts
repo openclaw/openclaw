@@ -34,8 +34,6 @@ export async function resolveEmbeddedRunSkillEntries(params: {
     !params.skillsSnapshot ||
     (Boolean(params.skillsSnapshot.prompt.trim()) && !params.skillsSnapshot.resolvedSkills);
   const config = resolveSkillRuntimeConfig(params.config);
-  // Materialized sandbox copies are the sole read root, including lazy rebuilds
-  // of hydrated library snapshots that still carry their host provenance.
   const persistedRoots =
     params.skillsSnapshot?.promptFormatVersion === WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION
       ? params.skillsSnapshot.skillRoots
@@ -103,7 +101,6 @@ export async function resolveEmbeddedRunSkillEntries(params: {
     shouldLoadSkillEntries,
     skillEntries: shouldLoadSkillEntries ? await loadSkillEntries() : [],
     loadSkillEntries,
-    // Merged loading orders agent skills first so prompt caps keep their priority.
     preserveEntryOrder: skillRoots.executionWorkspaceDir !== undefined,
   };
 }

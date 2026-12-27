@@ -5,21 +5,22 @@ import { uploadsEnabled } from "../../../lib/uploads.ts";
 import { useNativeAttachmentSourceMenu } from "./chat-attachment-picker-policy.ts";
 import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu.types.ts";
 
-export function composerAttachmentMenuItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
-  if (!uploadsEnabled(menu.attachments.uploadConfig)) {
+export function composerAttachmentMenuItems(mode: "off" | "images" | "all"): MenuEntry[] {
+  if (mode === "off") {
     return [];
   }
   const sources: MenuEntry[] = [];
-  const mediaOption = menu.attachments.imagesOnly
-    ? (["photo", "image", t("chat.composer.attachPhoto")] as const)
-    : (["media", "image", t("chat.composer.attachMedia")] as const);
+  const mediaOption =
+    mode === "images"
+      ? (["photo", "image", t("chat.composer.attachPhoto")] as const)
+      : (["media", "image", t("chat.composer.attachMedia")] as const);
   const nativeSourceMenu = useNativeAttachmentSourceMenu();
   for (const [id, icon, label] of nativeSourceMenu
     ? ([["file", "paperclip", t("chat.composer.attach")]] as const)
     : ([
         ["camera", "camera", t("chat.composer.cameraInput")],
         mediaOption,
-        ...(menu.attachments.imagesOnly
+        ...(mode === "images"
           ? []
           : ([["file", "paperclip", t("chat.composer.attachFileOption")]] as const)),
       ] as const)) {
@@ -58,7 +59,6 @@ export function handleComposerAttachmentSelection(
   const { overlay } = menu;
   const { surface } = overlay;
   props.inputHandle.open(value, () => {
-    // The native picker needs the popover closed before user activation ends.
     const presentation = ["animation-name", "transition-property"].map((name) => ({
       name,
       value: surface.style.getPropertyValue(name),

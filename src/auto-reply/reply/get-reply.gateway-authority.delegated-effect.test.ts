@@ -14,6 +14,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { createGatewayMethodRegistry } from "../../gateway/methods/registry.js";
+import { readGatewayRequestMutationAuthority } from "../../gateway/server-methods/session-mutation-guards.js";
 import { prepareDelegatedSystemAgentApproval } from "../../gateway/server-methods/system-agent-approval.js";
 import type { SystemAgentChatSession } from "../../gateway/server-methods/system-agent.js";
 import type {
@@ -195,8 +196,7 @@ it.each([
         revokeMidFlight?.();
         await Promise.resolve();
       }
-      // Production pre-commit fence every session-mutating handler runs.
-      options.sessionMutationCommitGuard?.();
+      readGatewayRequestMutationAuthority(options).assertCurrent();
       fs.writeFileSync(effectPath, "delegated effect performed");
       options.respond(true, { sessions: [] });
     });
@@ -242,7 +242,7 @@ it.each([
     // Gateway still reaches final I/O.
     const controlPath = path.join(workspaceDir, "control-effect.txt");
     const controlGateway = createLiveGateway((options) => {
-      options.sessionMutationCommitGuard?.();
+      readGatewayRequestMutationAuthority(options).assertCurrent();
       fs.writeFileSync(controlPath, "control effect performed");
       options.respond(true, { sessions: [] });
     });
@@ -322,7 +322,6 @@ it.each([
         operationalRunInstance,
         approvalAuthority,
         fullPermission: true,
-        // Automatic delegated changes now also require a live auto-approve grant.
         assertAutoApproveChangesCurrent: () => {},
         // The exact resolver this PR copies into the reply session context.
         gatewayContextResolver: bound.resolver,

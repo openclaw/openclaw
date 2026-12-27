@@ -69,13 +69,11 @@ defineDiscordVoiceTests((h) => {
     const { stream, receiving } = open();
     try {
       if (packets) {
-        // UDP ignores backpressure; valid silence must stay bounded before admission/decode settles.
         pushPackets(stream, 2_000);
       } else {
         await vi.waitFor(() => expect(connection.receiver.subscribe).toHaveBeenCalled());
         const encoder = await createEncoder({ bitrate: 512_000, vbr: false });
         try {
-          // High-bitrate Opus crosses the byte bound before the packet-count bound.
           const packet = Buffer.from(encoder.encode(new Int16Array(1_920), { frameSize: 960 }));
           pushPackets(stream, 950, packet);
         } finally {

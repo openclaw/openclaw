@@ -248,30 +248,30 @@ it("records admission on its held claim and refuses to resurrect a released clai
 
 it("reports committed close-state transitions without repeating unchanged peer receipts", () => {
   const { params, state } = createLeaseOwner();
-  claimOpenClawAgentDatabaseLease(params, "peer");
-  claimOpenClawAgentDatabaseLease(params, "second-peer");
-  const publishSeal = vi.fn(() => true);
+  const planner = "transcript-planner:peer";
+  const writer = "writer";
+  claimOpenClawAgentDatabaseLease(params, planner);
+  claimOpenClawAgentDatabaseLease(params, writer);
+  recordOpenClawAgentDatabaseAdmission(writer, params);
   const close = (id: string, checkpoint = true) => {
     claimOpenClawAgentDatabaseLease(params, id);
     releaseOpenClawAgentDatabaseLease(
       id,
       { env: params.env },
-      checkpoint ? { path: params.path, publishSeal } : "uncheckpointed",
+      checkpoint ? { path: params.path } : "uncheckpointed",
     );
   };
   for (let iteration = 0; iteration < 3; iteration += 1) {
     close(`warm-${iteration}`);
   }
-  expect(publishSeal).not.toHaveBeenCalled();
   expectRows(state.db, "SELECT lease_id FROM agent_database_leases ORDER BY lease_id", [
-    { lease_id: "peer" },
-    { lease_id: "second-peer" },
+    { lease_id: planner },
+    { lease_id: writer },
   ]);
   const sibling = { ...params, agentId: "sibling", path: `${params.path}.sibling` };
   claimOpenClawAgentDatabaseLease(sibling, "sibling");
   releaseOpenClawAgentDatabaseLease("sibling", { env: params.env }, "uncheckpointed");
 
-  // A rolled-back result must not replace the last published diagnostic state.
   expect(() =>
     runOpenClawStateWriteTransaction(
       () => {
@@ -285,24 +285,8 @@ it("reports committed close-state transitions without repeating unchanged peer r
   close("incomplete", false);
   close("incomplete-again", false);
   close("active-again");
-  releaseOpenClawAgentDatabaseLease(
-    "peer",
-    { env: params.env },
-    {
-      path: params.path,
-      publishSeal,
-    },
-  );
-  expect(publishSeal).not.toHaveBeenCalled();
-  releaseOpenClawAgentDatabaseLease(
-    "second-peer",
-    { env: params.env },
-    {
-      path: params.path,
-      publishSeal,
-    },
-  );
-  expect(publishSeal).toHaveBeenCalledOnce();
+  releaseOpenClawAgentDatabaseLease(planner, { env: params.env }, { path: params.path });
+  releaseOpenClawAgentDatabaseLease(writer, { env: params.env }, { path: params.path });
   expectRows(state.db, "SELECT lease_id FROM agent_database_leases", []);
   expect(
     logger.info.mock.calls
@@ -314,25 +298,29 @@ it("reports committed close-state transitions without repeating unchanged peer r
     ["main", "checkpoint-incomplete"],
     ["main", "active-leases"],
     ["main", "active-leases"],
-    ["main", "written"],
+    ["main", "clean"],
   ]);
   const blocked = logger.info.mock.calls.filter(
     ([, detail]) => detail?.receipt === "active-leases",
   );
   expect(blocked.map(([, detail]) => detail.blockingLease.leaseId)).toEqual([
-    "peer",
-    "peer",
-    "second-peer",
+    planner,
+    planner,
+    writer,
+  ]);
+  expect(blocked.map(([, detail]) => detail.blockingLease.kind)).toEqual([
+    "transcript-planner",
+    "transcript-planner",
+    "agent-database-writer",
   ]);
   for (const [message, detail] of blocked) {
     expect(message).toContain(
-      `blockingLeaseId=${detail.blockingLease.leaseId}; ownerPid=${process.pid}`,
+      `blockingLeaseId=${detail.blockingLease.leaseId}; ownerPid=${process.pid}; blockingLeaseKind=${detail.blockingLease.kind}`,
     );
     expect(detail.blockingLease).toMatchObject({
       ownerPid: process.pid,
       ownerStartTime: getFileLockProcessStartTime(process.pid),
       path: params.path,
-      openedAt: 0,
     });
   }
 });

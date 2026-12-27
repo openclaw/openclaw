@@ -1,7 +1,5 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 
-// The plugin entry closes managers through this module, so Gateway shutdown never
-// first-imports a chunk that an in-place update may already have replaced.
 export const loadMemoryManagerRuntime = createLazyRuntimeModule(
   () => import("../../manager-runtime.js"),
 );

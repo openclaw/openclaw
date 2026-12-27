@@ -53,7 +53,7 @@ describe("sidebar agent creation access", () => {
     expect(create).not.toBeNull();
     expect(create?.disabled).toBe(false);
     expect(create?.getAttribute("aria-disabled")).toBe("true");
-    expect(create?.textContent?.trim()).toBe("Create new agent");
+    expect(create?.textContent?.trim()).toBe("New agent");
     expect(create?.getAttribute("title")).toBe(reason);
     expect(create?.getAttribute("aria-description")).toBe(reason);
     create?.click();

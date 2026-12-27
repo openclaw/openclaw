@@ -49,7 +49,6 @@ afterEach(() => {
 function createProfile(id: string): void {
   const profile = ensureProfileForEmail(`${id}@activity.test`);
   const { db } = openOpenClawStateDatabase();
-  // Deterministic IDs exercise real prefix collisions without weakening the UUID producer.
   db.prepare("UPDATE user_profiles SET id = ? WHERE id = ?").run(id, profile.id);
   db.prepare("UPDATE user_profile_emails SET profile_id = ? WHERE profile_id = ?").run(
     id,

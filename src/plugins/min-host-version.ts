@@ -2,14 +2,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { valid as validSemver } from "semver";
 import { compareOpenClawVersions } from "../config/version.js";
 
-/** Validation message for plugin minHostVersion manifest fields. */
 const MIN_HOST_VERSION_FORMAT =
   'openclaw.install.minHostVersion must use a semver floor in the form ">=x.y.z[-prerelease][+build]"';
 const SEMVER_LABEL_RE = String.raw`\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
 const MIN_HOST_VERSION_RE = new RegExp(`^>=(${SEMVER_LABEL_RE})$`);
 const LEGACY_MIN_HOST_VERSION_RE = new RegExp(`^(${SEMVER_LABEL_RE})$`);
 
-/** Parses a plugin minHostVersion manifest field. */
 export function parseMinHostVersionRequirement(
   raw: unknown,
   options: { allowLegacyBareSemver?: boolean } = {},
@@ -34,7 +32,6 @@ export function parseMinHostVersionRequirement(
   };
 }
 
-/** Checks whether the current host satisfies a plugin minHostVersion requirement. */
 export function checkMinHostVersion(params: {
   currentVersion: string | undefined;
   minHostVersion: unknown;

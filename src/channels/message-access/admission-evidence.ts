@@ -3,20 +3,17 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import {
   bindGatewayContextResolver,
   getCanonicalGatewayContextResolver,
-} from "../../plugins/runtime/gateway-request-scope.js";
+} from "../../plugins/runtime/gateway-context-binding.js";
 import {
   createChannelAdmissionDecisionReceipt,
   type ChannelAdmissionDecisionReceiptInput,
 } from "./admission-decision-receipt.js";
 import {
   finalizedContextScopeKey,
-  INVALID_SCOPE_VALUE,
   ownDataValue,
   publicResultScopeKey,
   scopedParticipantRef,
   snapshotContextBinding,
-  normalizeScopeId,
-  contextHandoffMatches,
   type ChannelIngressResolutionScope,
 } from "./admission-evidence-scope-key.js";
 import type { ChannelAdmissionEvidence } from "./admission-evidence.types.js";
@@ -265,7 +262,6 @@ function unsupportedChannelAdmissionEvidence(
     kind: "leaf" as const,
     contribution: { participant: { state: "unsupported" as const } },
   };
-  // A capability-absence marker carries no participant facts and needs no ambient collector.
   return audit
     ? mintChannelAdmissionEvidence(audit, payload)
     : new AdmissionEvidence({ ...payload, createdAt: Date.now() }, undefined);
@@ -322,25 +318,30 @@ function unknownChannelAdmissionEvidence(
   });
 }
 
-/** Consume and validate the exact resolver-to-context handoff before context construction. */
+export type AdmittedChannelIngressScope = Readonly<{
+  accountId?: string;
+  rawPrincipalRef: string | number | null | undefined;
+  conversation: ChannelIngressResolutionScope["conversation"];
+  contextBinding: Readonly<ChannelIngressContextBinding>;
+}>;
+
 export function prepareHostChannelContextAdmissionEvidence(params: {
   owner?: ChannelIngressHostOwner;
   channelId: string;
-  accountId?: string;
   ingress?:
     | ResolvedChannelMessageIngress
     | readonly ResolvedChannelMessageIngress[]
     | "unsupported";
-  rawPrincipalRef: string | number | null | undefined;
-  contextParams: object;
-}): PreparedChannelAdmissionEvidence {
+}): { preparation: PreparedChannelAdmissionEvidence; admitted?: AdmittedChannelIngressScope } {
   const audit = params.owner?.resolveGatewayContext?.()?.channelAdmissionAudit;
   if (params.ingress === "unsupported") {
-    return new PreparedChannelAdmissionEvidence(
-      unsupportedChannelAdmissionEvidence(audit),
-      undefined,
-      params.owner,
-    );
+    return {
+      preparation: new PreparedChannelAdmissionEvidence(
+        unsupportedChannelAdmissionEvidence(audit),
+        undefined,
+        params.owner,
+      ),
+    };
   }
   const results =
     params.ingress === undefined
@@ -350,18 +351,18 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         : [params.ingress as ResolvedChannelMessageIngress];
   const seen = new Set<object>();
   const validBindings: ChannelIngressResolutionBinding[] = [];
-  let valid = results.length > 0 && results.length <= CHANNEL_ADMISSION_EVIDENCE_MAX_CONTRIBUTIONS;
-  for (const [index, result] of results.entries()) {
+  let valid = results.length > 0;
+  for (const result of results) {
     const binding = HostIngressResolution.read(result);
     const firstUse = binding !== undefined && !binding.handoff.consumed && !seen.has(result);
     if (binding && !binding.handoff.consumed) {
-      // Consume before validation and before the ordinary context builder runs.
       binding.handoff.consumed = true;
     }
     seen.add(result);
     const ownerMatches =
       params.owner !== undefined &&
       binding?.owner === params.owner &&
+      binding.channelId === params.channelId &&
       binding.gatewayContext === params.owner.resolveGatewayContext?.() &&
       params.owner.isLive();
     const resultIngress = ownDataValue(result, "ingress");
@@ -371,26 +372,30 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
       resultIngress !== null &&
       typeof resultIngress === "object" &&
       ownDataValue(resultIngress, "admission") === "dispatch";
-    const contextMatches =
-      binding !== undefined &&
-      contextHandoffMatches({
-        ...params,
-        binding,
-        // A batch exposes the final sender; earlier sources retain their own exact identities.
-        rawPrincipalRef:
-          index === results.length - 1 ? params.rawPrincipalRef : binding.rawPrincipalRef,
-      });
-    if (!firstUse || !ownerMatches || !resultMatches || !contextMatches || !binding) {
+    if (
+      !firstUse ||
+      !ownerMatches ||
+      !resultMatches ||
+      !binding?.scope ||
+      !binding.contextBinding
+    ) {
       valid = false;
     } else {
       validBindings.push(binding);
     }
   }
-  const contextMessageId = normalizeScopeId(ownDataValue(params.contextParams, "messageId"));
-  const finalMessageId = validBindings.at(-1)?.contextBinding?.messageId;
+  const conversationKey = (binding: ChannelIngressResolutionBinding) => {
+    const { agentId, sessionKey, nativeChannelId, inboundEventKind } = binding.contextBinding ?? {};
+    return JSON.stringify([
+      binding.accountId || "default",
+      binding.scope?.conversation,
+      [agentId, sessionKey, nativeChannelId, inboundEventKind],
+    ]);
+  };
+  const final = validBindings.at(-1);
   if (
-    contextMessageId === INVALID_SCOPE_VALUE ||
-    (finalMessageId !== undefined && contextMessageId !== finalMessageId)
+    final &&
+    validBindings.some((binding) => conversationKey(binding) !== conversationKey(final))
   ) {
     valid = false;
   }
@@ -426,14 +431,24 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
       getCanonicalGatewayContextResolver(gatewayResolver),
     );
   }
-  return new PreparedChannelAdmissionEvidence(
-    valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
-    scopedGatewayContext,
-    owner,
-  );
+  return {
+    preparation: new PreparedChannelAdmissionEvidence(
+      valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
+      scopedGatewayContext,
+      owner,
+    ),
+    admitted:
+      valid && final?.scope && final.contextBinding
+        ? {
+            accountId: final.accountId,
+            rawPrincipalRef: final.rawPrincipalRef,
+            conversation: final.scope.conversation,
+            contextBinding: final.contextBinding,
+          }
+        : undefined,
+  };
 }
 
-/** Attach one prepared private carrier to the exact finalized context scope. */
 export function bindHostChannelContextAdmissionEvidence(params: {
   context: object;
   preparation: PreparedChannelAdmissionEvidence;
@@ -458,7 +473,6 @@ export function readChannelContextGatewayContextResolver(
   return readContextAdmission(context)?.resolver;
 }
 
-/** Preserve private evidence only when its owner explicitly replaces an unchanged context. */
 export function copyChannelParticipantAdmissionEvidence(source: object, target: object): void {
   const original = readContextAdmission(source);
   if (!original) {
@@ -494,7 +508,6 @@ function activePayload(
   return now - payload.createdAt <= CHANNEL_ADMISSION_EVIDENCE_MAX_AGE_MS ? payload : undefined;
 }
 
-/** Preserve one source exactly; collected sources get one new bounded opaque aggregate. */
 export function combineChannelAdmissionEvidence(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): ChannelAdmissionEvidence | undefined {
@@ -555,7 +568,6 @@ function sharedParticipantRef(contributions: readonly ChannelAdmissionContributi
     : undefined;
 }
 
-/** Compare opaque participants without exposing or consuming their raw references. */
 export function compareChannelAdmissionParticipants(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): "same" | "mixed-or-unknown" {
@@ -578,7 +590,6 @@ function freezeConsumed(value: ConsumedChannelAdmissionEvidence): ConsumedChanne
   });
 }
 
-/** Consume one aggregate at run admission. Missing, forged, stale, or reused carriers are unknown. */
 export function consumeChannelAdmissionEvidence(
   evidence: ChannelAdmissionEvidence | undefined,
 ): ConsumedChannelAdmissionEvidence {
@@ -627,7 +638,6 @@ export function consumeChannelAdmissionEvidence(
   });
 }
 
-/** Queue the channel decision after its exact identity tuple on the shared audit FIFO. */
 export function recordChannelAdmissionDecision(
   evidence: ChannelAdmissionEvidence | undefined,
   params: ChannelAdmissionDecisionReceiptInput,

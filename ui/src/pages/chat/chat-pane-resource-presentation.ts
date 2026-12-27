@@ -2,6 +2,9 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { markdownSessionPublicOrigin } from "../../components/markdown-session-links.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import { groupedToolOutputReader, requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, resolveChatAvatarUrl } from "./chat-state-route.ts";
@@ -20,7 +23,6 @@ export function createChatPaneResourceProps() {
     | { state: ChatPageHost; resolve: NonNullable<ChatProps["resolveArtifactDownload"]> }
     | undefined;
   return (state: ChatPageHost, context: ApplicationContext) => {
-    // Equivalent pane frames keep the same download owner for pending file transfers.
     if (artifactDownload?.state !== state) {
       artifactDownload = {
         state,
@@ -51,6 +53,20 @@ export function createChatPaneResourceProps() {
     const avatarSources =
       snapshot?.sessionId === state.currentSessionId ? snapshot?.avatarSources : undefined;
     return {
+      retainGroupedToolOutput:
+        mediaReadAllowed && !state.settings.chatInlineCommands
+          ? groupedToolOutputReader(state, () => {
+              if (
+                state.connected &&
+                !state.isRouteSessionPending?.() &&
+                (state.chatSessionMessageSubscription ||
+                  chatHistoryRequests(state).subscriptionRetry ||
+                  requestsLiveToolOutput(state))
+              ) {
+                void syncSelectedSessionMessageSubscription(state);
+              }
+            })
+          : undefined,
       autoExpandToolCalls: state.chatVerboseLevel === "full",
       toolMessageSource: chatRunPresentation(state),
       inlineCommands: state.settings.chatInlineCommands

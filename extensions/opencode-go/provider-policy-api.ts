@@ -1,4 +1,3 @@
-// OpenCode Go policy module exposes thinking controls before runtime registration.
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,

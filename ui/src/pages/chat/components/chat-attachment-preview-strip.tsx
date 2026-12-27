@@ -1,4 +1,5 @@
-import { For, Show, onSettled } from "solid-js";
+import { createMemo, For, Show, onSettled } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -10,6 +11,7 @@ import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
 import { AttachmentRemove, CompactAttachmentFile } from "./chat-attachment-file.tsx";
+import { AttachmentPreviewChip } from "./chat-attachment-preview-chip.tsx";
 import type { AttachmentPreviewEntry } from "./chat-attachments.tsx";
 import { ComposerPastedText } from "./chat-composer-pasted-text.tsx";
 import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
@@ -116,9 +118,17 @@ function BrowserAnnotationPreview(props: {
   );
 }
 
+function videoRetryTarget(attachment: ChatAttachment): string {
+  return (
+    attachment.fileName?.split(/[\\/]/u).at(-1)?.trim().replace(/\s+/gu, " ") ||
+    t("chat.attachments.attachedFile")
+  );
+}
+
 function AttachmentTile(props: {
   entry: AttachmentPreviewEntry;
   controls: ChatAttachmentControlsProps;
+  retryLabel: string;
 }) {
   const att = () => props.entry.attachment;
   const reading = () => props.entry.state === "reading";
@@ -127,6 +137,8 @@ function AttachmentTile(props: {
     Boolean(
       props.entry.preparation || (props.entry.errorMessage && att().mimeType.startsWith("video/")),
     );
+  const compressionLabel = () =>
+    t(failed() ? "chat.attachments.retryCompression" : "chat.attachments.compressToFit");
   const failureLabel = () =>
     t(props.entry.errorMessage ?? "chat.attachments.readFailed", {
       names: att().fileName ?? t("chat.attachments.attachedFile"),
@@ -151,6 +163,7 @@ function AttachmentTile(props: {
                 {
                   "chat-attachment-thumb--preparation": preparing(),
                   "chat-attachment-thumb--video": att().mimeType.startsWith("video/"),
+                  "chat-attachment-thumb--audio": att().mimeType.startsWith("audio/"),
                   "chat-attachment-thumb--file": !att().mimeType.startsWith("image/"),
                   "chat-attachment-thumb--error": failed(),
                 },
@@ -173,25 +186,15 @@ function AttachmentTile(props: {
                       </span>
                     ) : (
                       <span class="chat-attachment-file__type">
-                        {failed() && (
-                          <span class="sr-only" role="status">
-                            {failureLabel()}
-                          </span>
-                        )}
                         <button
                           type="button"
                           class="chat-attachment-compress"
-                          title={failed() ? failureLabel() : t("chat.attachments.compressionHint")}
+                          aria-label={failed() ? props.retryLabel : undefined}
+                          title={failed() ? undefined : t("chat.attachments.compressionHint")}
                           disabled={props.controls.disabled}
                           onClick={() => props.entry.read.compress?.()}
                         >
-                          <span>
-                            {t(
-                              failed()
-                                ? "chat.attachments.retryCompression"
-                                : "chat.attachments.compressToFit",
-                            )}
-                          </span>
+                          <span>{compressionLabel()}</span>
                         </button>
                       </span>
                     )
@@ -206,8 +209,30 @@ function AttachmentTile(props: {
                   controls={props.controls}
                 />
               ) : (
-                <CompactAttachmentFile attachment={att()} />
+                <Show
+                  when={att().mimeType.startsWith("audio/") && getChatAttachmentPreviewUrl(att())}
+                  fallback={<CompactAttachmentFile attachment={att()} />}
+                >
+                  {(source) => (
+                    <>
+                      <span class="chat-attachment-file__name" title={att().fileName}>
+                        {att().fileName || t("chat.attachments.audio")}
+                      </span>
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={source()}
+                        aria-label={att().fileName || t("chat.attachments.audio")}
+                      />
+                    </>
+                  )}
+                </Show>
               )}
+              <Show when={preparing() && failed()}>
+                <div class="chat-attachment-error" role="status">
+                  {failureLabel()}
+                </div>
+              </Show>
               <Show when={reading() && !preparing()}>
                 <span
                   class="chat-attachment-loading"
@@ -261,6 +286,31 @@ export function AttachmentPreviewStrip(props: {
   entries: readonly AttachmentPreviewEntry[];
   controls: ChatAttachmentControlsProps;
 }) {
+  const entries = createMemo(() =>
+    props.entries.filter(({ attachment }) => !attachment.selectionAnnotation),
+  );
+  const videoTargetCounts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { attachment } of entries()) {
+      if (attachment.mimeType.startsWith("video/")) {
+        const name = videoRetryTarget(attachment);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
+  const retryLabel = (attachment: ChatAttachment, index: number) => {
+    const action = t("chat.attachments.retryCompression");
+    const name = videoRetryTarget(attachment);
+    return (videoTargetCounts().get(name) ?? 0) > 1
+      ? t("chat.attachments.retryCompressionForAttachment", {
+          action,
+          position: String(index + 1),
+          count: String(entries().length),
+          name,
+        })
+      : `${action}: ${name}`;
+  };
   return (
     <div
       class="chat-attachments-preview"
@@ -268,11 +318,31 @@ export function AttachmentPreviewStrip(props: {
       ref={useScrollState(true)}
     >
       <ChatSelectionAnnotations {...props.controls} />
-      <For
-        each={props.entries.filter(({ attachment }) => !attachment.selectionAnnotation)}
-        keyed={(entry) => entry.attachment.id}
-      >
-        {(entry) => <AttachmentTile entry={entry()} controls={props.controls} />}
+      <For each={entries()} keyed={(entry) => entry.attachment.id}>
+        {(entry, index) => (
+          <Show
+            when={!entry().attachment.workContext}
+            fallback={
+              <AttachmentPreviewChip
+                label={entry().attachment.fileName}
+                icon={<Icon name="panelsTopLeft" />}
+                removal={{
+                  label: t("chat.composer.removeNamedAttachment", {
+                    name: entry().attachment.fileName ?? "",
+                  }),
+                  disabled: Boolean(props.controls.disabled),
+                  onRemove: () => removeDraftAttachment(entry().attachment, props.controls),
+                }}
+              />
+            }
+          >
+            <AttachmentTile
+              entry={entry()}
+              controls={props.controls}
+              retryLabel={retryLabel(entry().attachment, index())}
+            />
+          </Show>
+        )}
       </For>
     </div>
   );

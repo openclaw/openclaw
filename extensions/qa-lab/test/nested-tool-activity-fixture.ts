@@ -1,4 +1,3 @@
-/** Canonical persisted receipt, before the Gateway's public-history projection. */
 export function nestedToolActivityFixture(params: {
   toolName: string;
   toolCallId: string;
@@ -30,7 +29,6 @@ export function nestedToolActivityFixture(params: {
   };
 }
 
-/** Public history retains correlated blocks and removes private receipt details. */
 export function nestedToolHistoryFixture(params: Parameters<typeof nestedToolActivityFixture>[0]) {
   const { details, ...message } = nestedToolActivityFixture(params);
   const { input, result, ...activity } = details;

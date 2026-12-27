@@ -1,4 +1,3 @@
-// SQLite sessions/transcripts flip proof test runs the script-style gateway lifecycle probe.
 import { describe, it } from "vitest";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import { assertSqliteFlipProofCore } from "../helpers/sqlite-sessions-transcripts-flip-proof-assertions.ts";

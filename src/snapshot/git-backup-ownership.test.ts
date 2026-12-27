@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -16,6 +17,7 @@ import { createGitBackup, restoreGitBackupRef, verifyGitBackupRef } from "./git-
 import {
   expectDatabaseRows,
   gitBackupRepository,
+  withBackupStateEnv,
   writeBackupManifest,
 } from "./git-backup.test-support.js";
 import {
@@ -62,9 +64,9 @@ async function fixture(all = true) {
   await repository.configureIdentity();
   const backup = (databases = all ? [global, agent] : [agent]) =>
     createGitBackup({ repositoryPath, stateDir, databases, all });
-  const updateAgent = () =>
+  const updateAgent = (value = "updated") =>
     withDatabase(agent.path, (source) =>
-      source.exec("UPDATE payload SET value = 'updated' WHERE id = 1"),
+      source.prepare("UPDATE payload SET value = ? WHERE id = 1").run(value),
     );
   const restore = (name: string, identity: GitBackupIdentity = agent.identity, ref?: string) =>
     restoreGitBackupRef({
@@ -75,6 +77,72 @@ async function fixture(all = true) {
     });
   return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
+
+it("preserves LFS passthrough and refuses failed or converted files before refresh", async () => {
+  await withBackupStateEnv(
+    { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+    async () => {
+      const { backup, commit, git, repoFile, updateAgent, write } = await fixture(false);
+      await write(".gitattributes", "*.mp4 filter=lfs\n");
+      await git("config", "filter.lfs.clean", "git-lfs clean -- %f");
+      await backup();
+      await git("config", "--unset", "filter.lfs.clean");
+
+      const rules = "agents/main/.gitattributes";
+      await write(rules, "tables/*.jsonl filter=lfs ident\n");
+      await write(".git/info/attributes", "*.jsonl -ident\n");
+      await commit("Track agent tables", rules);
+      await git("rm", rules);
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
+      const table = "agents/main/tables/payload.jsonl";
+      const previous = await fs.readFile(repoFile(table), "utf8");
+      expect(await git("show", `HEAD:${table}`)).toBe(previous.trim());
+      const head = await git("rev-parse", "HEAD");
+      updateAgent("$Id: abc $");
+
+      await git("config", "filter.lfs.required", "true");
+      await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).rejects.toThrow();
+      await git("config", "filter.lfs.clean", "git hash-object --stdin");
+      for (const required of ["false", "true"]) {
+        await git("config", "filter.lfs.required", required);
+        await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      }
+      expect(await git("rev-parse", "HEAD")).toBe(head);
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+      await expectContents(repoFile(table), previous);
+
+      await git("config", "filter.lfs.clean", "cat");
+      const result = await backup();
+      expect(result.commit).toBeTruthy();
+      const stored = await git("show", `HEAD:${table}`);
+      expect(stored).toContain("$Id: abc $");
+      expect(stored).toBe((await fs.readFile(repoFile(table), "utf8")).trim());
+
+      await git("config", "filter.lfs.required", "false");
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+    },
+  );
+});
+
+it("refuses to commit over an operator change made while copying a table", async () => {
+  const { backup, commit, git, repoFile, write } = await fixture(false);
+  await write("notes.txt", "operator update");
+  const copy = fs.cp;
+  using _ = vi.spyOn(fs, "cp").mockImplementation(async (source, destination, options) => {
+    await copy(source, destination, options);
+    if (destination === repoFile("agents/main/tables/payload.jsonl")) {
+      await commit("Operator update", "notes.txt");
+    }
+  });
+
+  await expect(backup()).rejects.toThrow("HEAD changed");
+  expect(await git("log", "-1", "--format=%s")).toBe("Operator update");
+  expect(await git("show", "HEAD:notes.txt")).toBe("operator update");
+});
 
 it("preserves extras and their staging while refreshing and pruning declared artifacts", async () => {
   const { global, agent, git, repoFile, backup, write } = await fixture();

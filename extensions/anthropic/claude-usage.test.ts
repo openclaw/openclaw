@@ -74,25 +74,38 @@ describe("fetchClaudeUsage", () => {
     expect(result.windows).toEqual([{ label: "Opus", usedPercent: 44 }]);
   });
 
-  it.each([
-    {
-      name: "missing amounts",
-      extra: {},
-      windows: [{ label: "Extra usage", usedPercent: 12 }],
-      billing: undefined,
-    },
-    {
-      name: "zero budget",
-      extra: { used_credits: 0, monthly_limit: 0, currency: 123 },
-      windows: [],
-      billing: [{ type: "budget", used: 0, limit: 0, unit: "USD", period: "month" }],
-    },
-  ])("handles extra usage with $name", async ({ extra, windows, billing }) => {
+  it("keeps numeric and string extra usage percentages when budget data is incomplete", async () => {
+    const seed = 0x190449;
+    let state = seed;
+    for (let sample = 0; sample < 16; sample++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const percent = (state % 10001) / 100;
+      const amount = state % 100000;
+      const budgets = [{ used_credits: amount }, { monthly_limit: amount }, {}];
+      for (const utilization of [percent, String(percent)]) {
+        const extra_usage = { is_enabled: true, ...budgets[sample % budgets.length], utilization };
+        const result = await fetchUsage({ extra_usage });
+        const context = `seed=${seed}, sample=${sample}, extra_usage=${JSON.stringify(extra_usage)}`;
+        expect(result.windows, context).toEqual([{ label: "Extra usage", usedPercent: percent }]);
+        expect(result.billing, context).toBeUndefined();
+      }
+    }
+  });
+
+  it("keeps a zero budget instead of an extra usage window", async () => {
     const result = await fetchUsage({
-      extra_usage: { is_enabled: true, utilization: 12, ...extra },
+      extra_usage: {
+        is_enabled: true,
+        utilization: 12,
+        used_credits: 0,
+        monthly_limit: 0,
+        currency: 123,
+      },
     });
-    expect(result.windows).toEqual(windows);
-    expect(result.billing).toEqual(billing);
+    expect(result.windows).toEqual([]);
+    expect(result.billing).toEqual([
+      { type: "budget", used: 0, limit: 0, unit: "USD", period: "month" },
+    ]);
   });
 
   it("bounds non-JSON error bodies while preserving the HTTP status", async () => {

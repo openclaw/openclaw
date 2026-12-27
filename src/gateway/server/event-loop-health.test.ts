@@ -129,7 +129,6 @@ function createMonitorHarness(params?: {
         delayMs: 0,
         run: () => {
           elapseWithoutSampling(elapsedMs);
-          // The native timer may not have observed the blocked callback yet.
           if (!nativeTimerCaughtUp) {
             nativeDelay.max = 20_000_000;
           }
@@ -158,7 +157,6 @@ describe("createGatewayEventLoopHealthMonitor", () => {
   });
 
   it("detects a late idle wake with separate wall and elapsed clocks", async () => {
-    // Isolate deadline detection from callback attribution of the synthetic clock jump.
     vi.spyOn(mainThreadStall, "createMainThreadStallMonitor").mockReturnValue({
       drain: () => ({ stalls: [], dropped: 0, unattributedDropped: 0, delayMaxMs: 0 }),
       setEventLoopSampling: () => {},
