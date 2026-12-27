@@ -517,6 +517,35 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     }
   });
 
+  it("does not mark a turn when requester transfer rejects before publication", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child = runningRun("helper-prepare-failure", {
+        requesterTurnRunId: REQUESTER_TURN,
+      });
+      const runs = runMap(child);
+      const commit = createRequesterInitialTransferFixture(runs);
+      await expect(
+        settleRuns([child], {
+          runs,
+          requesterYielded: false,
+          transfer: (p) =>
+            commit({
+              ...p,
+              prepare: async () => {
+                throw new Error("settlement prepare aborted");
+              },
+            }),
+        }),
+      ).rejects.toThrow("settlement prepare aborted");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+      expect(runs.get(child.runId)?.requesterTurnRunId).toBe(REQUESTER_TURN);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
   async function discardInRegistry(
     runIds: readonly string[],
     runs: Map<string, SubagentRunRecord>,
@@ -869,15 +898,15 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     }
   });
 
-  it("does not write taskContinues into a replacement lifecycle context after transfer", async () => {
+  it("publishes taskContinues only to the original run context reference after settlement", async () => {
     clearAgentRunContext(REQUESTER_TURN);
     registerAgentRunContext(REQUESTER_TURN, {
       sessionKey: REQUESTER,
       lifecycleGeneration: "lifecycle-before",
     });
-    const staleContext = getAgentRunContext(REQUESTER_TURN)!;
+    const originalContext = getAgentRunContext(REQUESTER_TURN)!;
     try {
-      const child = runningRun("helper-generation-change", {
+      const child = runningRun("helper-context-reference", {
         requesterTurnRunId: REQUESTER_TURN,
       });
       const runs = runMap(child);
@@ -889,6 +918,7 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           commit({
             ...p,
             prepare: async () => {
+              await p.prepare?.();
               clearAgentRunContext(REQUESTER_TURN);
               registerAgentRunContext(REQUESTER_TURN, {
                 sessionKey: REQUESTER,
@@ -898,9 +928,12 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           }),
       });
       expect(settled).toBe(true);
-      expect(getAgentRunContext(REQUESTER_TURN)?.lifecycleGeneration).toBe("lifecycle-after");
-      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
-      expect(staleContext.taskContinues).toBeUndefined();
+      const replacementContext = getAgentRunContext(REQUESTER_TURN);
+      expect(replacementContext).toBeDefined();
+      expect(replacementContext).not.toBe(originalContext);
+      expect(replacementContext?.lifecycleGeneration).toBe("lifecycle-after");
+      expect(replacementContext?.taskContinues).toBeUndefined();
+      expect(originalContext.taskContinues).toBe(true);
     } finally {
       clearAgentRunContext(REQUESTER_TURN);
     }

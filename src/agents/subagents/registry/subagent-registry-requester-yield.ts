@@ -488,8 +488,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return true;
   }
 
-  const lifecycleGenerationAtSettlement =
-    getAgentRunContext(requesterTurnRunId)?.lifecycleGeneration;
+  const requesterRunContext = getAgentRunContext(requesterTurnRunId);
   const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
   let batchRunIds: string[];
   let rearmGeneration: number | undefined;
@@ -703,11 +702,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       }
     },
   });
-  if (settledResultOnItsWay) {
-    const run = getAgentRunContext(requesterTurnRunId);
-    if (run && run.lifecycleGeneration === lifecycleGenerationAtSettlement) {
-      run.taskContinues = true;
-    }
+  if (settledResultOnItsWay && requesterRunContext) {
+    requesterRunContext.taskContinues = true;
   }
   return true;
 }
