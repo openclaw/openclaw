@@ -62,14 +62,23 @@ export async function executeJobCore(
   }
   const ownerTransferError = resolveCronOwnerTransferRecoveryError(job);
   if (ownerTransferError) {
-    return { status: "error", error: ownerTransferError, executionStarted: false };
+    return {
+      status: "error",
+      error: ownerTransferError,
+      ownerNotice: ownerTransferError,
+      executionStarted: false,
+    };
   }
   const executionBlockReason = describeCronHostExecutionRestriction(
     job,
     state.deps.hostExecutionDisabled,
   );
   if (executionBlockReason) {
-    return { status: "skipped", error: executionBlockReason };
+    return {
+      status: "skipped",
+      error: executionBlockReason,
+      ownerNotice: "Host execution is disabled. Contact the deployment administrator to enable it.",
+    };
   }
   const assertCurrent = () => {
     abortSignal?.throwIfAborted();

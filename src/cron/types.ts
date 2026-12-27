@@ -184,6 +184,7 @@ export type CronAuthRecovery =
   | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
 
 export type CronRunOutcome = {
+  ownerNotice?: string;
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;

@@ -385,6 +385,9 @@ export async function finalizeCompletedCronRunOutcomes(
           if (quietTrigger) {
             eventContext = { ...eventContext, quietTrigger: true };
           }
+          if (outcome.ownerNotice) {
+            eventContext = { ...eventContext, ownerNotice: outcome.ownerNotice };
+          }
           if (outcome.admissionDeferredReason) {
             eventContext = {
               ...eventContext,

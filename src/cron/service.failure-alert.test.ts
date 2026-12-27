@@ -364,6 +364,16 @@ describe("CronService failure alerts", () => {
       { failureAlert: undefined },
     ));
 
+  it("keeps the action and bounded detail on a refusal webhook", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Refusal", {
+        failureAlert: { mode: "webhook", to: "https://example.invalid/alerts" },
+      });
+      const error = operatorRefusalText("role-denies", "send the report") + " | detail";
+      await runJob(job, 1, { status: "error", error });
+      expect(alertCallArg(sendCronFailureAlert).text).toContain(`Last error: ${error}`);
+    }));
+
   it("keeps permanent-auth webhook diagnostics unchanged", () =>
     withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
       const job = await addJob("Webhook report", {

@@ -18,6 +18,7 @@ import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
   automationRefusalGuidance,
+  operatorRefusalGuidance,
   readOperatorRefusalCause,
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -665,17 +666,20 @@ function buildFailureAlertPayload(params: {
           timeZone: resolveUserTimezone(params.userTimezone),
         })
       : undefined;
+  const webhookError =
+    refusal && params.route.mode === "webhook"
+      ? params.error?.replace(operatorRefusalGuidance(refusal), automationRefusalGuidance(refusal))
+      : params.error;
   const detailLines =
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal
-            ? [automationRefusalGuidance(refusal)]
-            : params.status === "skipped" && params.failureGuidance && !params.error?.trim()
-              ? []
-              : [
-                  `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
-                ]),
+          ...(refusal ? [automationRefusalGuidance(refusal)] : []),
+          ...(params.status === "skipped" && params.failureGuidance && !params.error?.trim()
+            ? []
+            : [
+                `${detailLabel}: ${truncateUtf16Safe(webhookError?.trim() || "unknown reason", 200)}`,
+              ]),
         ]
       : params.localProviderUnavailable
         ? [

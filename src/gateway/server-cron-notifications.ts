@@ -17,7 +17,6 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
-import { CRON_OWNER_TRANSFER_RECOVERY } from "../cron/human-owner.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -673,6 +672,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  ownerNotice?: string;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -715,12 +715,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       }
       const { error } = params.evt;
       const recovery =
-        error === CRON_OWNER_TRANSFER_RECOVERY
-          ? CRON_OWNER_TRANSFER_RECOVERY
-          : error === "cron: job disabled before launch" ||
-              error === "cron: queued job schedule changed or was disabled"
-            ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
-            : cronOperatorRecoveryGuidance(error);
+        error === "cron: job disabled before launch" ||
+        error === "cron: queued job schedule changed or was disabled"
+          ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+          : (params.ownerNotice ?? cronOperatorRecoveryGuidance(error));
       const guidance =
         [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted

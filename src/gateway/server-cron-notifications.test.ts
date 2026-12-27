@@ -263,7 +263,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     {
       name: "owner transfer",
       status: "error",
-      error:
+      ownerNotice:
         "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.",
       notice: true,
       expected: /reauthorize it/i,
@@ -274,6 +274,13 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       triggerFired: true,
       alert: true,
       notice: true,
+    },
+    {
+      name: "still queued",
+      status: "error",
+      ownerNotice: "Notice inbox is busy. The notice is still queued.",
+      notice: true,
+      expected: /still queued/i,
     },
     {
       name: "invalid saved definition",
