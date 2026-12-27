@@ -188,7 +188,6 @@ function collectChatInputHistory(state: ChatInputHistoryState) {
       .toSorted((a, b) => b.ts - a.ts)
       .map(({ input }) => input)
       .filter(distinct),
-    // A pane handoff can copy this round, but it does not transfer the source's local history.
     ...(scoped.length
       ? {
           canRecall: (target: ChatDraftWithRecall) =>

@@ -882,7 +882,7 @@ it.each([
     vi.spyOn(expectDefined(host.client, "client"), "recoveryScope", "get").mockReturnValue(
       "other-account",
     );
-    handleChatInputHistoryKey(host, up);
+    await handleChatInputHistoryKey(host, up);
     expect(host.chatMessage).not.toBe("Without files");
   } else if (outcome !== "write fails") {
     expect(
