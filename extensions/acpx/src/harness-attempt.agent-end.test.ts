@@ -3686,6 +3686,154 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     25_000,
   );
 
+  const generationExhausted =
+    "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
+  const wrappedInvalidArgument =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  it.each([
+    {
+      name: "exhausted generation retries",
+      notice: generationExhausted,
+      error: {
+        message:
+          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts",
+      },
+    },
+    {
+      name: "a wrapped HTTP 400",
+      notice: wrappedInvalidArgument,
+      error: {
+        status: 400,
+        code: "INVALID_ARGUMENT",
+        message:
+          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      },
+    },
+  ])(
+    "fails the turn on an executor error with $name",
+    async ({ notice, error }) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        "--backend-error=1",
+        `--backend-notice=${notice}`,
+      ]);
+      expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error });
+      expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: false, replaySafe: true });
+      expect(history).toHaveLength(1);
+      expect(new Set(shown)).toEqual(new Set(["Checking."]));
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+    25_000,
+  );
+
+  it.each([
+    `Antigravity printed this:\n⚠ ${generationExhausted}\nTry another model.`,
+    `Antigravity printed "⚠ ${generationExhausted}"`,
+    `Antigravity printed "⚠ ${wrappedInvalidArgument}"`,
+    "Check this first:\n⚠ agent executor error: is how Antigravity starts these lines.",
+  ])("keeps a reply that quotes an executor error: %j", async (reply) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: reply });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual([reply]);
+  });
+
+  it.each(["permission", "question", "steer", "tool", "host tool"] as const)(
+    "does not call a failed turn replay-safe after a %s",
+    async (action) => {
+      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+      await captureActiveRun((registered) => {
+        handle = registered;
+      });
+      const runtime = Object.assign(toolsRuntime(), {
+        getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          request.assertActive?.();
+        }),
+      });
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      if (action === "host tool") {
+        toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+      }
+      const context = { signal: new AbortController().signal };
+      streamMock.consume.mockImplementation(
+        async (
+          params: Omit<Parameters<typeof consumeAcpTurnStream>[0], "turn"> & {
+            turn: Record<
+              "onPermissionRequest" | "onElicitation",
+              (request: unknown, context: unknown) => Promise<unknown>
+            >;
+          },
+        ) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          if (action === "permission") {
+            await params.turn.onPermissionRequest(
+              {
+                inferredKind: "edit",
+                raw: {
+                  toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+                  options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
+                },
+              },
+              context,
+            );
+          } else if (action === "question") {
+            await params.turn
+              .onElicitation(
+                {
+                  mode: "form",
+                  message: "Continue?",
+                  requestedSchema: { type: "object", properties: {} },
+                },
+                context,
+              )
+              .catch(() => undefined);
+          } else if (action === "steer") {
+            await handle?.messageInjectionV2?.queueMessageAsync?.(
+              "Also check the tests",
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            );
+          } else if (action === "tool") {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Write notes.md",
+              text: "Write notes.md",
+              status: "completed",
+            });
+          }
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const result = await runToolsTurn(withTools(), runtime);
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+      const { replaySafe, hadPotentialSideEffects } = result.replayMetadata;
+      expect(replaySafe && !hadPotentialSideEffects).toBe(false);
+      if (action === "steer") {
+        expect(runtime.steerTurn).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it("leaves warning text alone for agents that are not Antigravity", async () => {
     const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
     expect(result.terminal).toEqual({ kind: "ok" });

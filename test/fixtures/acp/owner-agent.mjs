@@ -36,6 +36,10 @@ const backendError = process.argv
   .find((value) => value.startsWith("--backend-error="))
   ?.slice("--backend-error=".length)
   .split(":");
+const backendNotice = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--backend-notice="))
+  ?.slice("--backend-notice=".length);
 let backendFailures = Number(backendError?.[0] ?? 0);
 const backendErrorOncePerSession = process.argv
   .slice(3)
@@ -240,10 +244,11 @@ agent()
     // Persisted history keeps this opt-in failure spent across a process restart and session/load.
     if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
       backendFailures -= 1;
-      for (const text of [
-        "Checking.",
-        `\n⚠ ${backendError[1]} (code ${backendError[2]}): Requested entity was not found.\n`,
-      ]) {
+      const notice =
+        backendNotice ??
+        `${backendError[1]} (code ${backendError[2]}): Requested entity was not found.`;
+      // Word-sized chunks, so a streamed notice is incomplete at every point.
+      for (const text of ["Checking.", ...`\n⚠ ${notice}\n`.split(/(?<=\s)/)]) {
         await client.notify(methods.client.session.update, {
           sessionId,
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
