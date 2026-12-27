@@ -532,7 +532,7 @@ export function createModelObserver(params: {
           ? request.snapshotOrdinal <= state.snapshotsAtFirstLive
           : snapshot?.kind !== "subsequent" ||
             state.timeToFirstTokenMs === undefined ||
-            (request.snapshotOrdinal !== undefined &&
+            ((snapshot.projected || request.snapshotOrdinal !== undefined) &&
               snapshot.timestamp < startedAt + state.timeToFirstTokenMs) ||
             snapshot.timestamp === state.pendingSnapshotAtMs;
       const buffered =
