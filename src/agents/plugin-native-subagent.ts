@@ -173,9 +173,10 @@ export function createRequestNativeSubagentRuntime(
     }
     return withGatewayToolCallerIdentity(identity, run);
   };
-  let preparedTools: Promise<AnyAgentTool[]> | undefined;
+  let preparedTools: { admitted: AdmittedRunContext | undefined; promise: Promise<AnyAgentTool[]> } | undefined;
   const tools = async (currentConfig?: OpenClawConfig) => {
     assertCurrent();
+    const admission = admitted;
     const prepare = () =>
       withCaller(async () => {
         const { createOpenClawCodingToolsInternalAsync } = await import("./agent-tools.async.js");
@@ -208,7 +209,11 @@ export function createRequestNativeSubagentRuntime(
         );
         return surface.filter(isAgentToolExecutionAvailable);
       });
-    const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
+    const result = await (currentConfig
+      ? prepare()
+      : (preparedTools?.admitted === admission
+          ? preparedTools.promise
+          : (preparedTools = { admitted: admission, promise: prepare() }).promise));
     assertCurrent();
     return result;
   };

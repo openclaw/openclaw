@@ -199,6 +199,32 @@ describe("requester-admitted scheduled commands", () => {
       expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
     });
   });
+  it("re-evaluates the admitted tool surface after command admission", async () => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    let toolSurfaceCalls = 0;
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        const surface = await original(...args);
+        toolSurfaceCalls += 1;
+        return toolSurfaceCalls === 1
+          ? surface.filter((tool) => tool.name !== "automations")
+          : surface;
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        const schedules = expectDefined(
+          ctx.runtimeContext?.scheduledTurns,
+          "schedule capability",
+        );
+        await schedules.schedule(scheduleRequest());
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe("scheduled");
+      expect(toolSurfaceCalls).toBeGreaterThanOrEqual(2);
+      expect(await fixture.readJobs()).toHaveLength(1);
+    });
+  });
   it("does not expose schedules to ordinary commands", async () => {
     await withCommandPlugin(async (fixture) => {
       fixture.handler.mockImplementation((ctx) => ({
