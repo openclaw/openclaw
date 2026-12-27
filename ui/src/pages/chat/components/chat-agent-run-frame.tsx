@@ -1,3 +1,5 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { insert, type JSX } from "@solidjs/web";
 import {
   createMemo,
@@ -23,6 +25,7 @@ import { parseGitHubLinkTarget } from "../../../components/github-link-target.ts
 import { parseLocalMarkdownSessionUrl } from "../../../components/markdown-session-links.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import type { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -286,31 +289,15 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const results =
-    actionOwner && /https?:|www\.|\][(:]/iu.test(extractTextCached(actionOwner.message) ?? "")
-      ? replyGroups
-          .filter((group) => group.runId === frame.runId)
-          .flatMap((group) =>
-            group.messages.flatMap(({ message }) =>
-              message == null ? [] : extractToolCardsCached(message),
-            ),
-          )
-          .filter(
-            (card) =>
-              card.runId === frame.runId &&
-              (card.name === "web_search" || card.name === "web_fetch") &&
-              resolveToolCardOutcome(card, false) === "succeeded",
-          )
-      : [];
-  const sourcePreviews = actionOwner &&
-    results.length > 0 && {
-      groups: replyGroups,
-      answer: actionOwner.message,
-      runId: frame.runId,
-      basePath: opts.basePath,
-      sessionPublicOrigin: opts.sessionPublicOrigin,
-      results,
-    };
+  const sourcePreviews = actionOwner
+    ? prepareSources({
+        groups: replyGroups,
+        answer: actionOwner.message,
+        runId: frame.runId,
+        basePath: opts.basePath,
+        sessionPublicOrigin: opts.sessionPublicOrigin,
+      })
+    : null;
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
@@ -363,16 +350,55 @@ export function AgentRunFrame(props: FrameProps) {
   );
 }
 
-function previewLinks(text: string) {
-  const links = new Set<string>();
-  for (const [raw] of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"#)]+/giu)) {
-    const href = raw.replace(/[.,;!?]+$/u, "");
-    const url = URL.parse(/^www\./iu.test(href) ? "http://" + href : href);
-    if (url) {
-      links.add(url.href);
-    }
+function sourceKey(url: unknown) {
+  return typeof url === "string" ? URL.parse(url)?.href.split("#")[0] : undefined;
+}
+
+function prepareSources(input: Parameters<typeof extractChatSourcePreviews>[0]) {
+  const { answer, groups, runId, basePath, sessionPublicOrigin: publicOrigin } = input;
+  const text = extractTextCached(answer) ?? "";
+  if (!/https?:|www\.|\][(:]/iu.test(text)) {
+    return null;
   }
-  return links;
+  const results = groups
+    .filter((g) => g.runId === runId)
+    .flatMap((g) => g.messages)
+    .flatMap(({ message }) => (message == null ? [] : extractToolCardsCached(message)))
+    .filter(
+      (c) =>
+        c.runId === runId &&
+        (c.name === "web_search" || c.name === "web_fetch") &&
+        resolveToolCardOutcome(c, false) === "succeeded",
+    );
+  const count = () => {
+    const recorded = new Map<string, string>();
+    for (const { name, details, outputText } of results) {
+      const source =
+        details === undefined && outputText && outputText.length <= 100_000
+          ? safeParseJsonRecord(outputText)
+          : asNullableRecord(details);
+      const search = source?.kind === "answer" ? source.citations : source?.results;
+      const rows = name === "web_fetch" ? [source] : search;
+      for (const row of Array.isArray(rows) ? rows.slice(0, 20) : []) {
+        const url = sourceKey(asNullableRecord(row)?.url);
+        const final = name === "web_fetch" ? sourceKey(source?.finalUrl) : url;
+        if (url && final && (url !== final || !recorded.has(url))) {
+          recorded.set(url, final).set(final, final);
+        }
+      }
+    }
+    const links = new Set<string>();
+    const scope = { basePath, publicOrigin };
+    for (const [raw] of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"#)]+/giu)) {
+      const key = sourceKey(raw.replace(/^www\./iu, "http://www.").replace(/[.,;!?]+$/u, ""));
+      const url = key && recorded.get(key);
+      if (url && !parseGitHubLinkTarget(url) && !parseLocalMarkdownSessionUrl(url, scope)) {
+        links.add(url);
+      }
+    }
+    return Math.min(links.size, 8);
+  };
+  return results.length ? { ...input, count } : null;
 }
 
 async function loadSourceMatcher() {
@@ -385,30 +411,8 @@ async function loadSourceMatcher() {
   }
 }
 
-function SourcePreviewSpace(props: {
-  input: Exclude<ReturnType<typeof prepareFrame>["sourcePreviews"], false | null>;
-}) {
-  const count = createMemo(() => {
-    const { answer, basePath, sessionPublicOrigin, results } = props.input;
-    const links = previewLinks(extractTextCached(answer) ?? "");
-    if (!links.size) {
-      return 1;
-    }
-    const recorded = results.map(({ outputText, outputTruncated }) =>
-      outputText && !outputTruncated && outputText.length <= 100_000
-        ? previewLinks(outputText)
-        : null,
-    );
-    return Math.min(
-      8,
-      [...links].filter(
-        (href) =>
-          !parseGitHubLinkTarget(href) &&
-          !parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) &&
-          recorded.some((urls) => !urls || urls.has(href)),
-      ).length,
-    );
-  });
+function SourcePreviewSpace(props: { count: () => number }) {
+  const count = createMemo(() => props.count());
   return (
     <Show when={count() > 0}>
       <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
@@ -571,7 +575,7 @@ function RunFrame(props: FrameProps) {
         const match = createMemo(loadSourceMatcher);
         const sources = createMemo(() => match()?.(input()) ?? []);
         return (
-          <ChatLazyBoundary fallback={<SourcePreviewSpace input={input()} />}>
+          <ChatLazyBoundary fallback={<SourcePreviewSpace count={input().count} />}>
             <Show when={sources().length > 0}>
               <ChatSourcePreviews
                 sources={sources()}
