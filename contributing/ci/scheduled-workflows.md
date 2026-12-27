@@ -1013,8 +1013,8 @@ an earlier warning can still be visible while the item is protected.
   waiting and skipped runs do not establish an approval block. A completed,
   deliberately skipped run needs no execution proof. If a skip supersedes a
   verified approval wait, the first replacement starts the new window. Later
-  skips do not move it. GitHub can update
-  a fork run in place or start a new attempt after approval. Barnacle reads
+  skips do not move it or erase an earlier execution. GitHub can update a
+  fork run in place or start a new attempt after approval. Barnacle reads
   [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
   in order, skipping empty attempts. The first verified execution bounds the
   approval wait. This can include queue time, but later retries cannot restart
@@ -1025,7 +1025,8 @@ an earlier warning can still be visible while the item is protected.
 The summary shows the items inspected in **this scan**, oldest first, with one
 row per item. When waits overlap, the continuous wait sets the age and CI
 approval takes priority. Ending either wait does not reset the reminder if
-there is evidence that the other wait already overlapped it. For a completed
+there is evidence that the other wait already overlapped it. If a review
+precedes its status label, the wait starts when the label is applied. For a completed
 CI wait, Barnacle checks attempt records, including the executing attempt, for
 an explicit approval block. If approval replaced the only record in place,
 Barnacle cannot distinguish it from runner delay and uses the verified review

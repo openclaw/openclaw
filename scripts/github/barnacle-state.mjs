@@ -503,41 +503,36 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   const matching = candidates
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
-  const [latest] = matching;
-  if (!latest) {
+  const index = matching.findIndex(
+    (run) => run.status !== "completed" || run.conclusion !== "skipped",
+  );
+  if (index < 0) {
     return {};
   }
+  const run = matching[index];
+  const replacement = matching[index - 1];
   if (
-    !time(latest.created_at) ||
-    !latest.status ||
-    (latest.status === "completed" && !latest.conclusion)
+    !time(run.created_at) ||
+    !run.status ||
+    (run.status === "completed" && !run.conclusion) ||
+    (replacement && !time(replacement.created_at))
   ) {
     return unknown;
   }
-  const skipped = (run) => run.status === "completed" && run.conclusion === "skipped";
-  if (matching.every(skipped)) {
-    return {};
-  }
-  if (!latest.pull_requests?.length && !uniqueSource) {
+  if (
+    !uniqueSource &&
+    (!run.pull_requests?.length || (replacement && !replacement.pull_requests?.length))
+  ) {
     return { ...unknown, needsSourceCheck: true };
   }
-  if (required(latest)) {
-    return { task: "authorize CI", since: time(latest.created_at) };
-  }
-  if (skipped(latest)) {
-    const index = matching.findIndex((run) => !skipped(run));
-    const prior = matching[index];
-    if (!required(prior)) {
-      return {};
-    }
-    const replacement = matching[index - 1];
-    if (!uniqueSource && (!prior.pull_requests?.length || !replacement.pull_requests?.length)) {
-      return { ...unknown, needsSourceCheck: true };
-    }
-    return { released: time(replacement.created_at), approvalSince: time(prior.created_at) };
+  if (required(run)) {
+    const since = time(run.created_at);
+    return replacement
+      ? { released: time(replacement.created_at), approvalSince: since }
+      : { task: "authorize CI", since };
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
-    return { forkRun: latest };
+    return { forkRun: run };
   }
   return {};
 }

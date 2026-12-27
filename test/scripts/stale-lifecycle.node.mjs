@@ -1249,6 +1249,38 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
   });
 
+  it("keeps the proof label date when a later CI wait outlives the proof decision", async () => {
+    const reviewed = "2026-10-01T10:00:00.000Z";
+    const applied = "2026-10-01T10:01:00.000Z";
+    const returned = "2026-10-08T10:00:00.000Z";
+    const h = harness(handOff(snapshot(), DECISION, reviewed));
+    h.state.timeline[0].created_at = applied;
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-06T00:00:00Z" }];
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    const review = h.state.comments.at(-1);
+    review.updated_at = returned;
+    review.body = authorVerdict(returned, ` handback=${proofKind} handoff_reviewed_at=${reviewed}`);
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, returned, "unlabeled"));
+    const due = Date.parse(applied) + 7 * DAY;
+    assert.deepEqual(await scan(due - 1), []);
+    const queue = await scan(due);
+    assert.partialDeepStrictEqual(queue[0], {
+      since: applied,
+      task: "authorize CI",
+      priority: "remind",
+    });
+    assert.deepEqual(await scan(due + DAY), queue);
+    h.state.timeline.unshift(statusEvent(DECISION, "2026-10-01T10:00:30Z", "unlabeled"));
+    assert.deepEqual(await scan(due + DAY), []);
+    h.state.timeline.shift();
+    const confirmation = "2026-10-05T10:00:00.000Z";
+    review.body = reviewHistory(reviewed) + review.body.replace(reviewed, confirmation);
+    assert.deepEqual(await scan(due + DAY), queue);
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps a continuous review reminder when an earlier CI approval ends first", async () => {
     const h = forkRun(RECENT);
     const start = new Date(NOW - 11 * DAY).toISOString();
@@ -1381,6 +1413,35 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).action, "unmark");
     assert.equal((await scan(deadline)).action, "warn");
     assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("retains the failed fork execution deadline across later skips", async () => {
+    const h = forkRun(RECENT);
+    h.run.run_attempt = 1;
+    h.run.conclusion = "action_required";
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).task, "authorize CI");
+    h.run.conclusion = "failure";
+    const deadline = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    const skip = {
+      ...h.run,
+      id: 901,
+      created_at: "2026-10-14T11:00:00Z",
+      conclusion: "skipped",
+      pull_requests: [{ number: 10 }],
+    };
+    h.state.workflowRuns.unshift(skip);
+    assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    h.state.workflowRuns.push({ ...skip, id: 902, created_at: new Date(NOW).toISOString() });
+    assert.equal((await scan(deadline - 1)).action, "unmark");
+    assert.equal((await scan(deadline)).action, "warn");
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
     assert.deepEqual(h.writes, []);
   });
 

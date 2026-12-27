@@ -376,22 +376,21 @@ function assignedBySweeper(snapshot, status, at) {
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
   const reviews = previousReviews(marker);
+  const outgoing = marker.at > end && typedOutgoing(snapshot, marker, status, since, end);
+  if (outgoing) {
+    first = marker.prior;
+  }
   if (status !== READY_FOR_MAINTAINER) {
     if (
-      marker.at > end &&
-      marker.handback === status &&
-      marker.prior <= end &&
-      marker.prior >= since
-    ) {
-      return marker.prior;
-    }
-    if (
-      marker.ownership === status &&
+      (outgoing || marker.ownership === status) &&
       assignedBySweeper(snapshot, status, since) &&
       (snapshot.changeRequestedAt ?? 0) <= since &&
       labelTime(snapshot, AUTHOR_STATUSES, "labeled") <= since
     ) {
       for (const review of reviews) {
+        if (outgoing && review.at > marker.prior) {
+          continue;
+        }
         if (!review.blocked) {
           break;
         }
