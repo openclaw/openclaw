@@ -42,6 +42,12 @@ export function installRunAnimationSync(): () => void {
     }),
     listen(document, "animationcancel", ({ animationName, target }) => {
       if (MARKS.has(animationName) && target instanceof Element) {
+        const stillWorking = target
+          .getAnimations()
+          .some((mark) => mark instanceof CSSAnimation && MARKS.has(mark.animationName));
+        if (stillWorking) {
+          return;
+        }
         observer.unobserve(target);
         target.removeAttribute("data-run-motion");
       }

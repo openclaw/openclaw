@@ -5,6 +5,7 @@ import "./custodian.css";
 import "./device-pair-setup.css";
 import "./panel-loading-skeleton.css";
 import "./sidebar-agent-roster.css";
+import "./sessions.css";
 import "./wizard-step-controls.css";
 import "../pages/chat/components/chat-activity-pills.css";
 import "../pages/chat/components/chat-details-processes.css";
@@ -18,6 +19,7 @@ const fixture = `
   <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--spinner-mask" class="session-glyph__ring"></span></span>
   <button class="btn" type="button"><span id="btn" data-art="--spinner-mask" class="btn__spinner"></span>Saving</button>
   <span id="run" data-art="--spinner-mask" class="session-run-spinner"></span>
+  <div id="row" data-art="--spinner-mask-small" class="session-row__spinner"></div>
   <p class="login-gate__progress"><span id="loading" data-art="--spinner-mask" class="session-run-spinner"></span></p>
   <span class="sidebar-online__running"><span id="online" data-art="--spinner-mask-small" class="session-run-spinner"></span></span>
   <span class="sidebar-session-team-state" style="position:relative;display:block;width:12px;height:12px">
@@ -69,7 +71,7 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
   it("animates unmasked hosts around their static masked art", () => {
     document.body.innerHTML = fixture;
     const spinners = [...document.querySelectorAll<HTMLElement>("[data-art]")];
-    expect(spinners).toHaveLength(19);
+    expect(spinners).toHaveLength(20);
     for (const spinner of spinners) {
       const { id, dataset } = spinner;
       const { animationName, color, width, height } = getComputedStyle(spinner);

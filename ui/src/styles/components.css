@@ -3290,6 +3290,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .btn__spinner::before,
+.session-row__spinner::before,
 .session-run-spinner::before,
 .session-glyph__ring::before,
 .activity-pill__spinner::before,

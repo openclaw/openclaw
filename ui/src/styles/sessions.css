@@ -516,11 +516,11 @@
 }
 
 .session-row__spinner {
+  --spinner-art: var(--spinner-mask-small);
   width: 14px;
   height: 14px;
   margin-inline-end: 1px;
-  background: var(--muted-strong);
-  mask: var(--spinner-mask-small) center / 100% 100% no-repeat;
+  color: var(--muted-strong);
   animation: btn-spinner-spin 900ms linear infinite;
 }
 
@@ -894,11 +894,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-row__spinner {
-    animation: none;
-    rotate: 40deg;
-  }
-
+  .session-row__spinner,
   .session-skeleton {
     animation: none;
   }

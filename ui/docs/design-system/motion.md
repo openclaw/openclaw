@@ -66,7 +66,7 @@ Let CSS run work indicators at their own speed. Register each continuous work an
 
 ## Shimmer
 
-`base.css` owns the only two shimmers. Do not add keyframes, gradients, or per-surface durations for either.
+`base.css` owns both shimmers. Use the shared timing except for the existing four-second listening sweep in dictation.
 
 | Family      | Use                                                | Keyframe       | Tokens                                                                                                                       |
 | ----------- | -------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |

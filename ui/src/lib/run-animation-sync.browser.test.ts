@@ -46,17 +46,34 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     root.dataset.nativeWindowActive = "false";
     const mark = start("session-run-spinner");
     await expect.poll(() => animationOf(mark).playState).toBe("paused");
+    const title = start("chat-activity-group__label chat-activity-group__label--live text-shimmer");
+    title.textContent = "Running checks";
+    await expect.poll(() => getComputedStyle(title).animationPlayState).toBe("running, paused");
+    await expect.poll(() => getComputedStyle(title).opacity).toBe("1");
     const queued = start("session-glyph__ring");
     await expect.poll(() => animationOf(queued).playState).toBe("paused");
     queued.classList.add("session-glyph__ring--queued");
+    root.dataset.nativeWindowActive = "true";
+    await expect.poll(() => animationOf(mark).playState).toBe("running");
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
-    root.dataset.nativeWindowActive = "true";
-    expect(animationOf(mark).playState).toBe("paused");
+    await expect.poll(() => animationOf(mark).playState).toBe("paused");
     hidden.mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
     await expect.poll(() => animationOf(mark).playState).toBe("running");
     expect(queued.getAnimations()).toHaveLength(0);
+  });
+
+  it("keeps the claw paused when approval ends a flurry without replacing the icon", async () => {
+    const claw = start("chat-reading-indicator chat-reading-indicator--flurry");
+    claw.innerHTML = '<svg><path class="claw-icon__jaw" d="M1 1h8v8Z" /></svg>';
+    const states = () => claw.getAnimations({ subtree: true }).map((mark) => mark.playState);
+    focus(false);
+    await expect.poll(states).toEqual(["paused", "paused", "paused", "paused"]);
+    claw.classList.remove("chat-reading-indicator--flurry");
+    await expect.poll(states).toEqual(["paused", "paused"]);
+    focus(true);
+    await expect.poll(states).toEqual(["running", "running"]);
   });
 
   it("resumes a scrolled mark only when both visible and focused", async () => {

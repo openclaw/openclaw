@@ -1099,7 +1099,7 @@ textarea,
   &,
   &::before,
   &::after {
-    animation-play-state: paused !important;
+    animation-play-state: var(--work-paused, paused) !important;
   }
 }
 
