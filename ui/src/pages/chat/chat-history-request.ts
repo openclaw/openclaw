@@ -385,15 +385,6 @@ export function captureOlderHistoryWindow(
   };
 }
 
-export function loadOlderChatHistoryPage(
-  state: ChatState,
-  selector: OlderHistorySelector,
-  signal?: AbortSignal,
-  compactFill = false,
-) {
-  return readOlderHistoryWindow(captureOlderHistoryWindow(state, selector), signal, compactFill);
-}
-
 export async function readOlderHistoryWindow(
   window: ReturnType<typeof captureOlderHistoryWindow>,
   signal?: AbortSignal,
@@ -416,7 +407,7 @@ export async function readOlderHistoryWindow(
   return isCurrent() ? { isCurrent, result } : undefined;
 }
 
-export type OlderHistoryPage = NonNullable<Awaited<ReturnType<typeof loadOlderChatHistoryPage>>>;
+export type OlderHistoryPage = NonNullable<Awaited<ReturnType<typeof readOlderHistoryWindow>>>;
 
 export type StagedOlderHistory = {
   controller: AbortController;
