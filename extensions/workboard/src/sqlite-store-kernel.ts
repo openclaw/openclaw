@@ -5,6 +5,7 @@ import {
   type WorkboardExecution,
 } from "@openclaw/workboard-contract";
 import {
+  jsonPathValue,
   runEngineStoreReadSnapshot,
   type DatabaseEngineInput,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
@@ -41,7 +42,6 @@ import {
 import {
   blobToBase64,
   findCardIdsByPrefix,
-  idempotencyCandidatePredicate,
   jsonValue,
   loadCardChildRows,
   numberValue,
@@ -49,6 +49,7 @@ import {
   readAttachment,
   readCard,
   readCardAutomation,
+  readCardStatus,
   requiredNumber,
   requiredString,
   stringValue,
@@ -156,8 +157,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       let ownerActive = 0;
       for (const row of iterateSqliteQuerySync(this.db, candidates)) {
         const card = {
-          // SAFETY: insertCard persists WorkboardCard.status; this keeps readCard's required-string boundary.
-          status: requiredString(row, "status") as WorkboardCard["status"],
+          status: readCardStatus(row),
           agentId: stringValue(row, "agent_id"),
           // SAFETY: insertCard serializes WorkboardMetadata.claim; this keeps readMetadata's optional JSON boundary.
           metadata: { claim: parseJson(row.claim_json) as WorkboardMetadata["claim"] },
@@ -315,9 +315,28 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         .orderBy("id", "asc")
         .limit(scope.limit);
     } else if (scope?.kind === "idempotency") {
-      query = query
-        .where("board_id", "=", scope.boardId)
-        .where(idempotencyCandidatePredicate(this.db, scope));
+      query = query.where("board_id", "=", scope.boardId).where((eb) => {
+        const raw = eb.ref("automation_json");
+        const escaped = eb(raw, "!=", eb.fn("replace", [raw, eb.val("\\u"), eb.val("")]));
+        if (
+          [scope.key, scope.tenant ?? ""].some(
+            (value) => !value.isWellFormed() || value.includes("\0"),
+          )
+        ) {
+          return escaped;
+        }
+        const native = eb.case().when(escaped).then(null).else(raw).end();
+        const field = (path: string) => jsonPathValue(this.db, native, eb.val(path));
+        return eb.or([
+          escaped,
+          eb.and([
+            eb(field("$.idempotencyKey"), "=", scope.key),
+            scope.tenant === undefined
+              ? eb(field("$.tenant"), "is", null)
+              : eb(field("$.tenant"), "=", scope.tenant),
+          ]),
+        ]);
+      });
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
@@ -404,7 +423,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       .orderBy("id");
     return Array.from(iterateSqliteQuerySync(this.db, query), (row) => ({
       id: requiredString(row, "id"),
-      status: requiredString(row, "status") as WorkboardCard["status"],
+      status: readCardStatus(row),
       position: requiredNumber(row, "position"),
       createdAt: requiredNumber(row, "created_at"),
     }))
@@ -448,8 +467,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       .all();
     return rows.map((row) => ({
       boardId: requiredString(row, "board_id"),
-      // SAFETY: insertCard persists the WorkboardCard status unchanged.
-      status: requiredString(row, "status") as WorkboardCard["status"],
+      status: readCardStatus(row),
       total: requiredNumber(row, "total"),
       archived: requiredNumber(row, "archived"),
       updatedAt: requiredNumber(row, "updated_at"),
@@ -495,8 +513,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       query = query.where("board_id", "=", boardId);
     }
     return Array.from(iterateSqliteQuerySync(this.db, query), (row) => ({
-      // SAFETY: insertCard persists the normalized WorkboardCard status unchanged.
-      status: requiredString(row, "status") as WorkboardCard["status"],
+      status: readCardStatus(row),
       agentId: stringValue(row, "agent_id"),
       total: requiredNumber(row, "total"),
       archived: requiredNumber(row, "archived"),

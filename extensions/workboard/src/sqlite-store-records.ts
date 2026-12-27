@@ -11,18 +11,13 @@ import type {
   WorkboardRunAttempt,
   WorkboardWorkerLog,
 } from "@openclaw/workboard-contract";
-import { expressionBuilder } from "kysely";
-import {
-  jsonPathValue,
-  type EngineConnection as WorkboardSqlConnection,
-} from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import type { EngineConnection as WorkboardSqlConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { definedFields } from "../record-fields.js";
-import type { WorkboardCardReadScope } from "./persistence-types.js";
 export type Row = Record<string, unknown>;
 
 export function jsonValue(value: unknown): string | null {
@@ -68,34 +63,14 @@ export function requiredNumber(row: Row, key: string): number {
   return value;
 }
 
+export function readCardStatus(row: Row): WorkboardCard["status"] {
+  // SAFETY: insertCard persists the WorkboardCard status unchanged.
+  return requiredString(row, "status") as WorkboardCard["status"];
+}
+
 export function readCardAutomation(row: Row): WorkboardMetadata["automation"] {
   // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
   return parseJson(row.automation_json) as WorkboardMetadata["automation"];
-}
-
-export function idempotencyCandidatePredicate(
-  db: WorkboardSqlConnection,
-  scope: Extract<WorkboardCardReadScope, { kind: "idempotency" }>,
-) {
-  const eb = expressionBuilder<WorkboardCardDatabase, "workboard_cards">();
-  const raw = eb.ref("automation_json");
-  const escaped = eb(raw, "!=", eb.fn("replace", [raw, eb.val("\\u"), eb.val("")]));
-  if (
-    [scope.key, scope.tenant ?? ""].some((value) => !value.isWellFormed() || value.includes("\0"))
-  ) {
-    return escaped;
-  }
-  const native = eb.case().when(escaped).then(null).else(raw).end();
-  const field = (path: string) => jsonPathValue(db, native, eb.val(path));
-  return eb.or([
-    escaped,
-    eb.and([
-      eb(field("$.idempotencyKey"), "=", scope.key),
-      scope.tenant === undefined
-        ? eb(field("$.tenant"), "is", null)
-        : eb(field("$.tenant"), "=", scope.tenant),
-    ]),
-  ]);
 }
 
 export function findCardIdsByPrefix(db: WorkboardSqlConnection, prefix: string): string[] {
@@ -445,8 +420,7 @@ export function readCard(
   const card: WorkboardCard = {
     id: requiredString(row, "id"),
     title: requiredString(row, "title"),
-    // SAFETY: insertCard persists the WorkboardCard status unchanged.
-    status: requiredString(row, "status") as WorkboardCard["status"],
+    status: readCardStatus(row),
     // SAFETY: insertCard persists the WorkboardCard priority unchanged.
     priority: requiredString(row, "priority") as WorkboardCard["priority"],
     labels: readLabels(db, requiredString(row, "id"), preloaded),
