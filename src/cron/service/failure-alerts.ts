@@ -842,8 +842,16 @@ function cronFailureHashInput(
 }
 
 /** The marker is set when a check starts and leaves the job when its trigger fires. */
-export function triggerFired(job: CronJob): boolean {
-  return job.trigger !== undefined && job.state.conditionCheckReceiptId === undefined;
+export function triggerFired(
+  job: CronJob,
+  opts?: { admittedJob?: CronJob; triggerOwnership?: "current" | "stale" },
+): boolean {
+  return (
+    opts?.triggerOwnership !== "stale" &&
+    (opts?.admittedJob ?? job).trigger !== undefined &&
+    job.trigger !== undefined &&
+    job.state.conditionCheckReceiptId === undefined
+  );
 }
 
 function recordErrorStreak(

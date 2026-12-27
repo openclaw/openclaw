@@ -192,6 +192,7 @@ export function restoreFinalizedStartupRun(params: {
       replay: true,
       primaryDelivery: params.primaryDelivery,
       scheduleOwnership,
+      triggerOwnership,
       ...(scheduleOwnership === "current" && !retiredTriggerStoppedSchedule
         ? { replaySchedule: { nextRunAtMs: entry.nextRunAtMs } }
         : {}),

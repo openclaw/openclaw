@@ -396,6 +396,7 @@ export function applyJobPatch(
   if ("trigger" in patch) {
     if (patch.trigger === null || patch.trigger === undefined) {
       delete job.trigger;
+      delete job.state.consecutiveRunErrors;
     } else {
       job.trigger = structuredClone(patch.trigger);
     }
@@ -639,6 +640,7 @@ export function applyDeclarativeJobSpec(
     job.trigger = structuredClone(input.trigger);
   } else {
     delete job.trigger;
+    delete job.state.consecutiveRunErrors;
   }
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     if (previousToolsAllow !== undefined) {

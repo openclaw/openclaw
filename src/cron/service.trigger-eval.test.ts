@@ -615,6 +615,57 @@ describe("cron trigger evaluation", () => {
     expect(alerts).toEqual(example.alerts);
   });
 
+  it("does not count an ungated failure when a trigger is added while it runs", async () => {
+    const started = createDeferred();
+    const release = createDeferred();
+    let fire = false;
+    let firstRun = true;
+    const sendCronFailureAlert = vi.fn(async () => {});
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(fire),
+      runIsolatedAgentJob: async () => {
+        if (firstRun) {
+          firstRun = false;
+          started.resolve();
+          await release.promise;
+        }
+        return { status: "error", error: "job failed" };
+      },
+      sendCronFailureAlert,
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: undefined,
+        delivery: { mode: "none" },
+        failureAlert: { after: 2, channel: "telegram", to: "1" },
+      }),
+    );
+    const first = runWhenDue(h.cron, job.id);
+    h.beforeStop.push(async () => {
+      release.resolve();
+      await first.catch(() => {});
+    });
+    await started.promise;
+    await h.cron.update(job.id, { trigger: { script: "json({ fire: false })" } });
+    release.resolve();
+    await first;
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBeUndefined();
+
+    fire = false;
+    await runWhenDue(h.cron, job.id);
+    fire = true;
+    await runWhenDue(h.cron, job.id);
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBe(1);
+    expect(sendCronFailureAlert).not.toHaveBeenCalled();
+
+    fire = false;
+    await runWhenDue(h.cron, job.id);
+    fire = true;
+    await runWhenDue(h.cron, job.id);
+    expect((await readStoredJob(h.storePath, job.id))?.state.consecutiveRunErrors).toBe(2);
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+  });
+
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
     const operatorSource = {
       version: 1,

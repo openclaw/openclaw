@@ -105,6 +105,8 @@ export function applyJobResult(
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    admittedJob?: CronJob;
+    triggerOwnership?: CronTriggerOwnership;
     replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
@@ -208,7 +210,11 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
-  const countedPayloadFailure = runFailed && !opts.replacedOneShot && triggerFired(job);
+  const firedTrigger = triggerFired(job, {
+    admittedJob: opts.admittedJob,
+    triggerOwnership: opts.triggerOwnership,
+  });
+  const countedPayloadFailure = runFailed && !opts.replacedOneShot && firedTrigger;
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -494,7 +500,12 @@ export function applyJobResult(
             sameOccurrence = true;
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
-              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+              holdsFailureNotificationForRetry(
+                job,
+                result,
+                retryDecision.retryCategory,
+                firedTrigger,
+              );
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -585,7 +596,7 @@ export function applyJobResult(
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
         retryFloorMs <= result.endedAt + retryDecision.backoffMs &&
-        holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
+        holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory, firedTrigger);
       let normalNext: number | undefined;
       let normalNextComputed = false;
       const computeNormalNext = () => {
@@ -906,6 +917,8 @@ export function applyOutcomeToAuthoritativeJob(
         : "advance",
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    admittedJob: result.job,
+    triggerOwnership,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,

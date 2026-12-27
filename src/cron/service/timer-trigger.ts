@@ -113,12 +113,13 @@ export function holdsFailureNotificationForRetry(
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
+  firedTrigger = triggerFired(job),
 ): boolean {
   if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
     return result.failureNotificationDetail.catalogUnavailable;
   }
   // Quiet checks reset the shared count, so failed runs also end the retry wait.
-  if (triggerFired(job) && (job.state.consecutiveRunErrors ?? 0) > DEFAULT_MAX_TRANSIENT_RETRIES) {
+  if (firedTrigger && (job.state.consecutiveRunErrors ?? 0) > DEFAULT_MAX_TRANSIENT_RETRIES) {
     return false;
   }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
