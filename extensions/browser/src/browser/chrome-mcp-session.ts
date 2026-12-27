@@ -63,7 +63,7 @@ class ChromeMcpSessionOwner {
     if (this.pending || this.session?.transport.pid == null) {
       return { running: false, tabCount: null };
     }
-    return { running: true, tabCount: this.session.routing?.targetIdByPageId.size ?? null };
+    return { running: true, tabCount: this.session.routing?.targetIdByPageId.size || null };
   }
 
   close(session: ChromeMcpSession): Promise<void> {

@@ -185,17 +185,18 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
-  const unattached = usesChromeMcpTransport(status) && !status.running;
+  const unattached =
+    usesChromeMcpTransport(status) && !(status.running && status.pageReady !== false);
   checks.push({
     name: "browser",
     ok: status.running || unattached,
-    info: unattached,
-    detail: status.running
-      ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
-      : unattached
-        ? deep
-          ? "was not attached; testing the connection"
-          : `not attached; run \`openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep\` to test the connection`
+    ...(unattached ? { info: true } : {}),
+    detail: unattached
+      ? deep
+        ? "was not attached; testing the connection"
+        : `not attached; run \`openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep\` to test the connection`
+      : status.running
+        ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
         : executableFailure
           ? `not running; Chromium executable: ${executableFailure}`
           : "not running; run `openclaw browser start`",
@@ -231,7 +232,20 @@ async function runBrowserDoctor(
     };
   });
 
-  const canProbe = status.running || (deep && unattached);
+  const canProbe = unattached ? deep : status.running;
+  const readStatusAfterProbe = async () => {
+    try {
+      return await fetchBrowserManagement<BrowserStatus>(
+        command,
+        parent,
+        "/",
+        resolveProfileQuery(profile),
+      );
+    } catch {
+      getAsyncWorkSignal()?.throwIfAborted();
+      return status;
+    }
+  };
   if (canProbe) {
     await probe("tabs", async () => {
       const result = await fetchBrowserManagement<{ running: boolean; tabs: BrowserTab[] }>(
@@ -277,7 +291,13 @@ async function runBrowserDoctor(
     });
   }
 
-  return { ok: checks.every((check) => check.ok), checks, status };
+  const attachedByProbe =
+    unattached && checks.some((check) => check.name === "live-snapshot" && check.ok);
+  return {
+    ok: checks.every((check) => check.ok),
+    checks,
+    status: attachedByProbe ? await readStatusAfterProbe() : status,
+  };
 }
 
 function usesChromeMcpTransport(params: Pick<BrowserStatus, "transport" | "driver">): boolean {

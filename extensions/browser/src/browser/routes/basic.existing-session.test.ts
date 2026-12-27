@@ -217,17 +217,24 @@ describe("basic browser routes", () => {
     "deep doctor reports the attach it just tested when Chrome is %s",
     async (_name, reachable) => {
       const state = existingState({ ready: false });
-      let attached = false;
+      let helperRunning = false;
       const report = await callRoute({
         state,
         forProfile: () => ({
           ...state.forProfile(),
-          isTransportAvailable: async () => attached,
+          isTransportAvailable: async (
+            _timeoutMs: number,
+            _signal: AbortSignal,
+            probe?: { onResult: (tabCount: number | null) => void },
+          ) => {
+            probe?.onResult(helperRunning && reachable ? 1 : null);
+            return helperRunning;
+          },
           ensureTabAvailable: async () => {
+            helperRunning = true;
             if (!reachable) {
               throw new Error("Could not connect to Chrome");
             }
-            attached = true;
             return { targetId: "7", url: "https://example.com" };
           },
         }),

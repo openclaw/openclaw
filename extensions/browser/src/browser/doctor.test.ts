@@ -33,13 +33,15 @@ function check(report: ReturnType<typeof buildBrowserDoctorReport>, id: string) 
 }
 
 it("reports an unattached Chrome MCP profile as untested, not failed", () => {
-  const report = reportFor({ transport: "chrome-mcp", profile: "chrome-live" });
-  expect(report.ok).toBe(true);
-  expect(check(report, "attach-target")).toMatchObject({
-    status: "info",
-    fixHint: expect.stringContaining("--browser-profile chrome-live doctor --deep"),
-  });
-  expect(check(report, "extension-version")).toBeUndefined();
+  for (const helper of [{ running: false }, { running: true, pageReady: false }]) {
+    const report = reportFor({ transport: "chrome-mcp", profile: "chrome-live", ...helper });
+    expect(report.ok).toBe(true);
+    expect(check(report, "attach-target")).toMatchObject({
+      status: "info",
+      fixHint: expect.stringContaining("--browser-profile chrome-live doctor --deep"),
+    });
+    expect(check(report, "extension-version")).toBeUndefined();
+  }
 });
 
 it.each([false, true])("keeps managed launch warnings non-fatal (headless=%s)", (headless) => {

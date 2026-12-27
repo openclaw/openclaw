@@ -353,6 +353,52 @@ describe("browser manage output", () => {
     expectHumanOutput(code);
   });
 
+  it.each([
+    ["open", true],
+    ["closed", false],
+  ])("deep doctor JSON says running only when Chrome is %s", async (_name, open) => {
+    let helperRunning = false;
+    gateway.mockImplementation(async (_method, _opts, req) => {
+      helperRunning ||= req.path === "/tabs";
+      if (!open && (req.path === "/tabs" || req.path === "/snapshot")) {
+        throw new Error("Could not connect to Chrome");
+      }
+      const responses: Record<string, Record<string, unknown>> = {
+        "/": makeStatus({ running: helperRunning, pageReady: open }),
+        "/doctor": { checks: [], status: makeStatus({ running: false }) },
+        "/profiles": { profiles: [] },
+        "/tabs": { running: true, tabs: [] },
+        "/snapshot": { ok: true, format: "aria", nodes: [{}] },
+      };
+      return responses[req.path ?? ""] ?? {};
+    });
+
+    await run(["--browser-profile", "chrome-live", "--json", "doctor", "--deep"]);
+
+    expect(JSON.parse(capture.runtimeLogs[0] ?? "")).toMatchObject({
+      ok: open,
+      status: { running: open },
+    });
+  });
+
+  it("does not call Chrome running when only its helper is", async () => {
+    mockDoctor({ checks: [], status: makeStatus({ running: true, pageReady: false }) });
+
+    await run(["--browser-profile", "chrome-live", "doctor"]);
+
+    expect(lastRuntimeLog()).toContain("INFO browser: not attached");
+    expect(gateway.mock.calls.map((call) => call[2]?.path)).not.toContain("/tabs");
+  });
+
+  it("leaves info out of a browser check that ran", async () => {
+    mockDoctor({ checks: [], status: makeStatus({ running: true }) });
+
+    await run(["--json", "doctor"]);
+
+    const { checks } = JSON.parse(capture.runtimeLogs[0] ?? "") as { checks: { name: string }[] };
+    expect(checks.find((check) => check.name === "browser")).not.toHaveProperty("info");
+  });
+
   it("prints one complete JSON browser doctor failure before setting exit status", async () => {
     mockDoctor(
       {

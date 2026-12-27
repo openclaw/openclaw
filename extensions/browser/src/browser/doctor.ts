@@ -58,14 +58,15 @@ export function buildBrowserDoctorReport(params: {
   });
 
   if (transport === "chrome-mcp") {
+    const attached = status.running && status.pageReady !== false;
     checks.push({
       id: "attach-target",
       label: "Existing browser attach",
-      status: status.running ? "pass" : "info",
-      summary: status.running
+      status: attached ? "pass" : "info",
+      summary: attached
         ? "Chrome MCP target is reachable"
         : "Not attached; this check does not contact the browser",
-      ...(status.running
+      ...(attached
         ? {}
         : {
             fixHint: `Run openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep to test the connection.`,

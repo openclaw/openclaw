@@ -30,6 +30,7 @@ import {
   closeChromeMcpSession,
   getChromeMcpPid,
   getChromeMcpSessionOwner,
+  getChromeMcpStatus,
 } from "./chrome-mcp-session.js";
 import {
   ensureChromeMcpAvailable,
@@ -221,6 +222,25 @@ describe("chrome MCP page parsing", () => {
       (tab) => tab.url === "https://replacement.example",
     );
     expect(replacement?.targetId).not.toBe(oldTarget);
+  });
+
+  it("has no tab count until Chrome has listed its pages", async () => {
+    let open = false;
+    setChromeMcpSessionFactoryForTest(() =>
+      createPageSession({
+        onTool: {
+          list_pages: () =>
+            open ? undefined : textResult("Could not connect to Chrome: ECONNREFUSED", true),
+        },
+      }),
+    );
+
+    await expect(listChromeMcpTabs("chrome-live")).rejects.toThrow("Could not connect to Chrome");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: null });
+
+    open = true;
+    await listChromeMcpTabs("chrome-live");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 1 });
   });
 
   it("names the configured endpoint when endpoint attach fails", async () => {
