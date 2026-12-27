@@ -93,7 +93,7 @@ To search by keyword only, without `vector`, set `memory.search.provider: "none"
 
 ## Memory search
 
-With an embedding provider, `memory_search` combines search by meaning with keyword search. OpenAI embeddings are the default. Set `memory.search.provider` to use another provider or a local model. See [Memory search](/concepts/memory-search).
+With an embedding provider, `memory_search` combines search by meaning with keyword search. Without a provider, `memory_search` uses keyword search only. Set `memory.search.provider` to choose a provider or a local model. See [Memory search](/concepts/memory-search).
 
 ## Memory engines
 

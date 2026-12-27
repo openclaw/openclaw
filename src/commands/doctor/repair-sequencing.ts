@@ -48,6 +48,7 @@ import { maybeRepairContextEnginePluginIdSelector } from "./shared/context-engin
 import { scanEmptyAllowlistPolicyWarnings } from "./shared/empty-allowlist-scan.js";
 import { maybeRepairExecSafeBinProfiles } from "./shared/exec-safe-bins.js";
 import { repairGoogleAdaptiveConfig } from "./shared/google-adaptive-config-repair.js";
+import { preserveImplicitOpenAIMemorySearch } from "./shared/implicit-openai-memory-search.js";
 import { preserveImplicitOpenAIPrimary } from "./shared/implicit-openai-primary.js";
 import {
   assertInstalledPluginIdRecoveryCurrent,
@@ -394,6 +395,7 @@ export async function runDoctorRepairSequence(params: {
     );
     const primaryRepair = await preserveImplicitOpenAIPrimary(state.candidate, { env });
     applyMutation(primaryRepair);
+    applyMutation(await preserveImplicitOpenAIMemorySearch(state.candidate, { env }));
     const googleAdaptiveRepair = await repairGoogleAdaptiveConfig(state.candidate, { env });
     applyMutation(googleAdaptiveRepair);
     const modelRepair = runWithCurrentPluginMetadata(() =>
@@ -494,6 +496,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
   const steps = [
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
     (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
+    (cfg: OpenClawConfig) => preserveImplicitOpenAIMemorySearch(cfg, { env: params.env }),
     (cfg: OpenClawConfig) => repairGoogleAdaptiveConfig(cfg, { env: params.env }),
     (cfg: OpenClawConfig) =>
       params.runWithCurrentPluginMetadata(() =>

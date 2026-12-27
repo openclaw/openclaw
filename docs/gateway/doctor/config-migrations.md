@@ -22,6 +22,7 @@ Run `openclaw doctor --fix` to move an old config to the current format. This pa
 - If one plugin's repair fails, Doctor leaves its config alone and continues. Repair the plugin, then rerun `openclaw doctor --fix`.
 - If a migration changes how a model is billed (subscription, API key, or CLI), Doctor reports the model and both routes.
 - If a config from 2026.11.6 or earlier has no primary model, Doctor saves the default it was using and prints how to change it.
+- If a config from 2026.12.21 or earlier has no memory search provider and OpenAI embeddings were available, Doctor and Gateway startup save `memory.search.provider: "openai"`.
 - `openclaw update status` lists repairs that wait for a plugin to be installed.
 
 ## Legacy config keys

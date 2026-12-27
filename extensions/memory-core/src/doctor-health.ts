@@ -221,7 +221,7 @@ function resolveSelectedMemoryProvider(config: unknown, agentId: string): string
     return null;
   }
   const provider = normalizeOptionalLowercaseString(overrides?.provider ?? defaults?.provider);
-  return !provider || provider === "auto" ? "openai" : provider;
+  return !provider ? "none" : provider === "auto" ? "openai" : provider;
 }
 
 function createManagedLocalEmbeddingSetupCheck(

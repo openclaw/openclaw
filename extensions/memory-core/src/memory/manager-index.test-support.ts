@@ -364,7 +364,7 @@ export function createManagerIndexFixture(deps: {
     const cfg = isolateMemoryManagerTestConfig({
       memory: {
         search: {
-          ...(params.provider !== undefined ? { provider: params.provider } : {}),
+          provider: params.provider ?? "auto",
           model: params.model ?? "mock-embed",
           fallback: params.fallback,
           local: params.local,
