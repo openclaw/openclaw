@@ -2238,6 +2238,29 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("keeps a verified execution after a jobless failure and a terminal retry", async () => {
+    const h = forkRun(RECENT);
+    h.job.run_attempt = 2;
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    const empty = async () => ({ data: { jobs: [], total_count: 0 } });
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.attempt_number === 2 ? list(params) : empty();
+    actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.equal(run_id, h.run.id);
+      return { data: { ...h.run, run_attempt: attempt_number, conclusion: "failure" } };
+    };
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    h.run.run_attempt = 3;
+    for (const conclusion of ["cancelled", "skipped"]) {
+      h.run.conclusion = conclusion;
+      assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    }
+    actions.listJobsForWorkflowRunAttempt = empty;
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+  });
+
   it("includes CI-only waits at one and two weeks without shortening maintainer inactivity", async () => {
     const h = forkRun(RECENT);
     const start = NOW - 7 * DAY;

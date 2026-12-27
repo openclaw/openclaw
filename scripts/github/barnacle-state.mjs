@@ -677,6 +677,7 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
     run.status === "completed" && ["cancelled", "skipped"].includes(run.conclusion);
   const approvalIntervals = [];
   let releasedAt = 0;
+  let incomplete = false;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let jobs;
     try {
@@ -721,7 +722,8 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
         !job.steps?.some((step) => time(step.started_at)),
     );
     if (inspectTerminal && !unexecuted) {
-      return {};
+      incomplete = true;
+      continue;
     }
     const earlierAttempt = unexecuted && attempt < attempts;
     if (
@@ -740,7 +742,9 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
           return {};
         }
       } else if (inspectTerminal && !terminal) {
-        return {};
+        incomplete = true;
+        approvalSince = 0;
+        ownApproval = false;
       } else if (!starts.length && terminal) {
         if (!unexecuted) {
           return {};
@@ -773,6 +777,9 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
         approvalIntervals,
       };
     }
+  }
+  if (incomplete) {
+    return {};
   }
   if (releasedAt) {
     return { released: releasedAt, approvalIntervals };
