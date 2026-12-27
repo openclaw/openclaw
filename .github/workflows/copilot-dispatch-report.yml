@@ -1,0 +1,124 @@
+name: Report Copilot dispatch
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copilot-dispatch-report-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.event.label.name == 'copilot-ready' && github.event.sender.type == 'User' && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+      actions: read
+    steps:
+      - name: Wait for confirmed Copilot assignment
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..18}; do
+            assignees="$(gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" --jq '[.assignees[] | select(.type == "Bot") | .login] | join(",")')"
+            if grep -Eq '(^|,)(Copilot|copilot-swe-agent\[bot\])(,|$)' <<< "$assignees"; then
+              echo "confirmed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "confirmed=false" >> "$GITHUB_OUTPUT"
+          echo "Copilot assignment not confirmed; no report PR will be created."
+
+      - name: Checkout repository
+        if: steps.verify.outputs.confirmed == 'true'
+        uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+          fetch-depth: 0
+      - name: Resolve dispatch run
+        if: steps.verify.outputs.confirmed == 'true'
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          DISPATCH_WORKFLOW: copilot-dispatch.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # github.run_id is THIS report run. Resolve the sibling dispatch run:
+          # same issue title, same "issues" event, created in the same window.
+          since="$(date -u -d '25 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+          # gh api --jq takes a filter string only (no --arg), so pipe to jq.
+          run_id="$(gh api --method GET \
+            "repos/$REPOSITORY/actions/workflows/$DISPATCH_WORKFLOW/runs" \
+            -f event=issues -f per_page=100 -f "created=>=$since" \
+            | jq -r --arg title "$ISSUE_TITLE" \
+                '[.workflow_runs[] | select(.display_title == $title)] | sort_by(.created_at) | if length > 0 then .[-1].id else empty end' \
+            || true)"
+          if [[ -z "$run_id" ]]; then
+            echo "::error::Copilot dispatch run for this issue not found; refusing to write a report with a wrong link."
+            exit 1
+          fi
+          echo "url=$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$run_id" >> "$GITHUB_OUTPUT"
+
+
+      - name: Create deduplicated draft dispatch report
+        if: steps.verify.outputs.confirmed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ steps.dispatch.outputs.url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="reports/copilot-dispatch-issue-$ISSUE_NUMBER"
+          existing="$(gh pr list --repo "$REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            echo "Report PR #$existing already exists; skipping duplicate."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git checkout -B "$branch" "origin/$branch"
+          else
+            git checkout -B "$branch" origin/main
+          fi
+
+          mkdir -p reports
+          cat > "reports/copilot-dispatch-issue-$ISSUE_NUMBER.md" <<EOF
+          # Copilot dispatch report — issue #$ISSUE_NUMBER
+
+          - Dispatch confirmed by GitHub Actions.
+          - Source issue: https://github.com/$REPOSITORY/issues/$ISSUE_NUMBER
+          - Dispatch run: $RUN_URL
+          - This report confirms assignment only; it does not claim implementation completion.
+          - Copilot implementation PR, if any, requires separate human review and merge.
+          EOF
+          git add "reports/copilot-dispatch-issue-$ISSUE_NUMBER.md"
+          if git diff --cached --quiet; then
+            echo "Report is already up to date; no PR needed."
+            exit 0
+          fi
+          git commit -m "docs: report Copilot dispatch for issue #$ISSUE_NUMBER"
+          git push --force-with-lease origin "$branch"
+          gh pr create --repo "$REPOSITORY" --base main --head "$branch" --draft \
+            --title "Report Copilot dispatch for issue #$ISSUE_NUMBER" \
+            --body "Automated dispatch receipt. Confirms Copilot assignment only; implementation remains subject to human review. Source issue: https://github.com/$REPOSITORY/issues/$ISSUE_NUMBER. Actions run: $RUN_URL."

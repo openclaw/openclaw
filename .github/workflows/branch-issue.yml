@@ -1,0 +1,19 @@
+name: Create issue for new branch
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Existing branch to analyze
+        required: true
+        type: string
+
+jobs:
+  create-branch-issue:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created == true && github.ref_type == 'branch')
+    uses: svensons001/clawsweeper-branch-issue-workflow/.github/workflows/branch-issue.yml@main
+    with:
+      branch: ${{ inputs.branch }}
