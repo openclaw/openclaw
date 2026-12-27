@@ -208,7 +208,12 @@ export function withMcpOAuthLeaseSignal(
     const requestSignal = init?.signal;
     const signal = requestSignal ? AbortSignal.any([requestSignal, leaseSignal]) : leaseSignal;
     const response = await baseFetch(url, { ...init, signal });
-    assertCurrent?.();
+    try {
+      assertCurrent?.();
+    } catch (error) {
+      void response.body?.cancel().catch(() => undefined);
+      throw error;
+    }
     return response;
   };
 }
