@@ -26,6 +26,7 @@ import { runAdmittedUpdate } from "./update-command-admitted.js";
 import { withUpdateCandidateAdmission } from "./update-command-candidate-admission.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
+import type { MutableUpdateExecutionParams } from "./update-command-execution.types.js";
 import type { UpdateCommandExecutorOptions } from "./update-command-executor-options.js";
 import {
   captureUpdateCommandExecutorAuthority,
@@ -424,6 +425,7 @@ async function updateCommandInternal(
 
     const {
       executeMutableUpdate,
+      executeNodePackageUpdate,
       finishUpdate,
       finishAlreadyCurrentUpdate,
       continueMigratedUpdateInFreshProcess,
@@ -440,9 +442,7 @@ async function updateCommandInternal(
     let preUpdatePluginInstallRecords: Awaited<ReturnType<typeof prepareMutableUpdateRuntime>> = {};
     let mutableUpdatePrepared = false;
     let retainedRuntimeStep: UpdateStepResult | undefined;
-    const prepareMutableUpdate: Parameters<
-      typeof executeMutableUpdate
-    >[0]["prepareMutableUpdate"] = async (
+    const prepareMutableUpdate: MutableUpdateExecutionParams["prepareMutableUpdate"] = async (
       env,
       activationTimeoutMs,
       admitExecutor,
@@ -499,7 +499,7 @@ async function updateCommandInternal(
       mutableUpdatePrepared = true;
     };
 
-    const execution = await executeMutableUpdate({
+    const executionParams = {
       ...target,
       ...(packageInstallTarget
         ? { updateInstallKind: "package" as const, packageInstallTarget }
@@ -531,7 +531,11 @@ async function updateCommandInternal(
         presentation.suspend();
         progress.deferLedgerWrites();
       },
-    });
+    };
+    const execution =
+      executionParams.updateInstallKind === "package"
+        ? await executeNodePackageUpdate(executionParams)
+        : await executeMutableUpdate(executionParams);
     run.executorFence?.assertCurrent();
     if (!execution) {
       return;
