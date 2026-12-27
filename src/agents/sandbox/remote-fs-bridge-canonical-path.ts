@@ -140,6 +140,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   }
   const matches = new Set<string>();
   let verifiedBind: string | undefined;
+  const requested = params.containerPath.replace(/\/+$/u, "") || "/";
   let bestRoot = "";
   let policyPath: string | undefined;
   let offset = 0;
@@ -158,7 +159,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
         (other) => other.length > root.length && isPathInsideContainerRoot(other, alias),
       );
       if (visible && projection.startsWith("+") && physical?.startsWith("/")) {
-        verifiedBind ??= alias;
+        if (!verifiedBind || alias === requested) {
+          verifiedBind = alias;
+        }
       }
       matches.add(alias);
     }
@@ -170,7 +173,10 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     }
     const logical = path.posix.join(root, path.posix.relative(physical, pinnedPath));
     matches.add(logical);
-    if (physical.length > bestRoot.length) {
+    if (
+      physical.length > bestRoot.length ||
+      (physical.length === bestRoot.length && logical === requested)
+    ) {
       bestRoot = physical;
       policyPath = logical;
     }

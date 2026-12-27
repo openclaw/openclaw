@@ -95,6 +95,11 @@ async function authorizePhysicalReadPath(
 }
 
 function directoryFailure(message: string, filePath: string): Error {
+  if (message === "File tools cannot access an OpenClaw ID identity key.") {
+    return new Error(
+      "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
+    );
+  }
   if (message === "Invalid UTF-8 directory identity") {
     return new Error(
       `Invalid UTF-8 directory identity: ${filePath}. Choose a directory with a valid UTF-8 name.`,
@@ -143,7 +148,8 @@ async function authorizeDirectoryReadPath(
     const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
     // Prefer the physical spelling only when the bridge also exposes it as a policy path.
     const required = extra.includes(pinnedPath) ? pinnedPath : policyPath;
-    assertDirectoryReadAccess(policy, required);
+    // Carry an explicit trailing slash only across the same admitted path.
+    assertDirectoryReadAccess(policy, filePath === required + "/" ? filePath : required);
     const identities = new Set([policyPath, pinnedPath, ...extra]);
     identities.delete(required);
     for (const alias of identities) {

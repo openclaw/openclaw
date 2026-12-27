@@ -328,6 +328,43 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
   });
 
+  it("keeps a path-free identity-key refusal", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw new Error("File tools cannot access an OpenClaw ID identity key.");
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
+      message: "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
+    });
+  });
+
+  it("honors an explicitly supplied slash without granting its unslashed parent", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+    });
+    const grant = { path: globPath("/workspace/reports/**"), access: "read" } as const;
+    const sandbox = codexFsSandboxContext({ entries: [grant] });
+    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox })).resolves.toEqual({
+      entries: [],
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    const denied = codexFsSandboxContext({ entries: [grant, { ...grant, access: "deny" }] });
+    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox: denied })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(runShellCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps container-only advice without exposing a guest path", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {

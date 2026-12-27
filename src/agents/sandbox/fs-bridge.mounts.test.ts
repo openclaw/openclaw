@@ -108,6 +108,52 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "checks missing host bind names in the guest and fails closed on uncertain results",
+    async () => {
+      await withTempDir("directory-detached-", async (root) => {
+        const source = await fs.realpath(root);
+        const docs = path.join(source, "docs");
+        const guest = path.join(source, "guest");
+        const missing = path.join(source, "missing-host");
+        await fs.mkdir(docs);
+        let uncertain = false;
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: source, containerRoot: source, source: "workspace", writable: true },
+            { hostRoot: missing, containerRoot: guest, source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (uncertain && script.includes(" -ef ")) {
+              return { stdout: Buffer.from("?") };
+            }
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...(options?.args ?? [])],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
+        });
+        const resolve = () =>
+          guard.resolveDirectoryReadPolicyPath({
+            containerPath: docs,
+            hostPath: docs,
+            relativePath: "docs",
+            writable: true,
+          });
+        await expect(resolve()).resolves.toBe(docs);
+        await fs.symlink(docs, guest);
+        await expect(resolve()).resolves.toMatchObject({
+          policyPath: docs,
+          additionalPolicyPaths: [guest],
+        });
+        uncertain = true;
+        await expect(resolve()).rejects.toThrow("Cannot verify directory identity");
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");

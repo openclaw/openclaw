@@ -157,7 +157,11 @@ export function assertDirectoryReadAccess(
   }
   const normalized = normalizeSandboxAbsolutePath(rawPath, "directory path");
   const directory = normalized.replace(/\/$/u, "") || "/";
-  const access = matchingFsAccess(policy, directory, true);
+  const access = matchingFsAccess(
+    policy,
+    directory,
+    normalized.endsWith("/") ? "slash" : "directory",
+  );
   if (access === "none" || (!alternate && !access)) {
     throw new Error(`Codex fs sandbox denied read access to ${rawPath}`);
   }
@@ -166,7 +170,7 @@ export function assertDirectoryReadAccess(
 function matchingFsAccess(
   policy: ResolvedFsSandboxPolicy,
   rawPath: string,
-  directory = false,
+  directory?: "directory" | "slash",
 ): FsAccessMode | undefined {
   const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
@@ -177,7 +181,7 @@ function matchingFsAccess(
         : entry.matcher(target) ||
           (directory &&
             target !== "/" &&
-            (entry.access === "none" || entry.pattern.endsWith("/")) &&
+            (directory === "slash" || entry.access === "none" || entry.pattern.endsWith("/")) &&
             entry.matcher(target + "/"));
     if (!matches) {
       continue;
