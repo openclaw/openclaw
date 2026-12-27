@@ -204,6 +204,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 | `tools.exec.reviewer.thinking`        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | provider default         | Reviewer reasoning effort. Not inherited from the main agent.                                                                |
 | `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
 | `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
+| `tools.exec.allowMachines`            | string[]                                           | unset (none)             | [Saved SSH machines](#saved-ssh-machines) agents can use. An agent's own `exec.allowMachines` replaces it.                   |
 | `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
 | `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
 | `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
@@ -303,11 +304,11 @@ openclaw config set 'agents.entries.main.tools.exec.node' "node-id-or-name"
 
 Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ssh-machines). Anyone who can use an agent can ask it to run commands on that agent's allowed machines, as the SSH account saved for the machine. Access limits apply per agent, not per person.
 
-To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the allowed machines; leave them all off to allow none.
+Agents have no access until you set `tools.exec.allowMachines` for all agents, or `agents.entries.<id>.tools.exec.allowMachines` for one. Use machine names, or `["*"]` for every saved machine. See [Allow agents to use SSH machines](/nodes/node-exec#allow-agents-to-use-ssh-machines).
 
 Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
 
-Your exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command, even if it is on the allowlist.
+In `full` mode, SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each one, even if it is on the allowlist. `deny` and `allowlist` modes block them.
 
 If a command times out, check the remote machine before retrying. The command may still be running.
 

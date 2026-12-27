@@ -7,6 +7,7 @@ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
   executionContext?: SystemRunExecutionContext;
   pty?: boolean;
   sshNodes?: GatewayNodesConfig["ssh"];
+  missingSshAccess?: string;
   requestedNode?: string;
   boundNode?: string;
   foregroundWarnings?: string[];

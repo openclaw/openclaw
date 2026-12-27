@@ -13,7 +13,7 @@ import {
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
-import { sshNodeId } from "../../../../src/shared/ssh-nodes.js";
+import { ALL_SSH_MACHINES, sshNodeId } from "../../../../src/shared/ssh-nodes.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
@@ -34,6 +34,7 @@ import {
   agentDisplayName,
   PolicyActionRow,
   PolicyFailure,
+  readAllowedSshMachines,
   resolveConfigAgents,
   resolveNodeTargets,
 } from "./view-shared.tsx";
@@ -297,12 +298,16 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
 }
 
 function resolveAgentBindings(config: Record<string, unknown> | null) {
+  const allowedSsh = (agent?: Record<string, unknown>) => {
+    const allowed = readAllowedSshMachines(config, agent);
+    return allowed.includes(ALL_SSH_MACHINES) ? undefined : new Set(allowed.map(sshNodeId));
+  };
   const fallbackAgent = {
     id: "main",
     name: undefined,
     isDefault: true,
     binding: null,
-    allowedSsh: undefined,
+    allowedSsh: allowedSsh(),
   };
   if (!config) {
     return { defaultBinding: null, agents: [fallbackAgent] };
@@ -319,13 +324,7 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
       name: entry.name,
       isDefault: entry.isDefault,
       binding: normalizeNullableString(execEntry.node),
-      allowedSsh: Array.isArray(execEntry.allowMachines)
-        ? new Set(
-            execEntry.allowMachines
-              .filter((name): name is string => typeof name === "string")
-              .map(sshNodeId),
-          )
-        : undefined,
+      allowedSsh: allowedSsh(entry.record),
     };
   });
 

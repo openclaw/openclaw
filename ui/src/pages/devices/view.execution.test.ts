@@ -304,6 +304,8 @@ describe("devices execution settings", () => {
       ...agentsConfig({
         main: { tools: { exec: { allowMachines: ["Lab"] } } },
         research: { tools: { exec: { allowMachines: [], node: "ssh:Office" } } },
+        all: { tools: { exec: { allowMachines: ["*"] } } },
+        unset: {},
       }),
     };
     const nodes = ["Lab", "Office"].map((name) => ({
@@ -321,6 +323,45 @@ describe("devices execution settings", () => {
       "__default__",
       "ssh:Office",
     ]);
+    const choices = (id: string) =>
+      Array.from(rowSelect(section, id).options, (option) => option.value);
+    expect(choices("all")).toEqual(["__default__", "ssh:Lab", "ssh:Office"]);
+    expect(choices("unset")).toEqual(["__default__"]);
+  });
+
+  it("uses the global SSH default for agents without their own list", () => {
+    const configForm = {
+      ...agentsConfig({ main: {}, locked: { tools: { exec: { allowMachines: [] } } } }),
+      tools: { exec: { allowMachines: ["*"] } },
+    };
+    const nodes = [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }];
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    const choices = (id: string) =>
+      Array.from(rowSelect(section, id).options, (option) => option.value);
+    expect(choices("main")).toEqual(["__default__", "ssh:Lab"]);
+    expect(choices("locked")).toEqual(["__default__"]);
+  });
+
+  it("shows when a saved SSH machine still needs agent access", () => {
+    const render = (allowMachines?: string[], global?: string[]) => {
+      const configForm = {
+        tools: { exec: { allowMachines: global } },
+        gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22 } } } },
+        ...agentsConfig({ main: { tools: { exec: { allowMachines } } } }),
+      };
+      return renderDevicesContainer({
+        nodes: [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }],
+        configForm,
+        savedConfig: configForm,
+        canAdmin: true,
+      }).textContent;
+    };
+    expect(render()).toContain("No agent can use it yet");
+    expect(render([])).toContain("No agent can use it yet");
+    expect(render(["Lab"])).not.toContain("No agent can use it yet");
+    expect(render(["*"])).not.toContain("No agent can use it yet");
+    expect(render(undefined, ["*"])).not.toContain("No agent can use it yet");
+    expect(render([], ["*"])).toContain("No agent can use it yet");
   });
 
   it("resolves a paired binding by name when its SSH namesake is excluded", () => {

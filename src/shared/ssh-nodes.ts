@@ -1,6 +1,12 @@
 import type { GatewayNodesConfig } from "../config/types.gateway.js";
 import type { NodeListNode } from "./node-list-types.js";
 
+export const ALL_SSH_MACHINES = "*";
+
+export function allowsSshMachine(allowed: readonly string[] | undefined, name: string): boolean {
+  return allowed?.includes(ALL_SSH_MACHINES) === true || allowed?.includes(name) === true;
+}
+
 export function sshNodeId(name: string) {
   return `ssh:${encodeURIComponent(name)}`;
 }

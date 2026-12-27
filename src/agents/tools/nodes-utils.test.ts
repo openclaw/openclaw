@@ -118,7 +118,7 @@ describe("resolveNodeIdFromList defaults", () => {
 });
 
 describe("listNodes", () => {
-  it("offers node execution for a permitted SSH-only device without making it a default target", async () => {
+  it("offers saved SSH machines only to agents that allow them", async () => {
     const lab = node({
       nodeId: "ssh:Lab",
       displayName: "Lab",
@@ -128,15 +128,43 @@ describe("listNodes", () => {
     gatewayMocks.callGatewayTool.mockResolvedValueOnce({ nodes: [lab] });
     const config = {
       gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22 } } } },
-      agents: { entries: { main: {}, research: { tools: { exec: { allowMachines: [] } } } } },
+      agents: {
+        entries: {
+          main: { tools: { exec: { allowMachines: ["*"] } } },
+          listed: { tools: { exec: { allowMachines: ["Lab"] } } },
+          other: { tools: { exec: { allowMachines: ["Office"] } } },
+          empty: { tools: { exec: { allowMachines: [] } } },
+          unset: {},
+        },
+      },
     };
     const availability = await loadNodeExecAvailability();
-    const main = { config, agentId: "main" };
-    const research = { config, agentId: "research" };
-    expect(availability.isAvailable(undefined, main)).toBe(true);
-    expect(availability.isAvailable("Lab", main)).toBe(true);
-    expect(availability.isAvailable("ssh:Lab", research)).toBe(false);
-    expect(availability.isAvailable(undefined, research)).toBe(false);
+    for (const agentId of ["main", "listed"]) {
+      expect(availability.isAvailable(undefined, { config, agentId })).toBe(true);
+      expect(availability.isAvailable("Lab", { config, agentId })).toBe(true);
+    }
+    for (const agentId of ["other", "empty", "unset", "unknown"]) {
+      expect(availability.isAvailable("ssh:Lab", { config, agentId })).toBe(false);
+      expect(availability.isAvailable(undefined, { config, agentId })).toBe(false);
+    }
+    const inherited = (allowMachines: string[]) => ({
+      ...config,
+      tools: { exec: { allowMachines } },
+    });
+    const allows = (agentId: string, allowMachines: string[]) =>
+      availability.isAvailable("Lab", { config: inherited(allowMachines), agentId });
+    expect(allows("unset", ["*"])).toBe(true);
+    expect(allows("unset", ["Lab"])).toBe(true);
+    expect(allows("unset", ["Office"])).toBe(false);
+    expect(allows("listed", [])).toBe(true);
+    expect(allows("other", ["*"])).toBe(false);
+    expect(allows("empty", ["*"])).toBe(false);
+
+    const { agents: _agents, ...withoutRoster } = config;
+    const main = { config: withoutRoster, agentId: "main" };
+    expect(availability.isAvailable("Lab", main)).toBe(false);
+    const { agents: _inheritedAgents, ...globalOnly } = inherited(["*"]);
+    expect(availability.isAvailable("Lab", { config: globalOnly, agentId: "main" })).toBe(true);
   });
 
   it("requires an ID when a connected device and SSH machine share a name", () => {

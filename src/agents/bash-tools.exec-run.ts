@@ -91,7 +91,7 @@ import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import { describeMissingSshAccess, resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -542,6 +542,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               workdir,
               executionContext,
               sshNodes,
+              missingSshAccess: defaults?.participationRoot
+                ? undefined
+                : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],

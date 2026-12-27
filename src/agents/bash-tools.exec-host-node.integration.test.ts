@@ -409,6 +409,45 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
   });
 });
 
+it.each([
+  { access: "unset", tools: undefined, host: "node" as const, node: undefined },
+  { access: "unset", tools: undefined, host: undefined, node: "ssh:cedar" },
+  { access: "unset", tools: undefined, host: undefined, node: "cedar" },
+  { access: "empty", tools: { exec: { allowMachines: [] } }, host: undefined, node: "cedar" },
+])(
+  "tells an agent with $access SSH access which setting to change for node=$node",
+  async ({ tools, host, node }) => {
+    const paired = { nodeId: "paired", connected: true, commands: ["system.which"] };
+    const cedar = { nodeId: "ssh:cedar", displayName: "cedar", commands: ["system.run"] };
+    const tool = createExecTool({
+      config: {
+        gateway: {
+          nodes: { ssh: { cedar: { host: "private.example", user: "operator", port: 22 } } },
+        },
+        agents: { entries: { research: { tools } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    for (const nodes of [[cedar], [paired, cedar]]) {
+      rpc.mockResolvedValueOnce({ nodes });
+      const error: unknown = await tool
+        .execute("denied", { host, node, command: request.command })
+        .catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      const { message } = error as Error;
+      expect(message).toContain("no access to saved SSH machines");
+      expect(message).toContain("agents.entries.research.tools.exec.allowMachines");
+      expect(message).toContain("or in tools.exec.allowMachines for every agent");
+      expect(message).not.toContain("private.example");
+      if (!node) {
+        expect(message).not.toContain("cedar");
+      }
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list", "node.list"]);
+  },
+);
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
