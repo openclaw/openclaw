@@ -204,6 +204,8 @@ function currentInputSends(
       lastAssistant: segment?.lastAssistant,
       currentAssistant: segment?.lastAssistant,
       keptAnswer: segment?.keptAnswer,
+      reasoningLevel: params.reasoningLevel,
+      thinkingLevel: params.thinkLevel,
       sourceReplyDeliveryState: segment?.sourceReplyDeliveryState,
       assistantMessageIndex: segment?.messageEnd,
       messagingToolSourceReplyPayloads: receipts.messagingToolSourceReplyPayloads,

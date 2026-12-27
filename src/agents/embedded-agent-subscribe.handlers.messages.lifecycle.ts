@@ -49,6 +49,7 @@ import {
   promoteThinkingTagsToBlocks,
 } from "./embedded-agent-utils.js";
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
+import { getSteeringMessageIdentity } from "./sessions/steering-message-identity.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 
 function isRegisteredToolName(
@@ -90,7 +91,13 @@ export function handleMessageEnd(
   assistantReasoning?: AssistantSnapshotReasoning,
 ): void | Promise<void> {
   const msg = evt.message;
-  if (msg.role === "user" && ctx.state.lastAssistant) {
+  // A queued input can arrive before a retry emits its first assistant message.
+  // Even an empty initial segment owns the sends inherited from the last attempt.
+  if (
+    msg.role === "user" &&
+    (ctx.state.lastAssistant ||
+      (ctx.state.answerSegments.length === 0 && getSteeringMessageIdentity(msg)))
+  ) {
     // A completion hook may release these blocks after the input changes.
     // Only the first input can inherit sends from a preceding attempt.
     if (ctx.state.answerSegments.length === 0) {

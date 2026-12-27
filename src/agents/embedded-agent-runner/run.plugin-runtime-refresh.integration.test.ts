@@ -1190,6 +1190,21 @@ it.each([
   }
 });
 
+async function unstreamedReplies(result: Awaited<ReturnType<typeof run>>) {
+  const { replyPayloads } = await buildReplyPayloads({
+    payloads: result.payloads ?? [],
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+  });
+  return replyPayloads;
+}
+
 it.each([
   "sent selection",
   "unsent selection",
@@ -1277,17 +1292,7 @@ it.each([
       sourceReplyDeliveryMode: "automatic",
     });
     expect(attempt).toHaveBeenCalledTimes(2);
-    const { replyPayloads } = await buildReplyPayloads({
-      payloads: result.payloads ?? [],
-      messagingToolSentTexts: result.messagingToolSentTexts,
-      messagingToolSentTargets: result.messagingToolSentTargets,
-      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
-      messageProvider: "telegram",
-      originatingTo: "telegram:123",
-      blockStreamingEnabled: false,
-      blockReplyPipeline: null,
-      replyToMode: "off",
-    });
+    const replyPayloads = await unstreamedReplies(result);
     expect(replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
       steered
         ? [[], scenario === "generated after steer" || repeatFile ? [chart] : []]
@@ -1295,6 +1300,113 @@ it.each([
     );
     expect(replyPayloads.map((payload) => payload.text)).toEqual(
       steered ? ["Ready.", "Checked."] : ["Ready."],
+    );
+  },
+);
+
+it.each(["repeat", "file", "reasoning", "disabled"] as const)(
+  "delivers a new input accepted during account recovery (%s)",
+  async (scenario) => {
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const { createSubscribedSessionHarness, emitToolRun } =
+      await import("../embedded-agent-subscribe.e2e-harness.js");
+    const { setSteeringMessageIdentity } = await import("../sessions/steering-message-identity.js");
+    const { readSubscriptionCompletionEvidence } =
+      await import("./run/subscription-completion-evidence.js");
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const { runId, sessionId } = fixtureRunParams();
+    const replyOperation = createReplyOperation({
+      sessionId,
+      sessionKey: "agent:main:retry-test",
+      resetTriggered: false,
+    });
+    onTestFinished(() => replyOperation.complete());
+    const file = scenario === "file";
+    const early = file || scenario === "repeat";
+    const sent = "The report is ready.";
+    const url = "https://example.test/report.pdf";
+    const mediaUrls = file ? [url] : [];
+    const first = early ? sent : "Checked.";
+    const reasoningLevel = scenario === "reasoning" ? "on" : "off";
+    await queueAccountRetry(sent, {
+      ...delivered({ text: sent, mediaUrls }),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: mediaUrls,
+    });
+    attempt.mockImplementationOnce(async () => {
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId,
+        reasoningMode: reasoningLevel,
+        thinkingLevel: "medium",
+      });
+      onTestFinished(() => subscription.unsubscribe());
+      const message = (value: unknown) => {
+        emit({ type: "message_start", message: value });
+        emit({ type: "message_end", message: value });
+      };
+      const steer = (text: string) => {
+        const input = userMessage(text);
+        setSteeringMessageIdentity(input, text);
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+        message(input);
+      };
+      if (early) {
+        steer("Please repeat it exactly.");
+      }
+      if (file) {
+        emitToolRun({
+          emit,
+          toolName: "report",
+          toolCallId: "regenerate",
+          isError: false,
+          result: { details: { media: { mediaUrl: url } } },
+        });
+      }
+      const answer = buildEmbeddedRunnerAssistant({
+        content: [
+          { type: "thinking", thinking: "Checked the report." },
+          { type: "text", text: first },
+        ],
+      });
+      message(answer);
+      let last = answer;
+      if (!file) {
+        steer("What else?");
+        last = assistant("Nothing else.");
+        message(last);
+      }
+      await subscription.waitForPendingEvents();
+      const evidence = readSubscriptionCompletionEvidence(subscription);
+      expect(evidence.toolMediaUrls ?? []).toEqual(mediaUrls);
+      return makeAttemptResult({
+        ...evidence,
+        answerSegments: subscription.answerSegments,
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
+      });
+    });
+    const result = await run({
+      replyOperation,
+      sessionKey: replyOperation.key,
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+      reasoningLevel,
+      thinkLevel: "medium",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const replyPayloads = await unstreamedReplies(result);
+    expect(replyPayloads.flatMap((item) => item.mediaUrls ?? [])).toEqual(mediaUrls);
+    expect(replyPayloads.filter((item) => !item.isReasoning).map((item) => item.text)).toEqual(
+      file ? [first] : [first, "Nothing else."],
+    );
+    expect(replyPayloads.filter((item) => item.isReasoning).map((item) => item.text)).toEqual(
+      scenario === "reasoning" ? ["Checked the report."] : [],
     );
   },
 );
@@ -1386,17 +1498,7 @@ it.each(["tool reply", "mixed files", "deleted progress"] as const)(
       sourceReplyDeliveryMode: "automatic",
     });
     expect(attempt).toHaveBeenCalledTimes(2);
-    const { replyPayloads } = await buildReplyPayloads({
-      payloads: result.payloads ?? [],
-      messagingToolSentTexts: result.messagingToolSentTexts,
-      messagingToolSentTargets: result.messagingToolSentTargets,
-      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
-      messageProvider: "telegram",
-      originatingTo: "telegram:123",
-      blockStreamingEnabled: false,
-      blockReplyPipeline: null,
-      replyToMode: "off",
-    });
+    const replyPayloads = await unstreamedReplies(result);
     expect(replyPayloads.map((item) => item.text)).toEqual(["Ready.", reply]);
     const prior = replyPayloads[0]!;
     if (tool) {
