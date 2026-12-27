@@ -1377,7 +1377,7 @@ describe("Barnacle maintainer handoffs", () => {
         (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
       h.state.comments[0] = comment(1, noticeBody(h.state.pr), "2026-10-10T00:00:00Z");
       assert.equal((await scan(NOW)).reason, "maintainer-handoff");
-      assert.equal((await scan(NOW)).since, Date.parse(firstProof));
+      assert.equal((await scan(NOW)).since, Date.parse(marker.updated_at));
       assert.equal((await scan(Date.parse("2026-10-17T00:00:00Z"))).reason, "maintainer-handoff");
       const request = h.state.reviews[0];
       request.state = "DISMISSED";
@@ -1404,6 +1404,31 @@ describe("Barnacle maintainer handoffs", () => {
       });
       assert.deepEqual(await queue(due - 1), []);
       assert.partialDeepStrictEqual((await queue(due))[0], { since: resumed, priority: "remind" });
+      const fresh = Date.parse(marker.updated_at);
+      h.state.reviews.at(-1).submittedAt = new Date(fresh + 9 * DAY).toISOString();
+      assert.partialDeepStrictEqual((await queue(fresh + 10 * DAY))[0], {
+        since: new Date(fresh).toISOString(),
+        priority: "remind",
+      });
+      const original = marker.body;
+      marker.body =
+        reviewHistory(
+          marker.updated_at,
+          status === READY ? "passed." : "needs real behavior proof before merge.",
+        ) + marker.body.replaceAll(marker.updated_at, "2026-10-20T00:00:00Z");
+      marker.updated_at = "2026-10-20T00:00:00Z";
+      assert.partialDeepStrictEqual((await queue(fresh + 10 * DAY))[0], {
+        since: new Date(fresh).toISOString(),
+        priority: "remind",
+      });
+      h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-14T00:00:00Z" }];
+      assert.partialDeepStrictEqual((await queue(fresh + 10 * DAY))[0], {
+        task: "authorize CI",
+        since: new Date(fresh).toISOString(),
+      });
+      h.state.workflowRuns = [];
+      marker.body = original;
+      marker.updated_at = "2026-10-12T00:00:00Z";
       h.state.reviews = [];
       h.state.pr.labels = ["stale"];
       h.state.timeline.push(statusEvent(status, "2026-10-05T00:00:00Z", "unlabeled"));

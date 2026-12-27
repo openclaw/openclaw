@@ -437,13 +437,34 @@ function latestForcePush(snapshot, through = Infinity) {
 }
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
-  const start = reviewWaitStart(snapshot, marker, since, status, end);
-  return Math.max(
-    start,
-    ...(snapshot.changeRequests ?? [])
-      .filter((request) => request.resumed && request.at > start && request.until <= end)
-      .map((request) => request.until),
-  );
+  let start = reviewWaitStart(snapshot, marker, since, status, end);
+  if (!snapshot.changeRequests?.length) {
+    return start;
+  }
+  const confirmations = marker.reviews
+    .filter((review) =>
+      status === READY_FOR_MAINTAINER ? review.ready : review.blocked || review.decision,
+    )
+    .map((review) => review.at);
+  if (matchesHandoff(marker, status)) {
+    confirmations.push(marker.at);
+  } else if (typedOutgoing(snapshot, marker, status, since, end)) {
+    confirmations.push(marker.prior);
+  }
+  const initial = start;
+  for (const request of snapshot.changeRequests) {
+    if (request.at <= initial || request.at > end) {
+      continue;
+    }
+    const resumed = Math.min(
+      request.resumed ? request.until : Infinity,
+      ...confirmations.filter((at) => at > request.at),
+    );
+    if (Number.isFinite(resumed) && resumed <= end) {
+      start = Math.max(start, resumed);
+    }
+  }
+  return start;
 }
 
 function reviewWaitStart(snapshot, marker, since, status, end) {
@@ -1004,7 +1025,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     timeline,
     pr: { ...snapshot.pr, labels },
     changeRequestedAt,
-    changeRequests: changeRequests.filter(({ until }) => !until || until <= approvalStart),
+    changeRequests,
   };
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
