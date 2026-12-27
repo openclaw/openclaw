@@ -82,7 +82,6 @@ export function createSlackNativeProgressTransport(params: {
       ...(update.text ? { text: update.text } : {}),
       ...(update.chunks?.length ? { chunks: update.chunks } : {}),
     });
-    // session.delivered can refer to an earlier update. Keep rejected tasks out of the snapshot.
     if (result === "stopped") {
       return false;
     }

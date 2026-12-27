@@ -12,7 +12,6 @@ export type SlackStreamSession = {
   channel: string;
   threadTs: string;
   stopped: boolean;
-  // A Stop click suppresses output immediately. The task card still needs a final stopStream.
   stoppedBySlack?: boolean;
   delivered: boolean;
   pendingText: string;
