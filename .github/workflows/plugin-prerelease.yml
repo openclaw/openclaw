@@ -480,7 +480,7 @@ jobs:
                   includePatterns: group.roots.map((root) => root.endsWith(".test.ts") ? root : `${root}/**/*.test.ts`),
                 })),
                 vitest_config: "",
-                vitest_max_workers: shard.extensionIds.some((extensionId) =>
+                vitest_max_workers: shard.extensionIds.every((extensionId) =>
                   extensionId.startsWith("memory-"),
                 )
                   ? 4

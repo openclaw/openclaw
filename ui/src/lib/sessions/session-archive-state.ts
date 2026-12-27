@@ -150,6 +150,13 @@ export function createSessionArchiveState(
       }
     },
     applyRow,
+    /** Every fact visibility() reads besides the published row: pending and archived keys. */
+    facts: () => [
+      ...[...pending].map(([key, entry]) => `pending\0${key}\0${entry.sessionId ?? ""}`),
+      ...[...confirmed].flatMap(([key, entry]) =>
+        entry.archived ? [`archived\0${key}\0${entry.sessionId}`] : [],
+      ),
+    ],
     apply: (result: SessionsListResult | null): SessionsListResult | null => {
       if (!result || confirmed.size === 0) {
         return result;

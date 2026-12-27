@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
@@ -126,12 +127,14 @@ export async function prepareGatewayKernelState(params: {
   const listGatewayStartupChannelPlugins = (registry = pluginRuntime.registry) =>
     listLoadedChannelPluginsForRegistry(registry);
   const desktopSessionRegistry = createDesktopSessionRegistry();
-  const nodeDesktopStreamBroker = (
-    await startupTrace.measure(
-      "node-desktop.runtime-import",
-      () => import("./desktop/node-stream-broker.js"),
-    )
-  ).createNodeDesktopStreamBroker();
+  const nodeDesktopStreamBroker = gatewaySubsystems.nodes
+    ? (
+        await startupTrace.measure(
+          "node-desktop.runtime-import",
+          () => import("./desktop/node-stream-broker.js"),
+        )
+      ).createNodeDesktopStreamBroker()
+    : undefined;
   const hostDesktopService = (
     await startupTrace.measure(
       "host-desktop.runtime-import",
@@ -154,7 +157,9 @@ export async function prepareGatewayKernelState(params: {
   await startupTrace.measure("device-identity", () =>
     loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
   );
-  await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+  if (gatewaySubsystems.nodes) {
+    await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+  }
   const workerEnvironmentRuntime = workerEnvironmentStartup
     ? await startupTrace.measure("worker-environments.runtime-imports", async () => {
         const workerModule = await import("./server-worker-environment-startup.js");
@@ -324,7 +329,7 @@ export async function prepareGatewayKernelState(params: {
     uniqueStrings([
       ...nextBaseGatewayMethods,
       ...listStartupChannelGatewayMethods(registry),
-    ]).filter((method) => isGatewayMethodAvailable(method, methodServices));
+    ]).filter((method) => isGatewayMethodAvailable(method, gatewaySubsystems, methodServices));
   const runtimeConfig = await startupTrace.measure("runtime.config", async () => {
     const { resolveGatewayRuntimeConfig } = await import("./server-runtime-config.js");
     return resolveGatewayRuntimeConfig({
@@ -408,7 +413,9 @@ export async function prepareGatewayKernelState(params: {
     },
     { scheduler, id: "auth/browser" },
   );
-  const nodeReapprovalCoordinator = createNodeReapprovalCoordinator(rateLimitConfig, { scheduler });
+  const nodeReapprovalCoordinator = gatewaySubsystems.nodes
+    ? createNodeReapprovalCoordinator(rateLimitConfig, { scheduler })
+    : undefined;
 
   const controlUiRootLifecycle = await startupTrace.measure("control-ui.root", () =>
     createGatewayControlUiRootLifecycle({
@@ -531,20 +538,25 @@ export async function prepareGatewayKernelState(params: {
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,
     log: log.child("openclaw-id"),
-    onOwnerAttention: (item, isCurrent) => {
+    onOwnerAttention: async (item, isCurrent) => {
       const ownerAccountId = resolveOpenClawIdOwnerAccount();
-      void resolveOpenClawIdOwnerProfile().then(
-        (owner) =>
-          connectionState.deliverNotification(
-            openclawIdAttentionIntent({
-              item,
-              ownerProfileId: owner?.profileId,
-              isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
-              isCurrent,
-            }),
-          ),
-        (error: unknown) => log.warn(`openclaw-id: owner alert skipped: ${String(error)}`),
-      );
+      try {
+        const owner = await resolveOpenClawIdOwnerProfile();
+        const intent = openclawIdAttentionIntent({
+          item,
+          ownerProfileId: owner?.profileId,
+          isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+          isCurrent,
+        });
+        if (item.kind === "kit-used") {
+          return await connectionState.deliverConfirmedNotification(intent);
+        }
+        connectionState.deliverNotification(intent);
+        return true;
+      } catch (error) {
+        log.warn(`openclaw-id: owner alert skipped: ${String(error)}`);
+        return false;
+      }
     },
   });
   void openclawIdService.loadTokenBindings();

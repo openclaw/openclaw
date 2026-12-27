@@ -60,7 +60,10 @@ import { resolveSlackAccountDirectTarget } from "./direct-target.js";
 import { resolveSlackEnterpriseUserTeamId } from "./enterprise-user-route.js";
 import { formatSlackError } from "./errors.js";
 import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js";
-import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
+import {
+  resolveRegisteredSlackGroupToolPolicy,
+  resolveSlackGroupRequireMention,
+} from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
 import { SLACK_PRESENTATION_CAPABILITIES } from "./presentation.js";
@@ -299,7 +302,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
     approvalCapability: slackApprovalCapability,
     groups: {
       resolveRequireMention: resolveSlackGroupRequireMention,
-      resolveToolPolicy: resolveSlackGroupToolPolicy,
+      resolveToolPolicy: resolveRegisteredSlackGroupToolPolicy,
     },
     bindings: {
       compileConfiguredBinding: ({ conversationId }) =>

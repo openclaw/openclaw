@@ -4,6 +4,13 @@ import { createSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/e
 import { mergeInstallInvocationEnv } from "./install.js";
 
 describe("mergeInstallInvocationEnv", () => {
+  it("carries forward an installed Docker config directory", () => {
+    const existingServiceEnv = { DOCKER_CONFIG: "/operator/docker", DOCKER_HOST: "ignored" };
+    expect(mergeInstallInvocationEnv({ env: {}, existingServiceEnv })).toEqual({
+      DOCKER_CONFIG: "/operator/docker",
+    });
+  });
+
   it("keeps the installed key when the caller only has a process-local reference", () => {
     const ref = "oc-sent-v2.fixture.end";
     const env = mergeInstallInvocationEnv({

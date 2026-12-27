@@ -1,8 +1,7 @@
-import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
-import { t } from "../../i18n/index.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -425,6 +424,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!this.usesMobileHost) {
       return;
     }
+    if (destination.area === "details") {
+      this.requestSessionDetails();
+    }
     this.syncMobilePresentationSession();
     if (destination.page?.key !== this.mobilePresentation.destination.page?.key) {
       this.mobilePresentation.sheetHeight = undefined;
@@ -505,58 +507,61 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.commitSidebarLayout(nextLayout, { dashboardPresentation: "personal" });
   }
 
-  private sideForkPending = false;
+  private sideChatLoading = false;
 
   protected async openSessionCompanion(
     state: ChatPageHost,
     question: string,
     draft = "",
   ): Promise<boolean> {
-    if (this.sideForkPending || !this.onPaneSessionChange || this.state !== state) {
+    if (this.sideChatLoading || !this.onPaneSessionChange || this.state !== state) {
       return false;
     }
     const parentSessionKey = state.sessionKey;
     const client = state.client;
     const agentId = resolveChatAgentId(state);
-    const row = selectedChatSessionRow(state);
+    const element = document.activeElement;
+    const focused = {
+      element,
+      value:
+        element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement
+          ? element.value
+          : null,
+    };
     const current = () =>
       this.isConnected &&
       this.state === state &&
       state.client === client &&
       state.sessionKey === parentSessionKey &&
       resolveChatAgentId(state) === agentId;
-    this.sideForkPending = true;
+    this.sideChatLoading = true;
     try {
-      const created = await state.sessions.createResult({
-        agentId,
-        parentSessionKey,
-        fork: true,
-        surface: "side-chat",
-        ...(row?.hasActiveRun || state.chatRunId ? { forkFrom: "last-completed" as const } : {}),
-        ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
-        ...(question ? { message: question } : {}),
-      });
-      if (!current()) {
-        return created?.initialRun.status === "started";
-      }
-      if (!created) {
-        throw new Error(state.sessionsError ?? t("newSession.createFailed"));
-      }
-      const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
-      const opened = this.onPaneSessionChange(this.paneId, created.key, {
-        splitRight: { draft: rejected ? question : draft },
-      });
-      if (rejected) {
-        showToast({ severity: "error", message: rejected.error });
-      }
-      return opened !== false || created.initialRun.status === "started";
+      const { openSideChat } = await retryControlUiImport(() => import("./side-chat.runtime.ts"));
+      this.sideChatLoading = false;
+      return (
+        current() &&
+        (await openSideChat(
+          {
+            owner: this,
+            context: this.context,
+            state,
+            parentSessionKey,
+            agentId,
+            current,
+            focused,
+            split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
+          },
+          question,
+          draft,
+        ))
+      );
     } catch (error) {
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
       return false;
     } finally {
-      this.sideForkPending = false;
+      this.sideChatLoading = false;
     }
   }
 

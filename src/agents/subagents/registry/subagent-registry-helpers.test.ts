@@ -15,6 +15,7 @@ import {
   safeRemoveAttachmentsDir,
   updateSubagentArchiveAtMs,
 } from "./subagent-registry-helpers.js";
+import { joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
 function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
   return createSubagentRunRecord({
     runId: "run-1",
@@ -45,6 +46,31 @@ it("preserves a valid UTF-8 prefix within the frozen-result byte budget", () => 
   expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
   expect(result).not.toContain("�");
   expect(result).toContain("[truncated: frozen completion output exceeded 100KB");
+});
+
+it.each([1, 99 * 1024, 100 * 1024])("bounds a joined result with a %i-byte answer", (size) => {
+  const result = joinHeldSubagentReply("early", "f".repeat(size));
+  expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
+  expect(result.startsWith("early\n\nf")).toBe(true);
+});
+
+it("keeps a joined result that exactly fits the budget", () => {
+  const answer = "f".repeat(100 * 1024 - 7);
+  expect(joinHeldSubagentReply("early", answer)).toBe(`early\n\n${answer}`);
+  expect(joinHeldSubagentReply("early", " early\n")).toBe("early");
+});
+
+it("gives the final answer every byte a short early reply leaves", () => {
+  const result = joinHeldSubagentReply("early", "f".repeat(100 * 1024));
+  expect(Buffer.byteLength(result, "utf8")).toBe(100 * 1024);
+});
+
+it("trims an oversized early reply before the final answer", () => {
+  const result = joinHeldSubagentReply("e".repeat(100 * 1024), "The deploy failed.");
+
+  expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
+  expect(result).toContain("[truncated: ");
+  expect(result.endsWith("\n\nThe deploy failed.")).toBe(true);
 });
 
 describe("updateSubagentArchiveAtMs", () => {

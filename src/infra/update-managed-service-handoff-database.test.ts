@@ -77,7 +77,7 @@ function acquire(store: ReturnType<typeof storeFor>, owner: string, key = root) 
   return result.lease;
 }
 
-function spawnNode(script: string, args: string[] = [], detached = false) {
+function spawnNode(script: string, args: string[], detached = false) {
   return spawn(
     process.execPath,
     ["--no-warnings", "--input-type=module", "--eval", script, ...args],

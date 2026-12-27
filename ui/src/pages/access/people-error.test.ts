@@ -133,3 +133,13 @@ describe("People error copy", () => {
     expect(peopleError(null, "load", unchanged).diagnostic).toBe("");
   });
 });
+
+it("redacts v2 node invitation fragments and explains membership conflicts", () => {
+  const failure = Object.assign(
+    new Error("openclaw-node://fixture.example/join#v=2&secret=do-not-log"),
+    { details: { code: "membership_changed" } },
+  );
+  const result = peopleError(failure, "update", (text) => text);
+  expect(result.message).toContain("review the current access");
+  expect(result.diagnostic).not.toMatch(/secret|do-not-log|openclaw-node/);
+});

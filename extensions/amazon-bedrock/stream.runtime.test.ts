@@ -294,6 +294,8 @@ describe("Bedrock thinking request composition", () => {
   it.each([
     ["profile default", profile, {}, 128_000, "medium"],
     ["Opus 5 default", opus, {}, 128_000, "high"],
+    ["Opus 5.6", claudeModel("global.anthropic.claude-opus-5-6"), {}, 128_000, "medium"],
+    ["Sonnet 5.6", claudeModel("global.anthropic.claude-sonnet-5-6"), {}, 128_000, "medium"],
     ["Sonnet 5 explicit off", sonnet, { reasoning: "off" }, 128_000, "low"],
     ["legacy budget exhausted", legacy, { reasoning: "minimal" }, 1024, undefined],
     ["explicit request cap", adaptive, { reasoning: "high", maxTokens: 32_000 }, 32_000, "high"],
@@ -626,6 +628,8 @@ describe("Bedrock prompt cache ownership", () => {
     "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "us-gov.anthropic.claude-sonnet-5-5",
     "global.anthropic.claude-opus-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "us.anthropic.claude-opus-4.8-v1:0",
   ])("keeps the regional wire ID and native long checkpoints for %s", async (id) => {
     vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);

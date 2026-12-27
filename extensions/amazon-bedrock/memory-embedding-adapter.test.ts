@@ -88,7 +88,6 @@ describe("bedrockMemoryEmbeddingProviderAdapter", () => {
 
     expect(first.runtime?.cacheKeyData).toMatchObject({ endpoint: firstEndpoint });
     expect(second.runtime?.cacheKeyData).toMatchObject({ endpoint: secondEndpoint });
-    expect(first.runtime?.cacheKeyData).not.toEqual(second.runtime?.cacheKeyData);
   });
 
   it("preserves existing cache identity for canonical AWS regional provider URLs", async () => {

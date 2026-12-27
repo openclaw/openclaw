@@ -6,6 +6,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
+import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createCrustaceanSlug } from "../session-slug.js";
 import {
@@ -47,6 +48,7 @@ import {
   readLiveRegistryWorktreeByOwner,
 } from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
+import { WorktreeMetadataUnavailableError } from "./repository-errors.js";
 import {
   resolveRegisteredRepository,
   resolveRepository,
@@ -59,6 +61,7 @@ import {
   withWorktreeRunEnd,
 } from "./run-end-lifecycle.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
+import { worktreeSourceFailures } from "./source-inspection-failures.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type {
   CreateManagedWorktreeParams,
@@ -322,8 +325,8 @@ export async function withWorktreeSources<T>(
         { signal: params.signal, assertCurrent: params.commitGuard },
       );
       if (!source.complete) {
-        throw new Error(
-          "Managed worktree source Git storage cannot be inspected safely. Repair its Git metadata before retrying.",
+        throw new WorktreeMetadataUnavailableError(
+          formatRunFailurePresentationText(worktreeSourceFailures.unavailableMetadata),
         );
       }
       const ancestors = prepareWorktreeSourcePaths(context, source.ownedPaths);

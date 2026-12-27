@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createSessionMcpRuntime } from "../../agents/agent-bundle-mcp-runtime.js";
 import type { SessionMcpRuntime } from "../../agents/agent-bundle-mcp-types.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   fetchMcpAppView,
   getMcpAppViewLease,
@@ -526,7 +527,7 @@ it("revalidates a cached App grant after HTTP transport preparation before writi
         });
       }),
   });
-  const preparing = createDeferred();
+  const preparing = createTestCheckpoint();
   const resume = createDeferred();
   try {
     for (const name of [
@@ -566,11 +567,7 @@ it("revalidates a cached App grant after HTTP transport preparation before writi
       return [{ address: "127.0.0.1", family: 4 }];
     });
     const revoked = call(viewId);
-    await awaitGateBeforeSettlement(
-      preparing.promise,
-      revoked,
-      "Tool never reached HTTP preparation",
-    );
+    await preparing.waitBefore(revoked, "Tool never reached HTTP preparation");
     entry.toolOverrides = { mcpToolsDeny: { parts: ["search"] } };
     resume.resolve();
     const response = await revoked;

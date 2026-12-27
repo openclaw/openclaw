@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -35,8 +36,7 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
     );
     await warmed.actor.release();
     const readSource = captureSessionEntryReadSource(f.database, undefined);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let current = true;
     const assertCurrent = () => {
       if (!current) {
@@ -45,16 +45,13 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
     };
     const heldWriter = runOpenClawAgentWriteAdmission(
       { agentId: f.scope.agentId, path: f.database.path },
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      enteredGate.wait,
     );
     let input: Awaited<ReturnType<typeof acquireSessionInputActor>>;
     let acquiring: ReturnType<typeof acquireSessionInputActor> | undefined;
     let write: Promise<unknown> | undefined;
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       acquiring = acquireSessionInputActor(
         { ...f.scope, target: f.target, readSource },
         { assertCurrent, assertReadable: assertCurrent },
@@ -71,11 +68,11 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
       void write.catch(() => {});
       expect(f.events()).toEqual([]);
       current = false;
-      release.resolve();
+      enteredGate.release();
       await expect(write).rejects.toThrow("Input authority revoked while waiting for the writer");
       expect(f.events()).toEqual([]);
     } finally {
-      release.resolve();
+      enteredGate.release();
       await heldWriter;
       await Promise.allSettled(write ? [write] : []);
       input ??= await acquiring;

@@ -233,10 +233,7 @@ function gatedCommandHarness(mode: "standalone" | "managed") {
   return { input, output, managed: true };
 }
 
-function waitForRuntimeAbort(
-  result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed,
-  onAbort = () => {},
-) {
+function waitForRuntimeAbort(result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed) {
   const started = createDeferred<AbortSignal>();
   vi.mocked(runWorkerDescriptor).mockImplementationOnce(async (_launch, options) => {
     const signal = options?.signal;
@@ -245,7 +242,6 @@ function waitForRuntimeAbort(
     }
     started.resolve(signal);
     await aborted(signal);
-    onAbort();
     return result;
   });
   return started.promise;

@@ -103,6 +103,94 @@ enum ChatMarkdownPreprocessor {
         }
     }
 
+    static func lastPreviewLink(
+        in excerpt: String,
+        continuation: Substring = "") -> (range: Range<String.Index>, label: String)?
+    {
+        guard excerpt.contains("[") else { return nil }
+        func parsed(_ input: String) -> (range: Range<String.Index>, label: String)? {
+            let source = MarkdownSourceMap(input)
+            func last(_ node: any Markup) -> (Range<String.Index>, String)? {
+                if node is Markdown.Link || node is Markdown.Image,
+                   let positions = node.range, let range = source.range(for: positions),
+                   range.lowerBound < excerpt.endIndex,
+                   let inline = node as? any InlineMarkup
+                {
+                    let label = inline.children.map { child in
+                        (child as? InlineCode)?.code ?? (child as? any InlineMarkup)?.plainText ?? ""
+                    }.joined()
+                    return (range, ChatMarkdownPreprocessor.markdownEscapedLiteral(label))
+                }
+                for child in node.children.reversed() {
+                    if let link = last(child) { return link }
+                }
+                return nil
+            }
+            return last(Document(parsing: input))
+        }
+        let complete = parsed(excerpt)
+        let tail = excerpt[(complete?.range.upperBound ?? excerpt.startIndex)...]
+        if tail.contains("["), !continuation.isEmpty {
+            let probe = String(decoding: continuation.utf16.prefix(4096), as: UTF16.self)
+            if let link = parsed(excerpt + probe), link.range.upperBound > excerpt.endIndex {
+                return link
+            }
+        }
+        return complete
+    }
+
+    static func accessibleExcerpt(_ prefix: String, from candidate: String, labelOnly: Bool = false) -> String {
+        guard prefix.contains("["), candidate.hasPrefix(prefix) else { return prefix }
+        let boundary = candidate.index(candidate.startIndex, offsetBy: prefix.count)
+        let source = MarkdownSourceMap(candidate)
+        var result = ""
+        var cursor = candidate.startIndex
+        func visibleLabel(_ node: any Markup) -> String {
+            guard let range = node.range.flatMap({ source.range(for: $0) }),
+                  range.lowerBound < boundary else { return "" }
+            if range.upperBound <= boundary, let inline = node as? any InlineMarkup { return inline.plainText }
+            let visible = candidate[range.lowerBound..<boundary]
+            if node is InlineCode { return String(visible.drop(while: { $0 == "`" })) }
+            if let text = node as? Markdown.Text {
+                if text.string.hasPrefix(visible) { return String(visible) }
+                let options = AttributedString
+                    .MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                let decoded = try? AttributedString(markdown: String(visible), options: options)
+                guard let decoded, text.string.hasPrefix(String(decoded.characters)) else { return String(visible) }
+                return String(decoded.characters)
+            }
+            return node.children.map(visibleLabel).joined()
+        }
+        func collect(_ node: any Markup) {
+            if let link = node as? Markdown.Link, let range = link.range.flatMap({ source.range(for: $0) }),
+               range.lowerBound >= cursor, range.lowerBound < boundary
+            {
+                result += candidate[cursor..<range.lowerBound]
+                let raw = candidate[range]
+                if labelOnly, range.upperBound > boundary {
+                    result += self.markdownEscapedLiteral(visibleLabel(link))
+                } else if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
+                    let label = visibleLabel(link)
+                    let target = destination.replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "&", with: "&amp;")
+                        .replacingOccurrences(of: "<", with: "\\<")
+                        .replacingOccurrences(of: ">", with: "\\>")
+                    result += "[\(self.markdownEscapedLiteral(label))](<\(target)>)"
+                } else {
+                    result += raw
+                }
+                cursor = range.upperBound
+                return
+            }
+            for child in node.children {
+                collect(child)
+            }
+        }
+        collect(Document(parsing: candidate))
+        if cursor < boundary { result += candidate[cursor..<boundary] }
+        return result
+    }
+
     private struct MarkdownImageCollector: MarkupWalker {
         private let markdown: String
         private lazy var sourceMap = MarkdownSourceMap(self.markdown)

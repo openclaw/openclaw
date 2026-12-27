@@ -91,7 +91,7 @@ export function pickerParams(
     gatewayName: { value: presentation.gatewayName ?? "" },
     suggestedProfile: { value: presentation.suggestedProfile },
     cloudProfilesRead: { value: presentation.catalogRead },
-    inventory: { value: { read: presentation.catalogRead } },
+    inventory: { value: { read: presentation.catalogRead, refresh: async () => {} } },
   });
   if (presentation.cloudProfileDisabledReason) {
     const original = hosted.environmentCloudDisabledReason;

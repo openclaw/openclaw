@@ -1,8 +1,10 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveFailureDisplayNames } from "../../agents/failure-display-names.js";
 import { resolveControlUiLinkLocation } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isBlockedHostnameOrIp } from "../../infra/net/ssrf.js";
 import { findControlUiSetting } from "../../shared/control-ui-settings/index.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   renderProviderFailureChannelText,
   resolveProviderFailureNotice,
@@ -22,11 +24,40 @@ export type ProviderNoticeOptions = NonNullable<
   linkStyle?: "anchor" | "address";
   cfg?: OpenClawConfig;
   askGatewayOwnerOnAuth?: true;
+  canViewLogs?: boolean;
   /** The reply owner knows both the editable fallback policy and the recipient's access. */
   fallbackSetting?: { agentId?: string };
   /** Early queue filtering needs safe text, but the provider may still choose a different sink. */
   preview?: true;
 };
+
+export function canOfferLogs(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  chatType: string | undefined,
+): boolean {
+  return (
+    chatType === "direct" &&
+    authority?.channelRecoverySource !== undefined &&
+    authority.canonicalIdentity !== null &&
+    !authority.participationCeiling &&
+    operatorScopeSatisfied("operator.read", authority.scopes)
+  );
+}
+
+function resolveExternalUrl(cfg: OpenClawConfig, path: string, hash = "") {
+  const location = resolveControlUiLinkLocation(cfg);
+  if (location?.origin.startsWith("https://")) {
+    const external = new URL(location.origin);
+    // Trust the operator's configured public origin, not the bind/remote host.
+    // A single-label intranet host or a private address isn't an external launcher.
+    if (/[.:]/u.test(external.hostname) && !isBlockedHostnameOrIp(external.hostname)) {
+      external.pathname = location.basePath + path;
+      external.hash = hash;
+      return external.href;
+    }
+  }
+  return undefined;
+}
 
 function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined) {
   if (cfg.gateway?.controlUi?.enabled === false) {
@@ -42,19 +73,11 @@ function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined
   const disclosure = entry.within && findControlUiSetting(entry.within)?.entry.label;
   const pagePlace = agentId ? page.title.replace(" > ", " → " + agentId + " → ") : page.title;
   const place = ["Settings", pagePlace, disclosure, entry.label].filter(Boolean).join(" → ");
-  const location = resolveControlUiLinkLocation(cfg);
-  let url: string | undefined;
-  if (location?.origin.startsWith("https://")) {
-    const external = new URL(location.origin);
-    // Trust the operator's configured public origin, not the bind/remote host.
-    // A single-label intranet host or a private address isn't an external launcher.
-    if (/[.:]/u.test(external.hostname) && !isBlockedHostnameOrIp(external.hostname)) {
-      external.pathname =
-        location.basePath + page.path + (agentId ? "/" + encodeURIComponent(agentId) : "");
-      external.hash = id;
-      url = external.href;
-    }
-  }
+  const url = resolveExternalUrl(
+    cfg,
+    page.path + (agentId ? "/" + encodeURIComponent(agentId) : ""),
+    id,
+  );
   return { label: "set up a fallback model", place, url };
 }
 
@@ -62,7 +85,8 @@ export function prepareProviderFailurePayload(
   payload: ReplyPayload,
   options?: ProviderNoticeOptions,
 ): ReplyPayload {
-  if (!payload.failure || getReplyPayloadMetadata(payload)?.providerNoticeRendered) {
+  const metadata = getReplyPayloadMetadata(payload);
+  if (metadata?.providerNoticeRendered || (!payload.failure && !metadata?.genericRunFailure)) {
     return payload;
   }
   const { cfg, preview } = options ?? {};
@@ -70,6 +94,23 @@ export function prepareProviderFailurePayload(
   const linkStyle =
     options?.linkStyle ??
     (channel === "telegram" || channel === "slack" || channel === "discord" ? "anchor" : "address");
+  if (!payload.failure) {
+    if (preview || !options?.canViewLogs || !cfg || !payload.text) {
+      return payload;
+    }
+    const url = resolveExternalUrl(cfg, "/logs");
+    if (!url) {
+      return payload;
+    }
+    const action = linkStyle === "anchor" ? `[View logs](<${url}>)` : `View logs: ${url}`;
+    return setReplyPayloadMetadata(
+      copyReplyPayloadMetadata(payload, {
+        ...payload,
+        text: `${payload.text} ${action}`,
+      }),
+      { providerNoticeRendered: true },
+    );
+  }
   const reason = payload.failure.failoverReason;
   const notice = resolveProviderFailureNotice(payload.failure, {
     ...(!preview ? options : undefined),

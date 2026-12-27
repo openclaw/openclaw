@@ -32,6 +32,9 @@ type FleetProps = {
   session: (args: Params) => Promise<void>;
   dispatch: (args: Launch) => Promise<void>;
   updated: number;
+  providers?: string[];
+  selectedProvider?: string;
+  onProvider?: (provider: string) => void;
 };
 function Metric(props: { label: string; count: number; icon: IconName; tone?: string }) {
   return (
@@ -228,14 +231,35 @@ function Machines(props: FleetProps) {
           .toLowerCase()
           .includes(query()),
     );
-  const canManage = () =>
+  const canManageWorkers = () =>
     !props.stale && props.host.connection.canAdmin && props.host.connection.canWrite;
+  const canManageLeases = () =>
+    !props.stale &&
+    props.host.connection.canWrite &&
+    (props.host.connection.canAdmin || props.ui.mode === "session");
   return (
     <section class="cb-card cb-leases">
       <div class="cb-toolbar">
         <Heading title={props.partial ? "Gateway workers only" : "Machines"} />
         <div class="cb-row">
           <Search label="Filter machines" onInput={setQuery} />
+          <Show when={props.ui.mode !== "off" && props.ui.mode !== "guarded" && props.onProvider}>
+            <label class="cb-row">
+              <span class="cb-hint">Provider</span>
+              <select
+                aria-label="Provider"
+                value={props.selectedProvider ?? ""}
+                disabled={props.pending}
+                onChange={(e) => props.onProvider?.(e.currentTarget.value)}
+              >
+                <option value="">Auto</option>
+                <option value="__all__">All available</option>
+                <For each={props.providers ?? []}>
+                  {(provider) => <option value={provider}>{provider}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
           <select aria-label="Lease state" onChange={(e) => setState(e.currentTarget.value)}>
             <option value="">All states</option>
             <For each={[...new Set(props.machines.map((r) => r.state))].filter(Boolean)}>
@@ -305,8 +329,8 @@ function Machines(props: FleetProps) {
                     <code class="cb-code">{row.id}</code>
                     <Copy host={props.host} value={row.id} />
                   </div>
-                  <Show when={canManage()}>
-                    {row.environmentId ? (
+                  {row.environmentId ? (
+                    <Show when={canManageWorkers()}>
                       <Show
                         when={row.attached}
                         fallback={
@@ -317,7 +341,9 @@ function Machines(props: FleetProps) {
                       >
                         <Attached row={row} send={props.session} pending={props.pending} />
                       </Show>
-                    ) : (
+                    </Show>
+                  ) : (
+                    <Show when={canManageLeases()}>
                       <div class="cb-row">
                         <For each={leaseActions(props.ui.mode, row.state)}>
                           {(op) => (
@@ -334,8 +360,8 @@ function Machines(props: FleetProps) {
                           )}
                         </For>
                       </div>
-                    )}
-                  </Show>
+                    </Show>
+                  )}
                 </div>
               </Show>
             </>

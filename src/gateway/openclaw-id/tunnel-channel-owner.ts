@@ -9,16 +9,20 @@ export type BrowserChannelStart = Pick<
 > & { hello: Bytes };
 export type BrowserChannelAdmission = {
   receipt: Bytes;
-  grant: Readonly<{
-    v: 2;
-    clawId: string;
-    generation: string;
-    bindingDigest: string;
-    accountId: string;
-    role: "owner";
-    grantId: string;
-    scopeDigest: string;
-  }>;
+  grant: Readonly<
+    {
+      v: 2;
+      clawId: string;
+      generation: string;
+      bindingDigest: string;
+      grantId: string;
+      scopeDigest: string;
+    } & (
+      | { role: "owner"; accountId: string }
+      | { role: "member"; accountId: string; memberRole: string }
+      | { role: "node"; nodeId: string }
+    )
+  >;
   isCurrent: () => boolean;
 };
 type Challenge = { challenge: Bytes; finish(response: Bytes): Promise<BrowserChannelAdmission> };
@@ -88,8 +92,10 @@ export function createTunnelChannelOwner(
         return refuse();
       }
       const { clawId, generation, grantId } = grant;
-      const principal = Object.freeze({
-        kind: "owner" as const,
+      const principal: OpenClawIdTunnelPrincipal = Object.freeze({
+        ...(grant.role === "member"
+          ? { kind: "member" as const, accountId: grant.accountId, role: grant.memberRole }
+          : { kind: grant.role }),
         peerKey: existing.peerKey,
         authority: Object.freeze({ v: 2 as const, clawId, generation, grantId }),
       });

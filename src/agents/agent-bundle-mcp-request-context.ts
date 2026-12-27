@@ -29,7 +29,7 @@ const callAuthorities = resolveGlobalSingleton<AsyncLocalStorage<CallAuthority>>
   () => new AsyncLocalStorage(),
 );
 
-function getSessionMcpToolCallAuthority(): (() => void) | undefined {
+export function getSessionMcpToolCallAuthority(): (() => void) | undefined {
   const current = callAuthorities.getStore();
   return typeof current === "function" ? current : current?.delegated;
 }

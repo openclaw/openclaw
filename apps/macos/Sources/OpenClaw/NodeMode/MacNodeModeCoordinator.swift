@@ -588,8 +588,6 @@ final class MacNodeModeCoordinator: NSObject {
               self.routeAuthorityAllowsInvoke(routeAuthorityGeneration, isPaused: false)
         else { return nil }
         let nativeTransport = try await self.openClawIDRoute?.task.value
-        // Direct routes retain their endpoint-scoped device credentials. Native node
-        // admission comes from W; it must never select operator pairing identity or tokens.
         let deviceAuth = Self.nodeDeviceAuthBinding(for: endpoint)
         let options = GatewayConnectOptions(
             role: "node",
@@ -1005,6 +1003,7 @@ extension MacNodeModeCoordinator {
     }
 
     static func nodeGatewayConnectionPausesRetry(_ error: Error) -> Bool {
+        if case OpenClawIDRetirementError.retired = error { return true }
         guard error is GatewayConnectAuthError, let problem = GatewayConnectionProblemMapper.map(error: error)
         else { return false }
         return problem.pauseReconnect && !problem.needsPairingApproval
@@ -1401,7 +1400,11 @@ extension MacNodeModeCoordinator {
             databaseURL: target.databaseURL, enrollmentID: target.enrollmentID, assertCurrent: {})
         let retired: Bool
         do {
-            retired = try await trust.savedEnrollment(hostname: target.hostname) == nil
+            if try await target.restoreV2(in: trust) != nil {
+                retired = true
+            } else {
+                retired = try await trust.savedEnrollment(hostname: target.hostname) == nil
+            }
         } catch {
             await trust.close()
             return
@@ -1410,7 +1413,11 @@ extension MacNodeModeCoordinator {
         guard retired,
               (try? self.openClawIDSelection.get())?.enrollmentID != target.enrollmentID,
               MacOpenClawIDDeviceStore.shared.load()?.nodeEnrollmentID != target.enrollmentID else { return }
-        try? await OpenClawIDNodeIdentityKeychainStore(enrollmentID: target.enrollmentID, purpose: .node).delete()
+        if target.clawID != nil {
+            OpenClawIDV2Credential.forget(enrollmentID: target.enrollmentID)
+        } else {
+            try? await OpenClawIDNodeIdentityKeychainStore(enrollmentID: target.enrollmentID, purpose: .node).delete()
+        }
     }
 
     /// The primary connection is this Mac's OpenClaw ID claw and no node key is selected for it.
@@ -1422,8 +1429,7 @@ extension MacNodeModeCoordinator {
 
     func isOpenClawIDTargetConnected(_ target: MacNodeOpenClawIDTarget) -> Bool {
         guard let selected = try? self.openClawIDSelection.get(),
-              selected.enrollmentID == target.enrollmentID,
-              selected.hostname == target.hostname,
+              selected.matches(target),
               self.connectedNodeId != nil, let route = self.openClawIDRoute else { return false }
         return (try? route.authority.check()) != nil
     }
@@ -1466,6 +1472,11 @@ extension MacNodeModeCoordinator {
     private func prepareNodeEndpoint() async throws -> GatewayConnection.EndpointSnapshot {
         try Task.checkCancellation()
         if let target = try self.openClawIDSelection.get(), self.openClawIDRoute == nil {
+            if let device = MacOpenClawIDDeviceStore.shared.load(), device.nodeEnrollmentID == target.enrollmentID,
+               let retirement = MacOpenClawIDDeviceStore.shared.retirement()
+            {
+                throw OpenClawIDRetirementError.retired(retirement.kind)
+            }
             let authority = MacNodeOpenClawIDRouteAuthority()
             let task = Task { [weak self] in
                 try await MacNodeOpenClawIDTransport.prepare(
@@ -1477,8 +1488,8 @@ extension MacNodeModeCoordinator {
                             self.enqueueRouteInvalidation(mode: .reconnectRefresh)
                         }
                     },
-                    onOwnerReset: { [weak self] in
-                        Task { @MainActor [weak self] in await self?.retireOpenClawIDTarget(target) }
+                    onRetired: { [weak self] reason in
+                        Task { @MainActor [weak self] in await self?.retireOpenClawIDTarget(target, reason: reason) }
                     })
             }
             self.openClawIDRoute = (authority, task)
@@ -1486,14 +1497,22 @@ extension MacNodeModeCoordinator {
         return try await self.currentNodeEndpoint()
     }
 
-    private func retireOpenClawIDTarget(_ target: MacNodeOpenClawIDTarget) async {
-        guard let selected = try? self.openClawIDSelection.get(),
-              selected.enrollmentID == target.enrollmentID, selected.hostname == target.hostname else { return }
+    private func retireOpenClawIDTarget(
+        _ target: MacNodeOpenClawIDTarget,
+        reason: OpenClawIDNodeEnrollmentError) async
+    {
+        guard let selected = try? self.openClawIDSelection.get(), selected.matches(target) else { return }
         let devices = MacOpenClawIDDeviceStore.shared
-        if let device = devices.load(), device.nodeEnrollmentID == target.enrollmentID {
-            await devices.remove(device, origin: .elsewhere)
-        } else {
-            self.selectOpenClawIDTarget(nil)
+        if var device = devices.load(), device.nodeEnrollmentID == target.enrollmentID {
+            if reason == .ownerReset {
+                await devices.remove(device, origin: .elsewhere)
+                return
+            }
+            device.nodeEnrollmentID = nil
+            devices.save(device)
+        }
+        self.selectOpenClawIDTarget(nil)
+        if target.clawID == nil {
             try? await OpenClawIDNodeIdentityKeychainStore(enrollmentID: target.enrollmentID, purpose: .node).delete()
         }
     }
@@ -1509,6 +1528,12 @@ extension MacNodeModeCoordinator {
             if self.openClawIDRoute?.authority === route.authority {
                 route.authority.revoke()
                 self.openClawIDRoute = nil
+                if case OpenClawIDRetirementError.retired = error,
+                   let target = try? self.openClawIDSelection.get(),
+                   let device = MacOpenClawIDDeviceStore.shared.load(), device.nodeEnrollmentID == target.enrollmentID
+                {
+                    await MacOpenClawIDDeviceStore.shared.recordRouteCheck(error, of: device)
+                }
             }
             throw error
         }

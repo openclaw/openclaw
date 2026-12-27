@@ -18,8 +18,11 @@ import {
   readCacheTtlCheckpoint,
   type CacheTtlCheckpoint,
 } from "../embedded-agent-runner/cache-ttl-checkpoint.js";
+import { findSessionForkTurn } from "../session-fork-requester.js";
 import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { prepareAgentCompactionWork } from "./compaction/preparation.js";
+import { createCompactionRequestBudget } from "./compaction/request-budget.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
@@ -835,44 +838,275 @@ it("shows a fork a still-running tool call as pending without writing the source
   });
 });
 
-it("gives a fork the session's tool-result projection checkpoint", async () => {
-  await withHistory("fork-cache-ttl-checkpoint", async ({ source, workspaceDir }) => {
-    await source.appendMessageAsync(makeUserMessage("Read the file", 1));
-    appendCalls(source, "sent");
-    appendResult(source, "sent");
-    const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
-    await source.appendCustomEntryAsync("openclaw.cache-ttl", {
-      prunedToolResults: [],
-      ambiguousToolResultBaseKeys: [],
-      frozenToolResults: [frozen],
+it.each([false, true])(
+  "gives a fork the tool-result projection checkpoint (compacted: %s)",
+  async (compact) => {
+    await withHistory(`fork-cache-ttl-checkpoint-${compact}`, async ({ source, workspaceDir }) => {
+      await source.appendMessageAsync(makeUserMessage("Read the file", 1));
+      appendCalls(source, "sent");
+      appendResult(source, "sent");
+      const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
+      await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+        prunedToolResults: [],
+        ambiguousToolResultBaseKeys: [],
+        frozenToolResults: [frozen],
+      });
+      const added = { key: "tool:later", sourceHash: "later-hash" };
+      if (compact) {
+        const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+        const unchanged = { set: [], remove: [] };
+        await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+          cacheTtlDelta: {
+            prunedToolResults: unchanged,
+            ambiguousToolResultBaseKeys: unchanged,
+            frozenToolResults: { set: [added], remove: [] },
+          },
+        });
+        await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+      }
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+      );
+      assert(anchor);
+      let checkpoint: CacheTtlCheckpoint | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        checkpoint = readCacheTtlCheckpoint(
+          sessionManager[sessionManagerReadToolResultProjectionEntries](),
+        );
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: "checkpoint-fork",
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(checkpoint?.snapshot.frozenToolResults).toEqual(compact ? [frozen, added] : [frozen]);
     });
+  },
+);
+
+it("gives a fork the same messages as a turn before and after compaction", async () => {
+  await withHistory("fork-compacted-context", async ({ scope, source, workspaceDir }) => {
+    const reply = async (text: string) => {
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+      );
+      assert(anchor);
+      return anchor;
+    };
+    const readTurn = async () =>
+      (
+        await SessionManager.openModelContextAsync(scope, {
+          limits: { maxBytes: 65_536, maxEvents: 64 },
+        })
+      ).buildSessionContext().messages;
+    const readFork = async (anchor: Awaited<ReturnType<typeof reply>>) => {
+      let messages: Awaited<ReturnType<typeof readTurn>> | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        messages = sessionManager?.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: `fork-${anchor.entryId}`,
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      return messages;
+    };
+
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
+    const early = await reply("Early answer");
+    const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+    appendCalls(source, "kept");
+    appendResult(source, "kept");
+    const beforeCompaction = await reply("Kept answer");
+    const uncompacted = await readTurn();
+    expect(uncompacted).toHaveLength(6);
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+
+    await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+    await source.appendMessageAsync(makeUserMessage("Latest question", 3));
+    const latest = await reply("Latest answer");
+    const compacted = await readTurn();
+    expect(compacted[0]).toMatchObject({ role: "compactionSummary" });
+    expect(await readFork(latest)).toEqual(compacted);
+
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+    expect(await readFork(early)).toEqual(uncompacted.slice(0, 2));
+  });
+});
+
+it("plans the same summary from a compacted read as from the full history", async () => {
+  await withHistory("compacted-summary-plan", async ({ scope, source, verifyRead }) => {
+    const turn = async (name: string) => {
+      const { entryId } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeUserMessage(`${name} question `.repeat(200), 1),
+      );
+      await source.appendMessageAsync(
+        makeAgentAssistantMessage({ content: [toolCall(name)], stopReason: "toolUse" }),
+      );
+      await source.appendMessageAsync(toolResult(`${name} output `.repeat(200), name));
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: `${name} answer` }] }),
+      );
+      assert(entryId && anchor);
+      return { entryId, anchor };
+    };
+    await turn("first");
+    await source.appendCompactionAsync("First summary", (await turn("second")).entryId, 100);
+    await turn("third");
+    await source.appendCompactionAsync("Second summary", (await turn("fourth")).entryId, 100);
+    await source.appendCustomEntryAsync("openclaw.system-prompt", { prefix: "synthetic" });
+    await turn("fifth");
+    const { anchor } = await turn("sixth");
+
+    const facts = (manager: SessionManager) => {
+      const plan = prepareAgentCompactionWork(manager.getBranch(), {
+        itemId: "planned-summary",
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 500 },
+        mode: "auto",
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: 20_000,
+          reserveTokens: 1_000,
+          systemPrompt: "",
+          tools: [],
+        }),
+      });
+      assert(plan.status === "prepared");
+      const { preparation, requestTokenLimit, contextMessages } = plan;
+      return {
+        messages: manager.buildSessionContext().messages,
+        guard: [2_000, 1_000_000].map((maxBytes) =>
+          manager.getHistoryGuardPressure({ maxBytes, maxEvents: 10_000 }),
+        ),
+        prompt: manager.getBranch().findLast((entry) => entry.type === "custom"),
+        plan: { preparation, requestTokenLimit, contextMessages },
+      };
+    };
+    await verifyRead(async () => {
+      for (const through of [undefined, anchor]) {
+        const full = await SessionManager.openModelContextAsync(scope, { through });
+        const compacted = await SessionManager.openModelContextAsync(scope, {
+          through,
+          forkRead: "history",
+        });
+        expect(compacted.getEntries().length).toBeLessThan(full.getEntries().length);
+        const expected = facts(full);
+        expect(expected.guard.map((guard) => guard.shouldCompact)).toEqual([true, false]);
+        expect(facts(compacted)).toEqual(expected);
+      }
+    });
+  });
+});
+
+it("finds the latest message for a fork when compaction kept no messages", async () => {
+  await withHistory("fork-latest-message", async ({ scope, source }) => {
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
     const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
-      makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Early answer" }] }),
     );
     assert(anchor);
-    let checkpoint: CacheTtlCheckpoint | undefined;
-    runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
-      assert(sessionManager);
-      checkpoint = readCacheTtlCheckpoint(
-        sessionManager[sessionManagerReadToolResultProjectionEntries](),
-      );
-      return { meta: { durationMs: 1 } };
-    });
-    const outcome = await runSessionFork(
-      {
-        config: {},
-        source: anchor,
-        prompt: "Review",
-        tools: [],
-        runId: "checkpoint-fork",
-        owner: "core:test",
-        model: { provider: "openai", model: "gpt-test" },
-        workspaceDir,
-        timeoutMs: 1_000,
-      },
-      async (result) => result,
-    );
-    expect(outcome).toMatchObject({ ok: true });
-    expect(checkpoint?.snapshot.frozenToolResults).toEqual([frozen]);
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier conversation summarized", kept, 100);
+    await source.appendModelChange("openai", "gpt-test");
+    expect(
+      await SessionManager.readModelContextForkFactsAsync(scope, { forkRead: "latest-message" }),
+    ).toMatchObject({ latestMessageId: anchor.entryId });
   });
+});
+
+it("finds the turn of a fork when a compaction cut through it", async () => {
+  await withHistory("fork-split-turn", async ({ scope, source, verifyRead }) => {
+    // Long enough to be stored compressed, which keeps the sender and model only in the full row.
+    const long = "Long task ".repeat(400);
+    const ask = (text: string, meta: Record<string, unknown>) =>
+      source.appendMessageAsync(Object.assign(makeUserMessage(text, 1), { __openclaw: meta }));
+    const reply = (text: string, model = "test-model", provider = "openai") =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }], provider, model });
+    await ask("Earlier question", { senderId: "earlier" });
+    await source.appendMessageAsync(reply("Earlier answer", "earlier-model"));
+    await ask(long, {
+      requesterOrigin: { messageProvider: "slack", groupId: "group", senderId: "asker" },
+    });
+    await source.appendMessageAsync(reply(long));
+    await ask("Also check this", { senderId: "steerer", steerTargetRunId: "run" });
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier work summarized", kept, 100);
+    const hidden = { excludeFromContext: true };
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("/status", 1), hidden, { __openclaw: { senderId: "other" } }),
+    );
+    await source.appendMessageAsync(Object.assign(reply("Status", "status-model"), hidden));
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      reply("Posted notice", "delivery-mirror", "openclaw"),
+    );
+    assert(anchor);
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
+    const compressed = db.prepare(
+      "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
+    );
+    expect(compressed.get(scope.sessionId)).toEqual({ count: 2 });
+    await verifyRead(async () => {
+      expect(await readSessionForkTurn(anchor)).toEqual({
+        model: { provider: "openai", model: "test-model" },
+        requester: {
+          messageProvider: "slack",
+          messageChannel: "slack",
+          groupId: "group",
+          senderId: "asker",
+        },
+      });
+    });
+  });
+});
+
+it("does not look for a fork's turn behind a reset", async () => {
+  await withHistory("fork-turn-reset", async ({ scope, source }) => {
+    const reply = (text: string) =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }] });
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("Before the reset", 1), {
+        __openclaw: { senderId: "before-reset" },
+      }),
+    );
+    const openedBefore = SessionManager.open(scope);
+    await SessionManager.open(scope).appendResetBoundaryAsync("new");
+    await openedBefore.appendMessageAsync(reply("Late reply"));
+    const { anchor } = await SessionManager.open(scope).appendMessageWithTranscriptAnchorAsync(
+      reply("Notice"),
+    );
+    assert(anchor);
+    expect(await readSessionForkTurn(anchor)).toBeUndefined();
+  });
+});
+
+it("never takes a fork's turn from a message hidden from the context", () => {
+  // PostgreSQL cannot read the mark of a row that holds an escaped NUL, so its query returns the row.
+  const message = Object.assign(makeUserMessage("/status \u0000", 1), {
+    excludeFromContext: true,
+    __openclaw: { senderId: "other" },
+  });
+  const entry = { type: "message" as const, id: "hidden", parentId: null, timestamp: "", message };
+  expect(findSessionForkTurn([entry])).toBeUndefined();
 });

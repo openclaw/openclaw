@@ -46,7 +46,7 @@ function check(value: unknown): asserts value {
     throw new Error("OpenClaw ID publication evidence unavailable or changed");
   }
 }
-function project(input: Listing): DiscoveryProjection {
+export function project(input: Listing): DiscoveryProjection {
   const grants = new Map(
     input.inventory.subjects
       .filter((s) => s.grant.role === "member")

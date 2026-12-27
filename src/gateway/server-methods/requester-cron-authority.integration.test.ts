@@ -2,12 +2,13 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { bindCronManagementGrant } from "../../agents/cron-creator-authority-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as hostFileWrite from "../../agents/host-file-write.js";
 import { makeSettledChild } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
@@ -529,7 +530,7 @@ describe("requester continuation persisted automation management", () => {
   it.each(["fresh user turn", "session reset"])(
     "rejects %s during update validation",
     async (reason) => {
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let hold = false;
       const fixture = await createStoredJob(async () => {
@@ -542,11 +543,7 @@ describe("requester continuation persisted automation management", () => {
       hold = true;
       const update = withSuccessor(true, fixture.update);
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          update,
-          "Update returned before service validation",
-        );
+        await entered.waitBefore(update, "Update returned before service validation");
         expect(await fixture.read()).toEqual(fixture.before);
         if (reason === "fresh user turn") {
           const requester = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });

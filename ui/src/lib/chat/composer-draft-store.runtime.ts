@@ -1,5 +1,5 @@
 import { listen } from "../reactive/listener.ts";
-import { attachmentBlob, attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
+import { attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -8,8 +8,15 @@ import type {
   DurableComposerDraftScope,
 } from "./chat-types.ts";
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
-import { parseStoredDraft, type StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
 import {
+  DRAFT_EXPIRY_MS,
+  isActiveDraft,
+  parseStoredDraft,
+  storedDraftResult,
+  type StoredDurableComposerDraft,
+} from "./composer-draft-store-codec.ts";
+import {
+  draftRecordKey as recordKey,
   openControlUiDatabase,
   requestResult,
   transactionComplete,
@@ -30,7 +37,6 @@ export { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.t
 const STORE_NAME = "composerDrafts";
 const OWNER_INDEX = "ownerKey";
 const CHAT_SCOPE_PREFIX = "chat:v3:";
-const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
@@ -90,27 +96,10 @@ function ownerKey(
   return JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
 }
 
-function recordKey(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
-}
-
 function nextFenceRevision(baseline: number): number {
   const revision = Math.max(Date.now(), baseline + 1, lastFenceRevision + 1);
   lastFenceRevision = revision;
   return revision;
-}
-
-function isActiveDraft(record: StoredDurableComposerDraft): boolean {
-  return Boolean(
-    record.text ||
-    record.goalMode ||
-    record.replyTarget ||
-    record.modelSelection ||
-    record.permissionMode ||
-    record.attachments.length > 0 ||
-    record.questionDrafts?.length ||
-    record.selectionAnnotations?.length,
-  );
 }
 
 function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurableComposerDraft {
@@ -122,6 +111,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     mentions: undefined,
     goalMode: undefined,
     previousInput: undefined,
+    goalAttachments: undefined,
     replyTarget: undefined,
     modelSelection: undefined,
     permissionMode: undefined,
@@ -484,22 +474,18 @@ export async function readDurableComposerDraft(
   scope: DurableComposerDraftScope,
 ): Promise<DurableComposerDraftReadResult> {
   return withDraftStore(async (store) => {
-    const value = await requestResult(store.get(recordKey(scope)));
+    const key = recordKey(scope);
+    const value = await requestResult(store.get(key));
     const record = parseStoredDraft(value);
     const now = Date.now();
-    if (
-      record &&
-      (record.gatewayOwner !== scope.gatewayOwner ||
-        record.recoveryScope !== scope.recoveryScope ||
-        record.scopeKey !== scope.scopeKey)
-    ) {
+    if (record && recordKey(record) !== key) {
       store.transaction.abort();
       return { status: "storage-failed" };
     }
     const expired = record ? expiredRecord(record, now) : undefined;
     const current = expired === undefined ? record : expired;
     if (expired === null || (!record && value !== undefined)) {
-      store.delete(record?.key ?? recordKey(scope));
+      store.delete(key);
     } else if (expired) {
       store.put(expired);
     }
@@ -507,42 +493,7 @@ export async function readDurableComposerDraft(
     if (expired !== undefined) {
       notifyDurableComposerDraftChanges();
     }
-    if (!current || !isActiveDraft(current)) {
-      return {
-        status: "not-found",
-        ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
-        ...(current?.pendingDictationIds?.length
-          ? { pendingDictationIds: current.pendingDictationIds }
-          : {}),
-      };
-    }
-    return {
-      status: "found",
-      ...(current.pendingDictationIds?.length
-        ? { pendingDictationIds: current.pendingDictationIds }
-        : {}),
-      draft: {
-        revision: current.revision,
-        ...(current.attachmentVersion !== undefined
-          ? { attachmentVersion: current.attachmentVersion }
-          : {}),
-        writeId: current.writeId,
-        text: current.text,
-        ...(current.mentions?.length ? { mentions: current.mentions } : {}),
-        ...(current.goalMode ? { goalMode: restoreGoalDraft(current) } : {}),
-        ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
-        ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
-        ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-        attachments: current.attachments.map(({ blob, ...metadata }) => ({
-          ...metadata,
-          blob: attachmentBlob(blob, metadata.mimeType),
-        })),
-        ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
-        ...(current.selectionAnnotations?.length
-          ? { selectionAnnotations: current.selectionAnnotations }
-          : {}),
-      },
-    };
+    return storedDraftResult(current);
   });
 }
 
@@ -594,7 +545,10 @@ export async function updatePendingComposerDictation(
 
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: Omit<DurableComposerDraft, "attachments"> & { attachments: StoredAttachment[] },
+  draft: Omit<DurableComposerDraft, "attachments" | "goalAttachments"> & {
+    attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
+  },
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
@@ -603,9 +557,13 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachmentSize(attachment);
-  }, 0);
+  const payloads = new Set(
+    [...draft.attachments, ...(draft.goalAttachments ?? [])].map(({ blob }) => blob),
+  );
+  const payloadBytes = [...payloads].reduce((total, blob) => total + attachmentSize({ blob }), 0);
+  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES && draft.goalAttachments) {
+    return writeDurableComposerDraft(scope, { ...draft, goalAttachments: undefined }, options);
+  }
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(
       scope,
@@ -669,6 +627,7 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      goalAttachments: draft.goalAttachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

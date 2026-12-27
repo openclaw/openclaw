@@ -14,6 +14,7 @@ import {
   findUsableNodeRuntime,
   isUsableNode,
   recoverNodeRuntime,
+  recoverWindowsNpmLauncherRuntime,
 } from "../../node-runtime-recovery.mjs";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
@@ -178,9 +179,10 @@ afterEach(async () => {
   ttyMock.restore();
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", bunVersionDescriptor);
-    Object.defineProperty(process, "execPath", execPathDescriptor);
   }
+  Object.defineProperty(process, "execPath", execPathDescriptor);
   Object.defineProperty(process.versions, "node", nodeVersionDescriptor);
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   if (home) {
@@ -196,7 +198,10 @@ async function writeFixture(relative: string, text = "") {
 }
 
 async function expectRecoveryStarted(options: Parameters<typeof recoverNodeRuntime>[0] = {}) {
-  const completion = recoverNodeRuntime(options);
+  return expectReplacement(recoverNodeRuntime(options));
+}
+
+async function expectReplacement(completion: Promise<boolean>) {
   recoveries.push(completion);
   await awaitGateBeforeSettlement(
     spawned.promise,
@@ -208,6 +213,51 @@ async function expectRecoveryStarted(options: Parameters<typeof recoverNodeRunti
 }
 
 describe("runtime recovery discovery", () => {
+  it.each([undefined, "custom-prefix"])(
+    "uses a patched Node for the Windows npm release launcher and preserves the prefix (%s)",
+    async (override) => {
+      mockProcessPlatform("win32");
+      mocks.currentAdmitted = true;
+      Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+      const portable = await writeFixture("portable-node/node.exe");
+      const launcher = await writeFixture("install/launcher.mjs");
+      const candidate = await writeFixture("bin/node.exe");
+      const alias = path.join(home, "linked-install");
+      await fs.symlink(path.dirname(launcher), alias, "junction");
+      const marker = await writeFixture(
+        "portable-node/node_modules/openclaw/.openclaw-launcher",
+        path.join(alias, "launcher.mjs"),
+      );
+      const entry = path.join(home, "install/openclaw/dist/entry.js");
+      process.argv = [portable, entry, "update", "status"];
+      Object.defineProperty(process, "execPath", { value: portable, configurable: true });
+      vi.stubGlobal(Symbol.for("openclaw.gitReleaseLauncher"), launcher);
+      const env = {
+        HOME: home,
+        Path: path.dirname(candidate),
+        ...(override && { npm_config_prefix: override }),
+      };
+      mocks.probe.mockReturnValue({
+        ...probeResult(true),
+        stdout: JSON.stringify({ nodeVersion: "26.15.1", sqliteProbe: sqlite(true) }),
+      });
+      const { completion } = await expectReplacement(recoverWindowsNpmLauncherRuntime(env));
+      const [command, args, options] = expectDefined(mocks.spawn.mock.calls[0], "replacement");
+      expect(command).toBe(candidate);
+      expect(args.slice(-3)).toEqual([entry, "update", "status"]);
+      expect(options.env?.NPM_CONFIG_PREFIX).toBe(override ? undefined : path.dirname(portable));
+      expect(options.env?.npm_config_prefix).toBe(override);
+      expect(env).not.toHaveProperty("NPM_CONFIG_PREFIX");
+      child.emit("close", 17, null);
+      expect(await completion).toBe(true);
+      expect(process.exitCode).toBe(17);
+
+      await fs.writeFile(marker, await writeFixture("other/launcher.mjs"));
+      expect(await recoverWindowsNpmLauncherRuntime(env)).toBe(false);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([true, false])(
     "selects only an installed security-patched Node for a certificate-only gap (patched=%s)",
     async (patched) => {

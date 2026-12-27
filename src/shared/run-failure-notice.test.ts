@@ -12,11 +12,15 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     "api_key_rejected",
     "api_key_expired",
     "free_tier_client_restricted",
+    "gateway_credential_missing",
+    "gateway_provider_not_in_session",
   ]) {
     const cause = readRunFailureCause({ provider: "fixture", providerErrorCode: code });
     expect(cause).toEqual({ provider: "fixture", code });
     expect(readRunFailureCause(cause)).toEqual(cause);
   }
+  const mixed = { provider: "p", code: "api_key_expired", providerErrorCode: "api_key_rejected" };
+  expect(readRunFailureCause(mixed)?.code).toBe("api_key_rejected");
   expect(
     readRunFailureCause({
       provider: "fixture",
@@ -223,6 +227,24 @@ describe("provider notice presentation", () => {
         title: "API key rejected",
         description: "Check or replace the key OpenClaw uses.",
         recoveries: ["open_models"],
+      },
+    ],
+    [
+      { code: "gateway_provider_not_in_session", failoverReason: "auth" },
+      {
+        title: "Provider outside this session",
+        description:
+          "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+        recoveries: ["retry"],
+      },
+    ],
+    [
+      { code: "gateway_credential_missing", failoverReason: "auth" },
+      {
+        title: "Credentials not found",
+        description:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        recoveries: ["retry"],
       },
     ],
     [

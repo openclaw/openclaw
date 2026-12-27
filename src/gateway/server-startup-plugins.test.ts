@@ -7,6 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
+import { getUpdateSchedule, setUpdateScheduleCache } from "../infra/update-status-state.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
@@ -339,28 +340,38 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
       await withOpenClawTestState({ label: "startup-host-update-methods" }, async () => {
         const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
         fs.mkdirSync(root, { recursive: true });
+        const marker = {
+          schemaVersion: 1,
+          owner,
+          displayName: "Example host",
+          updateHint: "Update through the example host.",
+        };
         if (owner) {
-          fs.writeFileSync(
-            path.join(root, "openclaw-install-owner.json"),
-            JSON.stringify({
-              schemaVersion: 1,
-              owner,
-              displayName: "Example host",
-              updateHint: "Update through the example host.",
-            }),
-          );
+          fs.writeFileSync(path.join(root, "openclaw-install-owner.json"), JSON.stringify(marker));
+        } else {
+          setUpdateScheduleCache({
+            next: { channel: "stable", autoEnabled: false, install: { kind: "host" } },
+          });
         }
         resolveOpenClawPackageRootSync.mockReturnValue(root);
         listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
 
         const result = await prepareGatewayPluginBootstrap({
-          cfgAtStart: { plugins: { enabled: false } },
+          cfgAtStart: {
+            plugins: { enabled: false },
+            update: { channel: "beta", checkOnStart: false },
+          },
           minimalTestGateway: false,
           log: createLog(),
         });
 
         expect(result.baseGatewayMethods).toEqual(
           owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
+        );
+        expect(getUpdateSchedule()).toEqual(
+          owner
+            ? { channel: "beta", autoEnabled: false, install: { kind: "host", owner: marker } }
+            : null,
         );
       });
     },

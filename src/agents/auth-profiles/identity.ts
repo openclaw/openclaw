@@ -17,6 +17,13 @@ export function resolveDefaultTokenProfileId(provider: string): string {
   return `${normalizeProviderId(provider)}:manual`;
 }
 
+const AGENT_KEY_PROFILE_PATTERN =
+  /:agent-key-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
+
+export function isAgentKeyProfileId(profileId: string): boolean {
+  return AGENT_KEY_PROFILE_PATTERN.test(profileId);
+}
+
 export function resolveAuthProfileMetadata(params: {
   cfg?: OpenClawConfig;
   store?: AuthProfileStore;

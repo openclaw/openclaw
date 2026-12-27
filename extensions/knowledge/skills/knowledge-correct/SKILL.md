@@ -35,27 +35,35 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 ## Apply the right operation
 
-- **Claim or explicit relationship correction:** find the active record with
-  `knowledge_grep`. Call `knowledge_correct` with a fresh `requestId`, a reason
-  and the selected hit's `correctionRef` copied unchanged. Omit the ID and
-  expected fields when using this reference. If using explicit fields, supply
-  the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
-  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
-  exact new statement (up to 500 characters). Keep its original capitalization,
-  including the first letter of a passage copied mid-sentence. Knowledge verifies
-  the quotation, saves it as the replacement body and evidence, and keeps the
-  claim kind and subject links. Use a complete replacement for a belief or when fields such
-  as the owner, deadline or dependencies must change or carry forward.
-  For a date-only claim correction, send
-  `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
-  the authored body, assertion fields and retained evidence. Supply evidence
-  only if the citations should change. Other corrections use a complete
-  same-kind create payload without inner fences. Read the full authored body
-  with `offset: 0` and follow `nextOffset` when reusing its text. In Code Mode
-  forward citations from `knowledge_record` without `excerpt`, `excerptTruncated`
-  or `verified`.
-  Reuse the original request and UUID after an interruption.
-  The operation supersedes the original and publishes the replacement together.
+- **Claim or explicit relationship correction:** call `knowledge_correct` with
+  one target, a reason and a replacement. Copy the selected `knowledge_grep`
+  hit's `correctionRef` unchanged. For an exact target without a reference,
+  use `knowledge_record` for `id`, revision and hash, and `knowledge_status`
+  for the vault and ontology fingerprint. Pass `id`, `expectedRevision`,
+  `expectedHash`, `expectedVaultId` and `expectedOntologyFingerprint` together.
+  Knowledge generates the request ID.
+  To recover across calls after an interruption, supply a fresh UUID up front
+  and reuse it with identical input. The operation supersedes the original and
+  publishes the replacement together.
+  - Read the saved document with `knowledge_record` and `includeEvidence: true`.
+    If the citation has a `source` ID, cite the supporting lines with
+    `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
+    This keeps subject links. Otherwise copy the full citation without
+    `excerpt`, `excerptTruncated` or `verified` and include `entities` to keep links.
+    Keep a passage’s own `attribution` if it differs from the document’s.
+    The claim kind and assertion origin carry over by default.
+    Supply the saved fields the tool names, using the new values supported by
+    the source. Set `due_at` for a deadline. Only if the source removes it,
+    omit the date and send `clear: ["due_at"]` in the replacement.
+  - For a plain statement from the current user, use
+    `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
+    Knowledge verifies the quote and saves it as a direct statement with the
+    same claim kind and subject links. Use a body and evidence for beliefs or
+    structured fields such as an owner or deadline.
+  - For an event date alone, use `{kind: "claim", occurred_at: "YYYY-MM-DD"}`.
+    This keeps the text and citations.
+  - For other changes, use the same kind's create fields without inner fences.
+    To reuse authored text, start at `offset: 0` and follow `nextOffset`.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The
@@ -80,8 +88,8 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
   new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
-For a full replacement, cite the retained evidence supporting its new wording.
-Use `assertion_origin: user_belief` for the user's belief or `agent_inference`
+When the basis for a claim changes, set `assertion_origin` to `source` for a
+direct statement, `user_belief` for the user's belief or `agent_inference`
 for a conclusion drawn from retained premises.
 
 ## Resolve a handle or mistaken identity

@@ -108,11 +108,11 @@ export function registerNodeCli(program: Command) {
       let gatewayOptions;
       try {
         const setupCode = opts.pair ?? opts.pairIfNeeded;
-        pair = setupCode
-          ? resolveNodePairGatewayOptions(setupCode, {
-              allowExpired: opts.pairIfNeeded !== undefined,
-            })
-          : undefined;
+        if (setupCode !== undefined) {
+          pair = resolveNodePairGatewayOptions(setupCode, {
+            allowExpired: opts.pairIfNeeded !== undefined,
+          });
+        }
         const existing = await loadNodeHostConfig();
         gatewayOptions = resolveNodeGatewayOptions(opts, existing, pair);
       } catch (error) {

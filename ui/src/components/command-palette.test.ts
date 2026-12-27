@@ -1,13 +1,19 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
+import {
+  CONTROL_UI_INTERACTIONS_METHOD,
+  startControlUiInteractionTiming,
+} from "../app/interaction-timing.ts";
 import {
   compactCronJobFixture,
   createCronJob,
   cronJobsListResponse,
 } from "../test-helpers/cron.ts";
+import { matchesFilter as contractMatchesFilter } from "./command-palette-contract.ts";
 import {
   openPalette,
   createContext,
@@ -143,7 +149,8 @@ describe("CommandPalette search", () => {
 
     await searchPalette(palette, "CAFÉ");
     await vi.waitFor(() => expect(findPaletteOption(palette, "Cafe\u0301 model")).toBeDefined());
-    expect(palette.textContent).toContain("Searching commands");
+    expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+    expect(palette.textContent).not.toContain("Searching commands");
     findPaletteOption(palette, "Cafe\u0301 model")?.click();
     expect(palette.onNavigate).toHaveBeenCalledWith("model-providers");
 
@@ -417,6 +424,36 @@ describe("CommandPalette search", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each(["before refresh", "after refresh", "after removal"])(
+    "opens the current session choice after a trailing space (%s)",
+    async (when) => {
+      const bay = createSessionResult("agent:main:bay", "Zefiro Bay");
+      const hill = createSessionResult("agent:main:hill", "Zefira Hill");
+      const both = { ...bay, count: 2, sessions: [...bay.sessions, ...hill.sessions] };
+      const removed = when === "after removal";
+      const list = vi
+        .fn<ApplicationContext["sessions"]["list"]>()
+        .mockResolvedValueOnce(both)
+        .mockResolvedValue(removed ? bay : both);
+      const { palette } = await mountSearch({}, list);
+      await searchPalette(palette, "zefi");
+      const input = paletteInput(palette);
+      pressKey(input, "ArrowDown");
+      await palette.updateComplete;
+      expectActive(palette, findPaletteOption(palette, "Zefira Hill")!);
+
+      setInputValue(input, "zefi ");
+      if (when !== "before refresh") {
+        await settlePalette(palette);
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+      pressKey(input, "Enter");
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(
+        removed ? "agent:main:bay" : "agent:main:hill",
+      );
+    },
+  );
+
   it.each(["retain", "navigate"])(
     "keeps selection actionable across disappearing rows and surrogate-containing keys (%s)",
     async (interaction) => {
@@ -432,11 +469,7 @@ describe("CommandPalette search", () => {
         count: sessions.length,
         sessions,
       };
-      const list = vi
-        .fn<ApplicationContext["sessions"]["list"]>()
-        .mockResolvedValueOnce(roster)
-        .mockResolvedValueOnce({ ...roster, sessions: [], count: 0 })
-        .mockResolvedValue(roster);
+      const list = vi.fn<ApplicationContext["sessions"]["list"]>().mockResolvedValue(roster);
       const { palette, query, setConnected } = await mountSearch({}, list);
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
@@ -449,9 +482,10 @@ describe("CommandPalette search", () => {
       expect(findPaletteOption(palette, "Agent QA 9")).toBe(session);
       const input = paletteInput(palette);
       expectActive(palette, session);
+      list.mockResolvedValue({ ...roster, sessions: [], count: 0 });
       setConnected(true);
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(3);
       expect(findPaletteOption(palette, "Agent QA 9")).toBeUndefined();
       const first = query('[role="option"]');
       expectActive(palette, first);
@@ -462,10 +496,11 @@ describe("CommandPalette search", () => {
       const fallbackSelection = query('[role="option"][aria-selected="true"]')?.textContent;
 
       setConnected(false);
+      list.mockResolvedValue(roster);
       setConnected(true);
       await palette.updateComplete;
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
       const active = query('[role="option"][aria-selected="true"]');
       expect(active?.textContent).toEqual(
         interaction === "retain" ? sessionText : fallbackSelection,
@@ -540,17 +575,255 @@ describe("CommandPalette search", () => {
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
 
-  it.each(["success", "failure"] as const)(
+  it.each(["titles", "messages"])(
+    "keeps the other matches when the extra search for %s fails",
+    async (failure) => {
+      const archived = createSessionResult("agent:main:archive", "Lisbon");
+      const trip = createSessionResult("agent:main:trip", "Trip to Lisboa");
+      const titles = createDeferred<typeof trip>();
+      const messages = vi.fn().mockResolvedValueOnce({ results: [], sessions: [] });
+      if (failure === "messages") {
+        messages.mockRejectedValue(new Error("Message lookup unavailable"));
+      } else {
+        messages.mockResolvedValue(transcriptResult(trip, "Arrived in Lisboa"));
+      }
+      const { palette, context } = await mountSearch({
+        request: (method) => (method === "sessions.search" ? messages() : { models: [] }),
+      });
+      context.sessions.list = async (options) => {
+        if (options?.archivedFilter === "archived") {
+          return archived;
+        }
+        return options?.searchTitlesOnly ? titles.promise : { ...trip, count: 0, sessions: [] };
+      };
+      await searchPalette(palette, "Lisbon");
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      if (failure === "titles") {
+        titles.reject(new Error("Title lookup unavailable"));
+      } else {
+        titles.resolve(trip);
+      }
+      await settlePalette(palette, 0);
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      const result = findPaletteOption(palette, "Trip to Lisboa");
+      expect(result).toBeDefined();
+      if (failure === "titles") {
+        expect(result?.getAttribute("href")).toContain("?message=message&transcript=trip");
+      }
+    },
+  );
+
+  it("puts close matches first and fills remaining archive slots with message links", async () => {
+    const session = (id: string, title = id) => createSessionResult("agent:main:" + id, title);
+    const titles = session("ticket", "Cafe menu draft");
+    titles.sessions.push(...session("route", "Cafe menu photos").sessions);
+    const page = (a: string, b: string) => {
+      const roster = session(a);
+      roster.sessions.push(...session(b).sessions);
+      const first = transcriptResult(roster, "The menu at the corner cafe.");
+      const second = transcriptResult(session(b), "Café ☕ menu").results[0]!;
+      return {
+        ...first,
+        results: [
+          { ...first.results[0]!, role: "user", score: 1.1 },
+          { ...second, messageId: "weak", snippet: "Cafe with a new menu." },
+          second,
+        ],
+      };
+    };
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (isRecord(params) && isRecord(params.scope) && params.scope.archived === true) {
+          const archived = page("Lisbon", "Paris");
+          for (const row of archived.sessions ?? []) {
+            row.archived = true;
+          }
+          return archived;
+        }
+        return page("Vienna", "Berlin");
+      },
+    });
+    context.sessions.list = async (options) =>
+      options?.archivedFilter === "archived" ? titles : { ...titles, sessions: [], count: 0 };
+    await searchPalette(palette, "cafe menu");
+    const rows = [...queryAll(".cmd-palette__item--session")];
+    expect(rows.map((row) => row.querySelector(".cmd-palette__item-title")?.textContent)).toEqual([
+      "Cafe menu draft",
+      "Cafe menu photos",
+      "Berlin",
+      "Vienna",
+      "Paris",
+    ]);
+    expect(rows.at(-1)?.textContent).toContain("Archived");
+    expect(rows.at(-1)?.getAttribute("href")).toContain("?message=message&transcript=Paris");
+  });
+
+  it("keeps the archived excerpt in Messages when titles fill All and the live list fails", async () => {
+    const chat = createSessionResult("agent:main:trip", "Ferry notes");
+    chat.sessions[0]!.archived = true;
+    const titles = ["Ferry notes", "Ferry plans", "Ferry tickets"].flatMap(
+      (title, i) =>
+        createSessionResult(i ? "agent:main:ferry" + i : "agent:main:trip", title).sessions,
+    );
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        return isRecord(params) && isRecord(params.scope) && params.scope.archived
+          ? transcriptResult(chat, "Take the last ferry")
+          : { sessions: [], results: [] };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        return { ...chat, sessions: titles, count: titles.length };
+      }
+      throw new Error("Live list unavailable");
+    };
+    await searchPalette(palette, "ferry");
+    expect(palette.textContent).toContain("couldn’t finish the search");
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(3);
+    expect(palette.textContent).not.toContain("Take the last ferry");
+    palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:last-child")!.click();
+    await palette.updateComplete;
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(1);
+    expect(findPaletteOption(palette, "Ferry notes")?.getAttribute("href")).toContain(
+      "?message=message&transcript=trip",
+    );
+  });
+
+  it("searches messages when archived titles fail and counts only whole non-final words", async () => {
+    const far = createSessionResult("agent:main:far", "Catering");
+    const near = createSessionResult("agent:main:near", "Pets");
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (!isRecord(params) || !isRecord(params.scope) || !params.scope.archived) {
+          throw new Error("Live messages unavailable");
+        }
+        return {
+          sessions: [...far.sessions, ...near.sessions],
+          results: [
+            ...transcriptResult(far, "Ferry catering was excellent but the cat stayed home.")
+              .results,
+            ...transcriptResult(near, "Ferry carried our cat.").results,
+          ],
+        };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        throw new Error("List unavailable");
+      }
+      return { ...near, sessions: [], count: 0 };
+    };
+    await searchPalette(palette, "cat ferry");
+    expect(palette.textContent).toContain("couldn’t search all messages");
+    expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
+  });
+
+  it.each(["typo retry", "archive refresh", "title refresh"])(
+    "keeps completed results available during %s",
+    async (pending) => {
+      const refresh = pending !== "typo retry";
+      const delayed = createDeferred<unknown>();
+      const trip = createSessionResult("agent:main:trip", "Island trip");
+      trip.sessions[0]!.archived = true;
+      const other = createSessionResult("agent:main:boat", "Boat trip");
+      other.sessions[0]!.archived = true;
+      const page = transcriptResult(trip, "Last ferry");
+      const second = transcriptResult(other, "Last ferry");
+      const live = createDeferred<unknown>();
+      let refreshing = false;
+      const { palette, context } = await mountSearch({
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search" || !isRecord(params)) {
+            return { models: [] };
+          }
+          if (isRecord(params.scope) && params.scope.archived) {
+            return refreshing
+              ? delayed.promise
+              : {
+                  results: [...page.results, ...second.results],
+                  sessions: [...trip.sessions, ...other.sessions],
+                };
+          }
+          if (refreshing) {
+            return live.promise;
+          }
+          return params.query === "last ferry" ? { results: [], sessions: [] } : delayed.promise;
+        },
+      });
+      const active = createSessionResult("agent:main:tickets", "Last ferry tickets");
+      const updated = createSessionResult("agent:main:tickets", "Last ferry booking");
+      context.sessions.list = async (options) => {
+        if (!refresh || options?.archivedFilter) {
+          return { ...active, sessions: [], count: 0 };
+        }
+        return refreshing ? updated : active;
+      };
+      try {
+        await searchPalette(palette, "last ferry");
+        const input = paletteInput(palette);
+        if (refresh) {
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          refreshing = true;
+          setInputValue(input, "last ferry ");
+          await settlePalette(palette);
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          expectActive(palette, findPaletteOption(palette, "Boat trip")!);
+          live.resolve({ results: [], sessions: [] });
+          await settlePalette(palette, 0);
+        }
+        expectActive(palette, findPaletteOption(palette, refresh ? "Boat trip" : "Island trip")!);
+        if (pending === "title refresh") {
+          palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+          await settlePalette(palette, 0);
+          expect(findPaletteOption(palette, "Last ferry booking")).toBeDefined();
+          expect(findPaletteOption(palette, "Last ferry tickets")).toBeUndefined();
+          return;
+        }
+        pressKey(input, "Enter");
+        const key = refresh ? "boat" : "trip";
+        expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+          pathname: `/chat/main/${key}`,
+          search: `?message=message&transcript=${key}`,
+          hash: "#hit=entry",
+        });
+      } finally {
+        delayed.resolve({ results: [], sessions: [] });
+      }
+    },
+  );
+
+  it.each(["success", "failure", "late title"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
     async (outcome) => {
       const archived = createDeferred<ReturnType<typeof createSessionResult>>();
       const message = createSessionResult("agent:main:message", "Older conversation");
+      const late = outcome === "late title";
+      message.sessions[0]!.archived = late;
       const { gateway } = createGateway(true, {
         methods: ["sessions.search"],
-        request: async (method) =>
-          method === "sessions.search"
+        request: (method, params) => {
+          if (method !== "sessions.search") {
+            return { models: [] };
+          }
+          const archive =
+            isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
+          return archive === late
             ? transcriptResult(message, "Needle in a message")
-            : { models: [] },
+            : { results: [], sessions: [] };
+        },
       });
       const context = createContext(gateway);
       context.sessions.list = vi.fn(async (options) =>
@@ -566,7 +839,9 @@ describe("CommandPalette search", () => {
         await palette.updateComplete;
         expectActive(palette, findPaletteOption(palette, "Older conversation")!);
       } finally {
-        if (outcome === "success") {
+        if (late) {
+          archived.resolve(createSessionResult("agent:main:message", "Archived needle"));
+        } else if (outcome === "success") {
           archived.resolve(createSessionResult("agent:main:archive", "Archived needle"));
         } else {
           archived.reject(new Error("Archive lookup unavailable"));
@@ -577,6 +852,17 @@ describe("CommandPalette search", () => {
       expectActive(palette, findPaletteOption(palette, "Older conversation")!);
       expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
+      if (late) {
+        expect(findPaletteOption(palette, "Older conversation")?.getAttribute("href")).toContain(
+          "?message=message&transcript=message",
+        );
+        pressKey(paletteInput(palette), "ArrowUp");
+        await palette.updateComplete;
+        expectActive(palette, findPaletteOption(palette, "Needle conversation")!);
+        expect(findPaletteOption(palette, "Archived needle")).toBeDefined();
+        expect(findPaletteOption(palette, "Older conversation")).toBeUndefined();
+        return;
+      }
       pressKey(paletteInput(palette), "Enter");
       expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
         pathname: "/chat/main/message",
@@ -624,6 +910,41 @@ describe("CommandPalette search", () => {
     expect(palette.textContent).toContain("Recovered chat");
   });
 
+  it("opens the selected result with mobile Return after input-method confirmation", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "settings");
+    const input = paletteInput(palette);
+    for (const modifiers of [{ shiftKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(palette.isOpen).toBe(true);
+    }
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(compositionEnd);
+    const confirmation = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(confirmation, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    input.dispatchEvent(confirmation);
+    expect(confirmation.defaultPrevented).toBe(false);
+    expect(palette.isOpen).toBe(true);
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
+  });
+
   it("flushes a new query on Enter without selecting the retained command", async () => {
     const { palette } = await mountSearch();
     await searchPalette(palette, "plugins");
@@ -660,5 +981,148 @@ describe("CommandPalette search", () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ detail: { open: true } }),
     );
+  });
+
+  it("finishes search_session timing at the first visible title result even when selected before transcript search settles", async () => {
+    let activeTranscript = createDeferred<unknown>();
+    const list = vi.fn(async () => createSessionResult("agent:main:observatory", "Observatory"));
+    const archive = createDeferred<unknown>();
+    const recorded: Array<{ interaction?: string; outcome?: string; durationMs?: number }> = [];
+    const { palette, gateway } = await mountSearch(
+      {
+        methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD],
+        request: async (method: string, params?: unknown) => {
+          if (method === "sessions.search") {
+            if (isRecord(params) && isRecord(params.scope) && params.scope.archived) {
+              return await archive.promise;
+            }
+            return await activeTranscript.promise;
+          }
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (params as { samples?: Array<Record<string, unknown>> }).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...(samples as typeof recorded));
+            }
+            return { accepted: samples?.length ?? 0 };
+          }
+          return undefined;
+        },
+      },
+      list,
+    );
+    const timingGateway = {
+      get snapshot() {
+        return {
+          ...gateway.snapshot,
+          hello: {
+            features: { methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD] },
+            auth: { role: "operator", scopes: ["operator.write"] },
+          },
+        };
+      },
+      get connectionRevision() {
+        return gateway.connectionRevision;
+      },
+      subscribe: (listener: () => void) => gateway.subscribe(listener),
+    } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+    const stopTiming = startControlUiInteractionTiming(
+      timingGateway,
+      {
+        getState: () => ({ location: { pathname: "/overview" } }),
+        subscribe: () => () => {},
+      },
+      "",
+      () => true,
+    );
+    try {
+      await openPalette(palette);
+      await enterQuery(palette, "observatory");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const option = findPaletteOption(palette, "Observatory");
+      expect(option).toBeDefined();
+
+      // Selecting the visible title result closes the palette while transcript search is still pending.
+      option!.click();
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Under the Messages filter, chat titles are hidden so closing while transcript search is pending must cancel instead of finishing early.
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      expect(messagesTab).toBeDefined();
+      messagesTab!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      pressKey(paletteInput(palette), "Escape");
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Switching from Messages to Sessions mid-search reveals the cached title and settles search_session:ok.
+      expect(contractMatchesFilter({ category: "archived" }, "sessions")).toBe(true);
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab2 = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      messagesTab2!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      const sessionsTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Sessions"));
+      expect(sessionsTab).toBeDefined();
+      sessionsTab!.click();
+      await palette.updateComplete;
+      const revealedOption = findPaletteOption(palette, "Observatory");
+      expect(revealedOption).toBeDefined();
+      revealedOption!.click();
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(2);
+
+      activeTranscript.resolve(
+        transcriptResult(createSessionResult("agent:main:notes", "Notes"), "Catching the ferry"),
+      );
+      await searchPalette(palette, "ferry");
+      findPaletteOption(palette, "Notes")!.click();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(3);
+    } finally {
+      archive.resolve({ results: [], sessions: [] });
+      activeTranscript.resolve({ results: [], sessions: [] });
+      stopTiming();
+    }
   });
 });

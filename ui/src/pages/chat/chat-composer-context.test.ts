@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelAuthStatusProvider } from "../../api/types.ts";
@@ -12,7 +12,7 @@ import {
   renderComposerFixture,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { ContextNotice } from "./components/chat-composer-context.tsx";
+import { ChatComposerContextPanel, ContextNotice } from "./components/chat-composer-context.tsx";
 
 type ComposerOverrides = Parameters<typeof renderComposerFixture>[0];
 
@@ -96,6 +96,13 @@ const assistant = (overrides: Record<string, unknown>) => ({
 
 const weekly = (provider: string, displayName: string, usedPercent: number) =>
   planProvider(provider, displayName, [["Week", usedPercent]]);
+
+beforeAll(async () => {
+  await Promise.all([
+    ChatComposerContextPanel.preload(),
+    import("./components/chat-composer-quota-metrics.tsx"),
+  ]);
+});
 
 afterEach(async () => {
   await resetComposerFixture();

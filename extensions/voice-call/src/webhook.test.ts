@@ -638,13 +638,18 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "keeps frozen agent and response privacy (early delivery: %s)",
-  async (early) => {
+it.each([
+  { early: true, direction: "inbound", metadata: {}, expectedOwner: false },
+  { early: false, direction: "outbound", metadata: {}, expectedOwner: undefined },
+  { early: false, direction: "outbound", metadata: { senderIsOwner: false }, expectedOwner: false },
+] as const)(
+  "keeps frozen agent, owner ceiling and response privacy for $direction $metadata",
+  async ({ early, direction, metadata, expectedOwner }) => {
     const call = callRecord({
       agentId: "support",
       to: "+15550001111",
-      direction: early ? "inbound" : "outbound",
+      direction,
+      metadata,
       sessionKey: "agent:top:voice:15550001111",
     });
     const speak = vi.fn(async () => ({ success: true }));
@@ -667,10 +672,7 @@ it.each([false, true])(
     if (!early) {
       expect(mocks.generate.mock.calls[0]?.[0]).toMatchObject({ voiceConfig: { agentId: "top" } });
     }
-    expect(mocks.generate.mock.calls[0]?.[0]).toHaveProperty(
-      "senderIsOwner",
-      early ? false : undefined,
-    );
+    expect(mocks.generate.mock.calls[0]?.[0]).toHaveProperty("senderIsOwner", expectedOwner);
     expect(speak).toHaveBeenCalledExactlyOnceWith(call.callId, text, {
       listenAfterPlayback: true,
       isCurrent: expect.any(Function),
