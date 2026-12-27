@@ -295,6 +295,14 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
     if (!Object.hasOwn(target, key) || original === value || SCHEMA_META_KEYS.has(key)) {
       continue;
     }
+    if (
+      key === "type" &&
+      typeof value === "string" &&
+      isStringArray(original) &&
+      original.includes(value)
+    ) {
+      continue;
+    }
     if (key === "required" && isStringArray(original) && isStringArray(value)) {
       merged.required = uniqueValues([...original, ...value]);
     } else if (key === "allOf" && Array.isArray(original) && Array.isArray(value)) {
@@ -453,6 +461,51 @@ function intersectKnownProperties(
   }
 }
 
+export function hasMixedEvaluationScopes(
+  target: Record<string, unknown>,
+  siblings: Record<string, unknown>,
+): boolean {
+  return (
+    ("unevaluatedItems" in target && "unevaluatedProperties" in siblings) ||
+    ("unevaluatedProperties" in target && "unevaluatedItems" in siblings)
+  );
+}
+
+// Keep declarations visible to providers that remove a composition keyword.
+// A closed definition must still recognize the names declared inside it.
+function scopeReferencedAssertions(
+  target: Record<string, unknown>,
+  siblings: Record<string, unknown>,
+): Record<string, unknown> {
+  const assertion = { ...target };
+  const result = { ...siblings };
+  for (const key of ["type", "required", "properties"]) {
+    if (!Object.hasOwn(target, key)) {
+      continue;
+    }
+    const merged = flattenRefSiblings({ [key]: target[key] }, siblings);
+    if (!merged) {
+      continue;
+    }
+    result[key] = merged[key];
+    if (
+      key === "properties" &&
+      isSchemaRecord(target.properties) &&
+      ("unevaluatedProperties" in target || "additionalProperties" in target)
+    ) {
+      assertion.properties = Object.fromEntries(
+        Object.keys(target.properties).map((name) => [name, true]),
+      );
+    } else {
+      delete assertion[key];
+    }
+  }
+  copySchemaMeta(target, result);
+  copySchemaMeta(siblings, result);
+  result.allOf = [assertion, ...(Array.isArray(siblings.allOf) ? siblings.allOf : [])];
+  return result;
+}
+
 export function intersectToolSchemas(
   reference: Record<string, unknown>,
   constraints: Record<string, unknown>,
@@ -470,23 +523,8 @@ export function intersectToolSchemas(
   if (flat) {
     return flat;
   }
-  if (
-    ("unevaluatedItems" in target && "unevaluatedProperties" in siblings) ||
-    ("unevaluatedProperties" in target && "unevaluatedItems" in siblings)
-  ) {
-    // A single positive branch preserves the definition's annotations
-    // without letting sibling fields or indices open its closed scope.
-    const scoped = { ...siblings };
-    copySchemaMeta(target, scoped);
-    copySchemaMeta(siblings, scoped);
-    if (!("anyOf" in siblings)) {
-      scoped.anyOf = [target];
-    } else if (!("oneOf" in siblings)) {
-      scoped.oneOf = [target];
-    } else {
-      scoped.allOf = [target, ...(Array.isArray(siblings.allOf) ? siblings.allOf : [])];
-    }
-    return scoped;
+  if (hasMixedEvaluationScopes(target, siblings)) {
+    return scopeReferencedAssertions(target, siblings);
   }
 
   const result = { ...target };

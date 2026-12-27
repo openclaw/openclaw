@@ -1145,6 +1145,89 @@ describe("OpenAI completions compatibility and tools", () => {
     },
   );
 
+  function responsesSchema(
+    parameters: Record<string, unknown>,
+    unsupportedToolSchemaKeywords: string[],
+    omitEmptyArrayItems = false,
+  ) {
+    const model = {
+      ...proxy,
+      api: "openai-responses" as const,
+      compat: { supportsStrictMode: true, unsupportedToolSchemaKeywords, omitEmptyArrayItems },
+    };
+    return buildOpenAIResponsesParams(model, toolContext(parameters), undefined).tools?.[0]
+      ?.parameters;
+  }
+
+  it("adds array item defaults after removing unevaluatedItems from a Responses request", () => {
+    const tags = { type: "array", unevaluatedItems: false };
+    const text = { type: "string" };
+    const parameters = objectSchema({
+      tags,
+      nested: objectSchema({ ids: tags }),
+      choice: { anyOf: [{ type: "array" }, text], unevaluatedItems: false },
+      typed: { ...tags, items: text },
+    });
+    const projected = responsesSchema(parameters, ["unevaluatedItems"]);
+    const array = { type: "array", items: {} };
+    expect(projected).toHaveProperty("properties.tags", array);
+    expect(projected).toHaveProperty("properties.nested.properties.ids", array);
+    expect(projected).toHaveProperty("properties.choice.anyOf", [array, text]);
+    expect(projected).toHaveProperty("properties.typed", { type: "array", items: text });
+    expect(responsesSchema(parameters, ["unevaluatedItems"], true)).toHaveProperty(
+      "properties.tags",
+      { type: "array" },
+    );
+    expect(responsesSchema(parameters, ["unevaluatedItems", "items"])).toHaveProperty(
+      "properties.tags",
+      { type: "array" },
+    );
+    expect(responsesSchema(parameters, [])).toHaveProperty("properties.tags", tags);
+  });
+
+  it.each([
+    { filter: "anyOf", sibling: { type: "object" } },
+    { filter: "oneOf", sibling: { anyOf: [{}, { prefixItems: [{ type: "string" }] }] } },
+    { filter: "allOf", sibling: { anyOf: [{}], oneOf: [{}, false], required: ["city"] } },
+  ])(
+    "keeps referenced required fields visible when Responses excludes $filter",
+    ({ filter, sibling }) => {
+      const text = { type: "string" };
+      const parameters = objectSchema(
+        {
+          weather: {
+            $ref: "#/$defs/place",
+            ...sibling,
+            properties: { city: text },
+            unevaluatedProperties: false,
+          },
+        },
+        {
+          $defs: {
+            place: {
+              type: ["object", "array"],
+              properties: { country: text },
+              required: ["country"],
+              unevaluatedItems: false,
+            },
+          },
+        },
+      );
+      const projected = responsesSchema(parameters, [filter]);
+      expect(projected).toHaveProperty("properties.weather.properties", {
+        city: text,
+        country: text,
+      });
+      const required = "required" in sibling ? ["country", "city"] : ["country"];
+      expect(projected).toHaveProperty("properties.weather.required", required);
+      expect(projected).not.toHaveProperty(`properties.weather.${filter}`);
+      expect(JSON.stringify(projected)).toContain('"unevaluatedItems":false');
+      if ("type" in sibling) {
+        expect(projected).toHaveProperty("properties.weather.type", "object");
+      }
+    },
+  );
+
   describe.each(["managed llama.cpp", "Responses without allOf"])("%s tool schemas", (route) => {
     const city = { type: "string" };
     const unit = { type: "string", enum: ["C", "F"] };
@@ -1152,20 +1235,15 @@ describe("OpenAI completions compatibility and tools", () => {
       objectSchema(properties, { required: Object.keys(properties), ...extra });
 
     function project(parameters: Record<string, unknown>) {
-      const context = toolContext(parameters);
       if (route === "managed llama.cpp") {
+        const context = toolContext(parameters);
         const model = {
           ...proxy,
           compat: { supportsStrictMode: false, toolSchemaProfile: "llamacpp" },
         };
         return requestMode("managed", model, undefined, context).tools?.[0]?.function.parameters;
       }
-      const model = {
-        ...proxy,
-        api: "openai-responses" as const,
-        compat: { supportsStrictMode: true, unsupportedToolSchemaKeywords: ["allOf"] },
-      };
-      return buildOpenAIResponsesParams(model, context, undefined).tools?.[0]?.parameters;
+      return responsesSchema(parameters, ["allOf"]);
     }
 
     it("exposes both required fields of a referenced object", () => {

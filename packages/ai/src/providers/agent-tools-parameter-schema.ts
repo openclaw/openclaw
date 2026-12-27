@@ -359,28 +359,22 @@ function normalizeToolParameterSchemaForPolicy(
     return rememberResult(inlinedSchema as TSchema);
   }
 
-  function applyProviderCleaning(s: unknown): TSchema {
-    let arrayItemsCompatibleSchema = normalizeArraySchemaItems(
-      s,
-      omitEmptyArrayItems ? "normalize" : "add",
-    );
+  function applyProviderCleaning(input: unknown): TSchema {
+    let cleaned = input;
     if (policy.cleanForLlamacpp) {
-      arrayItemsCompatibleSchema = cleanSchemaForLlamacppGbnf(arrayItemsCompatibleSchema);
+      cleaned = cleanSchemaForLlamacppGbnf(cleaned);
     }
     if (policy.cleanForGemini) {
-      arrayItemsCompatibleSchema = cleanSchemaForGemini(
-        arrayItemsCompatibleSchema,
-        toolName,
-        policy.geminiToolSchema,
-      );
+      cleaned = cleanSchemaForGemini(cleaned, toolName, policy.geminiToolSchema);
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
-      arrayItemsCompatibleSchema = stripUnsupportedSchemaKeywords(
-        arrayItemsCompatibleSchema,
-        unsupportedToolSchemaKeywords,
-      );
+      cleaned = stripUnsupportedSchemaKeywords(cleaned, unsupportedToolSchemaKeywords);
     }
-    return rememberResult(arrayItemsCompatibleSchema as TSchema);
+    // Only a surviving unevaluatedItems rule needs to suppress the array default.
+    if (!unsupportedToolSchemaKeywords.has("items")) {
+      cleaned = normalizeArraySchemaItems(cleaned, omitEmptyArrayItems ? "normalize" : "add");
+    }
+    return rememberResult(cleaned as TSchema);
   }
 
   const flattenableVariantKey = Array.isArray(schemaRecord.anyOf)
