@@ -819,7 +819,16 @@ export class ModelRegistry {
         const api = modelDef.api || config.api;
         storeModelHeaders(this.modelRequestHeaders, providerName, modelDef.id, modelDef.headers);
 
-        this.models.push(createRegistryRuntimeModel(providerName, config, modelDef, api));
+        this.models.push(
+          createRegistryRuntimeModel(
+            providerName,
+            config,
+            modelDef,
+            api,
+            undefined,
+            this.pluginMetadataSnapshot?.owners,
+          ),
+        );
       }
 
       if (config.oauth?.modifyModels) {

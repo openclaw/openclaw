@@ -6,6 +6,7 @@ import {
   recordModelOutputLimit,
 } from "../../config/model-provider-rows.js";
 import type { Api, Model } from "../../llm/types.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderModelCatalog } from "../models-config.merge.js";
 import { storeModelHeaders, type RegistryProviderSources } from "./model-registry-sources.js";
 
@@ -15,19 +16,21 @@ export function createRegistryRuntimeModel(
   model: NonNullable<ProviderModelCatalog["models"]>[number],
   api: string | undefined,
   catalog?: { baseUrl: string; input: Model["input"] },
+  owners?: PluginMetadataSnapshotOwnerMaps,
 ): Model {
   const family = normalizeModelFamily(model.family);
   const inference =
     model.inference === undefined
       ? undefined
       : ModelInferenceCapabilitiesSchema.safeParse(model.inference);
+  const baseUrl = catalog ? catalog.baseUrl : (model.baseUrl ?? config.baseUrl!);
   const runtime = {
     id: model.id,
     name: catalog ? (model.name ?? model.id) : model.name,
     // SAFETY: both callers skip or reject rows with neither a model nor provider API.
     api: api as Api,
     provider,
-    baseUrl: catalog ? catalog.baseUrl : (model.baseUrl ?? config.baseUrl!),
+    baseUrl,
     reasoning: catalog ? (model.reasoning ?? false) : model.reasoning,
     thinkingLevelMap: model.thinkingLevelMap,
     input: catalog ? catalog.input : model.input,
@@ -48,7 +51,7 @@ export function createRegistryRuntimeModel(
       ? {
           maxTokensSource: catalog
             ? model.maxTokensSource
-            : modelOutputLimitSource(model).maxTokens === undefined
+            : modelOutputLimitSource(model, { api, baseUrl }, owners).maxTokens === undefined
               ? undefined
               : "discovered",
         }

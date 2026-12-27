@@ -264,6 +264,7 @@ export function applyModelDefaults(
           provider: providerId,
           providerConfig: provider,
           manifestRegistry,
+          resolveCatalogModel: (id) => resolveCatalogModel(providerId, id),
         }),
         (modelId) =>
           normalizeConfiguredProviderCatalogModelId(

@@ -607,6 +607,38 @@ it.each<{
           maxTokens: selectedLimit,
         });
         candidates.push(recaptured);
+        const { contextWindow, cost } = recaptureModel;
+        assert(typeof contextWindow === "number");
+        assert(typeof cost.input === "number" && typeof cost.output === "number");
+        assert(typeof cost.cacheRead === "number" && typeof cost.cacheWrite === "number");
+        const registeredRow = {
+          ...recaptureModel,
+          contextWindow,
+          cost: {
+            input: cost.input,
+            output: cost.output,
+            cacheRead: cost.cacheRead,
+            cacheWrite: cost.cacheWrite,
+          },
+        };
+        copyModelOutputLimit(recaptureModel, registeredRow);
+        const registration = ModelRegistry.inMemory(AuthStorage.inMemory());
+        registration.registerProvider(provider, {
+          api,
+          baseUrl: selectedBaseUrl,
+          models: [registeredRow],
+        });
+        const registered: ProviderRuntimeModel | undefined = registration.find(provider, id);
+        assert(registered);
+        expect(registered).toMatchObject({
+          api,
+          baseUrl: selectedBaseUrl,
+          maxTokens: selectedLimit,
+        });
+        expect(registered.maxTokensSource).toBe(
+          expectedSource === "configured" ? "discovered" : expectedSource,
+        );
+        candidates.push(registered);
       }
       for (const candidate of candidates) {
         const budgets: number[] = [];

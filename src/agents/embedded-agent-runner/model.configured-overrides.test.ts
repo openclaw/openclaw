@@ -950,3 +950,149 @@ describe("catalog dynamic output budgets", () => {
     },
   );
 });
+
+describe("bundled normalizer output ownership", () => {
+  const provider = "deepseek";
+  const id = "deepseek-v4-pro";
+  const native = "https://api.deepseek.com";
+  const proxy = "https://proxy.example.test";
+  const oldCost = { input: 1.74, output: 3.48, cacheRead: 0.145, cacheWrite: 0 };
+  const currentCost = { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 };
+  let metadata: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+  beforeAll(() => {
+    const manifest = loadPluginManifest(
+      path.resolve(import.meta.dirname, "../../../extensions/deepseek"),
+    );
+    assert(manifest.ok);
+    metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: provider,
+          providers: [provider],
+          modelCatalog: manifest.manifest.modelCatalog,
+          providerEndpoints: manifest.manifest.providerEndpoints,
+        },
+      ],
+    });
+  });
+  it.each<{
+    label: string;
+    native?: boolean;
+    modelLimit?: number;
+    providerLimit?: number;
+    oldCost?: boolean;
+    repeat?: boolean;
+    rebind?: boolean;
+    expectedSource?: "configured" | "discovered";
+    expected: number[];
+  }>([
+    { label: "sparse proxy", expected: [32_000, 48_384] },
+    {
+      label: "native catalog",
+      native: true,
+      expectedSource: "discovered",
+      expected: [384_000, 384_000],
+    },
+    {
+      label: "authored model",
+      modelLimit: 65_536,
+      expectedSource: "configured",
+      expected: [65_536, 65_536],
+    },
+    {
+      label: "low authored model",
+      modelLimit: 8192,
+      expectedSource: "configured",
+      expected: [8192, 8192],
+    },
+    {
+      label: "authored catalog-sized cap with pricing refresh",
+      modelLimit: 384_000,
+      oldCost: true,
+      expectedSource: "configured",
+      expected: [384_000, 384_000],
+    },
+    {
+      label: "different provider cap is not selected",
+      providerLimit: 65_536,
+      expected: [32_000, 48_384],
+    },
+    {
+      label: "generated cap survives pricing clone",
+      oldCost: true,
+      repeat: true,
+      expected: [32_000, 48_384],
+    },
+    {
+      label: "scoped cap survives pricing clone and return",
+      native: true,
+      oldCost: true,
+      rebind: true,
+      expectedSource: "discovered",
+      expected: [384_000, 384_000],
+    },
+  ])("preserves selected budget through $label", async (spec) => {
+    const api = spec.native ? "openai-completions" : "anthropic-messages";
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          [provider]: {
+            api,
+            baseUrl: spec.native ? native : proxy,
+            ...(spec.providerLimit === undefined ? {} : { maxTokens: spec.providerLimit }),
+            models: [
+              {
+                id,
+                name: "DeepSeek V4 Pro",
+                ...(spec.modelLimit === undefined ? {} : { maxTokens: spec.modelLimit }),
+                ...(spec.oldCost ? { contextWindow: 1_000_000, cost: oldCost } : {}),
+              },
+            ],
+          },
+        },
+      },
+    });
+    assert(parsed.ok);
+    let cfg = parsed.config;
+    for (let pass = 0; pass < (spec.repeat || spec.rebind ? 3 : 1); pass++) {
+      const baseUrl = spec.rebind && pass === 1 ? proxy : spec.native ? native : proxy;
+      if (spec.rebind && pass > 0) {
+        cfg = cloneConfigWithResolutionFacts(cfg);
+        cfg.models!.providers![provider]!.baseUrl = baseUrl;
+      }
+      cfg = withPluginMetadataSnapshotScope(metadata, () =>
+        applyModelDefaults(cfg, { manifestRegistry: metadata.manifestRegistry }),
+      );
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory(),
+        "/synthetic/models.json",
+        {
+          config: cfg,
+          modelsJsonContents: null,
+          pluginCatalogs: [],
+          pluginMetadataSnapshot: metadata,
+        },
+      );
+      const model: ProviderRuntimeModel | undefined = await resolveModelWithPreparedRegistry({
+        provider,
+        modelId: id,
+        modelRegistry: registry,
+        cfg,
+        manifestAlias: { provider },
+        runtimeHooks: budgetHooks(),
+        preparedAuthProfile: {},
+      });
+      assert(model);
+      expect(model).toMatchObject({ api, baseUrl, maxTokens: spec.modelLimit ?? 384_000 });
+      expect(model.cost).toMatchObject(
+        spec.oldCost && spec.modelLimit === undefined && pass === 0 ? oldCost : currentCost,
+      );
+      expect(model.maxTokensSource).toBe(
+        spec.rebind && pass === 1 ? undefined : spec.expectedSource,
+      );
+      if (api === "anthropic-messages") {
+        expect(await requestBudgets(model)).toEqual(spec.expected);
+      }
+    }
+  });
+});
