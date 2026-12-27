@@ -1,5 +1,7 @@
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { createChatRunState } from "./server-chat-state.js";
 import type { ChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -36,4 +38,19 @@ export function admittedSessionSnapshot(params: {
       agentId: params.agentId ?? "main",
     },
   };
+}
+
+export function startForceKillTestTurn(sessionKey: string, sessionId: string, storePath: string) {
+  const target = captureSessionTarget({
+    storeScope: storePath,
+    sessionKey,
+    incarnation: sessionId,
+    agentId: "main",
+  });
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false, target });
+  onTestFinished(async () => {
+    operation.complete();
+    await operation.ownerSettlement;
+  });
+  return { operation, target };
 }

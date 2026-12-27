@@ -6,7 +6,7 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
-export type AdmittedSubagentOwner = {
+type AdmittedSubagentOwner = {
   key: string;
   agentId?: string;
   sessionId?: string;
@@ -31,18 +31,15 @@ function inAdmittedStore(entry: OwnedRun, storePaths: readonly string[]): boolea
   return storePath === undefined || storePaths.includes(storePath);
 }
 
-export function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner): boolean {
+function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner): boolean {
   const controller = resolveControllerSessionKey(entry);
   if (controller !== owner.key) {
     return false;
   }
   const agent = parseAgentSessionKey(controller)?.agentId ?? entry.requesterAgentId;
-  const storePath = entry.controllerSessionKey?.trim()
-    ? entry.controllerStorePath
-    : entry.requesterStorePath;
   return (
     (!owner.agentId || (agent !== undefined && normalizeAgentId(agent) === owner.agentId)) &&
-    (storePath === undefined || owner.storePaths.includes(storePath)) &&
+    inAdmittedStore(entry, owner.storePaths) &&
     (!entry.completionRequesterSessionId ||
       matchesSubagentChildSessionIdentity(
         { childSessionIdentity: owner.sessionId ? { sessionId: owner.sessionId } : undefined },
@@ -54,7 +51,7 @@ export function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagen
 export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
   const runs = new Set<SubagentRunRecord>();
   const parentsByKey = new Map<string, SubagentRunRecord[]>();
-  const ownsRoot = (entry: SubagentRunRecord) => isOwnedByAdmittedSession(entry, owner);
+  const ownsRoot = (entry: OwnedRun) => isOwnedByAdmittedSession(entry, owner);
   const spawnedBy = (entry: SubagentRunRecord, parent: SubagentRunRecord) => {
     const spawner = entry.requesterTurnRunId
       ? subagentRuns.get(entry.requesterTurnRunId)
@@ -97,6 +94,7 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
   }
   return {
     runs,
+    ownsRoot,
     live: [...runs].filter((entry) => entry.execution.status !== "terminal"),
     roots: [...runs].filter(ownsRoot),
   };

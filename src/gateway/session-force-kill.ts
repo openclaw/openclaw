@@ -216,8 +216,8 @@ export function forceKillAdmittedSession(params: {
       session: snapshot,
       controllerTargets: [target],
       stopReason: "force-kill",
-      diagnosticReason: "force-kill",
-      stopSource: "force-kill",
+      diagnosticReason: "rpc",
+      stopSource: "interrupt",
       requester: { isAdmin: true },
       cascadeDescendants: true,
       includeProtectedRuns: true,
@@ -227,10 +227,10 @@ export function forceKillAdmittedSession(params: {
 
   log.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
   const failures: string[] = [];
-  const mark = markSubagentsStopping(tree.roots, {
-    includeInteractive: "root",
-    rootSession: owner,
-  });
+  const mark = markSubagentsStopping(tree.roots, { includeInteractive: "root" });
+  const coversCapturedTree = mark.covers;
+  mark.covers = (entry) =>
+    (tree.ownsRoot(entry) && !mark.keepsRunning(entry)) || coversCapturedTree(entry);
   mark.accept();
   const held = holdWaitingSubagentResults({
     mark,
@@ -276,7 +276,9 @@ export function forceKillAdmittedSession(params: {
         continue;
       }
       const stopped = stopSession({
-        source: "force-kill",
+        source: "mutation",
+        mutation: { cancelQueued: true, stopChildren: false },
+        cause: "subagent-kill",
         capture: captureSessionControllerStop({ inputs: [source.input] }),
         onError: (_target, error) => {
           failures.push(formatErrorMessage(error));

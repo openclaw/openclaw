@@ -1,12 +1,10 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import * as auth from "./auth.js";
 import {
@@ -19,6 +17,7 @@ import { handleSessionForceKillHttpRequest } from "./session-force-kill-http.js"
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  startForceKillTestTurn,
 } from "./session-force-kill.test-support.js";
 
 const TEST_GATEWAY_TOKEN = "test-gateway-token-1234567890";
@@ -83,32 +82,13 @@ function post(headers: Record<string, string>, signal?: AbortSignal) {
   });
 }
 
-function startTurn() {
-  const operation = createReplyOperation({
-    sessionKey,
-    sessionId,
-    resetTriggered: false,
-    target: captureSessionTarget({
-      storeScope: storePath,
-      sessionKey,
-      incarnation: sessionId,
-      agentId: "main",
-    }),
-  });
-  onTestFinished(async () => {
-    operation.complete();
-    await operation.ownerSettlement;
-  });
-  return operation;
-}
-
 it("lets a trusted-proxy admin force-kill a session", async () => {
-  const turn = startTurn();
+  const { operation } = startForceKillTestTurn(sessionKey, sessionId, storePath);
   const response = await post(admin);
 
   expect(response.status).toBe(200);
   await expect(response.json()).resolves.toMatchObject({ ok: true, sessionKey, turnsSignalled: 1 });
-  expect(turn.abortSignal.aborted).toBe(true);
+  expect(operation.abortSignal.aborted).toBe(true);
 });
 
 it.each([
@@ -135,7 +115,7 @@ it("reports a session that is not running", async () => {
 it.each(["disconnect", "shutdown"])(
   "leaves the turn running on %s during the session read",
   async (cause) => {
-    const turn = startTurn();
+    const { operation } = startForceKillTestTurn(sessionKey, sessionId, storePath);
     const client = new AbortController();
     vi.mocked(sessionRead.prepareChatAbortSessionSnapshot).mockImplementationOnce(async () => {
       const signal = getAsyncWorkSignal();
@@ -155,6 +135,6 @@ it.each(["disconnect", "shutdown"])(
     await expect(post(admin, client.signal)).rejects.toThrow();
     expect(sessionRead.prepareChatAbortSessionSnapshot).toHaveBeenCalled();
     await handled;
-    expect(turn.abortSignal.aborted).toBe(false);
+    expect(operation.abortSignal.aborted).toBe(false);
   },
 );

@@ -14,7 +14,6 @@ import {
   latestSubagentRun,
   type SubagentRunIdentity,
 } from "./subagent-run-generation.js";
-import { isOwnedByAdmittedSession, type AdmittedSubagentOwner } from "./subagent-session-tree.js";
 
 type TreeMember = Pick<
   SubagentRunRecord,
@@ -49,7 +48,6 @@ export function markSubagentsStopping(
     exactRunSelection?: boolean;
     includeInteractive?: "root" | "all";
     ownsRoot?: (entry: SubagentRunRecord) => boolean;
-    rootSession?: AdmittedSubagentOwner;
   },
 ): SubagentStopMark {
   const taskId = (entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">) =>
@@ -106,12 +104,7 @@ export function markSubagentsStopping(
       const visited = new Set<string>();
       let current: TreeMember | undefined = entry;
       while (current && !visited.has(current.runId)) {
-        if (
-          isRoot(current) ||
-          (options.rootSession !== undefined &&
-            isOwnedByAdmittedSession(current, options.rootSession) &&
-            !keepsRunning(current))
-        ) {
+        if (isRoot(current)) {
           return true;
         }
         visited.add(current.runId);
