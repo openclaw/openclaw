@@ -718,3 +718,26 @@ it("filters mirror shadow children using the stored parent entry name", async ()
     lstatSpy.mockRestore();
   }
 });
+
+it("does not probe host backing for synthetic mirror directories", async () => {
+  const lstatSpy = vi.spyOn(fs, "lstat").mockRejectedValue(
+    Object.assign(new Error("EACCES: permission denied, lstat '/gateway/host/blocked'"), {
+      code: "EACCES",
+    }),
+  );
+  try {
+    await expect(
+      listMirrorAdmittedDirectory({
+        hostRoot: workspaceDir,
+        relativeDir: "blocked",
+        rootDirectory: false,
+        directoryPath: local("blocked"),
+        directoryRemotePath: "/sandbox/blocked",
+        publishedRoots: ["/sandbox/blocked/agent"],
+        hostDirectoryMissing: true,
+      }),
+    ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
+  } finally {
+    lstatSpy.mockRestore();
+  }
+});

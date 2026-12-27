@@ -85,11 +85,13 @@ except OSError as error:
 `;
 
 export function parseAdmittedDirectoryOutput(stdout: string): AdmittedDirectoryEntry[] {
-  return parseDirectoryEntries(stdout, { includeFileKind: true }).map((entry) => ({
-    name: entry.name,
-    isDirectory: entry.isDirectory,
-    isFile: entry.isFile ?? !entry.isDirectory,
-  }));
+  return parseDirectoryEntries(stdout, { includeFileKind: true, rejectLossyNames: true }).map(
+    (entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile ?? !entry.isDirectory,
+    }),
+  );
 }
 
 export function admittedDirectoryListingErrorMessage(code: number, sourcePath: string): string {

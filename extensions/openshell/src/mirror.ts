@@ -223,16 +223,16 @@ export async function listMirrorAdmittedDirectory(params: {
   shadowPaths?: readonly string[];
   hostDirectoryMissing?: boolean;
 }): Promise<MirrorAdmittedDirectoryEntry[]> {
-  const excludeDirs = params.rootDirectory
-    ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
-    : NESTED_GIT_EXCLUDE_DIRS;
-  const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
-  const isExcluded = createExcludeMatcher(params.hostRoot, relativeDirPosix, excludeDirs);
   const entries: MirrorAdmittedDirectoryEntry[] = [];
-  const removedShadowPrefixes = params.shadowPaths
-    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
-    : [];
   if (!params.hostDirectoryMissing) {
+    const excludeDirs = params.rootDirectory
+      ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
+      : NESTED_GIT_EXCLUDE_DIRS;
+    const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
+    const isExcluded = createExcludeMatcher(params.hostRoot, relativeDirPosix, excludeDirs);
+    const removedShadowPrefixes = params.shadowPaths
+      ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+      : [];
     for (const name of (await fs.readdir(params.directoryPath)).toSorted()) {
       if (await isExcluded(name)) {
         continue;

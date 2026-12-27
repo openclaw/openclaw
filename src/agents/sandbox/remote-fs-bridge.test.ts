@@ -563,6 +563,9 @@ describe("remote sandbox fs bridge", () => {
       if (!admission) {
         throw new Error("remote bridge must provide copySourceAdmission");
       }
+      await expect(fixture.bridge.readDirectory!({ filePath: "listing" })).resolves.toEqual([
+        { name: "good.txt", isDirectory: false },
+      ]);
       await expect(
         admission.readDirectory({
           filePath: "listing",
