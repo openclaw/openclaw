@@ -51,13 +51,27 @@ function reportRouteKey(route: DeliveryContext | undefined): string {
   if (!route?.channel || !route.accountId) {
     return "";
   }
-  const channel = asOptionalRecord(getSessionEventRuntimeConfig().channels?.[route.channel]);
+  const cfg = getSessionEventRuntimeConfig();
+  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
   const sender = resolveChannelAccountKey(
     asOptionalRecord(channel?.accounts),
     route.accountId,
     route.channel,
   );
-  return JSON.stringify([channelRouteDedupeKey(route), sender]);
+  const adapter = getLoadedChannelPluginForRead(route.channel)?.config;
+  const binding = [channelRouteDedupeKey(route), sender];
+  if (adapter?.resolveOutboundSenderId) {
+    try {
+      const id = adapter.resolveOutboundSenderId(cfg, route.accountId);
+      if (!id) {
+        return "";
+      }
+      binding.push(id);
+    } catch {
+      return "";
+    }
+  }
+  return JSON.stringify(binding);
 }
 
 export function captureExecExitDelivery(
@@ -77,7 +91,10 @@ export function captureExecExitDelivery(
   const original = bindReportAccount(target.deliveryContext);
   const routeKey = reportRouteKey(original);
   const reportRoute =
-    original && (!route || reportRouteKey(bindReportAccount(route)) === routeKey) ? routeKey : "";
+    original &&
+    (!route || channelRouteDedupeKey(bindReportAccount(route)) === channelRouteDedupeKey(original))
+      ? routeKey
+      : "";
   return { visibility, reportRoute };
 }
 
@@ -114,7 +131,8 @@ export function resolveExecExitDelivery(
     Boolean(saved.reportRoute) &&
     destination !== undefined &&
     reportRouteKey(destination) === saved.reportRoute &&
-    reportRouteKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
+    channelRouteDedupeKey(bindReportAccount(target.deliveryContext)) ===
+      channelRouteDedupeKey(destination);
   return { parent, restricted, marked, report, destination: report ? destination : undefined };
 }
 

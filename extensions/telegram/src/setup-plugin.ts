@@ -1,11 +1,12 @@
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { getChatChannelMeta } from "openclaw/plugin-sdk/channel-plugin-common";
 import { inspectTelegramAccount } from "./account-inspect.js";
-import type { ResolvedTelegramAccount } from "./accounts.js";
+import { resolveTelegramAccount, type ResolvedTelegramAccount } from "./accounts.js";
 import { telegramConfigAdapter } from "./config-adapter.js";
 import { TelegramChannelConfigSchema } from "./config-schema.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { telegramSecurityAdapter } from "./security.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 const TELEGRAM_CHANNEL = "telegram" as const;
 
@@ -56,6 +57,10 @@ export function createTelegramSetupPluginBase(params: {
     configSchema: TelegramChannelConfigSchema,
     config: {
       ...telegramConfigAdapter,
+      resolveOutboundSenderId: (cfg, accountId) =>
+        resolveTelegramBotUserIdFromToken(
+          resolveTelegramAccount({ cfg, accountId }).token,
+        )?.toString(),
       hasConfiguredState: ({ env }) =>
         typeof env?.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim().length > 0,
       isConfigured: (account, cfg) => {

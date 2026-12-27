@@ -910,6 +910,31 @@ describe("session event target custody", () => {
     expect(await allowed()).toBe(false);
   });
 
+  it("keeps a marked final local when the same account now sends as another bot", async ({
+    state: { env },
+  }) => {
+    const named = route.accountId;
+    let bot = "first";
+    const plugin = createChannelTestPluginBase({
+      id: "telegram",
+      config: { listAccountIds: () => [named], resolveOutboundSenderId: () => bot },
+    });
+    using loaded = vi
+      .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
+      .mockReturnValue(plugin);
+    const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
+    const saved = captureExecExitDelivery(target, route, true, false);
+    expect(saved?.reportRoute).toBeTruthy();
+    const allowed = () => checkExecReportRoute(target, saved!.reportRoute!, () => {});
+    expect(await allowed()).toBe(true);
+    bot = "second";
+    expect(await allowed()).toBe(false);
+    loaded.mockReturnValue(
+      createChannelTestPluginBase({ id: "telegram", config: { listAccountIds: () => [named] } }),
+    );
+    expect(await allowed()).toBe(false);
+  });
+
   it("ignores a report request on a scheduled wake without removing ordinary visibility", async ({
     state: { env },
     onTestFinished,

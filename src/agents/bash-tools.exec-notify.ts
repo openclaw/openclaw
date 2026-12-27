@@ -112,6 +112,7 @@ export function prepareExecExitNotification(
   const targetKey = oneShot
     ? session.sessionKey
     : resolveEventSessionKeyForPolicy(session.sessionKey, session.eventRouting ?? {});
+  const requestedReport = replyOnExit && targetKey === session.sessionKey;
   const owner = session.agentId ?? parseAgentSessionKey(targetKey)?.agentId;
   if (!owner) {
     return undefined;
@@ -119,7 +120,7 @@ export function prepareExecExitNotification(
   const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority,
-    replyOnExit,
+    replyOnExit: requestedReport,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -141,8 +142,8 @@ export function prepareExecExitNotification(
       session.execDelivery = captureExecExitDelivery(
         target,
         session.notifyDeliveryContext,
-        replyOnExit,
-        hiddenSubagent || session.mcpTask === true || targetKey !== session.sessionKey,
+        requestedReport,
+        hiddenSubagent || session.mcpTask === true,
       );
     },
     (error: unknown) => {

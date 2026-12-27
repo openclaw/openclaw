@@ -63,6 +63,20 @@ function telegramConfig(
   return { channels: { telegram }, ...(secrets ? { secrets } : {}) };
 }
 
+it("identifies the outbound bot when a named account falls back to the channel", () => {
+  const resolve = (named?: string) =>
+    config.resolveOutboundSenderId?.(
+      telegramConfig({
+        botToken: ["456", "channel"].join(":"),
+        accounts: { work: { enabled: true, botToken: named } },
+      }),
+      "work",
+    );
+  expect(resolve(["123", "first"].join(":"))).toBe("123");
+  expect(resolve(["123", "rotated"].join(":"))).toBe("123");
+  expect(resolve()).toBe("456");
+});
+
 it.each([
   { accountId: "work", configured: false },
   { accountId: "ops", configured: true },
