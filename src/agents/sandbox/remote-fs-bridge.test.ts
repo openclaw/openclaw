@@ -462,6 +462,23 @@ describe("remote sandbox fs bridge", () => {
       await fs.mkdir(agentHost);
       const agentRoot = path.join(fixture.root, "agent-root");
       await fs.symlink(fixture.workspaceDir, agentRoot);
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeReadlink = path.join(fakeBin, "readlink");
+      await fs.writeFile(
+        fakeReadlink,
+        [
+          "#!/bin/sh",
+          `prefix=${JSON.stringify(fixture.workspaceDir)}`,
+          `replacement=${JSON.stringify(agentRoot)}`,
+          'out=$(/usr/bin/readlink "$@") || exit $?',
+          'case "$out" in',
+          '  "$prefix"*) printf "%s" "$replacement"; printf "%s" "${out#"$prefix"}";;',
+          '  *) printf "%s" "$out";;',
+          "esac",
+        ].join("\n"),
+      );
+      await fs.chmod(fakeReadlink, 0o755);
       const originalRuntime = createLocalRemoteRuntime({
         remoteWorkspaceDir: fixture.workspaceDir,
         remoteAgentWorkspaceDir: agentRoot,
@@ -470,19 +487,13 @@ describe("remote sandbox fs bridge", () => {
       const runtime = {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          const result = await originalRun(command);
-          if (
-            command.script.includes('readlink -n -f -- "$cursor"') &&
-            command.args?.includes(agentRoot)
-          ) {
-            return {
-              ...result,
-              stdout: Buffer.from(
-                result.stdout.toString("utf8").replaceAll(fixture.workspaceDir, agentRoot),
-              ),
-            };
-          }
-          return result;
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
         },
       };
       const bridge = createRemoteShellSandboxFsBridge({
@@ -597,7 +608,7 @@ describe("remote sandbox fs bridge", () => {
       const runtime = {
         ...runtimeBase,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          const nextCommand = command.script.includes("ancestors_begin")
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
             ? {
                 ...command,
                 script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
@@ -639,27 +650,29 @@ describe("remote sandbox fs bridge", () => {
       const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
       const unrelatedStat = await fs.stat(unrelated, { bigint: true });
       const unrelatedIdentity = `${unrelatedStat.dev}:${unrelatedStat.ino}`;
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'if [ "$4" = ' +
+            JSON.stringify(shadowContainerPath) +
+            ' ]; then printf "' +
+            unrelatedIdentity +
+            '\\n"; exit 0; fi',
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
       const runtime = {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          const result = await originalRun(command);
-          if (command.script.includes("ancestors_begin")) {
-            const tokens = result.stdout.toString("utf8").split("\0");
-            const mountsStart = tokens.indexOf("mounts_begin");
-            if (mountsStart >= 0) {
-              for (let index = mountsStart + 1; tokens[index] !== "mounts_end"; index += 3) {
-                if (
-                  tokens[index] === "ok" &&
-                  tokens[index + 1] === path.join(fixture.workspaceDir, "reports", "note.txt")
-                ) {
-                  tokens[index + 2] = unrelatedIdentity;
-                  break;
-                }
-              }
-            }
-            return { ...result, stdout: Buffer.from(tokens.join("\0")) };
-          }
-          return result;
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? { ...command, script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}` }
+            : command;
+          return await originalRun(nextCommand);
         },
       };
       const bridge = createRemoteShellSandboxFsBridge({
@@ -706,25 +719,13 @@ describe("remote sandbox fs bridge", () => {
       const runtime = {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          const nextCommand = command.script.includes("ancestors_begin")
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
             ? {
                 ...command,
                 script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
               }
             : command;
-          const result = await originalRun(nextCommand);
-          if (
-            command.script.includes('readlink -n -f -- "$cursor"') &&
-            command.args?.includes(agentRoot)
-          ) {
-            return {
-              ...result,
-              stdout: Buffer.from(
-                result.stdout.toString("utf8").replaceAll(fixture.workspaceDir, agentRoot),
-              ),
-            };
-          }
-          return result;
+          return await originalRun(nextCommand);
         },
       };
       const bridge = createRemoteShellSandboxFsBridge({

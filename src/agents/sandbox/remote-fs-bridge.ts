@@ -132,217 +132,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const mounts = this.getMounts();
     const sourcePath = target.containerPath;
     const selectedRoot = normalizeContainerPath(target.mountRootPath);
-    const script = [
-      "set -eu",
-      'source_path="$1"',
-      'selected_root="$2"',
-      "shift 2",
-      'fatal() { printf "fatal\\0%s\\0" "$1"; exit 0; }',
-      "path_status() {",
-      '  path="$1"',
-      '  if out=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok:%s" "$out";',
-      '  else case "$out" in *": No such file or directory"|*": Not a directory") printf "missing";; *) printf "error";; esac; fi',
-      "}",
-      "canon_with_suffix() {",
-      '  target="$1"',
-      '  suffix=""',
-      '  cursor="$target"',
-      '  while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do',
-      "    cursor=${cursor%/}",
-      "    parent=${cursor%/*}; parent=${parent:-/}",
-      '    if [ "$parent" = "$cursor" ]; then break; fi',
-      "    base=${cursor##*/}",
-      '    suffix="/$base$suffix"',
-      '    cursor="$parent"',
-      "  done",
-      '  raw=$(readlink -n -f -- "$cursor" && printf .) || return 1',
-      "  raw=${raw%.}",
-      '  printf "%s%s." "$raw" "$suffix"',
-      "}",
-      'if [ -d "$source_path" ]; then',
-      "  kind=dir",
-      '  probe_path="$source_path"',
-      "else",
-      "  kind=file",
-      '  case "$source_path" in',
-      '    */*) probe_path=${source_path%/*}; if [ -z "$probe_path" ]; then probe_path=/; fi ;;',
-      "    *) probe_path=. ;;",
-      "  esac",
-      "fi",
-      'probe_raw=$(canon_with_suffix "$probe_path") || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
-      "probe_canon=${probe_raw%.}",
-      'selected_raw=$(readlink -n -f -- "$selected_root" && printf .) || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
-      "selected_canon=${selected_raw%.}",
-      'endpoint=$(path_status "$source_path")',
-      'cursor="$probe_canon"',
-      "while true; do",
-      '  status=$(path_status "$cursor")',
-      '  case "$status" in',
-      '    ok:*) anchor="$cursor"; break ;;',
-      "    missing)",
-      '      if [ "$cursor" = "/" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
-      "      parent=${cursor%/*}; parent=${parent:-/}",
-      '      if [ "$parent" = "$cursor" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
-      '      cursor="$parent"',
-      "      ;;",
-      '    *) fatal "remote mount identity lookup failed for copy source $source_path" ;;',
-      "  esac",
-      "done",
-      'printf "%s\\0" "$kind"',
-      'printf "%s\\0" "$probe_canon"',
-      'printf "%s\\0" "$selected_canon"',
-      'printf "%s\\0" "$endpoint"',
-      'printf "%s\\0" "$anchor"',
-      'printf "%s\\0" "ancestors_begin"',
-      'cursor="$anchor"',
-      "while true; do",
-      '  status=$(path_status "$cursor")',
-      '  case "$status" in ok:*) printf "%s\\0%s\\0" "$cursor" "${status#ok:}" ;; *) fatal "remote mount identity lookup failed for copy source $source_path" ;; esac',
-      '  if [ "$cursor" = "/" ]; then break; fi',
-      '  cursor=${cursor%/*}; if [ -z "$cursor" ]; then cursor=/; fi',
-      "done",
-      'printf "%s\\0" "ancestors_end"',
-      'printf "%s\\0" "mounts_begin"',
-      'for root in "$@"; do',
-      '  status=$(path_status "$root")',
-      '  case "$status" in',
-      "    ok:*)",
-      "      id=${status#ok:}",
-      '      canon=$(readlink -n -f -- "$root" && printf .) || canon=""',
-      '      if [ -n "$canon" ]; then canon=${canon%.}; printf "ok\\0%s\\0%s\\0" "$canon" "$id"; else printf "error\\0\\0\\0"; fi',
-      "      ;;",
-      '    missing) printf "missing\\0\\0\\0" ;;',
-      '    *) printf "error\\0\\0\\0" ;;',
-      "  esac",
-      "done",
-      'printf "%s\\0" "mounts_end"',
-    ].join("\n");
-    const result = await this.runtime.runRemoteShellScript({
-      script,
-      args: [sourcePath, selectedRoot, ...mounts.map((mount) => mount.containerRoot)],
-      signal: params.signal,
-    });
-    const tokens = result.stdout.toString("utf8").split("\0");
-    if (tokens.at(-1) === "") {
-      tokens.pop();
-    }
-    const canonicalizationError = () =>
-      new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
-    if (tokens[0] === "fatal") {
-      throw new Error(tokens[1] ?? canonicalizationError().message);
-    }
-    let tokenCursor = 0;
-    const nextToken = () => {
-      const value = tokens[tokenCursor++];
-      if (value === undefined) {
-        throw canonicalizationError();
-      }
-      return value;
-    };
-    const kindToken = nextToken();
-    const probeRaw = nextToken();
-    const selectedRaw = nextToken();
-    const endpointRaw = nextToken();
-    const anchorRaw = nextToken();
-    if (kindToken !== "dir" && kindToken !== "file") {
-      throw canonicalizationError();
-    }
-    if (nextToken() !== "ancestors_begin") {
-      throw canonicalizationError();
-    }
-    const ancestors: Array<{ path: string; identity: string }> = [];
-    while (tokens[tokenCursor] !== "ancestors_end") {
-      const ancestorPath = normalizeContainerPath(nextToken());
-      const identity = nextToken();
-      ancestors.push({ path: ancestorPath, identity });
-    }
-    tokenCursor += 1;
-    if (nextToken() !== "mounts_begin") {
-      throw canonicalizationError();
-    }
-    const parsedMounts: Array<{
-      mount: RemoteMountInfo;
-      status: "ok" | "missing" | "error";
-      canonicalRoot?: string;
-      identity?: string;
-    }> = [];
-    for (const mount of mounts) {
-      const statusToken = nextToken();
-      const canonicalRootRaw = nextToken();
-      const identityRaw = nextToken();
-      const status =
-        statusToken === "ok" && canonicalRootRaw && identityRaw
-          ? "ok"
-          : statusToken === "missing"
-            ? "missing"
-            : "error";
-      parsedMounts.push({
-        mount,
-        status,
-        canonicalRoot: status === "ok" ? normalizeContainerPath(canonicalRootRaw) : undefined,
-        identity: status === "ok" ? identityRaw : undefined,
-      });
-    }
-    if (nextToken() !== "mounts_end") {
-      throw canonicalizationError();
-    }
-    let endpointIdentity: string | undefined;
-    if (endpointRaw.startsWith("ok:")) {
-      endpointIdentity = endpointRaw.slice(3);
-    } else if (endpointRaw === "error") {
-      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
-    }
-    const probeCanonicalPath = normalizeContainerPath(probeRaw);
-    const selectedCanonicalRoot = normalizeContainerPath(selectedRaw);
-    const anchorPath = normalizeContainerPath(anchorRaw);
-    const probeRelative = path.posix.relative(selectedCanonicalRoot, probeCanonicalPath);
-    if (relativePathEscapesContainerRoot(probeRelative)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${sourcePath}`,
-      );
-    }
-    const selectedPolicyDirectory =
-      probeRelative === "" || probeRelative === "."
-        ? selectedRoot
-        : normalizeContainerPath(path.posix.join(selectedRoot, probeRelative));
-    const missingDirectoryRelative = path.posix.relative(anchorPath, probeCanonicalPath);
-    if (relativePathEscapesContainerRoot(missingDirectoryRelative)) {
-      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
-    }
-    const missingDirectorySegments =
-      missingDirectoryRelative === "" || missingDirectoryRelative === "."
-        ? []
-        : missingDirectoryRelative.split("/").filter(Boolean);
-    const leafBasename =
-      kindToken === "file" ? path.posix.basename(target.containerPath) : undefined;
-    if (
-      leafBasename !== undefined &&
-      (!leafBasename || leafBasename === "." || leafBasename === "/")
-    ) {
-      throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
-    }
-    const selectedPolicyPath =
-      leafBasename !== undefined
-        ? normalizeContainerPath(path.posix.join(selectedPolicyDirectory, leafBasename))
-        : selectedPolicyDirectory;
-    const paths: [string, ...string[]] = [selectedPolicyPath];
-    const ancestorIdentityByPath = new Map(ancestors.map((entry) => [entry.path, entry.identity]));
-    const anchorIdentity = ancestorIdentityByPath.get(anchorPath);
-    if (!anchorIdentity) {
-      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
-    }
-    const ancestorIdentityAtDistance = (distance: number): string | undefined => {
-      if (distance === 0) {
-        return anchorIdentity;
-      }
-      const segments = anchorPath.split("/").filter(Boolean);
-      if (distance > segments.length) {
-        return undefined;
-      }
-      const remaining = segments.slice(0, segments.length - distance);
-      const ancestorPath = remaining.length > 0 ? `/${remaining.join("/")}` : "/";
-      return ancestorIdentityByPath.get(ancestorPath);
-    };
     const sourceMount = resolveRemoteMountByContainerPath(mounts, target.containerPath);
     const sourceLocalPath = sourceMount
       ? path.resolve(
@@ -370,120 +159,239 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         path.isAbsolute(relative)
       );
     };
-    const usableMounts: RemoteMountInfo[] = [];
-    for (const entry of parsedMounts) {
-      if (entry.status === "ok" && entry.canonicalRoot && entry.identity) {
-        usableMounts.push(entry.mount);
-      } else if (entry.status === "error" && mountMayAlias(entry.mount)) {
-        throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
+    const script = [
+      "set -eu",
+      "# openclaw-remote-copy-admission",
+      'source_path="$1"',
+      'selected_root="$2"',
+      "shift 2",
+      'fatal() { printf "fatal\\0%s\\0" "$1"; exit; }',
+      "path_status() {",
+      '  path="$1"',
+      '  if out=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok:%s" "$out";',
+      '  else case "$out" in *": No such file or directory"|*": Not a directory") printf "missing";; *) printf "error";; esac; fi',
+      "}",
+      "canon_with_suffix() {",
+      '  target="$1"',
+      '  suffix=""',
+      '  cursor="$target"',
+      '  while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do',
+      "    cursor=${cursor%/}",
+      "    parent=${cursor%/*}; parent=${parent:-/}",
+      '    if [ "$parent" = "$cursor" ]; then break; fi',
+      "    base=${cursor##*/}",
+      '    suffix="/$base$suffix"',
+      '    cursor="$parent"',
+      "  done",
+      '  raw=$(readlink -n -f -- "$cursor" && printf .) || return 1',
+      "  raw=${raw%.}",
+      '  printf "%s%s." "$raw" "$suffix"',
+      "}",
+      "join_s() {",
+      '  root="$1"',
+      '  rel="$2"',
+      '  if [ -z "$rel" ] || [ "$rel" = "." ]; then printf "%s." "$root";',
+      '  elif [ "$root" = "/" ]; then printf "/%s." "$rel";',
+      '  else printf "%s/%s." "$root" "$rel"; fi',
+      "}",
+      "append_rel_s() {",
+      '  base="$1"',
+      '  rel="$2"',
+      '  if [ -z "$rel" ] || [ "$rel" = "." ]; then printf "%s." "$base";',
+      '  elif [ "$base" = "/" ]; then printf "/%s." "$rel";',
+      '  else printf "%s/%s." "$base" "$rel"; fi',
+      "}",
+      "relative_path_s() {",
+      '  root="$1"',
+      '  path="$2"',
+      '  if [ "$root" = "/" ]; then',
+      '    case "$path" in',
+      '      /*) rel=${path#/}; printf "%s." "$rel"; return 0 ;;',
+      "      *) return 1 ;;",
+      "    esac",
+      "  fi",
+      '  if [ "$path" = "$root" ]; then printf "."; return 0; fi',
+      '  case "$path" in',
+      '    "$root/"*) rel=${path#"$root/"}; printf "%s." "$rel"; return 0 ;;',
+      "    *) return 1 ;;",
+      "  esac",
+      "}",
+      "basename_s() {",
+      '  p="$1"',
+      '  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done',
+      '  printf "%s." "${p##*/}"',
+      "}",
+      'if [ -d "$source_path" ]; then',
+      "  kind=dir",
+      '  probe_path="$source_path"',
+      "else",
+      "  kind=file",
+      '  case "$source_path" in',
+      '    */*) probe_path=${source_path%/*}; if [ -z "$probe_path" ]; then probe_path=/; fi ;;',
+      "    *) probe_path=. ;;",
+      "  esac",
+      "fi",
+      'probe_raw=$(canon_with_suffix "$probe_path") || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "probe_canon=${probe_raw%.}",
+      'selected_raw=$(readlink -n -f -- "$selected_root" && printf .) || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "selected_canon=${selected_raw%.}",
+      'endpoint=$(path_status "$source_path")',
+      'if [ "$endpoint" = "error" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      'cursor="$probe_canon"',
+      "while true; do",
+      '  status=$(path_status "$cursor")',
+      '  case "$status" in',
+      '    ok:*) anchor="$cursor"; break ;;',
+      "    missing)",
+      '      if [ "$cursor" = "/" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      "      parent=${cursor%/*}; parent=${parent:-/}",
+      '      if [ "$parent" = "$cursor" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      '      cursor="$parent"',
+      "      ;;",
+      '    *) fatal "remote mount identity lookup failed for copy source $source_path" ;;',
+      "  esac",
+      "done",
+      'anchor_status=$(path_status "$anchor")',
+      'rel_missing_raw=$(relative_path_s "$anchor" "$probe_canon") || fatal "remote mount identity lookup failed for copy source $source_path"',
+      "rel_missing=${rel_missing_raw%.}",
+      'rel_selected_raw=$(relative_path_s "$selected_canon" "$probe_canon") || fatal "Sandbox path escapes allowed mounts; cannot authorize file reads: $source_path"',
+      "rel_selected=${rel_selected_raw%.}",
+      'selected_dir_raw=$(join_s "$selected_root" "$rel_selected")',
+      "selected_dir=${selected_dir_raw%.}",
+      'if [ "$kind" = "file" ]; then',
+      '  leaf_raw=$(basename_s "$source_path")',
+      "  leaf=${leaf_raw%.}",
+      '  if [ -z "$leaf" ] || [ "$leaf" = "." ] || [ "$leaf" = "/" ]; then fatal "Invalid sandbox entry target: $source_path"; fi',
+      '  selected_policy_raw=$(append_rel_s "$selected_dir" "$leaf")',
+      "  selected_policy=${selected_policy_raw%.}",
+      "else",
+      '  selected_policy="$selected_dir"',
+      "fi",
+      'printf "%s\\0" "$selected_policy"',
+      "while [ $# -gt 0 ]; do",
+      '  root="$1"',
+      '  may_alias="$2"',
+      "  shift 2",
+      '  root_status=$(path_status "$root")',
+      '  case "$root_status" in',
+      "    missing) continue ;;",
+      "    error)",
+      '      if [ "$may_alias" = "1" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      "      continue ;;",
+      "    ok:*)",
+      "      root_id=${root_status#ok:}",
+      '      canon_raw=$(readlink -n -f -- "$root" && printf .) || canon_raw=""',
+      '      if [ -z "$canon_raw" ]; then',
+      '        if [ "$may_alias" = "1" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      "        continue",
+      "      fi",
+      "      canon=${canon_raw%.}",
+      '      base=""',
+      '      rel_canon_raw=$(relative_path_s "$canon" "$anchor") || rel_canon_raw=""',
+      '      if [ -n "$rel_canon_raw" ]; then',
+      "        rel_canon=${rel_canon_raw%.}",
+      '        base_raw=$(join_s "$root" "$rel_canon")',
+      "        base=${base_raw%.}",
+      "      else",
+      '        matched=""',
+      '        cursor="$anchor"',
+      "        while true; do",
+      '          ancestor_status=$(path_status "$cursor")',
+      '          case "$ancestor_status" in',
+      "            ok:*)",
+      "              ancestor_id=${ancestor_status#ok:}",
+      '              if [ "$ancestor_id" = "$root_id" ]; then matched="$cursor"; break; fi',
+      "              ;;",
+      '            *) fatal "remote mount identity lookup failed for copy source $source_path" ;;',
+      "          esac",
+      '          if [ "$cursor" = "/" ]; then break; fi',
+      '          cursor=${cursor%/*}; if [ -z "$cursor" ]; then cursor=/; fi',
+      "        done",
+      '        if [ -z "$matched" ]; then continue; fi',
+      '        rel_match_raw=$(relative_path_s "$matched" "$anchor") || rel_match_raw="."',
+      "        rel_match=${rel_match_raw%.}",
+      '        base_raw=$(join_s "$root" "$rel_match")',
+      "        base=${base_raw%.}",
+      "      fi",
+      '      if [ "$kind" = "file" ]; then',
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          prefix_raw=$(append_rel_s "$base" "$rel_missing")',
+      "          prefix=${prefix_raw%.}",
+      '          candidate_raw=$(append_rel_s "$prefix" "$leaf")',
+      "          candidate=${candidate_raw%.}",
+      "        else",
+      '          prefix="$base"',
+      '          candidate_raw=$(append_rel_s "$base" "$leaf")',
+      "          candidate=${candidate_raw%.}",
+      "        fi",
+      "      else",
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          candidate_raw=$(append_rel_s "$base" "$rel_missing")',
+      "          candidate=${candidate_raw%.}",
+      "        else",
+      '          candidate="$base"',
+      "        fi",
+      '        prefix="$base"',
+      "      fi",
+      '      candidate_status=$(path_status "$candidate")',
+      '      if [ "$endpoint" = "missing" ]; then',
+      '        if [ "$candidate_status" != "missing" ]; then continue; fi',
+      '        base_status=$(path_status "$base")',
+      '        if [ "$base_status" != "$anchor_status" ]; then continue; fi',
+      '        if [ -n "$rel_missing" ] && [ "$rel_missing" != "." ]; then',
+      '          rest="$rel_missing"',
+      '          path_prefix="$base"',
+      "          valid=1",
+      '          while [ -n "$rest" ]; do',
+      "            segment=${rest%%/*}",
+      '            if [ "$segment" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi',
+      '            segment_raw=$(append_rel_s "$path_prefix" "$segment")',
+      "            segment_path=${segment_raw%.}",
+      '            segment_status=$(path_status "$segment_path")',
+      '            if [ "$segment_status" != "missing" ]; then valid=0; break; fi',
+      '            path_prefix="$segment_path"',
+      "          done",
+      '          if [ "$valid" = "0" ]; then continue; fi',
+      "        fi",
+      '        printf "%s\\0" "$candidate"',
+      "      else",
+      '        if [ "$candidate_status" = "$endpoint" ]; then printf "%s\\0" "$candidate"; fi',
+      "      fi",
+      "      ;;",
+      "  esac",
+      "done",
+    ].join("\n");
+    const result = await this.runtime.runRemoteShellScript({
+      script,
+      args: [
+        sourcePath,
+        selectedRoot,
+        ...mounts.flatMap((mount) => [mount.containerRoot, mountMayAlias(mount) ? "1" : "0"]),
+      ],
+      signal: params.signal,
+    });
+    const tokens = result.stdout.toString("utf8").split("\0");
+    const fatalIndex = tokens.indexOf("fatal");
+    const canonicalizationError = () =>
+      new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
+    if (fatalIndex >= 0) {
+      throw new Error(tokens[fatalIndex + 1] ?? canonicalizationError().message);
+    }
+    const paths: string[] = [];
+    for (const token of tokens) {
+      if (!token) {
+        continue;
+      }
+      const normalized = normalizeContainerPath(token);
+      if (!paths.includes(normalized)) {
+        paths.push(normalized);
       }
     }
-    const mountResultByRoot = new Map(
-      parsedMounts.map((entry) => [entry.mount.containerRoot, entry]),
-    );
-    const candidates: Array<{ basePolicyPath: string; mount: RemoteMountInfo }> = [];
-    for (const entry of parsedMounts) {
-      if (entry.status !== "ok" || !entry.canonicalRoot || !entry.identity) {
-        continue;
-      }
-      const mount = entry.mount;
-      let basePolicyPath: string | undefined;
-      const canonicalRelative = path.posix.relative(entry.canonicalRoot, anchorPath);
-      if (!relativePathEscapesContainerRoot(canonicalRelative)) {
-        basePolicyPath =
-          canonicalRelative === "" || canonicalRelative === "."
-            ? mount.containerRoot
-            : normalizeContainerPath(path.posix.join(mount.containerRoot, canonicalRelative));
-      } else {
-        const matchedAncestor = ancestors.find((ancestor) => ancestor.identity === entry.identity);
-        if (matchedAncestor) {
-          const remainder = path.posix.relative(matchedAncestor.path, anchorPath);
-          if (!relativePathEscapesContainerRoot(remainder)) {
-            basePolicyPath =
-              remainder === "" || remainder === "."
-                ? mount.containerRoot
-                : normalizeContainerPath(path.posix.join(mount.containerRoot, remainder));
-          }
-        }
-      }
-      if (!basePolicyPath || !isPathInsideContainerRoot(mount.containerRoot, basePolicyPath)) {
-        continue;
-      }
-      candidates.push({ basePolicyPath, mount });
+    if (paths.length === 0) {
+      throw canonicalizationError();
     }
-    const policySegments = [
-      ...missingDirectorySegments,
-      ...(leafBasename !== undefined ? [leafBasename] : []),
-    ];
-    for (const candidate of candidates) {
-      const { basePolicyPath } = candidate;
-      const policyPath =
-        policySegments.length > 0
-          ? normalizeContainerPath(path.posix.join(basePolicyPath, ...policySegments))
-          : basePolicyPath;
-      const effectiveMount = resolveRemoteMountByContainerPath(usableMounts, policyPath);
-      if (!effectiveMount) {
-        continue;
-      }
-      const effectiveEntry = mountResultByRoot.get(effectiveMount.containerRoot);
-      if (!effectiveEntry || effectiveEntry.status !== "ok" || !effectiveEntry.identity) {
-        continue;
-      }
-      if (isPathInsideContainerRoot(effectiveMount.containerRoot, basePolicyPath)) {
-        const effectiveAnchorRelative = path.posix.relative(
-          effectiveMount.containerRoot,
-          basePolicyPath,
-        );
-        if (relativePathEscapesContainerRoot(effectiveAnchorRelative)) {
-          continue;
-        }
-        const distance =
-          effectiveAnchorRelative === "" || effectiveAnchorRelative === "."
-            ? 0
-            : effectiveAnchorRelative.split("/").filter(Boolean).length;
-        const expectedIdentity = ancestorIdentityAtDistance(distance);
-        if (!expectedIdentity || expectedIdentity !== effectiveEntry.identity) {
-          continue;
-        }
-        if (!paths.includes(policyPath)) {
-          paths.push(policyPath);
-        }
-        continue;
-      }
-      if (!isPathInsideContainerRoot(basePolicyPath, effectiveMount.containerRoot)) {
-        continue;
-      }
-      const consumedRelative = path.posix.relative(basePolicyPath, effectiveMount.containerRoot);
-      if (relativePathEscapesContainerRoot(consumedRelative)) {
-        continue;
-      }
-      const consumedSegments =
-        consumedRelative === "" || consumedRelative === "."
-          ? []
-          : consumedRelative.split("/").filter(Boolean);
-      if (consumedSegments.length > policySegments.length) {
-        continue;
-      }
-      if (consumedSegments.some((segment, index) => segment !== policySegments[index])) {
-        continue;
-      }
-      const remainingSegments = policySegments.slice(consumedSegments.length);
-      const effectiveRelative = path.posix.relative(effectiveMount.containerRoot, policyPath);
-      const normalizedEffectiveRelative = effectiveRelative === "." ? "" : effectiveRelative;
-      if (normalizedEffectiveRelative !== remainingSegments.join("/")) {
-        continue;
-      }
-      if (
-        consumedSegments.length === policySegments.length &&
-        endpointIdentity &&
-        effectiveEntry.identity === endpointIdentity
-      ) {
-        if (!paths.includes(policyPath)) {
-          paths.push(policyPath);
-        }
-      }
-    }
-    return paths;
+    // SAFETY: the guard above establishes paths has at least one element.
+    return paths as [string, ...string[]];
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

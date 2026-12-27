@@ -341,6 +341,62 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "ignores permission errors on unrelated mounted roots",
+    async () => {
+      await withTempDir("openclaw-mount-error-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const unrelated = path.join(root, "unrelated");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.writeFile(path.join(workspace, "reports/summary.txt"), "ok");
+        await fs.mkdir(unrelated);
+        const originalStat = fsSync.promises.stat.bind(fsSync.promises);
+        const statSpy = vi.spyOn(fsSync.promises, "stat").mockImplementation((async (
+          filePath: string | Buffer | URL,
+          options?: unknown,
+        ) => {
+          if (filePath === unrelated) {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          }
+          return originalStat(filePath as string, options as never);
+        }) as typeof fsSync.promises.stat);
+        try {
+          const guard = new SandboxFsPathGuard({
+            mountsByContainer: [
+              {
+                hostRoot: workspace,
+                canonicalHostRoot: workspace,
+                containerRoot: "/workspace",
+                writable: true,
+                source: "workspace",
+              },
+              {
+                hostRoot: unrelated,
+                canonicalHostRoot: unrelated,
+                containerRoot: "/data",
+                writable: false,
+                source: "bind",
+              },
+            ],
+            runCommand: async (_script, options) => ({
+              stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+            }),
+          });
+          await expect(
+            guard.resolveReadPolicyPaths({
+              containerPath: "/workspace/reports/summary.txt",
+              hostPath: path.join(workspace, "reports/summary.txt"),
+              relativePath: "reports/summary.txt",
+              writable: true,
+            }),
+          ).resolves.toEqual(["/workspace/reports/summary.txt"]);
+        } finally {
+          statSpy.mockRestore();
+        }
+      });
+    },
+  );
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));

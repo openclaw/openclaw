@@ -287,11 +287,19 @@ export class SandboxFsPathGuard {
       }
     }
     for (const mount of this.mountsByContainer) {
-      const mountIdentity = await this.resolveHostPathIdentity(
-        mount.hostRoot,
-        target.containerPath,
-        true,
-      );
+      let mountIdentity: string | null;
+      try {
+        mountIdentity = await this.resolveHostPathIdentity(
+          mount.hostRoot,
+          target.containerPath,
+          true,
+        );
+      } catch (error) {
+        if (this.mountMayNameSource(mount, target, canonicalHostPath)) {
+          throw error;
+        }
+        continue;
+      }
       if (!mountIdentity) {
         continue;
       }
@@ -371,6 +379,18 @@ export class SandboxFsPathGuard {
       }
     }
     return paths;
+  }
+
+  private mountMayNameSource(
+    mount: SandboxFsMount & { canonicalHostRoot: string },
+    target: SandboxResolvedFsPath,
+    canonicalHostPath: string,
+  ): boolean {
+    return (
+      isPathInside(mount.canonicalHostRoot, canonicalHostPath) ||
+      isPathInside(mount.hostRoot, canonicalHostPath) ||
+      isPathInsideContainerRoot(mount.containerRoot, target.containerPath)
+    );
   }
 
   private async resolveHostPathIdentity(
