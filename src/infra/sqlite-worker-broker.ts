@@ -132,7 +132,7 @@ export class SqliteWorkerBroker {
     if (this.draining) {
       return Promise.reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
     }
-    const client = {};
+    const client = { postgresStore: custody.postgresStore };
     let reserved: boolean;
     let snapshot: PreparedSqliteWorkerOpen;
     try {

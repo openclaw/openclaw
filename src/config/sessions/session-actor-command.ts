@@ -9,7 +9,8 @@ export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan
   if (!turn) {
     return [sessionKey];
   }
-  const keys = new Set([sessionKey, turn.sessionKey]);
+  // Deferred and directly addressed appends share this key even across a move.
+  const keys = new Set([sessionKey, turn.sessionKey, `turn-id:${turn.options.expectedSessionId}`]);
   if (turn.custody) {
     keys.add(turn.custody.sessionKey);
     for (const source of turn.custody.sources ?? []) {

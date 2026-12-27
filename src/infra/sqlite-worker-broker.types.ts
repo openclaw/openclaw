@@ -237,7 +237,7 @@ export type SqliteWorkerOpenCustody = Pick<
   | "retireIdle"
   | "carrierClass"
   | "postgresWriter"
-> & { preparation?: unknown };
+> & { preparation?: unknown; postgresStore?: object };
 export type SqliteWorkerInputRetention = "snapshot" | "stream";
 export type SqliteWorkerInputPreparation = {
   assertCurrent: () => void;

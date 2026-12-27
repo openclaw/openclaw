@@ -1,3 +1,4 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
@@ -94,6 +95,7 @@ export function runSessionMaintenanceMetadataInWorker(params: {
       prepare:
         plan.kind === "maintenance-plan"
           ? (execution, source) => ({
+              onWriter: Boolean(getDatabaseEngineInput("agent")),
               beforeWrite() {
                 Object.assign(plan.input, params.refreshMaintenanceProtection?.());
                 params.assertCurrent();

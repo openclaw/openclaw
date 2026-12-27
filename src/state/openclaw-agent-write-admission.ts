@@ -18,6 +18,7 @@ import {
 import {
   assertExistingDatabaseIdentity,
   assertDatabaseFileIdentity,
+  assertDatabasePathIdentityAsync,
   readDatabasePathIdentity,
   readDatabasePathIdentitySync,
   resolveDatabasePathKeyAsync,
@@ -314,7 +315,7 @@ function observeWriteAdmission<T>(
 }
 
 export function runOpenClawAgentWriteAdmission<T>(
-  options: ScopedDatabase,
+  options: ScopedDatabase & { resolveChatKeys?: () => Promise<readonly string[]> },
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
   reentrant = false,
   timing?: AgentDatabaseWriteTiming,
@@ -333,6 +334,8 @@ export function runOpenClawAgentWriteAdmission<T>(
     false,
     undefined,
     admissionKeys(options.admissionScope),
+    undefined,
+    options.resolveChatKeys,
   );
 }
 
@@ -412,8 +415,9 @@ async function runAgentDatabasePathWriteAdmission<T>(
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
   readWriter?: number | "history",
+  resolveChatKeys?: () => Promise<readonly string[]>,
 ): Promise<T> {
-  const queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
+  let queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
   let retained =
@@ -453,6 +457,25 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           keys: queueKeys,
+          resolveKeys:
+            resolveChatKeys &&
+            (async () => {
+              // Resolve off the Gateway thread. The normal grant still validates
+              // the physical store again after waiting for the destination.
+              const checkLookup = async () => {
+                signal?.throwIfAborted();
+                if (retained) {
+                  assertCurrent();
+                } else {
+                  await assertDatabasePathIdentityAsync(pathname, identity);
+                }
+              };
+              await checkLookup();
+              const resolved = await resolveChatKeys();
+              await checkLookup();
+              queueKeys = admissionKeys({ chatKeys: resolved });
+              return queueKeys;
+            }),
           reentrant: reentrant && !currentHolder(storePath, keys)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;

@@ -111,7 +111,7 @@ export function createAgentDatabaseNativeGeneration(
         });
       }
     };
-    const writer = createWriter(index, local);
+    const writer = createWriter(index, local, writers);
     writers.set(index, writer);
     return writer;
   }
@@ -229,6 +229,7 @@ function createWriter(
     initialIdentity,
     acceptedIdentity,
   ]: WriterArgs,
+  postgresStore?: object,
 ): AgentDatabaseNativeGeneration {
   const accepted = postgresWriter === undefined ? undefined : acceptedIdentity?.();
   const expectedIdentity = originalExpectedIdentity ?? accepted;
@@ -592,6 +593,7 @@ function createWriter(
             {
               startupPreparation,
               postgresWriter,
+              postgresStore,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,

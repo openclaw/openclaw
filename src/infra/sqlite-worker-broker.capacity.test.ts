@@ -70,6 +70,19 @@ function capacityFixture() {
   return { options, client, retirement, reservations, reserve, reclaim };
 }
 
+it("charges PostgreSQL peers once per live store and releases only the last handle", () => {
+  const clients = new Set<object>();
+  const reserve = (postgresStore: object) =>
+    reserveSqliteWorkerClient(clients, [], 1, { postgresStore });
+  const store = {};
+  expect(reserve(store)).toBe(true);
+  expect(reserve(store)).toBe(true);
+  clients.delete([...clients][0]!);
+  expect(() => reserve({})).toThrow("capacity reached");
+  clients.clear();
+  expect(reserve({})).toBe(true);
+});
+
 it("waits for retirement and atomically reserves the released capacity", async () => {
   const f = capacityFixture();
   const admitted = vi.fn();

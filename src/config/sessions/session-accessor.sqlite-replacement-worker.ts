@@ -53,6 +53,7 @@ export type SessionEntryWorkerPreparation = (
   execution: OpenClawAgentDatabaseExecution,
   source: AgentDatabaseRequestExecutionSource,
 ) => {
+  onWriter?: boolean;
   prepare: () => Promise<void>;
   beforeWrite: () => void;
 };
@@ -265,7 +266,9 @@ export async function withSessionEntryWorker<T>(
         throw new Error("Session database disappeared before preparation");
       }
       preparation = opened.prepared;
-      await preparation.prepare();
+      if (!preparation.onWriter) {
+        await preparation.prepare();
+      }
     }
     const value =
       operationMode === "prepared-read"
@@ -275,6 +278,9 @@ export async function withSessionEntryWorker<T>(
             async () => {
               if (!prepare) {
                 await acquire();
+              } else if (preparation?.onWriter) {
+                // The metadata plan belongs to this worker, not to the store.
+                await preparation.prepare();
               }
               const writingExecution: OpenClawAgentDatabaseExecution = {
                 ...execution,

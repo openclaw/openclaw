@@ -11,6 +11,8 @@ const MAX_WRITERS_PER_TURN = 4;
 const WRITER_TURN_BUDGET_MS = 4;
 
 type StoreWriterTask = {
+  resolveKeys?: () => Promise<ReadonlySet<string> | undefined>;
+  resolving?: boolean;
   keys?: ReadonlySet<string>;
   fn: () => Promise<unknown>;
   resolve: (value: unknown) => void;
@@ -189,12 +191,12 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       for (const pending of queue.pending) {
         const keys = pending.keys;
         if (!keys) {
-          if (active === 0 && blocked.size === 0) {
+          if (!pending.resolving && active === 0 && blocked.size === 0) {
             task = pending;
           }
           break;
         }
-        if (![...keys].some((key) => heldKeys.has(key) || blocked.has(key))) {
+        if (!pending.resolving && ![...keys].some((key) => heldKeys.has(key) || blocked.has(key))) {
           task = pending;
           break;
         }
@@ -214,6 +216,29 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       first = false;
       const index = queue.pending.indexOf(task);
       if (index < 0) {
+        continue;
+      }
+      if (task.resolveKeys) {
+        // Keep the ticket in place during a deferred lookup. Its original
+        // keys still block followers; unrelated chats remain runnable.
+        const selected = task;
+        selected.resolving = true;
+        void task.resolveKeys().then(
+          (keys) => {
+            selected.keys = keys;
+            delete selected.resolveKeys;
+            delete selected.resolving;
+            queue.wake?.();
+          },
+          (error: unknown) => {
+            const position = queue.pending.indexOf(selected);
+            if (position !== -1) {
+              queue.pending.splice(position, 1);
+              selected.reject(error);
+            }
+            queue.wake?.();
+          },
+        );
         continue;
       }
       queue.pending.splice(index, 1);
@@ -263,6 +288,7 @@ export async function runQueuedStoreWrite<T>(params: {
   reentrant?: boolean;
   timing?: StoreWriterTiming;
   keys?: readonly string[];
+  resolveKeys?: () => Promise<readonly string[] | undefined>;
   signal?: AbortSignal;
 }): Promise<T> {
   if (!params.storePath || typeof params.storePath !== "string") {
@@ -273,13 +299,27 @@ export async function runQueuedStoreWrite<T>(params: {
     );
   }
   params.signal?.throwIfAborted();
-  const keys = params.keys?.length ? new Set(params.keys) : undefined;
+  let keys = params.keys?.length ? new Set(params.keys) : undefined;
+  const resolveKeys = params.resolveKeys;
+  const selectKeys =
+    resolveKeys &&
+    (async () => {
+      const resolved = await resolveKeys();
+      keys = resolved?.length ? new Set(resolved) : undefined;
+      return keys;
+    });
   if (params.reentrant === true && isActiveStoreWriter(params.queues, params.storePath, keys)) {
     if (params.timing) {
       params.timing.reentrant = true;
       params.timing.startedAt = performance.now();
     }
     try {
+      if (selectKeys) {
+        await selectKeys();
+        if (!isActiveStoreWriter(params.queues, params.storePath, keys)) {
+          throw new Error("Store writer was released during key resolution");
+        }
+      }
       return await params.fn();
     } finally {
       if (params.timing) {
@@ -307,6 +347,7 @@ export async function runQueuedStoreWrite<T>(params: {
     };
     const task: StoreWriterTask = {
       keys,
+      resolveKeys: selectKeys && (() => runInAsyncContext(selectKeys)),
       fn: async () => {
         detach();
         return await runInAsyncContext(
