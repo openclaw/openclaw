@@ -194,7 +194,7 @@ async function readConfigPreflightSnapshot(
               heartbeatMigration,
               env,
             );
-            if (!repair && captured.snapshot.issues.length > result.snapshot.issues.length) {
+            if (!repair) {
               // Planning ran on the captured write snapshot; carry any candidate
               // validation issues it recorded onto the snapshot startup reports.
               const seen = new Set(
