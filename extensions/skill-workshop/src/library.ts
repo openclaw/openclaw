@@ -517,7 +517,7 @@ async function archivedRestoreUndoVersion(
     try {
       files = await readRestorableVersion(ctx.config, name, id, path.join(paths.versionsDir, id));
     } catch (error) {
-      if (error instanceof WorkshopWriteError) {
+      if (error instanceof WorkshopWriteError || legacyId) {
         continue;
       }
       throw error;
