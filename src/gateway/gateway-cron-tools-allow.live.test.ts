@@ -142,7 +142,7 @@ describeLive("cron tool allowlists through live harnesses", () => {
               "--tools",
               cap,
               "--message",
-              `${instruction} Reply with the file contents. If no tools are available, reply exactly NO_TOOLS.`,
+              `${instruction} Reply with the file contents.`,
             ])) as CronJob;
             expect(updated.payload).toMatchObject({ toolsAllow: cap ? [cap] : [] });
 

@@ -6,8 +6,10 @@ read_when:
   - You are building skill reliability evals
 ---
 
-Use these recipes for the fixture you are changing. Follow the
-[test authoring contract](writing-tests.md) for behavior and cost.
+Choose setup for the failure, not the nearest test file. If a label depends only
+on an input string, call its formatter without a profile directory. If a message
+vanishes after restart, use a real restart and check the recovered message.
+Reuse the suite’s process unless starting a new one is part of the behavior.
 
 ## Test Temp Directories
 
@@ -100,6 +102,15 @@ contract on the line immediately above the mock call:
 vi.mock("./runtime.js", () => ({ start: vi.fn() }));
 ```
 
+`pnpm check:test-mock-exports` checks literal first-party module registrations,
+including relative, workspace-package, and TypeScript-path aliases. Factories
+without a recognizable real-module return/spread need the annotation, including
+indirect factories the syntax check cannot prove. Existing unannotated factories
+have an exact source-target and token-fingerprint baseline; new or changed factories cannot borrow
+another site's allowance. After removing or annotating existing factories, run
+`pnpm check:test-mock-exports --prune` to shrink that baseline. This guard runs
+with the existing CI ratchets and `check:changed`; it does not rewrite tests.
+
 ## Raw SQLite state access
 
 `closeOpenClawStateDatabaseForTest()` closes native handles synchronously, but
@@ -149,7 +160,9 @@ bypass the proxy's loopback traffic policy.
   on the existing bootstrap/IPC contract so each owner joins its child before
   returning the loan; do not put cold compilation inside a shutdown deadline.
 
-Replace `withTestTimeout`/`raceWithTimeoutResult` races with
+Replace grandfathered `withTestTimeout`/`raceWithTimeoutResult` races with
 `awaitGateBeforeSettlement(gate, operation, message)` or `withinTest(work, signal)`
 from `test/helpers/promise.ts`, or use `vi.useFakeTimers()` through the owner's
 injected clock.
+After removals run `pnpm check:test-timeout-race-ratchet --prune`; the per-file
+baseline in `config/test-timeout-race-baseline.txt` only shrinks.

@@ -83,6 +83,13 @@ enum GatewayRemoteConfig {
         return (remote?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
     }
 
+    static func credentialReferences(in remote: [String: Any]) -> Set<GatewayEndpointStore.Credential> {
+        var references: Set<GatewayEndpointStore.Credential> = []
+        if remote["token"] is [String: Any] { references.insert(.token) }
+        if remote["password"] is [String: Any] { references.insert(.password) }
+        return references
+    }
+
     static func resolveTokenValue(root: [String: Any]) -> TokenValue {
         guard let gateway = root["gateway"] as? [String: Any],
               let remote = gateway["remote"] as? [String: Any],

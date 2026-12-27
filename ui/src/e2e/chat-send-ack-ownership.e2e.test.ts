@@ -103,6 +103,7 @@ suite.define(() => {
         await chat({ runId, seq: 2, state: "delta", deltaText: " Still streaming." });
         await bubble(`${progress} Still streaming.`).waitFor();
         await composer.fill("");
+        await page.waitForTimeout(750);
         await stop.click();
         const aborted = await gateway.waitForRequest("sessions.abort");
         expect(aborted.params).toEqual({ key: sessionKey, userInitiated: true });

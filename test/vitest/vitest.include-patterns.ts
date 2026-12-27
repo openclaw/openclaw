@@ -72,6 +72,14 @@ function patternsCouldOverlap(value: string, pattern: string, matchesGlob: GlobM
   );
 }
 
+function normalizeDirectoryTestPattern(pattern: string, includePatterns: string[]): string {
+  return pattern.replace(
+    /\.test\.\*$/u,
+    includePatterns.some((include) => include.includes("tsx")) ? ".test.{ts,tsx}" : ".test.ts",
+  );
+}
+
+/** Vitest applies the original CLI filters after this optional scan narrowing. */
 export function narrowIncludePatterns(
   includePatterns: string[],
   candidatePatterns: string[] | null,
@@ -84,24 +92,27 @@ export function narrowIncludePatterns(
   const narrowed = new Set<string>();
   for (const candidate of candidatePatterns) {
     const isLiteral = !/[?*[\]{}]/u.test(candidate);
-    const directoryCandidate = candidate.replace(
-      /\.test\.\*$/u,
-      includePatterns.some((pattern) => pattern.includes("tsx")) ? ".test.{ts,tsx}" : ".test.ts",
-    );
+    const directoryCandidate = normalizeDirectoryTestPattern(candidate, includePatterns);
     const candidateRoot = directoryTestPatternRoot(directoryCandidate);
     for (const laneScope of includePatterns) {
       if (isLiteral) {
         if (matchesGlob(candidate, laneScope)) {
           narrowed.add(candidate);
         }
+      } else if (isPlainRepoRelativePath(laneScope)) {
+        if (matchesGlob(laneScope, candidate)) {
+          narrowed.add(laneScope);
+        }
       } else if (patternsCouldOverlap(candidate, laneScope, matchesGlob)) {
         const ownerRoot = directoryTestPatternRoot(laneScope);
         if (candidateRoot !== null && ownerRoot !== null && isAtOrUnder(candidateRoot, ownerRoot)) {
-          for (const pattern of intersectTestExtensions(directoryCandidate, laneScope)) {
+          for (const pattern of intersectTestExtensions(directoryCandidate, laneScope) ?? [
+            laneScope,
+          ]) {
             narrowed.add(pattern);
           }
         } else {
-          for (const pattern of intersectTestExtensions(laneScope, candidate)) {
+          for (const pattern of intersectTestExtensions(laneScope, candidate) ?? [laneScope]) {
             narrowed.add(pattern);
           }
         }
@@ -120,7 +131,7 @@ export function isPlainRepoRelativePath(value: string): boolean {
 
 function directoryTestPatternRoot(value: string): string | null {
   const normalized = value.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
-  const suffix = normalized.match(/(?:^|\/)\*\*\/\*\.test\.(?:tsx?|\{ts,tsx\})$/u)?.[0];
+  const suffix = normalized.match(/(?:^|\/)\*\*\/\*(?:\.e2e)?\.test\.(?:tsx?|\{ts,tsx\})$/u)?.[0];
   if (suffix === normalized) {
     return "";
   }
@@ -156,15 +167,22 @@ function intersectDirectoryTestPattern(
       const includeRoot = directoryTestPatternRoot(pattern);
       return includeRoot !== null && patternIsFullyUnderDirectory(candidatePattern, includeRoot);
     });
-    return containingPatterns.length === 0
-      ? null
-      : [
-          ...new Set(
-            containingPatterns.flatMap((pattern) =>
-              intersectTestExtensions(candidatePattern, pattern),
-            ),
-          ),
-        ];
+    if (containingPatterns.length === 0) {
+      return includePatterns.some((pattern) =>
+        patternsCouldOverlap(candidatePattern, pattern, matchesGlob),
+      )
+        ? null
+        : [];
+    }
+    const intersections: string[] = [];
+    for (const pattern of containingPatterns) {
+      const intersection = intersectTestExtensions(candidatePattern, pattern);
+      if (intersection === null) {
+        return null;
+      }
+      intersections.push(...intersection);
+    }
+    return [...new Set(intersections)];
   }
 
   const result: string[] = [];
@@ -173,12 +191,21 @@ function intersectDirectoryTestPattern(
     const includeRoot = directoryTestPatternRoot(includePattern);
     if (includeRoot !== null && isAtOrUnder(candidateRoot, includeRoot)) {
       const intersection = intersectTestExtensions(candidatePattern, includePattern);
+      if (intersection === null) {
+        hasAmbiguousOverlap = true;
+        continue;
+      }
       if (intersection.includes(candidatePattern)) {
         return intersection;
       }
       result.push(...intersection);
     } else if (patternIsFullyUnderDirectory(includePattern, candidateRoot)) {
-      result.push(...intersectTestExtensions(includePattern, candidatePattern));
+      const intersection = intersectTestExtensions(includePattern, candidatePattern);
+      if (intersection === null) {
+        hasAmbiguousOverlap = true;
+      } else {
+        result.push(...intersection);
+      }
     } else if (patternsCouldOverlap(candidatePattern, includePattern, matchesGlob)) {
       hasAmbiguousOverlap = true;
     }
@@ -189,21 +216,42 @@ function intersectDirectoryTestPattern(
   return [...new Set(result)];
 }
 
-function intersectTestExtensions(pattern: string, constraint: string): string[] {
-  const normalized = resolveNonBrowserTestPattern(pattern) ?? pattern;
+function intersectTestExtensions(pattern: string, constraint: string): string[] | null {
+  let selectedPattern = pattern;
+  // A broader directory glob must retain the E2E owner's file kind.
+  if (
+    /\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(constraint) &&
+    !/\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(selectedPattern)
+  ) {
+    const narrowed = selectedPattern.replace(
+      /(^|\/)([A-Za-z0-9_.-]*)\*\.test\.(?=(?:tsx?|\{ts,tsx\})$)/u,
+      (_match, separator: string, prefix: string) => {
+        const overlap = prefix.match(/\.(?:e(?:2(?:e)?)?)?$/u)?.[0];
+        const basename = overlap
+          ? `{${prefix}*,${prefix.slice(0, -overlap.length)}}`
+          : `${prefix}*`;
+        return `${separator}${basename}.e2e.test.`;
+      },
+    );
+    if (narrowed === selectedPattern) {
+      return null;
+    }
+    selectedPattern = narrowed;
+  }
+  const normalized = resolveNonBrowserTestPattern(selectedPattern) ?? selectedPattern;
   const suffix = /\.test\.(tsx?|\{ts,tsx\})$/u;
   const extension = normalized.match(suffix)?.[1];
   const allowed = (resolveNonBrowserTestPattern(constraint) ?? constraint).match(suffix)?.[1];
   if (!extension || !allowed || allowed === "{ts,tsx}" || extension === allowed) {
-    return [pattern];
+    return [selectedPattern];
   }
   if (extension !== "{ts,tsx}") {
     return [];
   }
   return [
-    resolveNonBrowserTestPattern(pattern)
-      ? pattern.slice(0, -nonBrowserTestBasenamePattern.length) + nonBrowserPattern(allowed)
-      : pattern.replace(suffix, `.test.${allowed}`),
+    resolveNonBrowserTestPattern(selectedPattern)
+      ? selectedPattern.slice(0, -nonBrowserTestBasenamePattern.length) + nonBrowserPattern(allowed)
+      : selectedPattern.replace(suffix, `.test.${allowed}`),
   ];
 }
 
@@ -211,26 +259,34 @@ export function intersectIncludePatterns(
   includePatterns: string[],
   candidatePatterns: string[] | null,
   matchesGlob: GlobMatcher,
+  rootDir = process.cwd(),
 ): string[] | null {
   if (!candidatePatterns) {
     return null;
   }
 
-  const literalIncludes = includePatterns.every(isPlainRepoRelativePath)
-    ? new Set(includePatterns)
-    : null;
+  const normalize = (requested: string) => {
+    const relative = path.isAbsolute(requested) ? path.relative(rootDir, requested) : requested;
+    return !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)
+      ? relative.replaceAll("\\", "/").replace(/^(?:\.\/+)+/u, "")
+      : requested;
+  };
+  const normalizedIncludes = includePatterns.map(normalize);
+  const literalIncludes = new Set(normalizedIncludes.filter(isPlainRepoRelativePath));
+  const globIncludes = normalizedIncludes.filter((pattern) => !isPlainRepoRelativePath(pattern));
   const result: string[] = [];
-  for (const candidate of candidatePatterns) {
+  for (const candidate of candidatePatterns.map(normalize)) {
     if (!isPlainRepoRelativePath(candidate)) {
-      if (literalIncludes) {
-        result.push(...includePatterns.filter((include) => matchesGlob(include, candidate)));
+      result.push(...[...literalIncludes].filter((include) => matchesGlob(include, candidate)));
+      if (globIncludes.length === 0) {
         continue;
       }
-      if (includePatterns.includes(candidate)) {
-        result.push(candidate);
+      const globCandidate = normalizeDirectoryTestPattern(candidate, globIncludes);
+      if (globIncludes.includes(globCandidate)) {
+        result.push(globCandidate);
         continue;
       }
-      const intersection = intersectDirectoryTestPattern(includePatterns, candidate, matchesGlob);
+      const intersection = intersectDirectoryTestPattern(globIncludes, globCandidate, matchesGlob);
       if (!intersection) {
         throw new Error(`cannot safely intersect non-literal include path: ${candidate}`);
       }
@@ -238,9 +294,8 @@ export function intersectIncludePatterns(
       continue;
     }
     if (
-      literalIncludes
-        ? literalIncludes.has(candidate)
-        : includePatterns.some((include) => matchesGlob(candidate, include))
+      literalIncludes.has(candidate) ||
+      globIncludes.some((include) => matchesGlob(candidate, include))
     ) {
       result.push(candidate);
     }

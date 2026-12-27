@@ -44,6 +44,9 @@ it.each<{ source: string; reason?: string }>([
   mkdirSync(join(canonical, "node_modules"), { recursive: true });
   mkdirSync(join(tooling, "node_modules"), { recursive: true });
   mkdirSync(checkout);
+  for (const directory of [root, canonical, tooling]) {
+    mkdirSync(join(directory, ".git"));
+  }
   symlinkSync(
     canonical,
     join(canonical, "alias"),
@@ -51,9 +54,15 @@ it.each<{ source: string; reason?: string }>([
   );
   vi.mocked(spawnSync).mockImplementation((_command, args) => {
     const cwd = args?.[1];
+    if (typeof cwd !== "string") {
+      throw new Error("Missing mock Git working directory");
+    }
     const command = args?.slice(2).join(" ") ?? "";
     const responses: Record<string, string> = {
-      "rev-parse --path-format=absolute --git-common-dir": join(canonical, ".git"),
+      "rev-parse --path-format=absolute --git-common-dir": join(
+        cwd === checkout ? canonical : cwd,
+        ".git",
+      ),
       "config --path --get openclaw.pr.toolingRoot":
         source === "canonical" ? "" : "../tooling #root\n",
       "rev-parse --is-inside-work-tree": "true\n",
@@ -68,7 +77,7 @@ it.each<{ source: string; reason?: string }>([
       throw new Error(`Unexpected Git command: ${command}`);
     }
     if (command.endsWith("--git-common-dir")) {
-      expect(cwd).toBe(checkout);
+      expect([checkout, canonical, tooling, root]).toContain(cwd);
     } else if (command.endsWith("openclaw.pr.toolingRoot")) {
       expect(cwd).toBe(canonical);
     } else {

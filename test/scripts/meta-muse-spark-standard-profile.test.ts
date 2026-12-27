@@ -5,10 +5,15 @@ import { resolveThinkingSelection } from "../../src/agents/model-thinking-defaul
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
 import type { ProviderPlugin } from "../../src/plugins/types.js";
 import accountRows from "../fixtures/model-catalog/muse-meta-expected.json" with { type: "json" };
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const profileId = "openclaw/meta-muse-spark-standard";
 const embeddedProfileId = "openclaw/meta-embedded-spark-standard";
+const embeddedMaxProfileId = "openclaw/meta-embedded-max-capable";
 const high = { requestedLevel: "high", level: "high", supported: true };
 const selectedHigh = { ...high, requestedProfileDefault: true };
 const off = { requestedLevel: "off", level: "off", supported: true };
@@ -64,21 +69,14 @@ it.each(models)(
     for (const level of ["off", "minimal", "low", "medium", "high", "xhigh"] as const) {
       const alternate = prepareThinkingProfileFixture({ ...route, level });
       expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toStrictEqual(
-        {
-          requestedLevel: level,
-          level,
-          supported: true,
-          requestedProfileDefault: true,
-        },
+        expectedProfileThinking(level, level, true),
       );
     }
     const max = prepareThinkingProfileFixture({ ...route, level: "max" });
     expect(resolveThinkingSelection({ ...input, preparedModelProfile: max })).toStrictEqual(high);
-    expect(resolveThinkingSelection({ ...prepared, level: "max" })).toStrictEqual({
-      requestedLevel: "max",
-      level: "xhigh",
-      supported: false,
-    });
+    expect(resolveThinkingSelection({ ...prepared, level: "max" })).toStrictEqual(
+      expectedThinking("max", "xhigh", false),
+    );
     expect(resolveThinkingSelection({ ...prepared, level: "off" })).toStrictEqual(off);
     const perModel = { [`meta/${modelId}`]: { params: { thinking: false } } };
     const cfg = { agents: { defaults: { models: perModel } } };
@@ -100,14 +98,20 @@ it.each(models)(
   },
 );
 
-it.each(models)("selects the registered embedded Spark default for $modelId", ({ modelId }) => {
+it.each([
+  ...models.map(({ modelId }) => ({ modelId, expectedProfile: embeddedProfileId })),
+  ...["muse-spark-1.3", "muse-wonder-1.0"].map((modelId) => ({
+    modelId,
+    expectedProfile: embeddedMaxProfileId,
+  })),
+])("selects the registered embedded default for $modelId", ({ modelId, expectedProfile }) => {
   const route = { ...nativeRoute(modelId), runtime: "openclaw" };
   const preparedModelProfile = prepareCandidateModelProfile(route);
   expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
-    profileId: embeddedProfileId,
+    profileId: expectedProfile,
     selection: { source: "model" },
     origins: {
-      "/behavior/chat/defaults/reasoning/level": { profileId: embeddedProfileId, inherited: false },
+      "/behavior/chat/defaults/reasoning/level": { profileId: expectedProfile, inherited: false },
     },
   });
   const row = { provider: route.provider, id: modelId, reasoning: true, api: "openai-responses" };
@@ -124,6 +128,7 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   expect(resolveThinkingSelection(prepared)).toStrictEqual(selectedHigh);
   for (const [named, expected] of [
     [embeddedProfileId, selectedHigh],
+    [embeddedMaxProfileId, selectedHigh],
     ["openclaw/base", high],
   ] as const) {
     const config = { agents: { defaults: { modelProfile: named } } };
@@ -138,22 +143,31 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   }
   expect(resolveThinkingSelection({ ...prepared, level: "off" })).toStrictEqual(off);
   const cfg = { agents: { defaults: { thinkingDefault: "low" as const } } };
-  expect(resolveThinkingSelection({ ...prepared, cfg })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...prepared, cfg })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
   const alternate = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "low" });
+  const max = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "max" });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile: max })).toStrictEqual(
+    expectedProfile === embeddedMaxProfileId
+      ? { requestedLevel: "max", level: "max", supported: true, requestedProfileDefault: true }
+      : high,
+  );
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      preparedModelProfile: max,
+      catalog: [{ ...row, thinkingLevelMap: { max: null } }],
+    }),
+  ).toStrictEqual(high);
   const adapted = { ...input, preparedModelProfile: alternate };
   const compat = { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["medium"] };
-  expect(resolveThinkingSelection({ ...adapted, catalog: [{ ...row, compat }] })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(resolveThinkingSelection({ ...adapted, catalog: [{ ...row, compat }] })).toStrictEqual(
+    expectedProfileThinking("low", "low", true),
+  );
   for (const overrides of [
     { compat: { supportsReasoningEffort: false } },
+    { compat: { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["low"] } },
     { compat: { supportedReasoningEfforts: ["medium"] } },
     { thinkingLevelMap: { low: null } },
     { api: "openai-completions" },
@@ -166,13 +180,8 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   }
 });
 
-it("keeps account-only, unknown and max-capable embedded rows on their existing fallback", () => {
-  for (const id of [
-    "muse-spark-1.3",
-    "muse-wonder-1.0",
-    "muse-wonder-full-1.0",
-    "muse-spark-1.2-preview",
-  ]) {
+it("keeps account-only and unknown embedded rows on their existing fallback", () => {
+  for (const id of ["muse-wonder-full-1.0", "muse-spark-1.2-preview"]) {
     const route = { ...nativeRoute(id), runtime: "openclaw" };
     expect(prepareCandidateModelProfile(route).modelProfile.resolved.profileId).toBe(
       "openclaw/base",

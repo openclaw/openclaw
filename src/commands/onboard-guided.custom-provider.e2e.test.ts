@@ -9,6 +9,7 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 
 const cleanupTasks: Array<() => Promise<void>> = [];
 const model = "fixture-model";
@@ -28,6 +29,7 @@ type Scenario = {
   surface?: "cli" | "gateway";
   isLocalGateway?: boolean;
   revokeDuringPreparation?: boolean;
+  cold?: boolean;
 };
 
 async function runCustomSetup(scenario: Scenario) {
@@ -92,6 +94,13 @@ async function runCustomSetup(scenario: Scenario) {
       requests.push({ stream: body.stream === true, pathname, authorized });
       expect(body.model).toBe(model);
       expect(await fs.readFile(configPath, "utf8")).toBe(initialBytes);
+      if (scenario.cold) {
+        const snapshot = configModule.getRuntimeConfigSnapshot();
+        expect(snapshot?.models?.providers?.prior?.baseUrl).toBe(
+          initialConfig.models?.providers?.prior?.baseUrl,
+        );
+        expect(snapshot?.models?.providers).not.toHaveProperty("fixture-custom");
+      }
       if (!body.stream) {
         response.writeHead(200, { "content-type": "application/json" });
         response.end("{}");
@@ -118,6 +127,7 @@ async function runCustomSetup(scenario: Scenario) {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
+    await cleanupSessionStateForTest({ stateDir: root });
     await fs.rm(root, { recursive: true, force: true });
   });
   const baseUrl = `${origin}${scenario.protocol === "anthropic" ? "" : "/v1"}`;
@@ -164,7 +174,9 @@ async function runCustomSetup(scenario: Scenario) {
   cleanupTasks.push(async () => {
     configModule.clearRuntimeConfigSnapshot();
   });
-  await configModule.captureRuntimeConfigAsyncReader()();
+  if (!scenario.cold) {
+    await configModule.captureRuntimeConfigAsyncReader()();
+  }
   const { activateSetupInference } = await import("../system-agent/setup-inference.js");
   const { runManualStage } = await import("./onboard-guided-manual.js");
   const activationResults: unknown[] = [];
@@ -261,6 +273,9 @@ async function runCustomSetup(scenario: Scenario) {
     prompter,
     runtime,
     activate: async (params) => {
+      if (scenario.cold) {
+        expect(configModule.getRuntimeConfigSnapshot()).toBeNull();
+      }
       const result = await activateSetupInference({
         ...params,
         surface: scenario.surface ?? "cli",
@@ -319,10 +334,10 @@ describe("guided custom provider activation", () => {
   it.each<Scenario>([
     { protocol: "openai" as const },
     { protocol: "openai-responses" as const, secretRef: true },
-    { protocol: "anthropic" as const },
+    { protocol: "anthropic" as const, cold: true },
     { protocol: "openai" as const, authless: true },
     { protocol: "openai", surface: "gateway", isLocalGateway: true },
-    { protocol: "anthropic", surface: "gateway", isLocalGateway: true },
+    { protocol: "anthropic", surface: "gateway", isLocalGateway: true, cold: true },
   ])(
     "verifies and persists $protocol with its selected credential shape",
     { timeout: 300_000 },

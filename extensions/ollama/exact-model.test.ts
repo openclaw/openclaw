@@ -223,3 +223,96 @@ it("checks only the selected tag and refreshes eligibility when its digest chang
     },
   );
 });
+
+it.each([
+  ["tag", false],
+  ["implicit latest", false],
+  ["show", false],
+  ["fresh completion", true],
+  ["different tag", true],
+  ["exact denied", false],
+  ["exact allowed", true],
+  ["unknown", true],
+  ["other tenant", true],
+  ["other endpoint", true],
+] as const)(
+  "keeps discovery task evidence during configured augmentation (%s)",
+  async (scenario, eligible) => {
+    const provider = expectDefined(
+      capturePluginRegistration(plugin).providers.find((entry) => entry.id === "ollama"),
+      "Ollama provider",
+    );
+    const id = scenario === "different tag" ? "shared:2" : "shared";
+    const denied = ["embedding"];
+    const allowed = ["completion"];
+    const models = scenario.startsWith("exact")
+      ? [
+          { name: "shared:latest", capabilities: scenario === "exact denied" ? allowed : denied },
+          { name: "shared", capabilities: scenario === "exact denied" ? denied : allowed },
+        ]
+      : [
+          {
+            name: scenario === "implicit latest" ? "shared:latest" : "shared",
+            capabilities: scenario === "show" || scenario === "unknown" ? undefined : denied,
+          },
+        ];
+    let discovery = true;
+    let tags = 0;
+    let shows = 0;
+    await withServer(
+      (req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (req.url === "/api/tags") {
+          tags++;
+          res.end(JSON.stringify({ models }));
+          return;
+        }
+        if (req.url !== "/api/show") {
+          res.writeHead(404).end();
+          return;
+        }
+        shows++;
+        const capabilities =
+          discovery && scenario === "show"
+            ? ["reranking"]
+            : !discovery && scenario === "fresh completion"
+              ? allowed
+              : undefined;
+        res.end(
+          JSON.stringify({ capabilities, model_info: { "general.parameter_count": 500_000_000 } }),
+        );
+      },
+      async (baseUrl) => {
+        const ollama = { baseUrl, headers: { "X-Tenant": "first" }, models: [createModel(id, id)] };
+        const config = { models: { providers: { ollama } } };
+        const resolveProviderApiKey = () => ({ apiKey: "ollama-local" });
+        const result = await provider.catalog?.run({
+          config,
+          env: {},
+          resolveProviderApiKey,
+          resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+        });
+        const listing = expectDefined(result?.outcomes?.[0]?.modelIdCatalog, "tag listing");
+        expect(listing.modelIds).toEqual(models.map((model) => model.name));
+        discovery = false;
+        if (scenario === "other tenant") {
+          ollama.headers["X-Tenant"] = "second";
+        }
+        const entries = await provider.augmentModelCatalog?.({
+          config,
+          env: {},
+          resolveProviderApiKey,
+          entries: [{ provider: "ollama", id, name: id }],
+          modelIdCatalog:
+            scenario === "other endpoint" ? { ...listing, baseUrl: baseUrl + "/other" } : listing,
+        });
+        if (eligible) {
+          expect(entries).toMatchObject([{ id, parameterCount: 500_000_000 }]);
+        } else {
+          expect(entries).toEqual([]);
+        }
+        expect({ tags, shows }).toEqual({ tags: 1, shows: models.length + 1 });
+      },
+    );
+  },
+);

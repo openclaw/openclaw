@@ -290,10 +290,40 @@ export async function restoreCiAdaptivePriors(options = {}) {
       stage = "prior-artifact-list";
       let artifacts;
       try {
-        artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
+        const byteBudget = { remaining: 2 * 1024 * 1024 };
+        artifacts = { artifacts: [], total_count: null };
+        for (let page = 1; ; page++) {
+          const pageListing = await readJson(
+            fetchImpl,
+            token,
+            repository,
+            `actions/runs/${run.id}/artifacts?per_page=100${page === 1 ? "" : `&page=${page}`}`,
+            deadline,
+            2 * 1024 * 1024,
+            byteBudget,
+          );
+          artifacts.total_count ??= pageListing.total_count;
+          requirePrior(
+            Number.isSafeInteger(pageListing.total_count) &&
+              pageListing.total_count >= 0 &&
+              pageListing.total_count === artifacts.total_count &&
+              Array.isArray(pageListing.artifacts) &&
+              pageListing.artifacts.length <= 100,
+            "artifact-list-incomplete",
+          );
+          artifacts.artifacts.push(...pageListing.artifacts);
+          if (artifacts.artifacts.length === artifacts.total_count) {
+            break;
+          }
+          requirePrior(
+            pageListing.artifacts.length === 100 &&
+              artifacts.artifacts.length < artifacts.total_count,
+            "artifact-list-incomplete",
+          );
+        }
         requirePrior(
-          Array.isArray(artifacts.artifacts) &&
-            artifacts.total_count === artifacts.artifacts.length,
+          new Set(artifacts.artifacts.map((artifact) => artifact.id)).size ===
+            artifacts.artifacts.length,
           "artifact-list-incomplete",
         );
       } catch (error) {

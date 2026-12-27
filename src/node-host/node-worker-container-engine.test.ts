@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import { allowOnly } from "../bootstrap/node-startup-env.test-support.js";
 import { runExec } from "../process/exec.js";
+import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   createNodeWorkerContainer,
@@ -14,10 +15,7 @@ import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 
 vi.mock("../process/exec.js", () => ({ runExec: vi.fn() }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 it.each([
   "/etc/ssl/certs/ca-certificates.crt",

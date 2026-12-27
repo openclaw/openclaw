@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -31,12 +32,7 @@ async function seedBroadcastHistory(storePath: string) {
   runtimeConfigState.value = {};
   setRuntimeConfigSnapshot(runtimeConfigState.value);
   loadGatewaySessionRowMock.mockReturnValue(sessionRow);
-  const target = {
-    agentId: "main",
-    sessionId: "sess-main",
-    sessionKey: "agent:main:main",
-    storePath,
-  };
+  const target = mainSessionTarget("sess-main", "agent:main:main", storePath);
   const entry = { sessionId: target.sessionId, updatedAt: 1 };
   await replaceSessionEntry(target, entry);
   await replaceTranscriptEvents(target, [

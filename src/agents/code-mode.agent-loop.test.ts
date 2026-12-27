@@ -20,7 +20,7 @@ import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsAsync } from "./agent-tools.js";
-import { getSession, waitForExecSession } from "./bash-process-registry.js";
+import { getFinishedSession, getSession, waitForExecSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
@@ -51,6 +51,7 @@ import { createResourceLoader } from "./sessions/agent-session-loop-resource-loa
 import { AgentSession } from "./sessions/agent-session.js";
 import { AuthStorage, ModelRegistry, SessionManager, SettingsManager } from "./sessions/index.js";
 import { createReadTool } from "./sessions/tools/read.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { memoryRecallResult } from "./tools/tool-results.js";
@@ -453,11 +454,20 @@ describe("Code Mode agent-loop error recovery", () => {
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
       const release = ${JSON.stringify(release)};
-      fs.watchFile(release, { interval: 20 }, (stat) => {
-        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
-      });
-      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
-      fs.appendFileSync(${JSON.stringify(started)}, "started");`);
+      // Check presence, not changes: directory events can be lost and Bun's first
+      // watchFile sample can already include the release.
+      const deadline = performance.now() + 10000;
+      fs.appendFileSync(${JSON.stringify(started)}, "started");
+      function checkRelease() {
+        if (fs.statSync(release, { throwIfNoEntry: false })?.isFile()) {
+          console.log("original result");
+          return;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error("Missing release signal");
+        setTimeout(checkRelease, Math.min(20, remaining));
+      }
+      checkRelease();`);
       const waitForCommand = waitKind === "queued exec";
       const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";
@@ -585,7 +595,7 @@ describe("Code Mode agent-loop error recovery", () => {
         `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
         async (context) => {
           const sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
-          const session = getSession(sessionId);
+          const session = getSession(sessionId) ?? getFinishedSession(sessionId);
           if (!session) {
             throw new Error("Expected the background shell session");
           }
@@ -594,6 +604,7 @@ describe("Code Mode agent-loop error recovery", () => {
         },
       ],
     });
+    expect(agent.state.errorMessage).toBeUndefined();
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
     expect(last?.content).toEqual([
       { type: "text", text: "bg-done\n\nProcess exited with code 7." },
@@ -950,13 +961,7 @@ describe("Code Mode agent-loop error recovery", () => {
             workspaceDir: state.workspaceDir,
             senderIsOwner: true,
             isTurnTainted: taint.isTainted,
-            toolConstructionPlan: {
-              includeBaseCodingTools: true,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: false,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
           });
           const write = codingTools.find((candidate) => candidate.name === "write");
           if (!write) {

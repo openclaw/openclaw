@@ -1004,8 +1004,12 @@ trial_file="$OPENCLAW_STATE_DIR/git-install/releases/.trial"
 candidate_identity="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/candidate-build.json"
 tar -xOf "$OPENCLAW_CURRENT_PACKAGE_TGZ" package/dist/build-info.json >"$candidate_identity"
 update_args=(update --tag "${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}" --yes --json)
+manual_tarball=""
 if [ "$UPDATE_RESTART_MODE" != "auto-auth" ]; then
   update_args+=(--no-restart)
+  if [ "$UPDATE_RESTART_MODE" = "manual" ]; then
+    manual_tarball="$OPENCLAW_CURRENT_PACKAGE_TGZ"
+  fi
 fi
 set +e
 openclaw_e2e_maybe_timeout "$command_timeout" env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD OPENCLAW_ALLOW_ROOT=1 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$TRUSTED_DIAGNOSTICS" openclaw "${update_args[@]}" >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" 2>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.err"
@@ -1094,7 +1098,7 @@ if [ "$status_seconds" -gt "$STATUS_BUDGET" ]; then
   fi
 fi
 node "$TRUSTED_ASSERTIONS" assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json" \
-  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"
+  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" "$manual_tarball"
 
 echo "Upgrade survivor Docker E2E passed scenario=${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base} updateRestartMode=${UPDATE_RESTART_MODE} startup=${startup_summary} status=${status_seconds}s."
 run_completed="1"

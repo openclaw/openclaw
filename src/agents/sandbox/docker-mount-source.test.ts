@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer, PODMAN_SANDBOX_ENGINE } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
@@ -8,7 +9,8 @@ import {
   translateSandboxMountSources,
 } from "./docker-mount-source.js";
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
   default: {
     readFileSync: vi.fn(),
     readlinkSync: vi.fn(),
@@ -66,10 +68,7 @@ beforeEach(() => {
     args[0] === "inspect" ? inspectContainer() : { stdout: identity, stderr: "", code: 0 },
   );
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 describe("Docker source namespace", () => {
   it("proves a custom hostname on private cgroup v2 before accepting mounts, and shares the snapshot", async () => {
@@ -78,6 +77,20 @@ describe("Docker source namespace", () => {
     expect(second).toBe(first);
     expect(execContainer).toHaveBeenCalledTimes(2);
     expect(vi.mocked(execContainer).mock.calls[0]?.[1][4]).toContain("{{json .ID}}");
+  });
+
+  it("sets standalone script mode inside docker exec", async () => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    await resolveNamespace();
+    expect(vi.mocked(execContainer).mock.calls[1]?.[1]).toEqual([
+      "exec",
+      "--env",
+      "BUN_BE_BUN=1",
+      id,
+      process.execPath,
+      "-e",
+      expect.any(String),
+    ]);
   });
 
   it("uses a mountinfo container ID when the hostname is not a Docker name", async () => {

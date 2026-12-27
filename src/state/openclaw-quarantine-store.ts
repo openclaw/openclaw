@@ -7,7 +7,6 @@ import { applyPrivateModeSync } from "../infra/private-mode.js";
 import {
   getOrLoadSqliteDatabaseAdmissionForPath,
   getSqliteDatabaseAdmission,
-  invalidateSqliteDatabaseCleanClose,
   prepareSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
@@ -367,7 +366,6 @@ export function recordOpenClawDatabaseQuarantine(
 ): void {
   const env = options.env ?? process.env;
   options.assertCurrent();
-  invalidateSqliteDatabaseCleanClose(pathname);
   withQuarantineWriter(env, (database) =>
     runSqliteImmediateTransactionSync(
       database,
@@ -436,7 +434,6 @@ export function clearOpenClawDatabaseQuarantine(
 ): boolean {
   const env = options.env ?? process.env;
   try {
-    invalidateSqliteDatabaseCleanClose(pathname);
     if (!existsSync(resolveQuarantineStorePath(env))) {
       return true;
     }

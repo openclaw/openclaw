@@ -81,7 +81,7 @@ function expectWaiting(result: HttpResult, port: number) {
   expect(result.headers["content-security-policy"]).not.toContain("unsafe-inline");
 }
 
-function cookieTarget(value: string, received: Array<string | undefined> = []) {
+function cookieTarget(value: string, received: Array<string | undefined>) {
   return (req: IncomingMessage, res: ServerResponse) => {
     received.push(req.headers.cookie);
     if (req.url === "/set") {

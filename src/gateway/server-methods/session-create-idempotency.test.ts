@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SESSION_CREATE_IDEMPOTENCY_RETENTION_MS } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { DEDUPE_MAX } from "../server-constants.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { idempotentSessionCreate } from "./session-create-idempotency.js";
 import type {
   GatewayRequestContext,
@@ -13,14 +14,17 @@ import type {
 afterEach(() => vi.restoreAllMocks());
 const hello = { agentId: "main", idempotencyKey: "create-once", message: "hello" };
 
-function createFixture(handler?: GatewayRequestHandler) {
+function createFixture(
+  handler?: GatewayRequestHandler,
+  replay?: Parameters<typeof idempotentSessionCreate>[1],
+) {
   const context = { dedupe: new Map() } as GatewayRequestContext;
   const execute = vi.fn<GatewayRequestHandler>(
     handler ??
       ((request) =>
         request.respond(true, { key: `agent:main:${String(request.params.idempotencyKey)}` })),
   );
-  const wrapped = idempotentSessionCreate(execute);
+  const wrapped = idempotentSessionCreate(execute, replay);
   const client = {
     authenticatedUserId: "owner",
     connect: {
@@ -72,11 +76,7 @@ function expectCached(respond: RespondFn, key: string) {
 }
 
 function expectRejected(respond: RespondFn, code: string, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code, ...(message ? { message } : {}) }),
-  );
+  expectRpcError(respond, { code, ...(message ? { message } : {}) });
 }
 
 it("replays reordered requests and added authorization without accepting downgraded scopes", async () => {
@@ -164,6 +164,119 @@ it("expires only settled successful results and immediately releases failed crea
   await failed.invoke().done;
   await failed.invoke().done;
   expect(failed.execute).toHaveBeenCalledTimes(2);
+});
+
+it.each(["responds", "throws"] as const)(
+  "lets an authorized retry take over once when the ended source %s",
+  async (failure) => {
+    const release = createDeferredCore();
+    const { client, connection, execute, invoke } = createFixture(async (request) => {
+      if (request.client?.connectionSignal?.aborted === undefined) {
+        request.respond(true, { key: "agent:main:recovered" });
+        return;
+      }
+      await release.promise;
+      if (failure === "throws") {
+        throw new Error("source ended");
+      }
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "source ended" });
+    });
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+    const original = invoke(hello, sourceClient);
+    const originalSettled = original.done.catch(() => undefined);
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+
+    const closed = invoke(hello, closedClient);
+    const closedSettled = closed.done.catch(() => undefined);
+    const retries = [invoke(hello), invoke(hello)];
+    const downgraded = invoke(hello, connection({ scopes: ["operator.write"] }));
+    const changedRole = invoke(hello, connection({ role: "node" }));
+    source.abort();
+    release.resolve();
+    await Promise.all([
+      originalSettled,
+      closedSettled,
+      ...retries.map((retry) => retry.done),
+      downgraded.done,
+      changedRole.done,
+    ]);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(retries[0]?.respond).toHaveBeenCalledWith(
+      true,
+      { key: "agent:main:recovered" },
+      undefined,
+      undefined,
+    );
+    expectCached(retries[1]!.respond, "agent:main:recovered");
+    expectRejected(downgraded.respond, "FORBIDDEN", "missing scope: operator.admin");
+    expectRejected(changedRole.respond, "FORBIDDEN");
+    for (const { respond } of [original, closed]) {
+      expect(respond.mock.calls.map(([ok]) => ok)).toEqual(failure === "throws" ? [] : [false]);
+    }
+  },
+);
+
+it.each(["source is connected", "create has started effects"] as const)(
+  "shares a failure without repeating the create when its %s",
+  async (reason) => {
+    const release = createDeferredCore();
+    const { client, execute, invoke } = createFixture(async (request) => {
+      if (reason === "create has started effects") {
+        request.markSessionCreateEffects?.();
+      }
+      await release.promise;
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "not allowed" });
+    });
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const requests = [invoke(hello, sourceClient), invoke(hello)];
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    if (reason === "create has started effects") {
+      source.abort();
+    }
+    release.resolve();
+    await Promise.all(requests.map((request) => request.done));
+
+    expect(execute).toHaveBeenCalledOnce();
+    for (const { respond } of requests) {
+      expect(respond.mock.calls).toHaveLength(1);
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]).toMatchObject({
+        code: "FORBIDDEN",
+        message: "not allowed",
+      });
+    }
+
+    const late = invoke(hello);
+    await late.done;
+    expect(late.respond.mock.calls).toHaveLength(1);
+    expect(late.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(late.respond.mock.calls[0]?.[2]).toMatchObject({
+      code: "FORBIDDEN",
+      message: "not allowed",
+    });
+    expect(execute).toHaveBeenCalledTimes(reason === "create has started effects" ? 1 : 2);
+  },
+);
+
+it("replays a saved create after its ended source throws", async () => {
+  const saved = { ok: true, payload: { key: "agent:main:saved" } };
+  const replay = vi.fn(async () => saved);
+  const { client, execute, invoke } = createFixture((request) => {
+    request.markSessionCreateEffects?.();
+    throw new Error("source ended after commit");
+  }, replay);
+  const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+  const original = invoke(hello, closedClient);
+  await expect(original.done).rejects.toThrow("source ended after commit");
+
+  const retry = invoke(hello);
+  await retry.done;
+  expectCached(retry.respond, "agent:main:saved");
+  expect(execute).toHaveBeenCalledOnce();
 });
 
 it("enforces capacity per owner without evicting retained successful creations", async () => {

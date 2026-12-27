@@ -16,6 +16,7 @@ export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
 export {
   resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
+  resolveMemorySearchSourceConfig,
 } from "../agents/memory-search.js";
 export { parseNonNegativeByteSize } from "../config/byte-size.js";
 export { resolveRuntimeConfigCacheKey } from "../config/config.js";

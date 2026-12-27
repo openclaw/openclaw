@@ -45,7 +45,7 @@ const currentEntryReads = new WeakMap<
     sessionKey: string;
     lookup: "exact" | "logical";
     sessionIdLookup?: string;
-    projection?: "capability";
+    projection?: SessionEntryCurrentSource["projection"];
     read: () => SessionEntryCurrentFacts | undefined;
   }
 >();
@@ -76,6 +76,10 @@ function createCurrentEntryRead(
             : readExactSessionEntryRow(database, sessionKey, "list", "canonical")?.entry;
       if (!current || options.projection === "capability") {
         entry = current ? projectSessionEntryCapabilityFacts(current) : undefined;
+        return true;
+      }
+      if (options.projection === "lineage") {
+        entry = { sessionId: current.sessionId, previousSessionId: current.previousSessionId };
         return true;
       }
       entry = {

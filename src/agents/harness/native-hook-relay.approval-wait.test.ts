@@ -208,7 +208,77 @@ describe("native hook relay approval wait handling", () => {
     expect(cards[0]!.detail).not.toBe(cards[1]!.detail);
   });
 
-  it("denies when a script operand changes during the permission approval", async () => {
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "PATH=bin\n/bin/sh script.sh",
+      "RANDOM=2+1; /bin/sh script.sh",
+      "OPTIND=2\nsh script.sh",
+    ])("refuses an unbindable standalone assignment before asking for %j", async (command) => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-assignment-"));
+    try {
+      await fs.writeFile(path.join(cwd, "script.sh"), "#!/bin/sh\necho approved\n");
+      const relay = registerRelay({ relayId: "codex-script-assignment" });
+      const response = await invokeBindingRequest(relay.relayId, { command, cwd });
+      expect(JSON.parse(response.stdout).hookSpecificOutput.decision).toEqual({
+        behavior: "deny",
+        message: expect.stringContaining("approval cannot safely bind"),
+      });
+      expect(mockCallGatewayTool).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "asks once for absolute mawk and rechecks its local program after approval",
+    async () => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-hook-mawk-"));
+      try {
+        const mawk = path.join(cwd, "mawk");
+        const script = path.join(cwd, "rules.awk");
+        await fs.writeFile(mawk, "fixture", { mode: 0o755 });
+        await fs.writeFile(script, "original");
+        const relay = registerRelay({ relayId: "native-mawk" });
+        const request = async () => {
+          const result = await invokeBindingRequest(relay.relayId, {
+            command: `"${mawk}" -f rules.awk`,
+            cwd,
+          });
+          return JSON.parse(result.stdout).hookSpecificOutput.decision;
+        };
+        mockCallGatewayTool.mockResolvedValueOnce({ id: "first", decision: "allow-once" });
+        expect(await request()).toEqual({ behavior: "allow" });
+        mockCallGatewayTool
+          .mockResolvedValueOnce({ id: "next", status: "accepted" })
+          .mockImplementationOnce(async () => {
+            await fs.writeFile(script, "changed");
+            return { id: "next", decision: "allow-once" };
+          });
+        expect(await request()).toEqual({
+          behavior: "deny",
+          message: "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+        });
+        expect(mockCallGatewayTool).toHaveBeenCalledTimes(3);
+      } finally {
+        await fs.rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  const scriptCommands =
+    process.platform === "win32"
+      ? ["sh script.sh"]
+      : [
+          "sh script.sh",
+          "bash -c 'RANDOM=2\nsh script.sh'",
+          "bash -c 'RANDOM=2; sh script.sh'",
+          "bash -c 'RANDOM=2; sh script.sh; true'",
+          "bash -c 'x=${missing:-ok}\nsh script.sh'",
+          "bash -c 'RANDOM=2+1\nsh script.sh'",
+          "bash -c 'RANDOM=2+1; sh script.sh'",
+        ];
+  it.each(scriptCommands)("denies script drift during approval for %j", async (command) => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-drift-"));
     const script = path.join(cwd, "script.sh");
     try {
@@ -226,7 +296,7 @@ describe("native hook relay approval wait handling", () => {
       const relay = registerRelay({ relayId: "codex-script-drift" });
 
       const response = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
 
@@ -243,7 +313,7 @@ describe("native hook relay approval wait handling", () => {
       await fs.rm(cwd, { recursive: true, force: true });
     }
   });
-  it("does not reuse allow-always after bound script bytes change", async () => {
+  it.each(scriptCommands)("checks script bytes on reuse for %j", async (command) => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-always-"));
     const script = path.join(cwd, "script.sh");
     try {
@@ -255,16 +325,21 @@ describe("native hook relay approval wait handling", () => {
       const relay = registerRelay({ relayId: "codex-script-always" });
 
       const first = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
       expect(JSON.parse(first.stdout).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
 
+      const repeat = await invokeBindingRequest(relay.relayId, { command, cwd });
+      expect(JSON.parse(repeat.stdout).hookSpecificOutput.decision).toEqual({
+        behavior: "allow",
+      });
+      expect(mockCallGatewayTool).toHaveBeenCalledOnce();
       await fs.writeFile(script, "#!/bin/sh\necho changed\n");
       mockCallGatewayTool.mockReset();
       mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-changed", decision: "deny" });
       const second = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
 

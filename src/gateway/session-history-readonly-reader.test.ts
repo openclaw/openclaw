@@ -44,6 +44,11 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "./session-artifact-read.js";
 import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -380,19 +385,30 @@ it.each([
         content: [{ type: "file", title, ...source, mimeType: "text/plain" }],
       });
       const read = async (assistantOnly = false, includeDownloadData = false) => {
+        const query = {
+          kind: "list" as const,
+          sessionKey: transcript.sessionKey,
+          includeDownloadData,
+          includeAttachments: true,
+          ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
+        };
+        const cacheScope = {
+          databasePath: target.database.path,
+          agentId: transcript.agentId,
+          sessionId: transcript.sessionId,
+        };
+        const prepared = isCacheableArtifactSummaryListQuery(query)
+          ? prepareArtifactSummaryWorkerSeed(cacheScope, query)
+          : undefined;
         const result = await owner.run(target.database, () =>
           readSessionHistoryRequest(
             {
               kind: "artifacts",
               params: {
                 target: transcript,
-                query: {
-                  kind: "list",
-                  sessionKey: transcript.sessionKey,
-                  includeDownloadData,
-                  includeAttachments: true,
-                  ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
-                },
+                query: prepared?.workerQuery ?? query,
+                ...(prepared?.seed ? { summarySeed: prepared.seed } : {}),
+                ...(prepared?.derivedFromFiles ? { assistantFallback: true } : {}),
               },
             },
             target,
@@ -401,7 +417,15 @@ it.each([
         if (result.kind !== "artifacts" || result.result.kind !== "list") {
           throw new Error("expected artifact list");
         }
-        return result.result;
+        return prepared && result.summarySync
+          ? applyArtifactSummaryWorkerSync(
+              cacheScope,
+              query,
+              result.result,
+              result.summarySync,
+              prepared,
+            )
+          : result.result;
       };
       const readArtifacts = async (assistantOnly = false) => (await read(assistantOnly)).artifacts;
       const replace = async (title: string) => {

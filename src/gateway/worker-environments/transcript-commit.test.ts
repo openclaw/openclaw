@@ -16,11 +16,6 @@ import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import {
-  createEmbeddedRunHandle,
-  registerTestEmbeddedRun,
-  testing as embeddedRunsTesting,
-} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -29,24 +24,16 @@ import {
   updateSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import type { SessionPendingInputReceipt } from "../../config/sessions/session-pending-input-receipt.types.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { resetDiagnosticRunActivityForTest } from "../../logging/diagnostic-run-activity.js";
-import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
-import { createPluginRegistry } from "../../plugins/registry.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createPluginRuntime } from "../../plugins/runtime/index.js";
-import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import {
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
@@ -82,14 +69,6 @@ import {
   ZERO_USAGE,
 } from "./transcript-commit.test-support.js";
 import type { TranscriptCommitInput } from "./transcript-commit.types.js";
-import { createWorkerTurnSteering, type WorkerTurnSteering } from "./worker-turn-steering.js";
-import { createSteeringTestRecorder } from "./worker-turn-steering.test-support.js";
-
-const steeringOwner = vi.hoisted(() => ({ current: undefined as WorkerTurnSteering | undefined }));
-vi.mock("./worker-turn-run-owner.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./worker-turn-run-owner.js")>()),
-  captureWorkerTurnSteering: () => steeringOwner.current,
-}));
 
 type WorkerTranscriptCommitter = ReturnType<typeof createWorkerTranscriptCommitter>;
 
@@ -495,6 +474,39 @@ describe("worker transcript commit application", () => {
     ]);
     await expect(committer.commit({ ...ADMITTED_OWNER, request })).resolves.toEqual(replay);
     expect(updates).toHaveLength(1);
+  });
+
+  it("publishes a fully recovered reply at its visible history seq after a displayed note", async () => {
+    const manager = await SessionManager.openAsync(sessionTarget);
+    const noteId = await manager.appendCustomMessageEntryAsync("plugin-note", "Visible note", true);
+    const request = createRequest({ baseLeafId: noteId });
+    expectDefined(
+      request.messages.find((message) => message.role === "assistant"),
+      "assistant occurrence",
+    ).itemId = "worker-assistant-after-note";
+    await expect(
+      createInterruptedCommitter(ledgerStore, "simulated commit-result interruption").commit({
+        ...ADMITTED_OWNER,
+        request,
+      }),
+    ).rejects.toThrow("simulated commit-result interruption");
+    const updates: InternalSessionTranscriptUpdate[] = [];
+    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+
+    const replay = await committer.commit({ ...ADMITTED_OWNER, request });
+
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) {
+      throw new Error(`expected recovered commit, received ${replay.reason}`);
+    }
+    expect(updates).toEqual([
+      expect.objectContaining({
+        assistantItemIds: ["worker-assistant-after-note"],
+        messageId: replay.result.entryIds[1],
+        messageSeq: 3,
+        anchor: expect.objectContaining({ entryId: replay.result.entryIds[1], displaySeq: 3 }),
+      }),
+    ]);
   });
 
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
@@ -1015,247 +1027,5 @@ describe("worker transcript commit application", () => {
         },
       }),
     ).resolves.toMatchObject({ ok: true });
-  });
-
-  describe("steering receipts", () => {
-    const STEER_TEXT = "Steer the running turn";
-    afterEach(() => {
-      steeringOwner.current = undefined;
-    });
-
-    async function steer(pendingInput?: SessionPendingInputReceipt) {
-      const steering = createWorkerTurnSteering({
-        runId: "run",
-        runEpoch: RUN_EPOCH,
-        isOpen: () => true,
-      });
-      steeringOwner.current = steering;
-      const frames: unknown[] = [];
-      steering.attach((frame) => frames.push(frame) > 0, false);
-      const recorder = createSteeringTestRecorder(
-        pendingInput
-          ? {
-              prepared: pendingInput.message,
-              withPendingInput: <T>(run: () => T) => pendingInput.run(run),
-              withPendingInputCurrent: async <T>(run: () => T): Promise<Awaited<T>> =>
-                await expectDefined(pendingInput.runAsync, "Expected async custody")(run),
-              getPendingInputMessage: () => pendingInput.message,
-            }
-          : {
-              prepared: {
-                role: "user",
-                content: "Prepared channel turn",
-                timestamp: 1,
-                idempotencyKey: "prepared-channel-turn",
-              },
-            },
-      );
-      const options = {
-        queueIdentity: "steer-1",
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-        onQueueSettled: vi.fn(),
-      };
-      const result = steering.messageInjection.queueMessageAsync(STEER_TEXT, options, {
-        assertCurrent: () => {},
-        prepareCurrent: async () => {},
-        compatAssertCurrent: () => {},
-      });
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
-      return { steering, recorder, options, result };
-    }
-    const steeredRequest = () => {
-      const messages = createTurnMessages(STEER_TEXT);
-      Object.assign(messages[0]!, { steerIdentity: "steer-1" });
-      return createRequest({ messages });
-    };
-    const userTexts = async () =>
-      (await SessionManager.openAsync(sessionTarget))
-        .getEntries()
-        .flatMap((entry) =>
-          entry.type === "message" && entry.message.role === "user"
-            ? [JSON.stringify(entry.message.content)]
-            : [],
-        );
-
-    it("settles a durable steer once after its commit ACK is lost and replayed", async () => {
-      const { recorder, options, result } = await steer();
-      const request = steeredRequest();
-      await expect(
-        createInterruptedCommitter(ledgerStore, "lost commit ACK").commit({
-          ...ADMITTED_OWNER,
-          request,
-        }),
-      ).rejects.toThrow("lost commit ACK");
-      expect(options.onQueueSettled).not.toHaveBeenCalled();
-
-      const reconnected = await committer.commit({ ...ADMITTED_OWNER, request });
-      await committer.commit({ ...ADMITTED_OWNER, request: structuredClone(request) });
-
-      await expect(result).resolves.toBeUndefined();
-      expect(options.onQueueSettled).toHaveBeenCalledOnce();
-      expect(recorder.markBlocked).not.toHaveBeenCalled();
-      expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
-      const entryId = reconnected.ok ? reconnected.result.entryIds[0] : undefined;
-      expect(recorder.markRuntimePersisted).toHaveBeenCalledWith(
-        expect.objectContaining({ content: "Prepared channel turn", timestamp: 100 }),
-        expect.objectContaining({ entryId }),
-        { appended: true },
-      );
-      // One user row: the prepared channel turn under its own durable key, without the receipt.
-      expect(await userTexts()).toEqual([JSON.stringify("Prepared channel turn")]);
-      const [stored] = (await SessionManager.openAsync(sessionTarget)).getEntries();
-      expect(stored).toMatchObject({ message: { idempotencyKey: "prepared-channel-turn" } });
-      expect(JSON.stringify(stored)).not.toContain("steerIdentity");
-    });
-
-    it("keeps a plugin's durable key so a successor run's retry is not delivered again", async () => {
-      const runtime = createPluginRuntime();
-      runtime.config.current = () => cfg;
-      const builder = createPluginRegistry({
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-        runtime,
-      });
-      const record = createPluginRecord({
-        id: "steering-plugin",
-        name: "Steering Plugin",
-        origin: "bundled",
-      });
-      builder.registry.plugins.push(record);
-      const api = builder.createApi(record, {
-        config: {},
-        hookPolicy: { allowPromptModification: true },
-      });
-      setActivePluginRegistry(builder.registry);
-      const startRun = (runId: string) => {
-        const steering = createWorkerTurnSteering({
-          runId,
-          runEpoch: RUN_EPOCH,
-          isOpen: () => true,
-        });
-        const frames: { payload: { steerIdentity: string } }[] = [];
-        steering.attach((frame) => frames.push(frame) > 0, false);
-        registerTestEmbeddedRun(
-          SESSION_ID,
-          { ...createEmbeddedRunHandle({ runId }), messageInjectionV2: steering.messageInjection },
-          SESSION_KEY,
-          undefined,
-          "main",
-          undefined,
-          undefined,
-          { storeScope: storePath },
-        );
-        steeringOwner.current = steering;
-        return frames;
-      };
-      const input = {
-        sessionKey: SESSION_KEY,
-        text: STEER_TEXT,
-        idempotencyKey: "plugin-review-1",
-      };
-      try {
-        const frames = startRun("run");
-        await expect(api.session.workflow.steerActiveRun(input)).resolves.toMatchObject({
-          steered: true,
-        });
-        expect(frames).toHaveLength(1);
-        const messages = createTurnMessages(STEER_TEXT);
-        Object.assign(messages[0]!, { steerIdentity: frames[0]!.payload.steerIdentity });
-        const request = createRequest({ messages });
-        await expect(committer.commit({ ...ADMITTED_OWNER, request })).resolves.toMatchObject({
-          ok: true,
-        });
-        await committer.commit({ ...ADMITTED_OWNER, request: structuredClone(request) });
-
-        embeddedRunsTesting.resetActiveEmbeddedRuns();
-        const successorFrames = startRun("successor-run");
-        const retry = await api.session.workflow.steerActiveRun(input);
-
-        expect(retry).not.toEqual({ steered: true, runId: "successor-run" });
-        expect(successorFrames).toEqual([]);
-        const users = (await SessionManager.openAsync(sessionTarget))
-          .getEntries()
-          .filter((entry) => entry.type === "message" && entry.message.role === "user");
-        expect(users).toEqual([
-          expect.objectContaining({
-            message: expect.objectContaining({ idempotencyKey: "plugin-review-1" }),
-          }),
-        ]);
-      } finally {
-        embeddedRunsTesting.resetActiveEmbeddedRuns();
-        resetDiagnosticRunActivityForTest();
-        resetDiagnosticSessionStateForTest();
-        resetPluginRuntimeStateForTest();
-      }
-    });
-
-    it("consumes the admitted pending input in the same write, once across a lost ACK", async () => {
-      const pendingInput = expectDefined(
-        await stageSessionPendingInput(sessionTarget, {
-          runId: "steer-input-run",
-          message: {
-            role: "user",
-            content: "Prepared channel turn",
-            timestamp: 1,
-            idempotencyKey: "steer-input:user",
-          },
-          assertCurrent: () => {},
-        }),
-        "Expected pending input custody",
-      );
-      const { recorder, result } = await steer(pendingInput);
-      const request = steeredRequest();
-      await expect(
-        createInterruptedCommitter(ledgerStore, "lost commit ACK").commit({
-          ...ADMITTED_OWNER,
-          request,
-        }),
-      ).rejects.toThrow("lost commit ACK");
-      // The write that appended the row consumed the input; no second custody remains.
-      expect(pendingInput.state).toBe("consumed");
-
-      const reconnected = await committer.commit({ ...ADMITTED_OWNER, request });
-      await expect(result).resolves.toBeUndefined();
-      // The steer row is the batch's first entry and keeps the original input's id.
-      expect(reconnected.ok && reconnected.result.entryIds[0]).toBe(pendingInput.inputId);
-      expect(recorder.markBlocked).not.toHaveBeenCalled();
-      const users = (await SessionManager.openAsync(sessionTarget))
-        .getEntries()
-        .filter((entry) => entry.type === "message" && entry.message.role === "user");
-      // One row on reload: the original input's identity and bytes, not a worker copy.
-      expect(users).toHaveLength(1);
-      expect(users[0]).toMatchObject({
-        id: pendingInput.inputId,
-        message: { idempotencyKey: "steer-input:user", content: "Prepared channel turn" },
-      });
-      expect(JSON.stringify(users[0])).not.toContain("steerIdentity");
-    });
-
-    it.each([
-      ["finishes cleanly after reconnecting", true],
-      ["is lost", false],
-    ])(
-      "never commits a steer when its worker disconnects before commit and %s",
-      async (_label, clean) => {
-        const { steering, recorder, options, result } = await steer();
-        await committer.commit({ ...ADMITTED_OWNER, request: createRequest() });
-        if (clean) {
-          steering.observe({ kind: "lifecycle", payload: { phase: "finishing", endedAt: 1 } });
-        }
-        steering.close();
-
-        if (clean) {
-          // Proven unused: the controller returns it to the queue exactly once.
-          await expect(result).rejects.toMatchObject({ name: "MessageInjectionWithdrawnError" });
-        } else {
-          // Unproven: no replay, and fallback persistence keeps one visible bubble.
-          await expect(result).resolves.toMatchObject({ transcriptCommit: "unconfirmed" });
-        }
-        expect(options.onQueueSettled).toHaveBeenCalledOnce();
-        expect(recorder.markRuntimePersisted).not.toHaveBeenCalled();
-        expect(recorder.markBlocked).not.toHaveBeenCalled();
-        expect((await userTexts()).some((text) => text.includes(STEER_TEXT))).toBe(false);
-      },
-    );
   });
 });

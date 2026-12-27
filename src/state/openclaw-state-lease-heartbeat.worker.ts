@@ -13,6 +13,7 @@ import {
 } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { setSqliteWalAutoCheckpoint } from "../infra/sqlite-wal-write-admission.js";
+import { guardSqliteWalWriteback } from "../infra/sqlite-wal.js";
 import { exchangeSqliteDatabaseAdmissions } from "../infra/sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { serveWorkerMemorySamples } from "../infra/worker-memory.js";
@@ -115,8 +116,16 @@ async function startHeartbeat(
     const database = openTrackedStateDatabase(params.path, {
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
+      // FULL fsynced every renew COMMIT while it held the state write lock. A renewal lost on
+      // power loss only leaves the previous, still-future expiry; the next tick renews again.
+      synchronous: "NORMAL",
     });
     try {
+      // This can be the last writer after Gateway drains the managed state handles.
+      guardSqliteWalWriteback(database, {
+        databasePath: params.path,
+        databaseLabel: "openclaw-state",
+      });
       // SQLite applies its checkpoint threshold per connection, including the heartbeat writer.
       setSqliteWalAutoCheckpoint(database);
     } catch (error) {
@@ -208,7 +217,7 @@ async function startHeartbeat(
         retainedDatabase = undefined;
       }
     } catch (error) {
-      port.postMessage({ startupError: coerceErrorMessage(error) }, []);
+      port.postMessage({ closeError: coerceErrorMessage(error) }, []);
       return;
     }
     closed = true;
@@ -291,7 +300,9 @@ async function startHeartbeat(
             logger: {
               warn(message, meta) {
                 if (message === "slow SQLite transaction hold" && meta) {
-                  port.postMessage({ slowHold: meta } satisfies LeaseHeartbeatReply);
+                  port.postMessage({
+                    slowHold: { ...meta, leaseHeartbeatPhase: path },
+                  } satisfies LeaseHeartbeatReply);
                 }
               },
             },

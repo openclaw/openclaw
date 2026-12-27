@@ -156,21 +156,6 @@ async function observeWorkerSteering(gatewayUrl: string) {
   }
   return {
     url: `ws://127.0.0.1:${address.port}`,
-    /** The worker's queued receipt for the one steer of this run that carries the value. */
-    queued(value: string, runId: string) {
-      const sent = steers.filter((steer) => steer.runId === runId && steer.text.includes(value));
-      if (sent.length !== 1) {
-        return undefined;
-      }
-      const [steer] = sent;
-      return receipts.find(
-        (receipt) =>
-          receipt.state === "queued" &&
-          receipt.runId === steer!.runId &&
-          receipt.runEpoch === steer!.runEpoch &&
-          receipt.steerIdentity === steer!.steerIdentity,
-      );
-    },
     receiptStates: () => receipts.map((receipt) => receipt.state),
     /** Each receipt of this run for the steer that carried the value, as `state` strings. */
     receiptsFor(value: string, runId: string) {
@@ -261,29 +246,21 @@ const RESULT_FILE = "steer-result.txt";
 const UI_DIR = process.env.WORKER_STEER_UI_DIR;
 const SCENARIOS = [
   ["gateway", "auto", "profile"],
-  ["worker", "auto", "profile"],
   ["gateway", "auto", "folder"],
   ["gateway", "queued", "folder"],
-  ["worker", "queued", "profile"],
   ["gateway", "queued", "local"],
   ["gateway", "auto", "local"],
   ["gateway", "stop", "folder"],
-  ["worker", "stop", "profile"],
   ["gateway", "stop", "local"],
   ["gateway", "stop-auto", "folder"],
-  ["worker", "stop-auto", "profile"],
   ["gateway", "stop-auto", "local"],
   ["gateway", "send", "folder"],
-  ["worker", "send", "profile"],
   ["gateway", "send", "local"],
   ["gateway", "pair", "folder"],
-  ["worker", "pair", "profile"],
   ["gateway", "pair", "local"],
   ["gateway", "cancel", "folder"],
-  ["worker", "cancel", "profile"],
   ["gateway", "cancel", "local"],
   ["gateway", "burst", "folder"],
-  ["worker", "burst", "profile"],
   ["gateway", "burst", "local"],
 ] as const;
 // The default follow-up queue cap: as many corrections as one session may queue.
@@ -797,11 +774,6 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         const requestsBeforeSteer = requests.length;
         let requesterFinished: unknown;
         let secondSent: unknown;
-        // A paired input is accepted once the worker queued it for this run, not at the send ACK.
-        const workerQueued = async (value: string) => {
-          await waitFor("worker queued receipt", () => steering!.queued(value, workRunId));
-          mark("worker queued receipt");
-        };
         let cancelAck: unknown;
         if (scenario === "send") {
           // Another session messages the busy worker; its tool is held until that send returns.
@@ -825,16 +797,10 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             });
           }
           mark("burst sends acked");
-          if (placement !== "local") {
-            for (const value of burstValues) {
-              await workerQueued(value);
-            }
-          } else {
-            // Local control: no worker receipt exists; let every send reach the run first.
-            await new Promise((resolve) => {
-              setTimeout(resolve, 1500);
-            });
-          }
+          // Every placement runs on the Gateway runner; let every send reach the run first.
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1500);
+          });
         } else if (ui) {
           await ui.send(steerMessage);
           if (autoSteer) {
@@ -863,13 +829,8 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             });
             mark("second steer send ack");
           }
-          if ((scenario === "pair" || scenario === "cancel") && placement !== "local") {
-            await workerQueued(nonce);
-            if (scenario === "pair") {
-              await workerQueued(secondNonce);
-            }
-          } else if (scenario === "pair" || scenario === "cancel") {
-            // Local control: no worker receipt exists; let both sends reach the run before acting.
+          if (scenario === "pair" || scenario === "cancel") {
+            // No worker receipt exists; let both sends reach the run before acting.
             await new Promise((resolve) => {
               setTimeout(resolve, 1500);
             });
@@ -922,9 +883,6 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             mark("steer click ack");
             expect.soft(steered).toEqual(steered.map(() => ({ status: "accepted" })));
           }
-        }
-        if (isStop && placement !== "local") {
-          await workerQueued(nonce);
         }
         let requestsAtStop = 0;
         let ackAt = Number.POSITIVE_INFINITY;
@@ -1036,12 +994,12 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             return folder;
           }
           if (placement === "profile") {
-            // A cancelled or stopped correction writes nothing, so its workspace need not change.
+            // A stopped correction writes nothing, so its workspace need not change.
             await settlement.wait(
               operator!,
               key,
               signal,
-              scenario === "cancel" || isStop || isBurst ? undefined : baseManifestRef,
+              isStop || isBurst ? undefined : baseManifestRef,
             );
           }
           const described = (await describe()).session;
@@ -1142,7 +1100,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         ).toEqual(
           routes.map(({ run }) => ({
             run,
-            route: placement === "local" ? "local" : inference,
+            route: "local",
             requested: true,
           })),
         );
@@ -1174,7 +1132,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             1008,
           );
           expect(receiptsByValue, "each correction queued, then reported unused, once").toEqual(
-            burstValues.map(() => (placement === "local" ? [] : ["queued", "withdrawn"])),
+            burstValues.map(() => []),
           );
           // The stopped run never saw them; each falls back exactly once.
           expect(requests.slice(0, requestsAtAck).map(carriesBurst)).toEqual(

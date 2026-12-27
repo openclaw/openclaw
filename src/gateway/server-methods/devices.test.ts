@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureNodeWakeLifecycle } from "../node-wake-state.js";
 import { setDeviceTokenBindingOwner } from "../openclaw-id/device-token-binding.js";
 import {
@@ -69,12 +69,8 @@ it("marks only OpenClaw ID operator browsers and forgets bindings of a removed p
     ["tunnel-node:node", "iroh:node"],
     ["node-host:operator", "iroh:host"],
   ]);
-  const cleanupEntered = createDeferredCore();
-  const cleanupRelease = createDeferredCore();
-  const forget = vi.fn(async () => {
-    cleanupEntered.resolve();
-    await cleanupRelease.promise;
-  });
+  const cleanupEnteredGate = createEnteredGate();
+  const forget = vi.fn(cleanupEnteredGate.wait);
   setDeviceTokenBindingOwner({
     lookup: (deviceId, role) => bindings.get(`${deviceId}:${role}`),
     record: async () => {},
@@ -136,13 +132,13 @@ it("marks only OpenClaw ID operator browsers and forgets bindings of a removed p
     );
     const removal = invoke(removed);
     try {
-      await cleanupEntered.promise;
+      await cleanupEnteredGate.entered;
       expect(removed.context.invalidateClientsForDevice).toHaveBeenCalledWith("ocid-browser", {
         reason: "device-pair-removed",
       });
       expect(removed.respond).not.toHaveBeenCalled();
     } finally {
-      cleanupRelease.resolve();
+      cleanupEnteredGate.release();
       await removal;
     }
     expect(removed.context.disconnectClientsForDevice).toHaveBeenCalledWith("ocid-browser");

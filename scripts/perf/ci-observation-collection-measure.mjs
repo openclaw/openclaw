@@ -164,6 +164,7 @@ if (inputEdges !== undefined) {
 function measure(phase) {
   const collectionSorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const encoding = {
+    documentSerializations: 0,
     listSerializations: 0,
     serializedElements: 0,
     sorts: 0,
@@ -213,6 +214,9 @@ function measure(phase) {
     };
     JSON.stringify = function (...args) {
       const value = args[0];
+      if (encodingPhase && value?.version === 2 && Array.isArray(value.invocations)) {
+        encoding.documentSerializations++;
+      }
       if (encodingPhase && Array.isArray(value) && value.every(Number.isSafeInteger)) {
         encoding.listSerializations++;
         encoding.serializedElements += value.length;
@@ -283,6 +287,7 @@ console.log(
       ? "captured-observations"
       : (values.scenario ?? "600-files-16509-inputs"),
     node: process.version,
+    bun: process.versions.bun ?? null,
     loadBefore,
     loadAfter: loadavg(),
     maxRssKiB: process.resourceUsage().maxRSS,

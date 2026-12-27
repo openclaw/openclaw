@@ -47,14 +47,14 @@ async function dragFixture() {
   return { divider, resized, resizeStarted, resizeEnded };
 }
 
-function dispatchPointer(target: EventTarget, type: string, clientX: number, pointerId = 7) {
+function dispatchPointer(target: EventTarget, type: string, clientX: number) {
   target.dispatchEvent(
     new PointerEvent(type, {
       bubbles: true,
       button: 0,
       cancelable: true,
       clientX,
-      pointerId,
+      pointerId: 7,
       pointerType: "touch",
     }),
   );
@@ -100,7 +100,6 @@ it("exposes the supplied split without measuring until a resize gesture", async 
   await divider.updateComplete;
   expect(divider.getAttribute("aria-label")).toBe("Resize panel");
   expect(divider.getAttribute("aria-valuenow")).toBe("65");
-  expect(measureRatio).not.toHaveBeenCalled();
   key(divider, "Tab");
   expect(measureRatio).not.toHaveBeenCalled();
   key(divider, "ArrowLeft");
@@ -155,15 +154,14 @@ it("coalesces pointer movement and emits the final resize", async () => {
   expect(document.activeElement).not.toBe(divider);
   expect([...divider.classList]).toEqual(["dragging"]);
   expect(resizeStarted.mock.calls[0]?.[0]).toMatchObject({ target: divider, composed: true });
-  expect(resized).not.toHaveBeenCalled();
-  dispatchPointer(document, "pointermove", 220, 7);
-  dispatchPointer(document, "pointermove", 120, 7);
+  dispatchPointer(document, "pointermove", 220);
+  dispatchPointer(document, "pointermove", 120);
   expect(resized).not.toHaveBeenCalled();
   vi.advanceTimersToNextFrame();
   expectLastResizeRatio(resized, 0.65);
   expect(calls(resized, resizeEnded)).toEqual([1, 0]);
 
-  dispatchPointer(document, "pointerup", 220, 7);
+  dispatchPointer(document, "pointerup", 220);
   expectLastResizeRatio(resizeEnded, 0.65);
   expect([...divider.classList]).toEqual([]);
   expect(calls(resizeStarted, resizeEnded)).toEqual([1, 1]);
@@ -190,7 +188,7 @@ it("keeps drag resizes away from window resize listeners", async () => {
   window.addEventListener("resize", windowResized);
   try {
     const { resized } = await dragFixture();
-    dispatchPointer(document, "pointermove", 140, 7);
+    dispatchPointer(document, "pointermove", 140);
     vi.advanceTimersToNextFrame();
     expect(resized).toHaveBeenCalledOnce();
     // Window listeners treat `resize` as a viewport change and measure the page.

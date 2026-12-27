@@ -174,7 +174,12 @@ defineDiscordVoiceTests(
             return ready.promise;
           });
         }
-        const joins = vi.spyOn(f.manager, "join");
+        const joinStarted = createDeferred<void>();
+        const join = f.manager.join.bind(f.manager);
+        const joins = vi.spyOn(f.manager, "join").mockImplementationOnce((...args) => {
+          joinStarted.resolve();
+          return join(...args);
+        });
         const starting = recovery ? undefined : startTranscripts(f.manager, f.sink);
         if (recovery) {
           emitDecryptFailure(f.manager);
@@ -184,7 +189,8 @@ defineDiscordVoiceTests(
         const starts = vi.fn();
         f.speaking.on("start", starts);
         try {
-          await vi.waitFor(() => expect(joins).toHaveBeenCalledOnce());
+          await joinStarted.promise;
+          expect(joins).toHaveBeenCalledOnce();
           await Promise.race([
             waiting.promise,
             Promise.resolve(joins.mock.results[0]!.value).then((result) => {

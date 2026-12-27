@@ -42,6 +42,9 @@ export function resolveNodeIdFromCandidates(
   }
 
   let strongestMatches = nodes.filter((node) => node.nodeId === q);
+  if (strongestMatches.length === 0 && q.startsWith("ssh:")) {
+    throw new Error("unknown node");
+  }
   if (strongestMatches.length === 0) {
     strongestMatches = nodes.filter((node) => node.remoteIp === q);
   }
@@ -82,7 +85,11 @@ export function resolveNodeIdFromCandidates(
   }
 
   const connectedMatches = strongestMatches.filter((match) => match.connected === true);
-  const matches = connectedMatches.length > 0 ? connectedMatches : strongestMatches;
+  const matches =
+    connectedMatches.length > 0 &&
+    !strongestMatches.some((match) => match.nodeId.startsWith("ssh:"))
+      ? connectedMatches
+      : strongestMatches;
   if (matches.length === 1) {
     return matches[0]?.nodeId ?? "";
   }

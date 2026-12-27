@@ -62,7 +62,17 @@ For a version-1 cleanup receipt, run from the persistent checkout after ownershi
 
 ## Explicit resource retention
 
-A version-2 `--retain-resources` intent binds the original remote repository/ref/SHA, native checkout identity/head/tree, local PR refs, workflow binding, and deletion proof. Those facts and the retention choice are immutable. `merge-run <PR>` inherits retention from an existing receipt when the flag is omitted; it does not switch to version-1 cleanup. Exact-OID `merge-recover` also reconciles only that attempt. Neither a conflicting mode nor an unresolved dispatch permits another merge request.
+A version-2 `--retain-resources` intent binds the original remote repository/ref/SHA, native checkout identity/head/tree, local PR refs, workflow binding, and deletion proof. Those facts and the retention choice are immutable. `merge-run <PR>` inherits retention from an existing receipt when the flag is omitted; it does not switch to version-1 cleanup. By default, exact-OID `merge-recover` also reconciles only that attempt. Neither a conflicting mode nor an unresolved dispatch permits another merge request.
+
+For an unaccepted immediate GraphQL squash, inspect the attempt’s complete capture. Only the exact GitHub `UNPROCESSABLE` response with null `mergePullRequest`, “Base branch was modified. Review and try the merge again.” and the matching CLI diagnostic qualifies. From current official main, select the exact retained intent after investigation.
+
+```sh
+scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery --retain-resources --current-workflow
+```
+
+This permits one successor after fresh admission on the same open, unmerged PR and prepared head with passing required checks. It preserves the original binding, retained resources and captures, and records the predecessor, operator and selected workflow. Mixed, truncated or ambiguous errors, a different head, an accepted request or a changed outcome cannot authorize dispatch. Each later rejection needs its own investigation and exact OID. Supply the reviewed `--body-file` again if the original squash used one.
+
+If an older binding cannot read a successor, run the same command from current main with the **successor’s** current outcome OID. After acceptance or merge, this only reconciles the attempt and finishes or rechecks retained completion. It never repeats the merge or a completion comment.
 
 After the exact merge is confirmed, another authorized operator can finish a contributor-fork receipt backed by `fork-writer-no-push` or a deletion ruleset. The operator must verify that the original fork branch still points to the recorded SHA and that the native checkout, local refs, and workflow binding still match. They do not need the original writer’s permissions or access to the fork’s ruleset bypass list. The receipt keeps the original proof; completion does not authorize another merge.
 

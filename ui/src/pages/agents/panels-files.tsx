@@ -664,7 +664,7 @@ export function AgentFiles(
                                     <button
                                       type="button"
                                       class={[
-                                        "oc-icon-button oc-icon-button--28 oc-dialog__close md-preview-expand-btn",
+                                        "oc-icon-button oc-icon-button--28 oc-dialog__icon-button md-preview-expand-btn",
                                         { "is-fullscreen": fullscreen() },
                                       ]}
                                       aria-label={fullscreenLabel()}

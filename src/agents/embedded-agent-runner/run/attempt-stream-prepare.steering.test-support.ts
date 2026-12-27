@@ -156,7 +156,7 @@ export function registerPreparationSteeringTests() {
           yieldAbortSettled: null,
           yieldDetected: yielded,
           yieldMessage: null,
-          withdrawnYieldMail: stream.withdrawnYieldMail,
+          withdrawnMail: stream.withdrawnMail,
         });
         const saved = session.sessionManager
           .buildSessionContext()

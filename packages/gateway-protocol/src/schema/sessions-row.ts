@@ -270,7 +270,11 @@ export const SessionRowSchema = Type.Object(
       ]),
     ),
     createdSurface: Type.Optional(
-      Type.Union([Type.Literal("plugin-dock"), Type.Literal("github-publication")]),
+      Type.Union([
+        Type.Literal("plugin-dock"),
+        Type.Literal("github-publication"),
+        Type.Literal("side-chat"),
+      ]),
     ),
     createdActor: Type.Optional(SessionCreatedActorSchema),
     owner: Type.Optional(SessionOwnerSchema),

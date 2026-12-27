@@ -67,7 +67,11 @@ describe("worker environment runtime refresh", () => {
     placements.get(sessionId),
   ];
 
-  async function seedRefresh(state: "idle" | "attached", transport: "node" | "ssh" = "node") {
+  async function seedRefresh(
+    state: "idle" | "attached",
+    transport: "node" | "ssh" = "node",
+    executionMode?: "worker-turn" | "remote-exec",
+  ) {
     if (transport === "ssh") {
       await seedBootstrapping(environmentId, "lease-refresh");
     } else {
@@ -98,6 +102,7 @@ describe("worker environment runtime refresh", () => {
         ? await seedActivePlacement(placements, {
             environmentId,
             ownerEpoch: environment.ownerEpoch,
+            executionMode,
           })
         : undefined;
     environment = store.get(environmentId)!;
@@ -276,7 +281,7 @@ describe("worker environment runtime refresh", () => {
         ...input,
         expectedState: "attached",
         expectedPlacementGeneration: claim.placementGeneration,
-        expectedReclaimResult: pending,
+        expectedRecoveryResult: pending,
       });
       if (scenario === "original") {
         await expect(refresh).resolves.toMatchObject({ bootstrapReceipt: replacement });
@@ -297,6 +302,54 @@ describe("worker environment runtime refresh", () => {
         expect(snapshot(placements)).toEqual(before);
       }
       expect(store.getCredential(environmentId)).toBeUndefined();
+    },
+  );
+
+  it.each(["local", "worker"] as const)(
+    "refreshes the runtime for an interrupted %s-owned save after the next Gateway starts draining",
+    async (kind) => {
+      const {
+        owner,
+        placements: stopped,
+        input,
+      } = await seedRefresh("attached", "ssh", kind === "local" ? "remote-exec" : "worker-turn");
+      const claim = await stopped.claimTurn({
+        ...REQUEST,
+        claimId: "interrupted-claim",
+        runId: "interrupted-run",
+        owner: { ...owner, kind },
+      });
+      await stopped.markWorkspaceResultPending(claim);
+      await stopped.handoffWorkspaceResultRecovery(claim);
+
+      const placements = createWorkerSessionPlacementStore({ database, now: () => nowMs });
+      await placements.clearLocalTurnClaimsAfterRestartAsync();
+      const gate = createWorkerSessionPlacementGate(placements, {
+        recoveryPlacements: await placements.listAsync(),
+      });
+      await placements.prepareWorkspaceResultClaim(claim);
+      const draining = await placements.startWorkspaceResultDrain(claim);
+      const pending = await placements.listPendingWorkspaceResultsAsync();
+      const refresh = await gate.prepareWorkerRuntimeRefresh({ ...owner, sessionId });
+      try {
+        await store.refreshBootstrapReceipt({
+          ...input,
+          expectedState: "attached",
+          expectedPlacementGeneration: refresh.generation,
+          expectedRecoveryResult: refresh.recoveryResult,
+          assertCurrent: refresh.assertCurrent,
+        });
+      } finally {
+        refresh.release();
+      }
+
+      expect(store.get(environmentId)?.bootstrapReceipt).toEqual(replacement);
+      expect(placements.get(sessionId)).toEqual({
+        ...draining,
+        workerBundleHash: replacement.bundleHash,
+      });
+      expect(await placements.listPendingWorkspaceResultsAsync()).toEqual(pending);
+      expect(kind === "worker" && gate.validateWorkerTurn(claim)).toBe(false);
     },
   );
 

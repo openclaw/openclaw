@@ -1,5 +1,6 @@
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  createRetiredBunCacheFilter,
   localWorkspaceManifestDocument,
   localWorkspaceManifestFromNodes,
   prepareLocalWorkspaceBuildInputs,
@@ -62,11 +63,16 @@ export async function checkLocalWorkspaceExpiry(
   }
 
   const nodes = Array.from(records.values(), ({ node }) => node).filter((node) => node.path);
+  type RetiredChecks = {
+    checkDiscoveredCount: (count: number) => void;
+    findNode: (path: string) => LocalWorkspaceManifestRecord["node"] | undefined;
+  };
   const capture = async (
     directories: readonly string[],
+    isSaved: (entryPath: string) => boolean,
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
     inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
-    checkDiscoveredCount?: (count: number) => void,
+    retired?: RetiredChecks,
   ) => {
     await assertLocalWorkspaceDirectory(row.projection_path);
     return readActualWorkspaceManifestImpl(
@@ -76,7 +82,19 @@ export async function checkLocalWorkspaceExpiry(
         preserveDirectories: new Set(directories),
         buildCacheInputs: new Set(retained),
         gitIgnore,
-        checkDiscoveredCount,
+        skipFile:
+          action.worktree.removedAt === undefined
+            ? undefined
+            : createRetiredBunCacheFilter(action.worktree.repoRoot, row.projection_path, isSaved),
+        checkDiscoveredCount: retired?.checkDiscoveredCount,
+        checkFileDigest:
+          retired &&
+          ((path, sha256) => {
+            const node = retired.findNode(path);
+            if (node?.type === "file" && node.sha256 !== sha256) {
+              assertMayBeExcluded(path);
+            }
+          }),
       },
       inspectFile,
     );
@@ -86,9 +104,9 @@ export async function checkLocalWorkspaceExpiry(
       throw new Error("Local sandbox has unaccepted edits; restore its worktree before cleanup");
     }
   };
-  // An added ordinary file must survive manifest projection. Leave staged inputs and
+  // An ordinary file must survive manifest projection. Leave staged inputs and
   // derived paths to the full comparison because their inclusion can depend on siblings.
-  const checkAddedFile = (path: string) => {
+  const assertMayBeExcluded = (path: string) => {
     assertUnchanged(isDerivedWorkspacePath(path, false, true));
   };
   if (
@@ -103,18 +121,22 @@ export async function checkLocalWorkspaceExpiry(
     let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
+      (entryPath) => records.has(entryPath),
       undefined,
       (path, stats) => {
         const node = records.get(path)?.node;
         if (!node) {
-          checkAddedFile(path);
+          assertMayBeExcluded(path);
         } else if (node.type === "file" && node.size !== Number(stats.size)) {
           includedPaths ??= new Set(entries.map((entry) => entry.path));
           assertUnchanged(!includedPaths.has(path));
         }
         return undefined;
       },
-      (count) => assertUnchanged(count >= entries.length),
+      {
+        checkDiscoveredCount: (count) => assertUnchanged(count >= entries.length),
+        findNode: (path) => records.get(path)?.node,
+      },
     );
     assertUnchanged(actual.rawManifest === rawManifest);
     return { kind: "expire" };
@@ -128,7 +150,7 @@ export async function checkLocalWorkspaceExpiry(
   let accepted = baseline;
   let manifest: WorkerWorkspaceManifest | undefined;
   let inspectReceiptFile: Parameters<typeof readActualWorkspaceManifestImpl>[1];
-  let checkReceiptCount: ((count: number) => void) | undefined;
+  let receiptChecks: RetiredChecks | undefined;
   if (action.checkReceipt && row.pending_ref) {
     const receipt = await loadStagedWorkerWorkspace(
       action.worktree.repoRoot,
@@ -159,19 +181,22 @@ export async function checkLocalWorkspaceExpiry(
     manifest = receipt.current;
     if (action.worktree.removedAt !== undefined) {
       const { currentNodes } = receipt.nodes;
-      checkReceiptCount = (count) => {
-        // A stored receipt can include derived paths. Both accepted forms must
-        // be too large before a short inventory proves an edit.
-        if (count < currentNodes.size) {
-          assertUnchanged(
-            count >= serializeWorkerWorkspaceManifestDocument(receipt.current).entries.length,
-          );
-        }
+      receiptChecks = {
+        findNode: (path) => currentNodes.get(path),
+        checkDiscoveredCount: (count) => {
+          // A stored receipt can include derived paths. Both accepted forms must
+          // be too large before a short inventory proves an edit.
+          if (count < currentNodes.size) {
+            assertUnchanged(
+              count >= serializeWorkerWorkspaceManifestDocument(receipt.current).entries.length,
+            );
+          }
+        },
       };
       inspectReceiptFile = (path, stats) => {
         const entry = currentNodes.get(path);
         if (!entry) {
-          checkAddedFile(path);
+          assertMayBeExcluded(path);
         } else if (entry.type === "file") {
           assertUnchanged(entry.size === Number(stats.size));
         }
@@ -183,6 +208,7 @@ export async function checkLocalWorkspaceExpiry(
   }
   if (accepted && manifest) {
     const directories = manifest.directories ?? [];
+    const savedPaths = new Set([...directories, ...manifest.entries.map((entry) => entry.path)]);
     const gitIgnore =
       action.worktree.removedAt === undefined
         ? await readLocalWorkspaceGitExclusions(
@@ -191,15 +217,18 @@ export async function checkLocalWorkspaceExpiry(
             await selectLocalWorkspaceCanonicalPaths({
               root: action.worktree.path,
               preparedPaths: paths,
-              baselinePaths: new Set([
-                ...directories,
-                ...manifest.entries.map((entry) => entry.path),
-              ]),
+              baselinePaths: savedPaths,
               assertCurrent: () => {},
             }),
           )
         : undefined;
-    const actual = await capture(directories, gitIgnore, inspectReceiptFile, checkReceiptCount);
+    const actual = await capture(
+      directories,
+      (entryPath) => savedPaths.has(entryPath),
+      gitIgnore,
+      inspectReceiptFile,
+      receiptChecks,
+    );
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),

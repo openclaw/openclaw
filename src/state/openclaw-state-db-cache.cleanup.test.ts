@@ -6,10 +6,7 @@ import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as kyselyCache from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { sqliteDatabaseAdmissionState } from "../infra/sqlite-database-admission-context.js";
-import {
-  captureSqliteDatabaseDescriptorCustodyLocations,
-  readSqliteDatabaseCleanClose,
-} from "../infra/sqlite-database-admission.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -49,7 +46,6 @@ describe("shared-state disposal ownership", () => {
     expect(owner.db.isOpen).toBe(false);
     expect(read()).toEqual({ owner: "before" });
     expect(fs.statSync(`${owner.path}-wal`).size).toBeGreaterThan(0);
-    expect(readSqliteDatabaseCleanClose(owner.path)).toBe(false);
     reader.close();
     const reopened = openOpenClawStateDatabase({ path: owner.path });
     expect(reopened.db.prepare("SELECT owner FROM state_leases WHERE scope='close'").get()).toEqual(

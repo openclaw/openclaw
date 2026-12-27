@@ -2,16 +2,17 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   buildSafeToolName,
   normalizeReservedToolNames,
   safeToolNameCandidate,
   sanitizeNodeIdFragment,
+  TOOL_NAME_SEPARATOR,
 } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import {
@@ -22,6 +23,7 @@ import {
 import type { ClientToolDefinition } from "../command/shared-types.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
+import { createMcpServerToolDenyMatcher, createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -152,7 +154,7 @@ export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute 
 type ActivePromptModel = {
   provider: string;
   modelId: string;
-  model: { id?: string; api: string; baseUrl?: string };
+  model: { id?: string; wireModelId?: string; api: string; baseUrl?: string };
 };
 
 export function matchesSystemPromptModel(
@@ -162,22 +164,32 @@ export function matchesSystemPromptModel(
   return (
     route.provider === active.provider &&
     route.model === active.modelId &&
-    route.wireModel === (active.model.id ?? active.modelId) &&
+    route.wireModel === (active.model.wireModelId ?? active.model.id ?? active.modelId) &&
     route.api === active.model.api &&
     route.baseUrl === (active.model.baseUrl ?? null)
   );
 }
 
-function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+function sameSystemPromptRoute(
+  previous: unknown,
+  current: string,
+  ignoreAudience = false,
+): boolean {
   if (previous === current) {
     return true;
   }
   const before = parseSystemPromptRouteKey(previous);
   const after = before && parseSystemPromptRouteKey(current);
+  const read = (route: SystemPromptRoute, part: SystemPromptRoutePart) =>
+    ignoreAudience && part === "surface"
+      ? String(route.surface).replace(/:shared$/u, "")
+      : route[part];
   return Boolean(
     before &&
     after &&
-    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+    SYSTEM_PROMPT_ROUTE_PARTS.every(
+      (part) => part === null || read(before, part) === read(after, part),
+    ),
   );
 }
 
@@ -297,6 +309,7 @@ function findSessionToolSurface(params: SavedToolScope) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           unresolvedToolNames: pin.unresolvedToolNames,
+          missingToolIdentities: pin.missingToolIdentities,
           reservedNodeNames: pin.reservedNodeNames,
           publicationListing: pin.publicationListing,
           requesterMcpListingKey: pin.requesterMcpListingKey,
@@ -373,7 +386,7 @@ export function readSessionToolSnapshot(params: ToolScope) {
       modelChanged,
     };
   }
-  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey);
+  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey, true);
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
@@ -388,12 +401,16 @@ export function readSessionToolSnapshot(params: ToolScope) {
 }
 
 function savedToolBindings(
-  pin: Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">,
+  pin: Pick<
+    ToolSurface,
+    "tools" | "unresolvedToolNames" | "reservedNodeNames" | "missingToolIdentities"
+  >,
   sameRoute: boolean,
 ) {
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
-    (bindings ??= new Map()).set(name, undefined);
+    const identity = sameRoute ? pin.missingToolIdentities?.[name] : undefined;
+    (bindings ??= new Map()).set(name, typeof identity === "string" ? identity : undefined);
   }
   for (const name of pin.reservedNodeNames ?? []) {
     (bindings ??= new Map()).set(name, reservedMcpIdentity);
@@ -545,6 +562,7 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
 export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     sessionId?: string;
+    sessionToolDenylist?: string[];
     legacyRefusalAliases?: ReadonlySet<string>;
     clientTools?: ClientToolDefinition[];
   },
@@ -603,7 +621,8 @@ export function prepareSessionToolSurface(
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
       const returning = mcp
-        ? params.legacyRefusalAliases?.has(tool.name) ||
+        ? Object.values(known?.missingToolIdentities ?? {}).includes(identity) ||
+          params.legacyRefusalAliases?.has(tool.name) ||
           unverified?.some((name) => {
             const candidate = (attempt: number) =>
               safeToolNameCandidate({
@@ -654,7 +673,7 @@ export function prepareSessionToolSurface(
         if (current) {
           pinned.push({ ...describeSessionToolDefinition(current), name });
           (rebound ??= new Set()).add(current);
-        } else {
+        } else if (snapshot.pin?.missingToolIdentities?.[name] !== identity) {
           pinned.push(unavailable(name, identity));
         }
       }
@@ -726,7 +745,13 @@ export function prepareSessionToolSurface(
     const reservedNodeNames = unresolvedToolNames?.filter(
       (name) => bindings?.get(name) !== undefined && !isUnverifiedMcpName(name),
     );
+    const listed = new Set(pinned.map((tool) => tool.name));
+    const missing = [...unresolved].flatMap((name) => {
+      const id = bindings?.get(name);
+      return id && id !== reservedMcpIdentity && !listed.has(name) ? [[name, id] as const] : [];
+    });
     params.state.pendingToolSurface = {
+      missingToolIdentities: missing.length ? Object.fromEntries(missing) : undefined,
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
@@ -736,6 +761,18 @@ export function prepareSessionToolSurface(
       unresolvedToolNames,
       reservedNodeNames: reservedNodeNames?.length ? reservedNodeNames : undefined,
     };
+  }
+  const unresolved = (params.state.pendingToolSurface ?? known)?.unresolvedToolNames;
+  if (unresolved?.length && params.sessionToolDenylist?.length) {
+    const allowed = createToolPolicyMatcher({ deny: params.sessionToolDenylist });
+    const deniedServer = createMcpServerToolDenyMatcher(params.sessionToolDenylist);
+    pinned = pinned.filter(({ name, mcpIdentity }) => {
+      if (!mcpIdentity || built.has(mcpIdentity)) {
+        return true;
+      }
+      const separator = name.indexOf(TOOL_NAME_SEPARATOR);
+      return allowed(name) && (separator < 0 || !deniedServer(name.slice(0, separator)));
+    });
   }
   return pinned.map((pin) => {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
@@ -1001,6 +1038,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               unresolvedToolNames: toolSurface.unresolvedToolNames,
+              missingToolIdentities: toolSurface.missingToolIdentities,
               reservedNodeNames: toolSurface.reservedNodeNames,
               publicationListing: toolSurface.publicationListing,
               requesterMcpListingKey: toolSurface.requesterMcpListingKey,
@@ -1050,19 +1088,36 @@ export function recordToolResultPromptProjection(
   key: string,
   message: ToolResultMessage,
   cacheTtl = state.replacements.get(key)?.cacheTtl,
-): void {
-  state.replacements.set(key, {
-    cacheTtl,
-    content: cacheTtl
-      ? message.content
-      : freezeJsonSnapshot(
-          message.content.flatMap((block) =>
-            isRecord(block) && block.type === "text" && typeof block.text === "string"
-              ? [{ type: "text" as const, text: block.text }]
-              : [],
-          ),
-        ),
-  });
+): ToolResultMessage {
+  if (cacheTtl) {
+    state.replacements.set(key, { cacheTtl, content: message.content });
+    return message;
+  }
+  const checkpoint = {
+    texts: message.content.flatMap((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string"
+        ? [block.text]
+        : [],
+    ),
+  };
+  normalizeTranscriptJsonValue(checkpoint, "");
+  const { texts } = checkpoint;
+  state.replacements.set(key, checkpoint);
+  let textIndex = 0;
+  return {
+    ...message,
+    content: message.content.map((block) => {
+      if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+        return block;
+      }
+      const text = texts[textIndex++]!;
+      return {
+        ...block,
+        text,
+        ...("content" in block && block.content === block.text ? { content: text } : {}),
+      };
+    }),
+  };
 }
 
 function getEmbeddedSessionPromptState(sessionId: string): EmbeddedSessionPromptState {

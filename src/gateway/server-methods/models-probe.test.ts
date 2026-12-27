@@ -31,6 +31,7 @@ vi.mock("../../commands/models/list.probe.js", async () => {
 });
 
 import { modelsProbeHandlers } from "./models-probe.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 
 const handler = expectDefined(modelsProbeHandlers["models.probe"], "models.probe handler");
 
@@ -189,11 +190,7 @@ it("probes the requested provider so overrides and model selection resolve", asy
     modelCandidates: ["byteplus-plan/ark-code-latest"],
     options: expect.objectContaining({ provider: "byteplus-plan" }),
   });
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ provider: "byteplus-plan" }),
-    undefined,
-  );
+  expectRpcResult(respond, expect.objectContaining({ provider: "byteplus-plan" }));
 });
 
 it("does not invent a native default for a harness-runtime agent", async () => {
@@ -205,6 +202,43 @@ it("does not invent a native default for a harness-runtime agent", async () => {
     cfg,
     providers: ["openai"],
     modelCandidates: [],
+  });
+});
+
+it("returns a neutral skipped check without an error", async () => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ profileId: "audio", status: "skipped" })]),
+  );
+  const { respond } = await probe({ provider: "openai", profileId: "audio" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status: "skipped",
+    results: [{ profileId: "audio", label: "Profile env", status: "skipped" }],
+  });
+});
+
+it.each([
+  [
+    "unknown",
+    "excluded_by_auth_order",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  ],
+  [
+    "rate_limit",
+    "usage_limit_reached",
+    "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
+  ],
+  ["rate_limit", undefined, "The provider rate limit was reached."],
+] as const)("reports safe %s guidance for %s", async (status, reasonCode, error) => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ status, reasonCode, error: "private diagnostic" })]),
+  );
+  const { respond } = await probe({ provider: "openai" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status,
+    error,
+    results: [{ label: "Profile env", status, error }],
   });
 });
 

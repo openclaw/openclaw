@@ -136,9 +136,7 @@ extension CLIInstaller {
             { return try await manager.currentBundledRuntime().packageRoot.path }
             return try await BundledRuntime.seed().packageRoot.path
         }
-        if GatewayLaunchAgentManager.bundledRuntimeReplacementError(
-            appManaged: true, installedRuntimePath: cli.prefix.last, stateDirectory: state) == nil
-        {
+        if cli.usesBundledPackage(stateDirectory: state) {
             await statusHandler("Preparing OpenClaw…")
             guard Self.managedSetupPolicyAllowsUpdate(cli: cli) else {
                 throw GatewayHostingError(
@@ -241,7 +239,7 @@ extension CLIInstaller {
         return cli.prefix.last ?? status.location
     }
 
-    private static func managedSetupPolicyAllowsUpdate(cli: GatewayLaunchAgentManager.InstalledServiceCLI) -> Bool {
+    static func managedSetupPolicyAllowsUpdate(cli: GatewayLaunchAgentManager.InstalledServiceCLI) -> Bool {
         CLIInstallPrompter.managedRepairGatesOpen(
             launchAgentUsesManagedCLI: CLIInstallPrompter.launchAgentUsesManagedCLI(
                 programArguments: cli.prefix + ["gateway"]),

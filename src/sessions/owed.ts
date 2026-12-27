@@ -5,14 +5,20 @@ import type { SessionPendingInputEndCause } from "../config/sessions/session-pen
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
-import { readOwedKind, type OwedKind } from "../config/sessions/session-pending-input-value.js";
+import {
+  isFinalInputCompletion,
+  readOwedKind,
+  type OwedKind,
+} from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
   sourceRunId?: string;
+  mcpTask?: true;
 }>;
 
 export type Owed = {
@@ -23,7 +29,9 @@ export type Owed = {
   originFacts?: OwedOriginFacts;
 };
 
-async function openOwed(item: Owed) {
+type OwedTarget = Pick<Owed, "id" | "to">;
+
+async function openOwed(item: OwedTarget, trackCompletion = false) {
   const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
     return undefined;
@@ -38,7 +46,7 @@ async function openOwed(item: Owed) {
       sessionId: entry.sessionId,
       idempotencyKey: item.id,
     };
-    const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion: false });
+    const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion });
     if (snapshot.kind !== "stage" || !snapshot.current) {
       throw new Error("Owed result lost its chat");
     }
@@ -138,6 +146,31 @@ export async function retireOwedOutput(
   );
 }
 
+type OpenOwed = NonNullable<Awaited<ReturnType<typeof openOwed>>>;
+
+async function closeQueued(
+  { store, identity, pending }: OpenOwed,
+  cause: SessionPendingInputEndCause,
+  disposition: "cancelled" | "interrupted",
+): Promise<void> {
+  if (!pending) {
+    return;
+  }
+  await store.mutate(
+    {
+      ...identity,
+      kind: "finish",
+      runId: pending.run_id,
+      requestHash: pending.request_hash,
+      lifecycleGeneration: pending.lifecycle_generation,
+      inputId: pending.input_id,
+      disposition,
+      endCause: cause,
+    },
+    () => {},
+  );
+}
+
 export async function withhold(
   item: Owed,
   cause: SessionPendingInputEndCause,
@@ -147,28 +180,46 @@ export async function withhold(
   if (!opened) {
     return;
   }
-  const { store, identity, pending } = opened;
   try {
-    if (!pending) {
-      return;
-    }
-    await store.mutate(
-      {
-        ...identity,
-        kind: "finish",
-        runId: pending.run_id,
-        requestHash: pending.request_hash,
-        lifecycleGeneration: pending.lifecycle_generation,
-        inputId: pending.input_id,
-        disposition,
-        endCause: cause,
-      },
-      () => {},
-    );
+    await closeQueued(opened, cause, disposition);
   } finally {
-    await store.release();
+    await opened.store.release();
+  }
+  if (opened.pending) {
+    const { agentId, sessionKey } = item.to;
+    emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
   }
 }
+
+async function withUnusedInput(
+  item: OwedTarget,
+  run?: (opened: OpenOwed) => Promise<void>,
+): Promise<boolean> {
+  const opened = await openOwed(item, true);
+  if (!opened) {
+    return false;
+  }
+  const { existing, previous, committed } = opened.snapshot;
+  try {
+    if (
+      committed ||
+      existing?.consumed_event_id != null ||
+      existing?.end_cause === "user-stop" ||
+      (previous && isFinalInputCompletion(previous.outcome))
+    ) {
+      return false;
+    }
+    await run?.(opened);
+    return true;
+  } finally {
+    await opened.store.release();
+  }
+}
+
+export const isUnusedInput = (item: OwedTarget) => withUnusedInput(item);
+
+export const retireUnusedInput = (item: OwedTarget) =>
+  withUnusedInput(item, (opened) => closeQueued(opened, "restart-unrecoverable", "cancelled"));
 
 export async function shouldWake(chat: ChatRef): Promise<boolean> {
   const entry = await readSessionEntryReadOnlyInWorker({ ...chat });

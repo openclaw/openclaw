@@ -98,6 +98,7 @@ describe("Model Setup known choices during discovery", () => {
   );
 
   it("keeps a browser sign-in started before discovery finishes", async () => {
+    await import("../../components/wizard-step-controls.tsx");
     vi.spyOn(window, "open").mockReturnValue(null);
     const { page, request, discovery } = mountDuringSlowDiscovery({
       "openclaw.setup.auth.start": () => running,

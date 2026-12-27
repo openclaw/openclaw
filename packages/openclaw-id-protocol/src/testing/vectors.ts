@@ -106,6 +106,7 @@ const KEY_NAMES = [
   "device-4",
   "device-5",
   "gateway",
+  "gateway-2",
   "server",
   "server-2",
   "peer-1",
@@ -416,7 +417,7 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
   );
   const newRootBinding = await signStatement(
     "ServerBinding",
-    bindingBody(3, "server-2"),
+    { ...bindingBody(3, "server-2"), k_gw: pub("gateway-2") },
     signers["root-2"],
   );
   const resetBody = {

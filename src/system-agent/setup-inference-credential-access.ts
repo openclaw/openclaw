@@ -22,15 +22,24 @@ import type {
   AuthProfileCredential,
   PreparedAuthProfileStoreOwner,
 } from "../agents/auth-profiles/types.js";
+import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
+import { isRejectedApiKeyMessage } from "../agents/failover/message-patterns.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
+import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import {
+  parseInferenceRef,
   SetupInferenceOwnerDriftError,
   throwIfSetupInferenceCancelled,
   type ActivateSetupInferenceResult,
   type StageContext,
   type StagedCandidate,
 } from "./setup-inference-core.js";
+
+const rejectedKeyMessages = ["api_key_rejected", "api_key_expired"].map((code) =>
+  renderClassifiedAssistantRequestFailureCopy({ code }),
+);
+
 export type SetupCredentialActivationReceipt = {
   rollback: () => Promise<void>;
   assertCurrent: () => void;
@@ -51,6 +60,29 @@ export async function withPreparedSetupCredentialAccess(
     const credentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
     const credential = store.profiles[profileId];
+    const check = async (runtimeCredential?: SetupRuntimeCredential) => {
+      const result = await verify(runtimeCredential);
+      if (result.ok || credential?.type !== "api_key") {
+        return result;
+      }
+      const rejected =
+        rejectedKeyMessages.some((message) => message && result.error.includes(message)) ||
+        (result.status === "auth" &&
+          isRejectedApiKeyMessage(
+            result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
+          ));
+      if (rejected) {
+        await recordSetupKeyCheck({
+          store,
+          profileId,
+          agentDir: ctx.agentDir,
+          config: staged.config,
+          model: parseInferenceRef(staged.modelRef),
+          rejected: true,
+        });
+      }
+      return result;
+    };
     const refInput =
       credential?.type === "api_key"
         ? (credential.keyRef ?? credential.key)
@@ -59,7 +91,7 @@ export async function withPreparedSetupCredentialAccess(
           : undefined;
     const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
     if (!credential || !ref) {
-      return await verify();
+      return await check();
     }
     const source = structuredClone(credential);
     const { prepareSecretsRuntimeSnapshot } = await import("../secrets/runtime.js");
@@ -105,7 +137,7 @@ export async function withPreparedSetupCredentialAccess(
     }
     const runtimeCredential = { source, materialized, credentialsRevision };
     return await withSetupCredentialAccess({ ...access, runtimeCredential }, () =>
-      verify(runtimeCredential),
+      check(runtimeCredential),
     );
   });
 }
@@ -162,6 +194,9 @@ export async function activateSavedSetupCredential(params: {
           );
         }
         prepared.store.profiles[params.profileId] = structuredClone(next);
+        if (!rollback) {
+          delete prepared.store.usageStats?.[params.profileId]?.signInRejected;
+        }
         return {
           save: true,
           store: prepared.store,

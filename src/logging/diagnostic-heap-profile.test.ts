@@ -8,6 +8,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import recordedProfile from "./diagnostic-heap-profile.fixture.json" with { type: "json" };
 import type { SamplingProfile } from "./diagnostic-heap-profile.js";
 import { diagnosticProfileEntrypoints } from "./diagnostic-profile-runtime.test-support.js";
@@ -97,10 +98,7 @@ beforeEach(() => {
     method === "HeapProfiler.stopSampling" ? { profile: profile() } : {},
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("reports an unavailable inspector method as unsupported heap sampling", async () => {
   native.post.mockRejectedValue(

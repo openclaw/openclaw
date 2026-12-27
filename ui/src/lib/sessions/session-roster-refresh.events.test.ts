@@ -37,7 +37,6 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
   const harness = createGatewayHarness(client);
   return {
     ...harness,
-    client,
     ...ownRoster(harness.gateway),
     emit: (payload: Record<string, unknown>) => harness.publishEvent("sessions.changed", payload),
   };
@@ -869,6 +868,26 @@ describe("session roster event traffic", () => {
       );
       await advance(5_000);
       expect(summaryRequest).toHaveBeenCalledTimes(3 + index);
+      expect(listResult(query)?.ownerSessionCounts).toEqual([
+        { profileId: "ada", open: 8, running: counts.running },
+      ]);
+    }
+    for (const [index, waitingForBackgroundProcess] of [true, false].entries()) {
+      counts.running = waitingForBackgroundProcess ? 2 : 1;
+      emitEvent(
+        changed(
+          snapshot(
+            {
+              ...other,
+              updatedAt: 200 + index,
+              hasActiveSubagentRun: false,
+              waitingForBackgroundProcess,
+            },
+            { agentId: "main" },
+          ),
+        ),
+      );
+      await advance(5_000);
       expect(listResult(query)?.ownerSessionCounts).toEqual([
         { profileId: "ada", open: 8, running: counts.running },
       ]);

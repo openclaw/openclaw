@@ -549,6 +549,17 @@ describe("renderModelProviders", () => {
     expect(onAddProviderToggle).toHaveBeenCalledOnce();
   });
 
+  it("shows where an added key goes before a provider has any accounts", () => {
+    const view = props({ addProviderOpen: true, addProviderId: "anthropic" });
+    const authStatus = { ts: 1, providers: [], sharedApiKeyProviders: ["openai"] };
+    const container = mount({ ...view, authStatus });
+    const description = () =>
+      text(container.querySelector("[data-models-key-dialog] .oc-dialog__description"));
+    expect(description()).toBe("Only for Writer");
+    mount({ ...view, authStatus, addProviderId: "openai" }, container);
+    expect(description()).toBe("Shared with all agents");
+  });
+
   it("freezes provider and credential fields while adding a provider", () => {
     const container = mount(
       props({
@@ -668,14 +679,34 @@ describe("renderModelProviders", () => {
     const catalog = container.querySelector("[data-models-catalog]");
     expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    button(catalog!, "Connect")?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai");
+    const connect = button(catalog!, "Connect");
+    connect?.click();
+    expect(onCatalogConnect).toHaveBeenCalledWith("openai", connect);
     mount(props({ catalogProviders: [openai] }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
     expect(text(later)).toContain(t("modelProviders.catalog.title"));
     const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
     expect(text(openaiRow ?? null)).toContain("Connected");
+
+    const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
+    const showAccounts = (kind: "missing" | "api-key", status: "missing" | "static") => {
+      const provider = card({
+        auth: { kind },
+        profiles: [other, { ...other, profileId: "openai:key", status }],
+        catalogStatus: "auth-rejected",
+      });
+      mount(props({ catalogProviders: [openai], cards: [provider] }), container);
+    };
+    const summary = () =>
+      text(container.querySelector('[data-models-catalog-provider="openai"] p'));
+    showAccounts("missing", "missing");
+    expect(summary()).not.toContain("Connected");
+    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Test access");
+    showAccounts("api-key", "missing");
+    expect(summary()).toContain("Connected");
+    showAccounts("missing", "static");
+    expect(summary()).toContain("Connected");
   });
 
   it.each([true])(

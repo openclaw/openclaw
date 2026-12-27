@@ -3,6 +3,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as agentHandlerHelpers from "../agent-turn/agent-handler-helpers.js";
 import { waitForAcceptedRunDispatch } from "./agent-clock.test-helpers.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import { mockSpawnedChildSessionEntry } from "./agent.spawned-child.test-support.js";
 import {
   backendGatewayClient,
@@ -77,11 +78,7 @@ describe("gateway accepted dispatch clock", () => {
         const respond = vi.fn();
         try {
           await invokeAgent(
-            {
-              message: "delayed native subagent child run",
-              sessionKey: childSessionKey,
-              idempotencyKey: runId,
-            },
+            sessionParams("delayed native subagent child run", childSessionKey, runId),
             {
               reqId: runId,
               client: {

@@ -1,6 +1,6 @@
 # Release preparation
 
-Read `docs/reference/RELEASING.md` for current public policy. For regular
+Read `contributing/reference/RELEASING.md` for current public policy. For regular
 releases, resolve patch versus feature lineage through the
 [owner lifecycle](release-owner.md#resolve-the-release-brief) before choosing a
 cut. Only a new beta feature train defaults to a fresh `origin/main` cut.

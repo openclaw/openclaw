@@ -350,7 +350,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             sessionId,
             ownerEpoch: 7,
           });
-          let placement = await placements.startDispatch(target);
+          let placement = await placements.startDispatch({
+            ...target,
+            executionMode: "worker-turn",
+          });
           const transitions = [
             ["requested", "provisioning", { environmentId: "policy-worker" }],
             ["provisioning", "syncing", { workerBundleHash: "a".repeat(64) }],

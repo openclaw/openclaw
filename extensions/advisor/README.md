@@ -37,6 +37,10 @@ Each review attempt, including a failed one, starts a new interval; a review
 cancelled because the run ended is retried on the next run. The task is kept in
 memory and ends on reset, abort, plugin stop or Gateway restart.
 
+When the embedded model cannot fit the chat, Advisor reviews recent work. If
+that context is still too large, reviews pause until the chat compacts, resets,
+or moves to a different point in its history.
+
 A due review waits until every running tool call has its result, so the fork never
 sees a missing or synthetic tool outcome. User-triggered runs are reviewed,
 including subagent runs (also those a cron run spawns), each in its own session.

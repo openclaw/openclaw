@@ -621,6 +621,56 @@ it("writes SQLite refreshes only to session_usage_* tables and retires migrated 
   });
 });
 
+it("lists non-SQLite usage source updates without scanning historical SQLite rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const {
+      readNonSqliteSessionUsageUpdatesInDatabase,
+      readSessionUsageSourceCheckpointsInDatabase,
+    } = await import("./session-cost-usage-partitions.worker.js");
+    const { ensureSessionUsageTables } =
+      await import("../state/openclaw-agent-session-usage-schema.js");
+    const { USAGE_COST_ROLLUP_FACTS_PREFIXES } =
+      await import("./session-cost-usage-rollup-codec.js");
+    const agentId = "full-refresh-scoped-read";
+    const db = openOpenClawAgentDatabase({ agentId }).db;
+    const validFacts = `${USAGE_COST_ROLLUP_FACTS_PREFIXES[0]}"checkpoint":{}}`;
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        ensureSessionUsageTables(owner.db);
+        const ins = owner.db.prepare(
+          `INSERT INTO session_usage_sources
+            (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts, facts_updated_at, session_id, checkpoint_mtime_ms, checkpoint_generation, timed, scanned_at, applied_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
+        );
+        ins.run("sqlite:a:s:hist-1", "fp-1", 500, validFacts, 500, "hist-1", 500, "g1", 500);
+        ins.run(
+          "sqlite:a:s:live-fresh",
+          "fp-1",
+          1_000,
+          validFacts,
+          1_000,
+          "live-fresh",
+          1_000,
+          "g1",
+          1_000,
+        );
+        ins.run("/tmp/archive.jsonl.zst", "fp-1", 900, validFacts, 900, null, 900, null, 900);
+      },
+      { agentId },
+    );
+    const nonSqlite = readNonSqliteSessionUsageUpdatesInDatabase(db);
+    expect(nonSqlite).toBeDefined();
+    expect([...nonSqlite!.entries()]).toEqual([["/tmp/archive.jsonl.zst", 900]]);
+    const liveCheckpoints = readSessionUsageSourceCheckpointsInDatabase(
+      db,
+      ["sqlite:a:s:live-fresh", "sqlite:a:s:live-missing"],
+      { includeFacts: false },
+    );
+    expect([...liveCheckpoints!.keys()]).toEqual(["sqlite:a:s:live-fresh"]);
+    expect(liveCheckpoints!.get("sqlite:a:s:live-fresh")?.factsValid).toBe(true);
+  });
+});
+
 it.each([
   ["recorded its cost", { cost: 0.5 }, false],
   ["needed a catalog estimate", {}, true],
