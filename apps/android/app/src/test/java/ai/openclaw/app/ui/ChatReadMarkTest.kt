@@ -24,16 +24,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.google.mlkit.common.sdkinternal.MlKitContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +56,8 @@ class ChatReadMarkTest {
   private val shown = mutableStateOf(1)
   private val store = ViewModelStore()
   private val unreadRows: MutableMap<String, String> = ConcurrentHashMap()
+  private val answeredAt: MutableMap<String, Long> = ConcurrentHashMap()
+  private val readAt: MutableMap<String, Long> = ConcurrentHashMap()
   private lateinit var app: NodeApp
   private lateinit var runtime: NodeRuntime
   private lateinit var gateway: NodeRuntimeGatewayTestFixture
@@ -60,6 +66,8 @@ class ChatReadMarkTest {
   private var originalRuntime: NodeRuntime? = null
 
   @Volatile private var reconnects = CompletableDeferred(Unit)
+
+  @Volatile private var histories = CompletableDeferred(Unit)
 
   @Volatile private var creation = CompletableDeferred("""{"ok":true,"key":"$NEW_CHAT"}""")
 
@@ -97,12 +105,19 @@ class ChatReadMarkTest {
         }
 
         "chat.history" -> {
+          histories.await()
           """{"sessionId":"history","messages":[],"sessionInfo":${row(checkNotNull(request.params["sessionKey"]).jsonPrimitive.content)}}"""
         }
 
         "sessions.patch" -> {
           if (request.params["unread"] == JsonPrimitive(false)) {
-            unreadRows.remove(key, reminder(request.params["expectedMarkedUnreadAt"]?.jsonPrimitive?.longOrNull))
+            val read = checkNotNull(key)
+            synchronized(unreadRows) {
+              if (unreadRows.remove(read, reminder(request.params["expectedMarkedUnreadAt"]?.jsonPrimitive?.longOrNull))) {
+                readAt[read] = answeredAt[read] ?: 100
+                publish(read)
+              }
+            }
           }
           "{}"
         }
@@ -210,11 +225,14 @@ class ChatReadMarkTest {
   fun answerInThePreviousChatStaysNewWhileANewChatIsCreated() {
     val startupChat = leaveAnUnseenAnswerInTheStartupChat()
     tapNewChatWithASlowGateway()
+    histories = CompletableDeferred()
     creation.complete("""{"ok":true,"key":"$NEW_CHAT"}""")
-    awaitSelected(NEW_CHAT)
+    composeRule.waitUntil(timeoutMillis = 5_000) { runtime.chat.sessionKey.value == NEW_CHAT }
     publishUnread(NEW_CHAT)
     awaitMarkedRead(NEW_CHAT)
-    assertEquals(true, sessions.single { it.key == startupChat }.unread)
+    histories.complete(Unit)
+    awaitSelected(NEW_CHAT)
+    composeRule.waitUntil(timeoutMillis = 5_000) { sessions.single { it.key == startupChat }.unread == true }
   }
 
   @Test
@@ -223,17 +241,63 @@ class ChatReadMarkTest {
     tapNewChatWithASlowGateway()
     creation.completeExceptionally(GatewayRequestRejected(ErrorShape("UNAVAILABLE", "refused")))
     awaitMarkedRead(startupChat)
+    composeRule.waitUntil(timeoutMillis = 5_000) { !runtime.chat.isCreatingSession.value }
+    creation = CompletableDeferred()
+    composeRule.runOnUiThread { model.startNewChat() }
+    publishUnread(startupChat)
+    composeRule.waitUntil(timeoutMillis = 5_000) { markedRead == listOf(startupChat, startupChat) }
+    assertEquals(true, runtime.chat.isCreatingSession.value)
+  }
+
+  @Test
+  fun answerInAnotherChatOpenedWhileANewChatIsCreatedIsRead() {
+    val startupChat = leaveAnUnseenAnswerInTheStartupChat()
+    publishUnread(CHAT)
+    tapNewChatWithASlowGateway()
+    select(CHAT)
+    open(HomeDestination.Connect)
+    awaitMarkedRead(CHAT)
+    assertEquals(true, runtime.chat.isCreatingSession.value)
+    open(HomeDestination.Chat)
+    select(startupChat)
+    composeRule.waitUntil(timeoutMillis = 5_000) { markedRead == listOf(CHAT, startupChat) }
+  }
+
+  @Test
+  fun answerThatArrivesOnScreenWhileANewChatIsCreatedIsRead() {
+    select(CHAT)
+    tapNewChatWithASlowGateway()
+    publishUnread(CHAT)
+    awaitMarkedRead(CHAT)
+    assertEquals(true, runtime.chat.isCreatingSession.value)
+  }
+
+  @Test
+  fun answerBehindAPermissionQuestionIsRead() {
+    select(CHAT)
+    composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    publishUnread(CHAT)
+    awaitMarkedRead(CHAT)
+    open(HomeDestination.Connect)
+    publishUnread(CHAT)
+    leaveApp()
+    awaitMarkedRead(CHAT)
   }
 
   @Test
   fun answerInThePreviousChatStaysNewWhenTheNotificationOfAnotherChatIsTapped() {
     val startupChat = runtime.chat.sessionKey.value
+    connectAgain()
     leaveApp()
     publishUnread(startupChat)
     publishUnread(CHAT)
+    val earlierOperation = ReflectionHelpers.getField<Mutex>(model, "gatewayConfigOperationMutex")
+    assertTrue(earlierOperation.tryLock())
     returnThroughNotification(notificationOf(CHAT))
+    assertNothingMarkedRead()
+    earlierOperation.unlock()
     awaitMarkedRead(CHAT)
-    assertEquals(true, sessions.single { it.key == startupChat }.unread)
+    composeRule.waitUntil(timeoutMillis = 5_000) { sessions.single { it.key == startupChat }.unread == true }
   }
 
   @Test
@@ -254,13 +318,22 @@ class ChatReadMarkTest {
         dropConnection()
         composeRule.waitUntil(timeoutMillis = 5_000) { !runtime.gatewayConnectionDisplay.value.isConnected }
       }
+      val running =
+        model.viewModelScope.coroutineContext.job.children
+          .toSet()
       returnThroughNotification(*tapped.toTypedArray())
       reconnects.complete(Unit)
+      composeRule.waitUntil("$tapped connected=$connected ends", 5_000) {
+        composeRule.runOnIdle {
+          model.viewModelScope.coroutineContext.job.children
+            .all { it in running }
+        }
+      }
       open(HomeDestination.Chat)
       select(CHAT)
       val earlier = markedRead.size
       publishUnread(CHAT)
-      composeRule.waitUntil("$tapped connected=$connected", 5_000) { markedRead.size > earlier }
+      composeRule.waitUntil("$tapped connected=$connected", 5_000) { composeRule.runOnIdle { markedRead.size > earlier } }
       assertEquals(CHAT, markedRead.last())
     }
   }
@@ -308,12 +381,7 @@ class ChatReadMarkTest {
     open(HomeDestination.Connect)
     publishUnread(startupChat, markedUnreadAt = 100)
     open(HomeDestination.Chat)
-    val lists = gateway.requests.count { it.method == "sessions.list" }
-    runtime.connect(gateway.endpoint)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      gateway.requests.count { it.method == "sessions.list" } > lists && sessions.any { it.key == startupChat && it.unread != null }
-    }
-    awaitSelected(startupChat)
+    connectAgain()
     assertNothingMarkedRead()
     select(startupChat)
     awaitMarkedRead(startupChat)
@@ -362,6 +430,16 @@ class ChatReadMarkTest {
     assertNothingMarkedRead()
     comeBack()
     awaitMarkedRead(CHAT)
+  }
+
+  private fun connectAgain() {
+    val startupChat = runtime.chat.sessionKey.value
+    val lists = gateway.requests.count { it.method == "sessions.list" }
+    runtime.connect(gateway.endpoint)
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      runtime.gatewayConnectionDisplay.value.isConnected && gateway.requests.count { it.method == "sessions.list" } > lists && sessions.any { it.key == startupChat && it.unread != null }
+    }
+    awaitSelected(startupChat)
   }
 
   private fun dropConnection() {
@@ -425,8 +503,9 @@ class ChatReadMarkTest {
   private fun publishUnread(
     key: String,
     markedUnreadAt: Long? = null,
-  ) {
+  ) = synchronized(unreadRows) {
     unreadRows[key] = reminder(markedUnreadAt)
+    if (markedUnreadAt == null) answeredAt.merge(key, 101, Long::plus)
     publish(key)
   }
 
@@ -436,7 +515,7 @@ class ChatReadMarkTest {
 
   private fun reminder(markedUnreadAt: Long?): String = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
 
-  private fun row(key: String): String = """{"key":"$key","agentId":"main","lastActivityAt":100,"unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
+  private fun row(key: String): String = """{"key":"$key","agentId":"main","lastActivityAt":${answeredAt[key] ?: 100},"lastReadAt":${readAt[key] ?: 100},"unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
 
   private fun assertNothingMarkedRead() {
     runBlocking { gateway.awaitWire() }
@@ -444,7 +523,7 @@ class ChatReadMarkTest {
   }
 
   private fun awaitMarkedRead(key: String) {
-    composeRule.waitUntil(timeoutMillis = 5_000) { markedRead.isNotEmpty() }
+    composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { markedRead.isNotEmpty() } }
     runBlocking { gateway.awaitWire() }
     assertEquals(listOf(key), markedRead)
   }

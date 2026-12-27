@@ -978,6 +978,7 @@ class ChatController internal constructor(
   private var unreadPatchRequested = false
 
   @Volatile private var chatVisible = false
+  private var chatBeingLeft: String? = null
 
   // Armed on disconnect so the next health event refetches history and re-adopts
   // any run the gateway still reports in flight (chat.history `inFlightRun`).
@@ -2543,6 +2544,7 @@ class ChatController internal constructor(
     if (!_isCreatingSession.compareAndSet(false, true)) {
       return false
     }
+    chatBeingLeft = parentKey.takeUnless { chatVisible }
     val lease = captureRequestLease(createGatewayScope)
 
     // History refreshes do not cancel New. Selection, known parent identity,
@@ -2598,6 +2600,7 @@ class ChatController internal constructor(
       publishGatewayState(lease, ::ownsSelection) { updateErrorText(err.message) }
       false
     } finally {
+      chatBeingLeft = null
       _isCreatingSession.value = false
       acknowledgeVisibleChat()
     }
@@ -3245,6 +3248,7 @@ class ChatController internal constructor(
 
   private fun prepareSessionSelection(key: String) {
     trackUnread(key)
+    chatBeingLeft = null
     unreadActivationObserved = false
     acknowledgeUnreadIfNeeded(key, _sessions.value.firstOrNull { it.key == key })
   }
@@ -5200,7 +5204,7 @@ class ChatController internal constructor(
         // Canonical history retires delivered rows before further RPCs can delay that proof.
         // Resuming their queued successors still waits for branch reconciliation and health.
         val outboxChanged = outboxChangedDuringPublication ?: reconcileAndPublishOutbox(history)
-        appliedHistoryEntry?.let { acknowledgeUnreadIfNeeded(it.key, it, requireActive = true) }
+        appliedHistoryEntry?.let { applied -> acknowledgeUnreadIfNeeded(applied.key, _sessions.value.firstOrNull { it.key == applied.key }, requireActive = true) }
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
         }
@@ -9200,8 +9204,13 @@ class ChatController internal constructor(
         ?: return null
     val current = _sessions.value.firstOrNull { it.key == info.key }
     val predatesAnswer = current?.unread == true && (info.lastActivityAt ?: 0L) < (current.lastActivityAt ?: 0L)
+    val predatesRead =
+      gatewayAdvertisesCapability(SESSION_UNREAD_ACK_CAPABILITY) == true &&
+        current?.unread == false &&
+        info.markedUnreadAt == null &&
+        (info.lastActivityAt ?: 0L) <= (current.lastReadAt ?: -1L)
     return upsertSessionEntry(
-      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel, unread = info.unread.takeUnless { predatesAnswer }),
+      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel, unread = info.unread.takeUnless { predatesAnswer || predatesRead }),
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = includeSessionInfo && history.sessionInfo != null,
       publishRunState = publishRunState,
@@ -9286,7 +9295,7 @@ class ChatController internal constructor(
     if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
       return
     }
-    if (entry.unread != true || unreadPatchRequested || !chatVisible || _isCreatingSession.value) return
+    if (entry.unread != true || unreadPatchRequested || !chatVisible || key == chatBeingLeft) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return

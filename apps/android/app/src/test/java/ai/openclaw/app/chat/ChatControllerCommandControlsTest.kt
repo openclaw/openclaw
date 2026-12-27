@@ -6,9 +6,12 @@ import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -1007,6 +1010,111 @@ class ChatControllerCommandControlsTest {
     runCurrent()
     assertEquals(1, requests.count { it.first == "sessions.patch" })
   }
+
+  @Test
+  fun answerReadWhileItsHistoryLoadsIsMarkedReadOnce() = verifyHistoryAfterTheRead(""""unread":true,"lastReadAt":100,"lastActivityAt":200""", unread = false)
+
+  @Test
+  fun answerAfterTheReadArrivesWithTheHistory() = verifyHistoryAfterTheRead(""""unread":true,"lastReadAt":300,"lastActivityAt":400""", unread = true)
+
+  @Test
+  fun reminderSetAfterTheReadArrivesWithTheHistory() = verifyHistoryAfterTheRead(""""unread":true,"lastReadAt":300,"lastActivityAt":200,"markedUnreadAt":400""", unread = true)
+
+  @Test
+  fun reminderFromAnOlderGatewayArrivesWithTheHistory() = verifyHistoryAfterTheRead(""""unread":true,"lastReadAt":300,"lastActivityAt":200""", unread = true, capability = null)
+
+  @Test
+  fun reminderClearedElsewhereArrivesWithTheHistory() = verifyHistoryAfterTheRead(""""unread":false,"lastReadAt":500,"lastActivityAt":200""", unread = false, reminder = true)
+
+  private fun verifyHistoryAfterTheRead(
+    reply: String,
+    unread: Boolean,
+    reminder: Boolean = false,
+    capability: String? = SESSION_UNREAD_ACK_CAPABILITY,
+  ) = runTest {
+    val key = "agent:main:node-phone"
+    val replySent = CompletableDeferred<Unit>()
+    val (controller, requests) =
+      chatControllerTestSetup {
+        gatewayAdvertisesCapability = { it == capability }
+        respond("sessions.list") { error("no list") }
+        respond("chat.history") {
+          replySent.await()
+          """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"$key","agentId":"main",$reply}}"""
+        }
+      }
+
+    fun publish(row: String) = controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":{"key":"$key","agentId":"main",$row}}""")
+    publish(""""unread":true,"lastReadAt":100,"lastActivityAt":200""")
+    controller.applyMainSessionKey(key)
+    runCurrent()
+    controller.setChatVisible(true)
+    runCurrent()
+    assertEquals(1, requests.count { it.first == "sessions.patch" })
+    publish(""""unread":false,"lastReadAt":300,"lastActivityAt":200""")
+    if (reminder) publish(""""unread":true,"lastReadAt":300,"lastActivityAt":200,"markedUnreadAt":400""")
+    controller.setChatVisible(!unread)
+    replySent.complete(Unit)
+    runCurrent()
+    assertEquals(
+      unread,
+      controller.sessions.value
+        .single { it.key == key }
+        .unread,
+    )
+    assertEquals(1, requests.count { it.first == "sessions.patch" })
+  }
+
+  @Test
+  fun answerReadWhileAnOlderHistoryIsAppliedIsMarkedReadOnce() =
+    runTest {
+      val key = "agent:main:node-phone"
+      val replySent = CompletableDeferred<Unit>()
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list") { error("no list") }
+          respond("chat.history") {
+            replySent.await()
+            """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"$key","agentId":"main","unread":false,"lastReadAt":100,"lastActivityAt":100}}"""
+          }
+        }
+
+      fun publish(row: String) = controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":{"key":"$key","agentId":"main",$row}}""")
+      controller.applyMainSessionKey(key)
+      controller.setChatVisible(true)
+      publish(""""unread":true,"lastReadAt":100,"lastActivityAt":200""")
+      runCurrent()
+      backgroundScope.launch(Dispatchers.Unconfined) {
+        controller.sessions.first { rows -> rows.any { it.lastActivityAt == 100L } }
+        publish(""""unread":false,"lastReadAt":300,"lastActivityAt":200""")
+      }
+      replySent.complete(Unit)
+      runCurrent()
+      assertEquals(listOf<Boolean?>(false), controller.sessions.value.map { it.unread })
+      assertEquals(1, requests.count { it.first == "sessions.patch" })
+    }
+
+  @Test
+  fun answerStaysNewWhenNewChatIsTappedBeforeTheChatListArrives() =
+    runTest {
+      val list = CompletableDeferred<String>()
+      val creation = CompletableDeferred<String>()
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list") { list.await() }
+          respond("sessions.create") { creation.await() }
+        }
+      controller.applyMainSessionKey("agent:main:node-phone")
+      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"agent:main:node-phone","session":{"key":"agent:main:node-phone","agentId":"main","unread":false,"lastActivityAt":100}}""")
+      runCurrent()
+      controller.startNewChat()
+      controller.setChatVisible(true)
+      list.complete("""{"sessions":[{"key":"agent:main:node-phone","agentId":"main","unread":true,"lastActivityAt":200}]}""")
+      runCurrent()
+      assertEquals(listOf(true), controller.sessions.value.map { it.unread })
+      assertEquals(0, requests.count { it.first == "sessions.patch" })
+      creation.complete("""{"ok":true,"key":"agent:main:new"}""")
+    }
 
   @Test
   fun startNewChatWithoutLoadedParentCreatesFirstSession() =
