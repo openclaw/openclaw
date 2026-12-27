@@ -13,6 +13,7 @@ import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -45,6 +46,7 @@ function holdState(role: GatewayLockRole, update: boolean, pid = process.ppid) {
     databasePath,
     payload: {
       pid,
+      startTime: getFileLockProcessStartTime(pid) ?? undefined,
       processNamespace: readGatewayLockProcessNamespace(),
       role,
       createdAt: new Date().toISOString(),

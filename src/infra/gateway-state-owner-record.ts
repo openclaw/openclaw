@@ -51,16 +51,23 @@ export function withPersistedStateOwnerInspection<T>(operation: () => T): T {
 function comparableStateOwnerStaleReason(
   payload: Record<string, unknown>,
   namespace: "same" | "dead" | "unknown",
+  readStartTime?: (pid: number) => number | null,
 ): "owner-process-exited" | "owner-starttime-changed" | undefined {
   return namespace === "dead"
     ? "owner-process-exited"
     : namespace === "same"
-      ? inspectStaleLockOwner({ payload: { pid: payload.pid, starttime: payload.startTime } })
-          ?.reason
+      ? inspectStaleLockOwner({
+          payload: { pid: payload.pid, starttime: payload.startTime },
+          getProcessStartTime: readStartTime,
+        })?.reason
       : undefined;
 }
 
-export function isGatewayStateOwnerDefinitelyStale(value: unknown, lockPath?: string): boolean {
+export function isGatewayStateOwnerDefinitelyStale(
+  value: unknown,
+  lockPath?: string,
+  readStartTime?: (pid: number) => number | null,
+): boolean {
   const payload = isRecord(value) ? value : null;
   if (!payload) {
     return false;
@@ -69,7 +76,7 @@ export function isGatewayStateOwnerDefinitelyStale(value: unknown, lockPath?: st
   if (namespace === "unknown") {
     throw new GatewayLockNamespaceError(payload, lockPath);
   }
-  return comparableStateOwnerStaleReason(payload, namespace) !== undefined;
+  return comparableStateOwnerStaleReason(payload, namespace, readStartTime) !== undefined;
 }
 
 export {
@@ -258,23 +265,52 @@ export function acquireGatewayStateOwnerFile(
   );
   assertGatewayRestorationPriority(databasePath, restorationPath, payload);
   ensureOwnerDirectory(path.dirname(pathname), createdDirectories);
-  const observed: { holder: LockPayload | null } = { holder: null };
+  const observed: { holder: LockPayload | null; verified: boolean } = {
+    holder: null,
+    verified: false,
+  };
   const stale = ({ payload: value }: { payload: unknown }) => {
-    observed.holder = LockPayloadSchema.safeParse(value).data ?? null;
-    return isGatewayStateOwnerDefinitelyStale(observed.holder, pathname);
+    const holder = (observed.holder = LockPayloadSchema.safeParse(value).data ?? null);
+    observed.verified = holder?.pid === process.pid;
+    return isGatewayStateOwnerDefinitelyStale(holder, pathname, (pid) => {
+      const startTime = getFileLockProcessStartTime(pid);
+      observed.verified ||= startTime !== null;
+      return startTime;
+    });
+  };
+  const refusal = (cause?: unknown) => {
+    const { holder, verified } = observed;
+    const unconfirmed = holder !== null && !verified;
+    return new GatewayStateOwnerContentionError(
+      databasePath,
+      cause,
+      describeGatewayLockHolder(
+        holder ?? {},
+        pathname,
+        !holder ? "unknown" : unconfirmed ? "unconfirmed" : "live",
+        env,
+      ),
+      holder
+        ? {
+            pid: holder.pid,
+            role: holder.role,
+            stateOwnerKind: holder.stateOwnerKind,
+            ...(unconfirmed ? { recovery: describeUnconfirmedHolderRecovery(env) } : {}),
+          }
+        : undefined,
+      unconfirmed ? "unconfirmed" : undefined,
+    );
   };
   if (busyTimeoutMs > 0) {
     try {
-      const previous = (observed.holder = parseGatewayLockPayload(
-        fs.readFileSync(pathname, "utf8"),
-      ));
+      const previous = parseGatewayLockPayload(fs.readFileSync(pathname, "utf8"));
       if (
         previous &&
-        !isGatewayStateOwnerDefinitelyStale(previous, pathname) &&
+        !stale({ payload: previous }) &&
         (previous.pid === process.pid ||
           ((previous.role ?? "gateway") === "gateway" && isPidAlive(previous.pid)))
       ) {
-        throw new GatewayStateOwnerContentionError(databasePath);
+        throw observed.verified ? new GatewayStateOwnerContentionError(databasePath) : refusal();
       }
     } catch (error) {
       if (extractErrorCode(error) !== "ENOENT") {
@@ -309,31 +345,7 @@ export function acquireGatewayStateOwnerFile(
         continue;
       }
       if (code === "file_lock_timeout" || code === "file_lock_stale") {
-        const { holder } = observed;
-        const unconfirmed =
-          holder !== null &&
-          (!isPidAlive(holder.pid) ||
-            (holder.startTime !== undefined && getFileLockProcessStartTime(holder.pid) === null));
-        const holderDetail = describeGatewayLockHolder(
-          holder ?? {},
-          pathname,
-          !holder ? "unknown" : unconfirmed ? "unconfirmed" : "live",
-          env,
-        );
-        throw new GatewayStateOwnerContentionError(
-          databasePath,
-          error,
-          holderDetail,
-          holder
-            ? {
-                pid: holder.pid,
-                role: holder.role,
-                stateOwnerKind: holder.stateOwnerKind,
-                ...(unconfirmed ? { recovery: describeUnconfirmedHolderRecovery(env) } : {}),
-              }
-            : undefined,
-          unconfirmed ? "unconfirmed" : undefined,
-        );
+        throw refusal(error);
       }
       throw error;
     }

@@ -598,6 +598,12 @@ describe("gateway lock namespaces", () => {
     { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
     { owner: "hidden by unreadable procfs", reclaim: false },
     { owner: "hidden and recorded only in the primary lock", reclaim: false, primaryOnly: true },
+    {
+      owner: "recorded without a start time in the primary lock",
+      tgid: 42,
+      reclaim: false,
+      primaryOnly: true,
+    },
   ])("checks a PID it may not signal: $owner", async (test) => {
     const { tgid, startTime, reclaim, primaryOnly } = test;
     const env = { ...(await makeEnv()), OPENCLAW_PROFILE: "work" };
@@ -632,6 +638,7 @@ describe("gateway lock namespaces", () => {
       pid: 42,
       role: "gateway",
       processNamespace,
+      ...(primaryOnly && tgid ? { startTime: undefined } : {}),
     });
     const files = primaryOnly ? [paths.ownerLockPath] : [paths.ownerLockPath, paths.stateLockPath];
     for (const file of files) {
@@ -653,6 +660,13 @@ describe("gateway lock namespaces", () => {
         /stop it only if it is an OpenClaw process that uses this state directory.*openclaw --profile work gateway recover-lock/u,
       );
       expect(refusal).not.toContain("gateway stop");
+      if (primaryOnly) {
+        expect(() =>
+          acquireStateDatabaseSchemaLease(
+            path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"),
+          ),
+        ).toThrow("stop it only if it is an OpenClaw process that uses this state directory");
+      }
     } else {
       expect(refusal).toContain("The holder 42 is alive on this host, stop it first");
     }
