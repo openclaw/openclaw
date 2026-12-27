@@ -160,9 +160,14 @@ it.each([
   { restoring: false, routeLoadingSkeleton: true },
   { restoring: false, routeLoadingSkeleton: false },
   { restoring: false, routeLoadingSkeleton: false, mobile: true },
+  { restoring: false, routeLoadingSkeleton: true, initialMobile: true, mobile: false },
+  { restoring: false, routeLoadingSkeleton: false, initialMobile: true, mobile: false },
+  { restoring: false, routeLoadingSkeleton: true, initialMobile: false, mobile: true },
+  { restoring: false, routeLoadingSkeleton: false, initialMobile: false, mobile: true },
 ])(
-  "preserves reveal timing without a cold placeholder (restoring $restoring, route $routeLoadingSkeleton, mobile $mobile)",
-  async ({ restoring, routeLoadingSkeleton, mobile = false }) => {
+  "preserves reveal timing without a cold placeholder (restoring $restoring, route $routeLoadingSkeleton, mobile $initialMobile to $mobile)",
+  async ({ restoring, routeLoadingSkeleton, mobile = false, initialMobile = mobile }) => {
+    const [isMobile, setMobile] = createSignal(initialMobile);
     const transcript = createChatTranscript(() => "loading-width");
     onTestFinished(() => transcript.dispose());
     const [populated, setPopulated] = createSignal(restoring);
@@ -176,7 +181,7 @@ it.each([
           : undefined,
       });
     const view = mountSolid(() => (
-      <ChatConversationMobile value={() => mobile}>
+      <ChatConversationMobile value={isMobile}>
         <ChatThread props={props()} transcript={transcript} />
       </ChatConversationMobile>
     ));
@@ -186,6 +191,10 @@ it.each([
     if (!restoring) {
       await waitForSolid(() => expect(view.container.querySelector('[role="log"]')).not.toBeNull());
       expect(view.container.querySelector(".skeleton")).toBeNull();
+      const thread = requireElement(view.container, '[role="log"]');
+      setMobile(mobile);
+      flush();
+      expect(view.container.querySelector('[role="log"]')).toBe(thread);
       setPopulated(true);
       flush();
     }

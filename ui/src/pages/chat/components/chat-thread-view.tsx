@@ -171,9 +171,7 @@ export function ChatThread(input: ChatThreadInput) {
   const isPresented = usePanePresentation(() => input.props.transcriptVisible ?? true);
   const reveal = createTimeout(() => {
     if (handoff() === "pending" && isPresented()) {
-      setHandoff(
-        mobile() || input.props.selectedSession?.hasMessages === true ? "immediate" : "delayed",
-      );
+      setHandoff(input.props.selectedSession?.hasMessages === true ? "immediate" : "delayed");
     }
   });
   return (
@@ -203,7 +201,9 @@ export function ChatThread(input: ChatThreadInput) {
                 <ChatErrorBoundary>
                   <ChatThreadContent
                     {...input}
-                    coldSkeleton={handoff() === "immediate"}
+                    coldSkeleton={
+                      handoff() === "immediate" || (!initialReady && !heldWarmBoot && mobile())
+                    }
                     presented={isPresented()}
                     projectAutomations={projectAutomations()}
                   />
