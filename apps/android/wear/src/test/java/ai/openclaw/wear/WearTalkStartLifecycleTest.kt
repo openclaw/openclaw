@@ -3,6 +3,7 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.Manifest
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioRecord
@@ -320,28 +321,45 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun grantingNotificationsDuringACallRetainsItOnlyAfterResume() =
-    withLiveTalk(backgroundTalk = true, notificationsEnabled = false) { controller, _, client, fixture ->
-      val blocked = deliverMicrophoneServiceStart()
-      assertTrue(shadowOf(blocked.get()).isStoppedBySelf)
-      blocked.destroy()
-      idle()
-      assertTrue(holdsDisplay(controller))
-      controller.pause()
+    assertNotificationRecovery(notificationsEnabled = false) {
       shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
       shadowOf(notifications).setNotificationsEnabled(true)
-      idle()
-      assertNull(shadowOf(app).peekNextStartedService())
-      controller.resume().visible()
-      idle()
-      deliverMicrophoneServiceStart()
-      assertFalse(holdsDisplay(controller))
-      controller.pause()
-      controller.stop()
-      idle()
-      assertTrue(client.isCapturing.value)
-      assertEquals(1, CountingTalkStartAudioRecord.starts)
-      assertFalse(fixture.rpcEntered.isCompleted)
     }
+
+  @Test
+  fun unblockingTheLiveChannelRetainsTheSameCallAfterResume() {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    val channelId = WearTalkForegroundService.CHANNEL_ID
+    notifications.createNotificationChannel(NotificationChannel(channelId, "Background Live", NotificationManager.IMPORTANCE_NONE))
+    assertNotificationRecovery(notificationsEnabled = true) {
+      notifications.getNotificationChannel(channelId).importance = NotificationManager.IMPORTANCE_LOW
+    }
+  }
+
+  private fun assertNotificationRecovery(
+    notificationsEnabled: Boolean,
+    restoreAccess: () -> Unit,
+  ) = withLiveTalk(backgroundTalk = true, notificationsEnabled = notificationsEnabled) { controller, _, client, fixture ->
+    val blocked = deliverMicrophoneServiceStart()
+    assertTrue(shadowOf(blocked.get()).isStoppedBySelf)
+    blocked.destroy()
+    idle()
+    assertTrue(holdsDisplay(controller))
+    controller.pause()
+    restoreAccess()
+    idle()
+    assertNull(shadowOf(app).peekNextStartedService())
+    controller.resume().visible()
+    idle()
+    deliverMicrophoneServiceStart()
+    assertFalse(holdsDisplay(controller))
+    controller.pause()
+    controller.stop()
+    idle()
+    assertTrue(client.isCapturing.value)
+    assertEquals(1, CountingTalkStartAudioRecord.starts)
+    assertFalse(fixture.rpcEntered.isCompleted)
+  }
 
   @Test
   fun blockingTheLiveChannelWhileHiddenEndsTalk() =
