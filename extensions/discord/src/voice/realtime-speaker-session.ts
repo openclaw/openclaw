@@ -171,6 +171,7 @@ export class DiscordRealtimeSpeakerSession {
           surfaceLabel: "the Discord voice channel",
         }),
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
+      recordingInput: () => this.responseInput ?? this.replyInputs.at(-1) ?? this.lastReplyInput,
       onAudibleOutput: () => {
         if (
           this.responseStartedAt === undefined &&
@@ -303,6 +304,7 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         if (isFinal && role === "assistant") {
+          this.playback.takeQueuedDirectAudio();
           const suppressed = this.playback.suppressDuplicateControlSpeech(text);
           if (!suppressed) {
             this.recordAssistantFinal(text);
@@ -375,6 +377,7 @@ export class DiscordRealtimeSpeakerSession {
         this.responseInput = undefined;
         this.responseStartedAt = undefined;
         this.inferredResponse = false;
+        this.playback.takeQueuedDirectAudio();
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -506,7 +509,7 @@ export class DiscordRealtimeSpeakerSession {
             if (
               !this.responseInput &&
               this.replyInputs.length &&
-              this.playback.hasQueuedDirectAudio()
+              this.playback.takeQueuedDirectAudio()
             ) {
               this.responseInput = this.replyInputs.at(-1);
               this.inferredResponse = true;

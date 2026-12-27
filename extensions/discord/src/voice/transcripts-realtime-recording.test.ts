@@ -474,7 +474,7 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls[1]![0]).not.toHaveProperty("startedAt");
   });
 
-  it.each(["current", "replaced", "overlap", "flush"] as const)(
+  it.each(["current", "replaced", "overlap", "flush", "before-switch"] as const)(
     "binds transferred speech to its original capture (%s)",
     async (mode) => {
       const replace = mode === "replaced";
@@ -491,6 +491,28 @@ defineDiscordVoiceTests((harness) => {
           responseId: "source",
         });
         source.notify("Carried reply.");
+        if (mode === "before-switch") {
+          const { DiscordRealtimeRecordingInput } = await import("./realtime-recording.js");
+          const input = new DiscordRealtimeRecordingInput(false);
+          const next = source.beginSpeakerTurn(
+            { senderIsOwner: true, speakerLabel: "Owner" },
+            OWNER,
+            input,
+          );
+          input.observeBatch(new Promise(() => {}));
+          next.sendInputAudio(Buffer.alloc(3840), {
+            capture: f.entry.transcripts,
+            startedAt: Date.now(),
+            recordingEpoch: 1n,
+          });
+          next.close();
+          input.seal("batch");
+          lastRealtimeBridgeParams().onEvent?.({
+            direction: "server",
+            type: "response.created",
+            responseId: "next",
+          });
+        }
         harness
           .beginSpeakerTurn(f.entry, {
             userId: "replacement",
@@ -772,14 +794,14 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
   });
 
-  it.each(["event", "audio", "worker"])(
+  it.each(["event", "audio", "worker", "delayed-worker"])(
     "does not hold the first answer behind a new question (%s)",
     async (kind) => {
       const { once } = await import("node:events");
       let output:
         | import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceAudioOutputPort
         | undefined;
-      if (kind === "worker") {
+      if (kind === "worker" || kind === "delayed-worker") {
         harness.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => {
           const session = harness.createRealtimeSessionMock("continuous");
           Object.assign(session, {
@@ -794,7 +816,7 @@ defineDiscordVoiceTests((harness) => {
       const batch = createDeferred<void>();
       await startTranscripts(f.manager, f.sink);
       await f.audio(OWNER, 1);
-      if (kind === "worker") {
+      if (kind === "worker" || kind === "delayed-worker") {
         expect(output).toBeDefined();
         f.entry.audio.send({ type: "output-hold", hold: true });
         const port = output!.port;
@@ -824,13 +846,49 @@ defineDiscordVoiceTests((harness) => {
         if (kind === "audio") {
           lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(3840, 32));
         }
-        if (kind === "worker") {
+        if (kind === "worker" || kind === "delayed-worker") {
+          if (kind === "delayed-worker") {
+            lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
+            batch.resolve();
+            await f.entry.processingQueue;
+          }
           f.entry.audio.send({ type: "output-hold", hold: false });
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 50);
           });
         }
-        lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
+        if (kind === "delayed-worker") {
+          const third = createDeferred<void>();
+          transcribeAudioFileMock.mockImplementationOnce(async () => {
+            await third.promise;
+            return { text: "Third?" };
+          });
+          const old = f.streams.get(OWNER);
+          const receivingThird = f.begin(OWNER);
+          try {
+            await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(old));
+            f.streams.get(OWNER)!.end(Buffer.alloc(96000, 3));
+            await receivingThird;
+            await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(3));
+            lastRealtimeBridgeParams().onTranscript?.("assistant", "Third answer.", true);
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 30);
+            });
+            expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Third answer.");
+          } finally {
+            third.resolve();
+            await f.entry.processingQueue;
+          }
+          await vi.waitFor(() =>
+            expect(f.sink.mock.calls.map(([u]) => u.text).slice(-2)).toEqual([
+              "Third?",
+              "Third answer.",
+            ]),
+          );
+        } else {
+          lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
+        }
+
         await vi.waitFor(() =>
           expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Previous answer."),
         );

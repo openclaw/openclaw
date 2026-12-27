@@ -7,6 +7,7 @@ import {
 import {
   DISCORD_AUDIO_CLOCK_BYTES,
   DISCORD_CONTINUOUS_ACTIVE,
+  DISCORD_CONTINUOUS_PENDING_REPLY,
   DISCORD_CONTINUOUS_SOURCE_BYTES,
   DISCORD_CONTINUOUS_EXACT_SPEECH,
   serializeDiscordAudioError,
@@ -122,12 +123,14 @@ export class DiscordContinuousOutput {
           }
           Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));
           if (this.outputs.size === 0) {
+            Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 0n);
             Atomics.store(this.params.clock, DISCORD_CONTINUOUS_SOURCE_BYTES, 0n);
             this.params.post({ type: "continuous-idle", id: this.params.id, speechEpoch });
           }
         },
         onError: (error) => this.fail(error),
       });
+      Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 1n);
       this.outputs.add(output);
       this.generating = output;
       Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));

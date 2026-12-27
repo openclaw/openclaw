@@ -17,6 +17,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   DISCORD_CONTINUOUS_CLOCK_BYTES,
   DISCORD_CONTINUOUS_ACTIVE,
+  DISCORD_CONTINUOUS_PENDING_REPLY,
   DISCORD_CONTINUOUS_SOURCE_BYTES,
   DISCORD_CONTINUOUS_EXACT_SPEECH,
   restoreDiscordAudioError,
@@ -96,6 +97,7 @@ export class DiscordRealtimePlayback<TState> {
       harness: RealtimeVoiceSessionHarness<TState>;
       markProviderGenerationObserved: () => void;
       onAudibleOutput?: () => void;
+      recordingInput?: () => DiscordRealtimeRecordingInput | undefined;
       onTerminalError: (error: Error) => void;
       providerId: () => string | undefined;
       realtimeConfig: () => DiscordRealtimeVoiceConfig;
@@ -136,7 +138,6 @@ export class DiscordRealtimePlayback<TState> {
         this.stopAfterPlaybackFailure("direct-output-error", restoreDiscordAudioError(event.error));
       }
       if (event.type === "continuous-start") {
-        this.params.onAudibleOutput?.();
         this.params.harness.outputActivity.markPlaybackStarted();
       }
       if (event.type === "continuous-flushed" && event.marker === this.pendingDirectCompletion) {
@@ -409,10 +410,10 @@ export class DiscordRealtimePlayback<TState> {
       : undefined;
   }
 
-  hasQueuedDirectAudio(): boolean {
+  takeQueuedDirectAudio(): boolean {
     return (
       this.directOutput !== undefined &&
-      Atomics.load(this.directOutput.clock, DISCORD_CONTINUOUS_SOURCE_BYTES) > 0n
+      Atomics.exchange(this.directOutput.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 0n) !== 0n
     );
   }
 
@@ -453,7 +454,10 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push({ text, recordingInput });
+    this.queuedExactSpeechMessages.push({
+      text,
+      recordingInput: recordingInput ?? this.params.recordingInput?.(),
+    });
     return true;
   }
 
