@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { constants, createReadStream, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -945,6 +945,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     await fs.copyFile(
       path.join(path.dirname(source), "notes.md"),
       path.join(workspacePath, "notes.md"),
+      constants.COPYFILE_EXCL,
     );
   }
   const gatewayVerification = [];
@@ -961,6 +962,10 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     );
     const markerPath = `/workspace/${path.basename(privatePath)}/private-marker`;
     assert.equal(docker(["exec", replacement.Id, "cat", "/workspace/notes.md"]), "shared-notes");
+    assert.equal(
+      await fs.readFile(path.join(path.dirname(source), "notes.md"), "utf8"),
+      "shared-notes",
+    );
     if (legacyBaseline) {
       assert.equal(
         docker(["exec", replacement.Id, "cat", markerPath]),

@@ -1196,12 +1196,6 @@ for line in sys.stdin:
       ),
       "The candidate turn did not start the replacement runtime",
     );
-    assert(
-      !sharedTurnCommands.some(
-        (command) => command.args.includes(id) || command.args.includes(previous.containerName),
-      ),
-      "Candidate shared turn accessed the retired runtime",
-    );
     assert.match(current.Config.Labels["openclaw.configHash"], /^shared-workspace-v1:/u);
     assert.equal(
       current.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
@@ -1228,8 +1222,10 @@ for line in sys.stdin:
     assert(
       !allCommands
         .slice(offset)
-        .some((command) => command.operation === "inspect" && command.args.includes(id)),
-      "The Gateway re-inspected the retired runtime after admission",
+        .some(
+          (command) => command.args.includes(id) || command.args.includes(previous.containerName),
+        ),
+      "The Gateway accessed the retired runtime after admission",
     );
     await fs.rm(path.join(proof, "measure"));
     await assertPreserved(saved, [id, current.Id]);
