@@ -384,6 +384,7 @@ describe("origin warnings", () => {
           accounts: {
             work: { appId: "2", groups: { "*": none, abc5: restricted, ABC6: restricted } },
             idle: { groups: { abc8: restricted } },
+            off: { appId: "4", enabled: false, groups: { abc9: restricted } },
             default: { appId: "3", groups: { abc7: restricted } },
           },
         },
@@ -394,6 +395,20 @@ describe("origin warnings", () => {
     expect(warnings[0]).toContain(
       "plugin 2.0.5: channels.qqbot.groups.ABC1, channels.qqbot.accounts.work.groups.abc5.",
     );
+  });
+
+  it.each([
+    [{ enabled: false }, {}, {}, undefined],
+    [{}, { enabled: false }, {}, "channels.qqbot.accounts.work.groups.*"],
+    [{}, {}, { enabled: false }, "channels.qqbot.groups.abc1"],
+  ])("names only running QQBot accounts for %j, %j, %j", async (channel, main, work, path) => {
+    const group = { toolPolicy: "restricted" };
+    const accounts = { default: main, work: { appId: "2", groups: { "*": group }, ...work } };
+    const qqbot = { appId: "1", groups: { abc1: group }, accounts, ...channel };
+    const [warning] = await collectWarnings({ channels: { qqbot } });
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join()).toBe(path);
+    expect(warning?.includes("every group without") ?? false).toBe(path?.endsWith("*") ?? false);
   });
 
   it.each([

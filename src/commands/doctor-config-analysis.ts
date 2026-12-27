@@ -8,6 +8,7 @@ import {
   readAgentRosterProperty,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { CONFIG_PATH } from "../config/config.js";
 import { INCLUDE_KEY } from "../config/includes.js";
@@ -265,7 +266,9 @@ export async function noteConfigAdvisories(
 
 function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
-    const active = item.entry.appId && item.aliasSuffix !== "default";
+    const accountId = item.aliasSuffix ?? "default";
+    const disabled = isChannelAccountExplicitlyDisabled({ cfg, channel: "qqbot", accountId });
+    const active = !disabled && item.entry.appId && item.aliasSuffix !== "default";
     const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
     const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
     const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
@@ -276,7 +279,10 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
   const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
   if (["2.0.3", "2.0.4", "2.0.5"].includes(version)) {
-    const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too. Automations created in that group then stop working; recreate them in another chat.`;
+    const wildcard = paths.some((path) => path.endsWith(".*"))
+      ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
+      : "";
+    const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
     note(sanitizeDoctorNote(text), "Doctor warnings");
   }
 }
