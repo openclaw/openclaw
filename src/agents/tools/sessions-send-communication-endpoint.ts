@@ -14,7 +14,10 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
-import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
+import {
+  resolveSessionCommunicationPolicy,
+  type SessionCommunicationPolicy,
+} from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
@@ -35,6 +38,7 @@ export async function readSessionCommunicationLineage(
   let child = root;
   let policyChild = root;
   let automationPolicy = false;
+  let carriedPolicy: SessionCommunicationPolicy = {};
   while (true) {
     if (options.includeScheduled && isCronSessionKey(child.sessionKey)) {
       automationPolicy = true;
@@ -130,10 +134,20 @@ export async function readSessionCommunicationLineage(
     if (child.entry?.$creatorSession && !child.entry.spawnedBy) {
       child.policyDefaults = explicitOnlyDefaults;
       const { communication: own, $creatorSession: creator } = child.entry;
-      parent.createdPolicy = {
-        send: own?.send ? undefined : creator.communication?.send,
-        receive: own?.receive ? undefined : creator.communication?.receive,
-      };
+      const older = parent.entry?.spawnedBy
+        ? undefined
+        : parent.entry?.$creatorSession?.communication;
+      const saved = carriedPolicy;
+      const here: SessionCommunicationPolicy = {};
+      carriedPolicy = {};
+      for (const direction of ["send", "receive"] as const) {
+        const mode =
+          saved[direction] ?? (own?.[direction] ? undefined : creator.communication?.[direction]);
+        if (mode) {
+          (mode === older?.[direction] ? carriedPolicy : here)[direction] = mode;
+        }
+      }
+      parent.createdPolicy = here;
     }
     if (automationPolicy) {
       parent.policyDefaults = currentDefaults;

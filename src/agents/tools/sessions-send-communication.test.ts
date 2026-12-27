@@ -739,6 +739,7 @@ describe("sessions_send communication boundary", () => {
             sessionId: creator.entry!.sessionId,
             requesterSenderIsOwner: false,
             spawnDepth: 1,
+            communication: { [direction]: "ask" },
           },
           permissionMode: "full",
           fullAccessConsentSessionId: name,
@@ -751,6 +752,14 @@ describe("sessions_send communication boundary", () => {
           { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
         ]);
       }
+      endpoint("creator", { communication: { [direction]: "always" } });
+      state.approve.mockClear();
+      const relaxed = direction === "send" ? operation(creator) : operation(undefined, creator);
+      relaxed.callGateway.mockClear();
+      await delivered(relaxed);
+      expect(
+        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey),
+      ).toEqual(["agent:main:creator"]);
       endpoint("creator", { communication: { [direction]: "never" } });
       const disabled = direction === "send" ? operation(creator) : operation(undefined, creator);
       disabled.callGateway.mockClear();
