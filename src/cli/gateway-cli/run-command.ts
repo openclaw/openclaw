@@ -131,11 +131,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
               await runGatewayCommand(resolved, getGatewayRunRuntimeHooks());
             } catch (error) {
               const { handleGatewayStartupMaintenance } = await import("./startup-maintenance.js");
-              const port =
-                typeof resolved.port === "string" || typeof resolved.port === "number"
-                  ? resolved.port
-                  : undefined;
-              if (!(await handleGatewayStartupMaintenance(error, { port }))) {
+              if (!(await handleGatewayStartupMaintenance(error))) {
                 throw error;
               }
             }
