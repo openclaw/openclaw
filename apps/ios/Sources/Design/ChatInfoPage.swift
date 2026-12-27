@@ -16,6 +16,8 @@ struct ChatInfoPage: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var scrolled = false
+    @State private var avatarScroll = ChatInfoAvatarScroll()
+    @State private var visibleHeight: CGFloat = 0
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
@@ -88,12 +90,29 @@ struct ChatInfoPage: View {
     }
 
     private var page: some View {
-        ScrollView(.vertical) { self.sections }
+        ScrollView(.vertical) { self.sections.modifier(ChatInfoCollapseRoom(visibleHeight: self.visibleHeight)) }
             // Both headers carry the title in the page; the bar shows it once the header scrolls away.
                 .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentOffset.y + $0.contentInsets.top > (self.visit.isProfile ? 102 : 72)
+                    $0.contentOffset.y + $0.contentInsets.top >
+                        (self.visit.isProfile ? ChatInfoAvatarMotion.titleHandoff : 72)
                 } action: { _, collapsed in self.scrolled = collapsed }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    self.visit.isProfile
+                        ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
+                        : 0
+                } action: { _, offset in self.avatarScroll.offset = offset }
+                .onGeometryChange(for: CGFloat.self) { self.visit.isProfile ? $0.size.height : 0 } action: {
+                    self.visibleHeight = $0
+                }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                .overlay {
+                    if self.visit.isProfile {
+                        ChatInfoAvatarCollapse(
+                            image: self.visit.avatar,
+                            badge: self.visit.badge,
+                            scroll: self.avatarScroll)
+                    }
+                }
                 .background((self.colorScheme == .dark ? OpenClawBrand.canvas : OpenClawBrand.surfaceMuted)
                     .ignoresSafeArea())
                 .navigationTitle(self.scrolled ? self.title : "")
@@ -218,16 +237,15 @@ struct ChatInfoPage: View {
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.top, self.visit.isProfile ? -52 : 6).padding(.bottom, 24)
+        .padding(.horizontal, 16).padding(.bottom, 24)
+        .padding(.top, self.visit.isProfile ? -ChatInfoAvatarMotion.size / 2 : 6)
     }
 
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
-                Text(verbatim: self.title).font(OpenClawType.title2)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
+                Color.clear.frame(height: ChatInfoAvatarMotion.size).accessibilityHidden(true)
+                ChatInfoAgentTitle(name: self.title, scroll: self.avatarScroll)
             }.frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 6) {

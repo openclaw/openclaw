@@ -24,4 +24,11 @@ export class TranscriptLibraryError extends Error {
   ) {
     super(message);
   }
+
+  toReadFailure() {
+    return {
+      ok: false as const,
+      error: { type: this.type, message: this.message, maxBytes: this.maxBytes },
+    };
+  }
 }

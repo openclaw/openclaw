@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeOpenClawVersionBase } from "../config/version.js";
 import {
@@ -182,6 +183,11 @@ function resolveTopLevelLegacyArchiveVerification(
   return integrity ? { kind: "archive-integrity", integrity } : null;
 }
 
+function formatClawHubPackageNotFoundMessage(name: string): string {
+  const help = formatCliCommand("openclaw plugins search --help");
+  return `Package not found on ClawHub: ${sanitizeTerminalText(name)}. Run \`${help}\` to see how to search for the right plugin reference.`;
+}
+
 function mapClawHubRequestError(
   error: unknown,
   context: { stage: "package" | "version"; name: string; version?: string },
@@ -189,7 +195,7 @@ function mapClawHubRequestError(
   if (error instanceof ClawHubRequestError && error.status === 404) {
     if (context.stage === "package") {
       return buildClawHubInstallFailure(
-        "Package not found on ClawHub.",
+        formatClawHubPackageNotFoundMessage(context.name),
         CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND,
       );
     }
@@ -676,7 +682,7 @@ export async function installPluginFromClawHub(
     const pkg = detail.package;
     if (!pkg) {
       return buildClawHubInstallFailure(
-        "Package not found on ClawHub.",
+        formatClawHubPackageNotFoundMessage(parsed.name),
         CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND,
       );
     }

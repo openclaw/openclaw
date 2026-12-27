@@ -196,6 +196,12 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | `all`                        | DMs and groups, including ambient room events       |
     | `off`, `none`                | Never                                               |
 
+    With the default scope, a message that joins a running task gets 👍 if it has no other reaction from the bot. This includes DMs. An empty `ackReaction` or `reactionLevel: "off"` turns it off. With any other scope, only the reactions in the table appear.
+
+    A message that waits for its own turn gets a silent notice instead: "Queued. I'll start when the current task ends." Each chat or topic shows one notice at a time. It is skipped if the message already got a reply, such as a queue confirmation. OpenClaw removes it when no message is waiting. After a Gateway restart, an old notice can stay in the chat.
+
+    In chats where the agent replies only through the message tool, neither sign appears.
+
   </Accordion>
 
   <a id="retained-group-history" />

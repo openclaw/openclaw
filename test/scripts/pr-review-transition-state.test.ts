@@ -105,6 +105,22 @@ it("reads the shared tree and staged flags once and still rejects working tree e
   expect(dirty.stderr).toContain("Working-tree entry");
 });
 
+it("reports an unresolved stage even after a hidden entry", () => {
+  const { root, target, pathname } = resolvedFixture("merge");
+  git(root, "update-index", "--skip-worktree", pathname);
+  const oid = git(root, "rev-parse", `HEAD:${pathname}`);
+  const staged = spawnSync("git", ["update-index", "--index-info"], {
+    cwd: root,
+    encoding: "utf8",
+    input: `100644 ${oid} 2\tz.txt\n`,
+  });
+  expect(staged.status, staged.stderr).toBe(0);
+  expect(git(root, "ls-files", "-v", pathname)).toBe(`S ${pathname}`);
+  const result = validate(root, target);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Unmerged transition index");
+});
+
 type Case = {
   operation: "merge" | "rebase";
   renamed?: boolean;

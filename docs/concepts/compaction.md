@@ -71,7 +71,7 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 ## When the checkpoint fails
 
-OpenClaw tries to repair or shorten the summary request first. If that fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
+OpenClaw tries to repair or shorten the summary request first. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
 
 If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 
@@ -90,7 +90,7 @@ Your saved history is not deleted. If a detail matters, ask the agent to [look i
 
 ## Configuration
 
-These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account.
+These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails).
 
 | Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

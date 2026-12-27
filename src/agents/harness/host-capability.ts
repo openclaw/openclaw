@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
@@ -134,6 +135,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const { sessionId: attemptSessionId, fullAccessConsentSessionId } = attempt;
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
@@ -516,6 +518,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   ) => {
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const policy = effectiveOptions.sessionPermissionPolicy;
     const resourceSnapshot = skillResourceSnapshot(options);
     const exact = isExactToolGrant(runGrant)
       ? exactToolGrant(
@@ -529,6 +532,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
         readDelegationConfig,
         ...toolConstructionFacts,
+        sessionSendPermissionPolicy: policy && {
+          ...policy,
+          fullAccessConsentSessionId: resolveSessionFullAccessConsent({
+            sessionId: attemptSessionId,
+            permissionMode: policy.mode,
+            fullAccessConsentSessionId,
+          }),
+        },
         githubPublicationConfigurationAware: undefined,
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings

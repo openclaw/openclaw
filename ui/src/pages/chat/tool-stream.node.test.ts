@@ -6,7 +6,11 @@ import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/t
 import { readInlineToolExpansion } from "./chat-activity-segments.ts";
 import { persistedCurrentToolStreamIds } from "./chat-history-tool-reconciliation.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
-import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
+import {
+  activeChatRunStartupStatus,
+  chatStartupStatusLabel,
+  reconcileChatRunStartup,
+} from "./chat-run-startup.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
@@ -252,6 +256,25 @@ describe("status text truncation", () => {
       expect(startupLabel(host)).toBeUndefined();
     },
   );
+
+  it("shows a device wait for the same setup status and clears it on return", () => {
+    const provisioning = {
+      state: "status",
+      runId: "run-1",
+      phase: "provisioning_environment",
+    } as const;
+    const host = createHost({ chatRunId: "run-1", chatRunStartup: { ...provisioning, seq: 1 } });
+    expect(startupLabel(host)).toBe("Provisioning environment");
+    emitEvent(host, "run-1", 1, "run_status", {
+      phase: "provisioning_environment",
+      reason: "device",
+    });
+    expect(startupLabel(host)).toBe("Waiting for the device to reconnect");
+    reconcileChatRunStartup(host, { ...provisioning, seq: 1 });
+    expect(startupLabel(host)).toBe("Waiting for the device to reconnect");
+    emitEvent(host, "run-1", 2, "run_status", { phase: "provisioning_environment" });
+    expect(startupLabel(host)).toBe("Provisioning environment");
+  });
 
   it("restores model waits after prior activity and rejects stale wait replay", () => {
     const host = createHost({ chatRunId: "run-1" });

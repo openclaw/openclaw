@@ -2,6 +2,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   ui: "UI presentation settings for accenting and operator display preferences. Use this for readability customization without changing runtime behavior.",
   "ui.seamColor":
     "Primary accent color used by UI surfaces for emphasis, badges, and visual identity cues. Use high-contrast values that remain readable across light/dark themes.",
+  "ui.tui": "Terminal UI presentation preferences.",
+  "ui.tui.screenReader":
+    "Use text labels and a selection-following cursor in the terminal UI. The --screen-reader flag also enables this mode. Default: false.",
   "ui.prefs.accent":
     "Web app accent: #RRGGBB for a custom color, or 'theme' for the selected theme’s palette. Overrides ui.seamColor; clear it to inherit the configured accent color or theme default.",
   "ui.prefs.locale":

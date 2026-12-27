@@ -90,6 +90,7 @@ import {
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
 import { buildSourceConversationContexts } from "./groups.js";
+import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import {
   buildInboundMetaSystemPrompt,
   buildInboundUserContext,
@@ -1310,15 +1311,33 @@ describe("runPreparedReply media-only handling", () => {
   ] as const)(
     "selects thread context for %s at prompt admission",
     async (_turn, isNewSession, resetTriggered, reduced, expected) => {
-      const params = baseParams({
-        isNewSession,
-        resetTriggered,
-        ...turn("continue", {
-          OriginatingChannel: "slack",
-          OriginatingTo: "D123",
-          ChatType: "direct",
-        }),
+      vi.mocked(buildInboundUserContext).mockReturnValue({
+        text: "Conversation info",
+        hasHistory: false,
       });
+      const starter = {
+        body: reduced,
+        history: true,
+        read: async () => ({ body: "edited reply" }),
+      };
+      const params = {
+        ...baseParams({
+          isNewSession,
+          resetTriggered,
+          ...turn("continue", {
+            OriginatingChannel: "slack",
+            OriginatingTo: "D123",
+            ChatType: "direct",
+          }),
+        }),
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive" as const,
+            onAdopted: () => {},
+            queuedThreadStarter: starter,
+          },
+        },
+      };
       for (const context of [params.ctx, params.sessionCtx]) {
         context.ThreadHistoryBody = "prior reply and unseen reply";
         context.ThreadStarterBody = "out-of-window root";
@@ -1345,16 +1364,16 @@ describe("runPreparedReply media-only handling", () => {
       expect(authorizationKey).toContain("continue");
       expect(authorizationKey).not.toContain("unseen reply");
       expect(authorizationKey).not.toContain("prior reply");
-      if (reduced) {
-        const context = expectDefined(followupRun.currentInboundContext, "thread history");
-        await refreshQueuedThreadStarter(
-          context,
-          { body: reduced, history: true, read: async () => ({ body: "edited reply" }) },
-          new AbortController().signal,
-        );
+      const context = expectDefined(followupRun.currentInboundContext, "inbound context");
+      const admitted = structuredClone(context);
+      await refreshQueuedThreadStarter(context, starter, new AbortController().signal);
+      if (isNewSession) {
+        expect(context).toEqual(admitted);
+      } else {
         const note = "[Thread history - for context]\nedited reply";
-        expect(context.text).toContain(note);
-        expect(context.fragments).toContainEqual({ kind: "conversation-data", text: note });
+        const layout = ["Conversation info", note, CURRENT_MESSAGE_MARKER];
+        expect(context.fragments?.map((fragment) => fragment.text)).toEqual(layout);
+        expect(context.text).toBe(layout.join("\n\n"));
       }
     },
   );

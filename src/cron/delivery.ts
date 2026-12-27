@@ -13,6 +13,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
+import { isDeliveryRecoveryOwnedRetry } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
@@ -128,6 +129,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
       }
     : undefined;
   let recipientReached = false;
+  let recoveryPending = false;
   const reachRecipient = () => {
     if (!recipientReached) {
       recipientReached = true;
@@ -204,7 +206,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
-    shouldRetryError: () => !recipientReached,
+    shouldRetryError: () => !recipientReached && !recoveryPending,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
       let confirmed = false;
@@ -301,7 +303,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();
       } else if (!recipientReached) {
-        params.onDeliveryState?.("not-delivered");
+        recoveryPending =
+          !id && result.status === "failed" && isDeliveryRecoveryOwnedRetry(result.error);
+        params.onDeliveryState?.(recoveryPending ? "unknown" : "not-delivered");
       }
       if ((result.status === "failed" || result.status === "partial_failed") && confirmed) {
         return {

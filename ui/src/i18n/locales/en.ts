@@ -230,7 +230,18 @@ type EnglishCatalog = TranslationMap & {
     failureGuidance: TranslationMap;
   };
   newSession: TranslationMap &
-    Record<"title" | "placementReloadBlocked" | "discardUnsavedAndReload", string>;
+    Record<
+      | "title"
+      | "placementReloadBlocked"
+      | "discardUnsavedAndReload"
+      | "starting"
+      | "followUpsPaused"
+      | "followUpsAdmissionFailed"
+      | "createFailed"
+      | "preferenceSaveUnconfirmed"
+      | "worktreeNameClearUnconfirmed",
+      string
+    >;
   commandPalette: TranslationMap;
   palette: TranslationMap & {
     placeholder: string;
@@ -616,6 +627,16 @@ const startupEnglish = {
     title: "New session",
     placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
+    starting: "Starting",
+    followUpsPaused:
+      "The first message was not sent. Review it before retrying these follow-up messages.",
+    followUpsAdmissionFailed:
+      "Your follow-up messages are held. Retry them after checking browser storage.",
+    createFailed: "OpenClaw couldn’t confirm the session was created.",
+    preferenceSaveUnconfirmed:
+      "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
+    worktreeNameClearUnconfirmed:
+      "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
   },
   dashboardsPage: {},
   dashboardDocument: {
@@ -1432,6 +1453,7 @@ const startupEnglish = {
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
+      offline: "Waiting for network",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
@@ -1492,6 +1514,7 @@ const startupEnglish = {
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
+      waitingForDevice: "Waiting for the device to reconnect",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",
