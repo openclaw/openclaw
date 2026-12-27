@@ -91,6 +91,7 @@ For threaded turns, one streamed message holds a live card and ends with the ans
 
 - By default, rows are the model's commentary, plan steps, and approval requests. Tool calls and intermediate tool failures appear only with `progress.toolProgress: true`.
 - The card appears only when activity lasts beyond a short delay, so a plain question gets none.
+- OpenClaw asks the agent to leave routine progress to the card. It can still send a separate message to ask for input, answer a status request, or flag something that needs attention before the final reply.
 - A finished card is titled **Completed**, **Failed**, or **Stopped** unless `progress.label` is set. **Waiting for results** means the agent paused for a follow-up. **No final reply** means the turn ended without a visible reply.
 
 ### Block Kit and compact progress
