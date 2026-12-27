@@ -152,12 +152,30 @@ function dataTransform(callee: ts.Expression, checker: Checker) {
 }
 
 type OptionsForm = "options" | "entries" | "json";
+type KeyFilter = (key: string) => boolean;
+
+function intersectKeys(first?: KeyFilter, second?: KeyFilter): KeyFilter | undefined {
+  return first && second ? (key) => first(key) && second(key) : (first ?? second);
+}
+
+function optionValue(property: ts.Node) {
+  if (ts.isArrayLiteralExpression(property)) {
+    return property.elements[1];
+  }
+  if (ts.isPropertyAssignment(property)) {
+    return property.initializer;
+  }
+  if (ts.isShorthandPropertyAssignment(property) && ts.isIdentifier(property.name)) {
+    return property.name;
+  }
+  return undefined;
+}
 
 function inputForm(
   node: ts.CallExpression | ts.NewExpression,
   form: OptionsForm,
   checker: Checker,
-): OptionsForm | undefined {
+): OptionsForm | { jsonKeys: Set<string> } | undefined {
   const method = objectMethod(node.expression);
   const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
   if (
@@ -179,8 +197,21 @@ function inputForm(
   if (form === "options" && transform === "parse" && isNullish(node.arguments?.[1], checker)) {
     return "json";
   }
-  if (form === "json" && transform === "stringify" && isNullish(node.arguments?.[1], checker)) {
-    return "options";
+  if (form === "json" && transform === "stringify") {
+    const argument = node.arguments?.[1];
+    if (isNullish(argument, checker)) {
+      return "options";
+    }
+    const list = argument && unwrapExpression(argument);
+    if (list && ts.isArrayLiteralExpression(list)) {
+      const keys = new Set(
+        list.elements
+          .map(unwrapExpression)
+          .filter((key) => ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key))
+          .map((key) => key.text),
+      );
+      return { jsonKeys: keys };
+    }
   }
   return undefined;
 }
@@ -206,16 +237,29 @@ function excludesNullish(expr: ts.Expression, value: string, checker: Checker): 
 function entryFilter(
   predicate: ts.Expression | undefined,
   checker: Checker,
-): ((key: string) => boolean) | "non-nullish" | undefined {
-  if (!predicate || !ts.isArrowFunction(predicate)) {
+): KeyFilter | "non-nullish" | undefined {
+  if (
+    !predicate ||
+    (!ts.isArrowFunction(predicate) && !ts.isFunctionExpression(predicate)) ||
+    predicate.asteriskToken ||
+    predicate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)
+  ) {
     return undefined;
   }
-  const body = predicate.body;
+  let body = predicate.body;
+  if (ts.isBlock(body)) {
+    const statement = body.statements.length === 1 && body.statements[0];
+    if (!statement || !ts.isReturnStatement(statement) || !statement.expression) {
+      return undefined;
+    }
+    body = statement.expression;
+  }
+  body = unwrapExpression(body);
   if (body.kind === ts.SyntaxKind.TrueKeyword || body.kind === ts.SyntaxKind.FalseKeyword) {
     return () => body.kind === ts.SyntaxKind.TrueKeyword;
   }
   const pattern = predicate.parameters[0]?.name;
-  if (!pattern || !ts.isArrayBindingPattern(pattern) || ts.isBlock(body)) {
+  if (!pattern || !ts.isArrayBindingPattern(pattern)) {
     return undefined;
   }
   const [binding, value] = pattern.elements;
@@ -290,14 +334,26 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
   if (constants.size) {
     excludeAmbiguousBindings(source);
   }
+  function hasJsonValue(value: ts.Expression | undefined): boolean {
+    const node = value && unwrapExpression(value);
+    return (
+      node !== undefined &&
+      (ts.isNumericLiteral(node) ||
+        ts.isStringLiteral(node) ||
+        node.kind === ts.SyntaxKind.TrueKeyword ||
+        node.kind === ts.SyntaxKind.FalseKeyword ||
+        node.kind === ts.SyntaxKind.NullKeyword ||
+        fixedValue(node) !== undefined)
+    );
+  }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
     value: ts.Expression,
-    keys: Set<string>,
+    keys: Map<string, ts.Expression | undefined>,
     seen: Set<ts.Node>,
     properties: Set<ts.Node>,
-    include?: (key: string) => boolean,
+    include?: KeyFilter,
     form: OptionsForm = "options",
   ) {
     const node = unwrapExpression(value);
@@ -313,7 +369,22 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
       const input = first && inputForm(node, form, checker);
-      if (first && input) {
+      if (first && typeof input === "object") {
+        const serialized = new Map(keys);
+        collectOptions(
+          first,
+          serialized,
+          new Set(seen),
+          properties,
+          intersectKeys((key) => input.jsonKeys.has(key), include),
+          "options",
+        );
+        for (const [key, propertyValue] of serialized) {
+          if (hasJsonValue(propertyValue)) {
+            keys.set(key, propertyValue);
+          }
+        }
+      } else if (first && typeof input === "string") {
         collectOptions(first, keys, seen, properties, include, input);
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const filter =
@@ -321,23 +392,23 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         const keep = typeof filter === "function" ? filter : undefined;
         collectOptions(
           node.expression.expression,
-          keep ? keys : new Set(keys),
+          keep ? keys : new Map(keys),
           new Set(seen),
           filter ? properties : otherProperties,
-          keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
+          intersectKeys(keep, include),
           "entries",
         );
       }
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, properties, include, form);
     } else if (ts.isConditionalExpression(node)) {
-      const left = new Set(keys);
-      const right = new Set(keys);
+      const left = new Map(keys);
+      const right = new Map(keys);
       collectOptions(node.whenTrue, left, new Set(seen), properties, include, form);
       collectOptions(node.whenFalse, right, new Set(seen), properties, include, form);
-      for (const key of left) {
+      for (const [key, propertyValue] of left) {
         if (right.has(key)) {
-          keys.add(key);
+          keys.set(key, hasJsonValue(right.get(key)) ? propertyValue : undefined);
         }
       }
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
@@ -354,7 +425,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           !keys.has(key.text) &&
           (!include || include(key.text))
         ) {
-          keys.add(key.text);
+          keys.set(key.text, optionValue(pair));
           properties.add(pair);
         }
       }
@@ -365,7 +436,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         } else {
           const name = getPropertyNameText(property.name);
           if (name && !keys.has(name) && (!include || include(name))) {
-            keys.add(name);
+            keys.set(name, optionValue(property));
             properties.add(property);
           }
         }
@@ -390,7 +461,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           : undefined;
       for (const argument of node.arguments ?? []) {
         const properties = inspection || argument === payload ? otherProperties : requestProperties;
-        collectOptions(argument, new Set(), new Set(), properties);
+        collectOptions(argument, new Map(), new Set(), properties);
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -436,13 +507,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           : undefined
         : getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
-        if (ts.isArrayLiteralExpression(node)) {
-          check(name, node.elements[1], advisory);
-        } else if (ts.isPropertyAssignment(node)) {
-          check(name, node.initializer, advisory);
-        } else if (ts.isIdentifier(node.name)) {
-          check(name, node.name, advisory);
-        }
+        check(name, optionValue(node), advisory);
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
