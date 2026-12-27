@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { expect, it } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
+import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
 import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
 import {
@@ -22,7 +23,7 @@ import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
 
 const state = useSandboxRegistryState("mxc-protected-skill-");
 
-it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
+it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
   "exposes only a protected installed skill through Windows MXC",
   async () => {
     expect(process.platform).toBe("win32");
