@@ -58,6 +58,13 @@ const configuredBot = (
   topics = false,
   account?: string,
 ) => createBot(false, true, { ...config, channels: { telegram } }, topics, account);
+const deniedOwnerConfig = (): OpenClawConfig => ({
+  commands: {
+    native: true,
+    ownerAllowFrom: [`telegram:${from.id}`],
+    allowFrom: { telegram: ["99999"] },
+  },
+});
 const messageBase = { date: 1736380800, chat, from };
 const handleMessage = (bot: Bot, update_id: number, message: Message & Update.NonChannel) =>
   bot.handleUpdate({ update_id, message });
@@ -271,13 +278,7 @@ it.each([
   async ({ code, description, retryable }) => {
     const bot = await configuredBot(
       { ...openUnstreamed, groupPolicy: "open", groups: { "*": { requireMention: false } } },
-      {
-        commands: {
-          native: true,
-          ownerAllowFrom: [`telegram:${from.id}`],
-          allowFrom: { telegram: ["99999"] },
-        },
-      },
+      deniedOwnerConfig(),
     );
     const refusal = "You are not authorized to use this command.";
     const error = new GrammyError(
@@ -316,6 +317,36 @@ it.each([
   },
 );
 
+it.each(["rule", "session"] as const)(
+  "honors the %s send policy for a native refusal",
+  async (policy) => {
+    const storePath = resolveStorePath(undefined, { agentId: "main" });
+    if (policy === "session") {
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: "agent:main:telegram:group:-10042001:topic:99",
+        entry: { sessionId: "muted-topic", updatedAt: 1, sendPolicy: "deny" },
+      });
+    }
+    const bot = await configuredBot(
+      { ...openUnstreamed, groupPolicy: "open", groups: { "*": { requireMention: false } } },
+      {
+        ...deniedOwnerConfig(),
+        session: {
+          store: storePath,
+          sendPolicy:
+            policy === "rule"
+              ? { rules: [{ action: "deny", match: { channel: "telegram", chatType: "group" } }] }
+              : undefined,
+        },
+      },
+    );
+    await handleMessage(bot, nextTelegramTestMessageId(), groupCommand("/fork"));
+    expect(apiPayloads("sendMessage")).toEqual([]);
+    expect(harness.replySpy).not.toHaveBeenCalled();
+  },
+);
+
 it("records an admitted owner's command edit and answers Stop only through the callback", async () => {
   const storePath = resolveStorePath(undefined, { agentId: "main" });
   const bot = await configuredBot(
@@ -325,12 +356,8 @@ it("records an admitted owner's command edit and answers Stop only through the c
       groups: { "*": { requireMention: true } },
     },
     {
+      ...deniedOwnerConfig(),
       session: { store: storePath },
-      commands: {
-        native: true,
-        ownerAllowFrom: [`telegram:${from.id}`],
-        allowFrom: { telegram: ["99999"] },
-      },
     },
   );
   const original = { ...groupCommand("/fork"), text: "Before edit", entities: [] };

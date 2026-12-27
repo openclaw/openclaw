@@ -376,7 +376,7 @@ export function createTelegramHandlerAuthorization({
         allowed: false,
         refusal: {
           text: "You are not authorized to use this command.",
-          threadSpec: context.threadSpec,
+          context,
         },
       };
     }
@@ -473,7 +473,7 @@ type TelegramEventAuthorizationContext = Awaited<
 };
 
 type TelegramInboundGate =
-  | { allowed: false; refusal?: { text: string; threadSpec: TelegramThreadSpec } }
+  | { allowed: false; refusal?: { text: string; context: TelegramEventAuthorizationContext } }
   | {
       allowed: true;
       context: TelegramEventAuthorizationContext;
