@@ -131,6 +131,11 @@ const excerptFixtures = [
     text: `${"checklist ".repeat(20)}${"W".repeat(23)} ${"W".repeat(30)}`,
   },
   {
+    key: "agent:fifth:excerpt-t",
+    label: "Right to left note",
+    text: "راجع قائمة النسخ الاحتياطي وتأكد من أن كل خطوة تعمل كل ليلة قبل أن نحذف اللقطات القديمة باستخدام الأداة المناسبة ثم أغلق النافذة وارجع إلى القائمة وراجع السجل في الصباح",
+  },
+  {
     key: "agent:fifth:excerpt-s",
     label: "Two long narrow words",
     text: `${"notes ".repeat(30)}${"i".repeat(80)} ${"l".repeat(80)}`,
@@ -968,6 +973,7 @@ suite.define(() => {
             .poll(() =>
               shown.evaluate((element, needles) => {
                 const box = element.getBoundingClientRect();
+                const rtl = getComputedStyle(element).direction === "rtl";
                 const text = element.textContent.toLowerCase();
                 const nodes: { node: Node; start: number }[] = [];
                 const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -986,11 +992,11 @@ suite.define(() => {
                   range.setStart(entry.node, start - entry.start);
                   range.setEnd(entry.node, start - entry.start + needle.length);
                   return [...range.getClientRects()].every(
-                    ({ bottom, right }) =>
+                    ({ bottom, left, right }) =>
                       bottom <= box.bottom + 1 &&
                       (element.scrollHeight <= element.clientHeight ||
                         bottom < box.bottom - 2 ||
-                        right <= box.right - 12),
+                        (rtl ? left >= box.left + 12 : right <= box.right - 12)),
                   );
                 });
               }, words),
@@ -1072,6 +1078,23 @@ suite.define(() => {
           /backups using mdlinkword$/u,
         );
         await capture("markdown-link");
+
+        await page.evaluate(() => {
+          document.documentElement.dir = "rtl";
+        });
+        for (const word of ["نحذف", "اللقطات", "القديمة"]) {
+          await searchFor(word);
+          for (let width = 320; width <= 420; width += 10) {
+            await page.setViewportSize({ width, height: 844 });
+            await matchVisible("Right to left note", word);
+          }
+        }
+        await capture("rtl");
+        await searchFor("restic");
+        for (const width of [320, 390, 1280]) {
+          await page.setViewportSize({ width, height: 844 });
+          await matchVisible("Nightly backup checklist", "restic");
+        }
       },
     );
   });

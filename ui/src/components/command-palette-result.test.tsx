@@ -145,7 +145,12 @@ it.each([
   [
     "docker-compose red blue",
     "[docker](https://example.com/red/blue) compose [a](https://example.org/red) [b](https://example.org/blue)",
-    "docker compose a (https://example.org/red) b (https://example.org/blue)",
+    "docker compose a b … docker (https://example.com/red/blue)",
+  ],
+  [
+    "docker-compose red nightly-backup",
+    '[docker](https://example.com/red "docker compose") compose [guide](https://example.org/nightly) backup',
+    "docker compose guide (https://example.org/nightly) backup … docker (https://example.com/red)",
   ],
   ["docker-compose red-compose", "[docker](https://example.com/red) compose", "docker compose"],
   [
@@ -161,6 +166,28 @@ it.each([
   ["restic", "… Path:`./restic` for backups.", "… Path:./restic for backups."],
   ["restic", "… Path:`./restic` for daily `backup …", "… Path:./restic for daily `backup …"],
   [
+    "restic",
+    "… Command:` restic --help ` prints every flag before you …",
+    "… Command:restic --help prints every flag before you …",
+  ],
+  ["restic", "… doctor --fix` and `./restic …", "… doctor --fix and `./restic …"],
+  ["restic", "… 使用`restic`备份到服务器。", "… 使用restic备份到服务器。"],
+  [
+    "rows",
+    "… past-``shutdown_date`` rows use ``readRows`` only.",
+    "… past-shutdown_date rows use readRows only.",
+  ],
+  [
+    "runbook",
+    "… iOS](https://example.com/ios) - Node runbook: Android",
+    "… iOS - Node runbook: Android",
+  ],
+  [
+    "platforms runbook",
+    "… iOS](https://example.com/platforms) - Node runbook: Android",
+    "… iOS (https://example.com/platforms) - Node runbook: Android",
+  ],
+  [
     "ro host",
     "… permissions`):** Mount host paths with plain `ro` and no `:Z`.",
     "… permissions):** Mount host paths with plain ro and no :Z.",
@@ -169,7 +196,7 @@ it.each([
   [
     "photos backup",
     "[album](https://example.com/a)[photos](https://example.com/b)backup",
-    "albumphotosbackup … photos (https://example.com/b)",
+    "album (https://example.com/a)photos (https://example.com/b)backup",
   ],
 ])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
   const messageHit = {

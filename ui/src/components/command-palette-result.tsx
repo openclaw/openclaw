@@ -34,12 +34,14 @@ const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
+const LEFTOVER_CODE_END =
+  /^(… ?[^`]*[^\s`([{|])`(?!`)(?=[^`]*(?:$|(?:(?<=[\s([{|])`|`(?=\w))(?![.,;:!?)\]|*_]*(?:\s|$))))/u;
+
 function closeCutMarkup(text: string) {
-  const delimiters = text.match(/`+/gu)?.length ?? 0;
-  const unpaired = delimiters % 2 === 1 || text.endsWith("…");
-  return (
-    unpaired ? text.replace(/^(… ?[^`]*[^\s`([{|])`(?=[.,;:!?)\]|*_]*(?:\s|$))/u, "$1") : text
-  ).replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
+  return text
+    .replace(LEFTOVER_CODE_END, "$1")
+    .replace(/^(… ?)(?=[^[\]]*\]\()/u, "$1[")
+    .replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
 }
 
 function renderSnippet(
@@ -113,59 +115,80 @@ function renderSnippet(
   return { parts, plain };
 }
 
+type AddressPlacement = "beside" | "after";
+
 function renderMessage(text: string, query: string, recovered?: boolean) {
-  const addresses: { start: number; offset: number; suffix: string }[] = [];
-  const labels = renderSnippet(text, query, (address, _labelMatched, start, offset) => {
-    addresses.push({ start, offset, suffix: ` (${address})` });
+  const addresses: { start: number; end: number; suffix: string }[] = [];
+  const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
+    addresses.push({ start, end, suffix: ` (${address})` });
     return false;
   });
-  const missingFrom = (plain: string) => missingClauses(plain, query, recovered);
-  const unexplained = missingFrom(labels.plain);
-  if (!addresses.length || !unexplained.length) {
+  const afterText = (shown: ReadonlyMap<number, AddressPlacement>) =>
+    addresses
+      .filter((_, address) => shown.get(address) === "after")
+      .map(({ start, end, suffix }) => ` … ${labels.plain.slice(start, end)}`.trimEnd() + suffix)
+      .join("");
+  const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) => {
+    let plain = "";
+    let previous = 0;
+    for (const [address, { end, suffix }] of addresses.entries()) {
+      plain += labels.plain.slice(previous, end) + (shown.get(address) === "beside" ? suffix : "");
+      previous = end;
+    }
+    return missingClauses(
+      plain + labels.plain.slice(previous) + afterText(shown),
+      query,
+      recovered,
+    );
+  };
+  let shown: ReadonlyMap<number, AddressPlacement> = new Map();
+  let missing = missingWith(shown);
+  if (!missing.length) {
     return labels;
   }
-  const missing = addresses.map(({ offset, suffix }) =>
-    missingFrom(labels.plain.slice(0, offset) + suffix + labels.plain.slice(offset)),
+  const explained = (left: number[]) => left.every((clause) => missing.includes(clause));
+  const options = (["beside", "after"] as const).flatMap((placement) =>
+    addresses.map((_, address) => ({
+      address,
+      placement,
+      missing: missingWith(new Map([[address, placement]])),
+    })),
   );
-  const breaksLabels = (address: number) =>
-    Number(missing[address]!.some((clause) => !unexplained.includes(clause)));
-  const shown = new Set(addresses.keys());
-  const leastUseful = [...shown]
-    .toReversed()
-    .toSorted(
-      (left, right) =>
-        breaksLabels(right) - breaksLabels(left) || missing[right]!.length - missing[left]!.length,
-    );
-  for (const address of leastUseful) {
-    shown.delete(address);
-    const needed = unexplained.some(
-      (clause) =>
-        !missing[address]!.includes(clause) &&
-        [...shown].every((other) => missing[other]!.includes(clause)),
-    );
-    if (needed) {
-      shown.add(address);
+  const gain = (option: { missing: number[] }) =>
+    missing.filter((clause) => !option.missing.includes(clause)).length;
+  for (let found = true; found;) {
+    found = false;
+    const useful = options
+      .filter((option) => !shown.has(option.address) && (shown.size || gain(option)))
+      .toSorted((left, right) => gain(right) - gain(left));
+    for (const { address, placement } of useful) {
+      const next = new Map(shown).set(address, placement);
+      const left = missingWith(next);
+      if (left.length < missing.length && explained(left)) {
+        shown = next;
+        missing = left;
+        found = true;
+        break;
+      }
+    }
+  }
+  for (const address of shown.keys()) {
+    const rest = new Map(shown);
+    rest.delete(address);
+    if (explained(missingWith(rest))) {
+      shown = rest;
     }
   }
   if (!shown.size) {
     return labels;
   }
   let index = 0;
-  const inline = renderSnippet(text, query, () => shown.has(index++));
-  const suffixes = addresses
-    .map(({ start, offset, suffix }, address) =>
-      shown.has(address) ? ` … ${labels.plain.slice(start, offset)}`.trimEnd() + suffix : "",
-    )
-    .join("");
-  const appended = {
-    parts: [...labels.parts, highlightMatch(suffixes, query)],
-    plain: labels.plain + suffixes,
+  const beside = renderSnippet(text, query, () => shown.get(index++) === "beside");
+  const after = afterText(shown);
+  return {
+    parts: [...beside.parts, highlightMatch(after, query)],
+    plain: beside.plain + after,
   };
-  const missingAppended = missingFrom(appended.plain);
-  if (missingFrom(inline.plain).every((clause) => missingAppended.includes(clause))) {
-    return inline;
-  }
-  return missingAppended.length < unexplained.length ? appended : labels;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
@@ -187,19 +210,20 @@ function showsMatch(element: HTMLElement, query: string, recovered = false, miss
     return [node, offset - end + node.nodeValue!.length] as const;
   };
   const box = element.getBoundingClientRect();
-  const { fontSize, lineHeight } = getComputedStyle(element);
+  const { direction, fontSize, lineHeight } = getComputedStyle(element);
   const lastLine = box.bottom - Number.parseFloat(lineHeight);
+  const ellipsis = Number.parseFloat(fontSize);
   const clipped = element.scrollHeight > element.clientHeight;
   return found.matches.some(({ start, end }) => {
     const range = document.createRange();
     range.setStart(...point(start, false));
     range.setEnd(...point(end, true));
     return [...range.getClientRects()].every(
-      ({ top, bottom, right }) =>
+      ({ top, bottom, left, right }) =>
         bottom <= box.bottom + 1 &&
         (!clipped ||
           (top + bottom) / 2 < lastLine ||
-          right <= box.right - Number.parseFloat(fontSize)),
+          (direction === "rtl" ? left >= box.left + ellipsis : right <= box.right - ellipsis)),
     );
   });
 }
