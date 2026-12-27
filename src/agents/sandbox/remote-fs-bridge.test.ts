@@ -234,6 +234,7 @@ describe("remote sandbox fs bridge", () => {
           expectedPolicyPath: admitted,
         }),
       ).rejects.toThrow();
+      fixture.calls.splice(0, fixture.calls.length);
       await expect(
         copyFile!({
           sourcePath: "aliasdir/from.txt",
@@ -242,7 +243,7 @@ describe("remote sandbox fs bridge", () => {
         }),
       ).resolves.toBeUndefined();
       await fixture.contents("copy.txt", "admitted");
-      const copyCall = fixture.calls.filter((call) => call.args?.[0] === "copy").at(-1);
+      const copyCall = fixture.calls.find((call) => call.args?.[0] === "copy");
       expect(copyCall?.args?.[1]).toBe(await fs.realpath(fixture.workspaceDir));
       expect(copyCall?.args?.[2]).toBe("real");
       expect(copyCall?.args?.[3]).toBe("from.txt");
