@@ -167,9 +167,27 @@ it.each(["generation-first", "native-first"] as const)(
   },
 );
 
-it("excludes the owned generation fallback when the state parent is unavailable", async () => {
+it("uses the ordinary canonical state parent when compact placement is redirected", async () => {
+  const redirected = temp.make("redirected-capture-volume-");
+  fs.symlinkSync(redirected, path.join(stateDir, "tmp"), "junction");
+  const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => instance.releaseAsync());
+  const capture = instance.createDirectory("p");
+  const ordinary = fs.realpathSync.native(path.join(redirected, "plugin-captures"));
+  expect(instance.managedRoot).toBe(ordinary);
+  expect(path.dirname(path.dirname(path.dirname(capture)))).toBe(ordinary);
+  expect(fs.existsSync(path.join(redirected, "pg"))).toBe(false);
+  expect(
+    capturePlacement.pluginSourceBuildDirectoryPrefix(capture, "module-preparation", "win32"),
+  ).toBe(capturePlacement.PLUGIN_SOURCE_CAPTURE_PREFIX);
+  await instance.releaseAsync();
+  expect(fs.existsSync(capture)).toBe(false);
+});
+
+it("excludes the owned generation fallback when both state parents are unavailable", async () => {
   fs.mkdirSync(path.join(stateDir, "tmp"));
   fs.writeFileSync(capturePlacement.resolvePluginGenerationDirectory(stateDir), "occupied");
+  fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
   const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
   cleanups.push(() => instance.releaseAsync());
   const capture = instance.createDirectory("p");
@@ -215,6 +233,12 @@ it("reclaims retired generation tokens from stable state after TEMP changes", as
   };
   const retired = create("1".repeat(25));
   acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
+  const excluded = path.join(
+    capturePlacement.resolvePluginSourceCapturesDirectory(stateDir),
+    "unadmitted-root",
+  );
+  fs.mkdirSync(excluded, { recursive: true });
+  acquireSqliteStagingToken(excluded, "create", { exclusiveCreate: true })(true);
   const live = create("2".repeat(25));
   const release = acquireSqliteStagingToken(live, "create", { exclusiveCreate: true });
   const tokenless = create("3".repeat(25));
@@ -226,9 +250,11 @@ it("reclaims retired generation tokens from stable state after TEMP changes", as
   try {
     const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
       startup: true,
+      stateRoots: [fs.realpathSync.native(parent)],
     });
     expect(result.warnings).toEqual([]);
     expect(fs.existsSync(retired)).toBe(false);
+    expect(fs.existsSync(excluded)).toBe(true);
     expect([live, tokenless, unrelated].map((dir) => fs.existsSync(dir))).toEqual([
       true,
       true,

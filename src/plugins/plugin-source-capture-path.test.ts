@@ -61,18 +61,19 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     ...suffix,
   );
   expect(temporaryQualification).toHaveLength(260);
+  const preparation = path.win32.join(state, "tmp", "pg", id, "captures", "pgHi789");
   const compact = path.win32.join(
-    state,
-    "tmp",
-    "pg",
-    id,
-    "captures",
-    "pgHi789",
-    pluginSourceBuildDirectoryPrefix("module-preparation", "win32") + "jKl012",
+    preparation,
+    pluginSourceBuildDirectoryPrefix(preparation, "module-preparation", "win32") + "jKl012",
   );
   expect(path.win32.join(compact, "0", ...suffix)).toHaveLength(247);
-  expect(pluginSourceBuildDirectoryPrefix(undefined, "win32")).toBe(PLUGIN_SOURCE_CAPTURE_PREFIX);
-  expect(pluginSourceBuildDirectoryPrefix("module-preparation", "linux")).toBe(
+  expect(pluginSourceBuildDirectoryPrefix(preparation, undefined, "win32")).toBe(
+    PLUGIN_SOURCE_CAPTURE_PREFIX,
+  );
+  expect(pluginSourceBuildDirectoryPrefix(stateBefore, "module-preparation", "win32")).toBe(
+    PLUGIN_SOURCE_CAPTURE_PREFIX,
+  );
+  expect(pluginSourceBuildDirectoryPrefix(preparation, "module-preparation", "linux")).toBe(
     PLUGIN_SOURCE_CAPTURE_PREFIX,
   );
   expect(isCompactPluginSourceBuildPath(compact)).toBe(true);
@@ -81,6 +82,9 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     const jsx = compact.replaceAll("\\", sep) + sep + "entry.tsx";
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(jsx)).toBe(true);
     expect(isCompactPluginSourceBuildPath(jsx)).toBe(true);
+    const mixedCase = jsx.replace(["tmp", "pg"].join(sep), ["TMP", "Pg"].join(sep));
+    expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(mixedCase)).toBe(true);
+    expect(isCompactPluginSourceBuildPath(mixedCase)).toBe(true);
     const unrelated = ["other", "captures", "pgHi789", "bjKl012", "entry.tsx"].join(sep);
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(unrelated)).toBe(false);
     expect(isCompactPluginSourceBuildPath(unrelated)).toBe(false);

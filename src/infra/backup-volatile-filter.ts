@@ -69,6 +69,13 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
       continue;
     }
     const stateDirPosix = normalizePosix(stateDir);
+    // Win32 realpath preserves an existing TMP/PG spelling on the state volume.
+    if (path.win32.isAbsolute(stateDir) && path.win32.parse(stateDir).root.length > 1) {
+      const relative = path.win32.relative(stateDir, absolutePath);
+      if (/^tmp\\pg(?:\\|$)/iu.test(relative)) {
+        return true;
+      }
+    }
 
     if (
       isUnder(filePosix, stateDirPosix) &&

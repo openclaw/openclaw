@@ -6,6 +6,7 @@ import { createSnapshot } from "../config/mutate.test-support.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
+import * as placement from "../plugins/plugin-source-capture-path.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { DoctorSqliteMaintenanceLockUnavailableError } from "./doctor-sqlite-maintenance-lock.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
@@ -86,6 +87,32 @@ beforeEach(async () => {
 });
 
 afterEach(restoreMocksAndEnvs);
+
+it("covers the readable generation root when ordinary capture discovery is denied", async () => {
+  const roots = placement.managedPluginCaptureRoots;
+  vi.spyOn(placement, "managedPluginCaptureRoots").mockImplementation((state) =>
+    roots(state, "win32"),
+  );
+  const compact = placement.createPluginGenerationParent(stateDir);
+  const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
+  const open = fs.opendir;
+  vi.spyOn(fs, "opendir").mockImplementation((directory, options) =>
+    directory === ordinary
+      ? Promise.reject(Object.assign(new Error("ordinary unavailable"), { code: "EACCES" }))
+      : open(directory, options),
+  );
+  await cleanupStartupPluginSourceCaptures();
+  expect(mocks.warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("ordinary unavailable"),
+  );
+  expect(mocks.maintenance).toHaveBeenCalledWith(
+    expect.objectContaining({ protectedPaths: [compact] }),
+  );
+  expect(mocks.prune).toHaveBeenCalledWith(stateDir, expect.any(Function), expect.anything(), {
+    startup: true,
+    stateRoots: [compact],
+  });
+});
 
 it.each(["gateway", "observe", "artifact-preserving"])(
   "leaves captures untouched for %s",

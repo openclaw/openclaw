@@ -13,9 +13,12 @@ import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
 const compactBuildPrefix = "b";
-const stateInstance = String.raw`tmp[/\\]pg[/\\][0-9a-z]{25}`;
+// Win32 realpath preserves the spelling of pre-existing state directories.
+const stateInstance = String.raw`[tT][mM][pP][/\\][pP][gG][/\\][0-9a-z]{25}`;
 const tempInstance = String.raw`openclaw-plugin-captures-[0-9a-f]{32}-[a-zA-Z0-9]{6}`;
-const compactBuildPath = String.raw`[/\\](?:${stateInstance}|${tempInstance})[/\\]captures[/\\]p[a-zA-Z0-9]{6}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
+const compactPreparationPath = String.raw`[/\\](?:${stateInstance}|${tempInstance})[/\\]captures[/\\]p[a-zA-Z0-9]{6}`;
+const compactPreparationDirectory = new RegExp(`${compactPreparationPath}$`, "u");
+const compactBuildPath = String.raw`${compactPreparationPath}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
 const compactBuildDirectory = new RegExp(String.raw`${compactBuildPath}(?:[/\\]|$)`, "u");
 
 // JSX loading and process diagnostics recognize the scoped leaf. A bare short name must
@@ -30,10 +33,13 @@ export function isCompactPluginSourceBuildPath(filename: string): boolean {
 }
 
 export function pluginSourceBuildDirectoryPrefix(
+  directory: string,
   purpose?: "module-preparation",
   platform = process.platform,
 ): string {
-  return purpose === "module-preparation" && platform === "win32"
+  return purpose === "module-preparation" &&
+    platform === "win32" &&
+    compactPreparationDirectory.test(directory)
     ? compactBuildPrefix
     : PLUGIN_SOURCE_CAPTURE_PREFIX;
 }

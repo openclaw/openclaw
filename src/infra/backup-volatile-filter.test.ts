@@ -42,6 +42,9 @@ it("normalizes parent traversal before matching volatile directories", () => {
 
 it("normalizes Windows-style separators before anchor checks", () => {
   const winStateDir = "C:\\openclaw\\state";
+  expectVolatile("TMP\\Pg\\capture", true, winStateDir);
+  expectVolatile("TMP\\PG-saved\\capture", false, winStateDir);
+  expectVolatile("TMP/PG/capture", false, "/state");
   expectVolatile("sessions\\s-abc\\transcript.jsonl", true, winStateDir);
   expectVolatile("sessions\\..\\config.jsonl", false, winStateDir);
 });
