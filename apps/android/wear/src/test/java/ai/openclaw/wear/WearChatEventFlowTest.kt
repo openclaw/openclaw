@@ -41,6 +41,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1141,6 +1145,24 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun unreachablePhoneNotificationReplyOpensAsADraft() {
+    for (refusal in listOf(null, WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, CommonStatusCodes.INTERNAL_ERROR)) {
+      withFlow { flow ->
+        flow.observeMainActivity(WearLaunchTarget.Chat)
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.transportRefusal = refusal
+        val manager = flow.replyToNotification(phoneReachable = refusal != null)
+        flow.changeReachablePhone("phone-a")
+        flow.openReply(manager.activeNotifications.single().notification)
+        val expected = "My reply".takeIf { refusal != CommonStatusCodes.INTERNAL_ERROR }
+        val draft = flow.vm.drafts.value[target]
+        assertEquals("refusal=$refusal", expected, draft?.text)
+        assertTrue(flow.sentRunIds.isEmpty())
+      }
+    }
+  }
+
+  @Test
   fun offlineNotificationStaysSeparateUntilTheEarlierSendIsConfirmed() =
     withFlow { flow ->
       flow.observeMainActivity(WearLaunchTarget.Chat)
@@ -1165,25 +1187,30 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun offlineRetryWithoutAnAcknowledgmentRecordCannotBecomeANewDraft() =
-    withFlow { flow ->
-      flow.observeMainActivity(WearLaunchTarget.Chat)
-      val target = checkNotNull(flow.state.draftTarget)
-      flow.sendFails = true
-      flow.sendErrorCode = "unavailable"
-      val manager = flow.replyToNotification()
-      val original = flow.sentRunIds.single()
-      val app = RuntimeEnvironment.getApplication() as WearApplication
-      assertNotNull(app.notificationReplies.resolve(original, target.phoneNodeId, target.sessionKey, target.gatewayRoute))
-      flow.sendErrorCode = "gateway_changed"
-      val failure = manager.activeNotifications.single().notification
-      val retry = failure.actions.single { it.title.toString() == "Send again" }
-      retry.actionIntent.send()
-      flow.finishReply()
-      flow.openReply(manager.activeNotifications.single().notification)
-      assertNull(flow.vm.drafts.value[target])
-      assertEquals(listOf(original, original), flow.sentRunIds)
+  fun offlineRetryWithoutAnAcknowledgmentRecordCannotBecomeANewDraft() {
+    for (phoneReachable in listOf(true, false)) {
+      withFlow { flow ->
+        flow.observeMainActivity(WearLaunchTarget.Chat)
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.sendErrorCode = "unavailable"
+        val manager = flow.replyToNotification()
+        val original = flow.sentRunIds.single()
+        val app = RuntimeEnvironment.getApplication() as WearApplication
+        assertNotNull(app.notificationReplies.resolve(original, target.phoneNodeId, target.sessionKey, target.gatewayRoute))
+        flow.sendErrorCode = "gateway_changed"
+        if (!phoneReachable) flow.changeReachablePhone(null)
+        val failure = manager.activeNotifications.single().notification
+        val retry = failure.actions.single { it.title.toString() == "Send again" }
+        retry.actionIntent.send()
+        flow.finishReply()
+        flow.changeReachablePhone("phone-a")
+        flow.openReply(manager.activeNotifications.single().notification)
+        assertNull(flow.vm.drafts.value[target])
+        assertEquals(List(if (phoneReachable) 2 else 1) { original }, flow.sentRunIds)
+      }
     }
+  }
 
   @Test
   fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() {
@@ -4284,6 +4311,7 @@ class WearChatEventFlowTest {
     val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
     var sendFails = false
+    var transportRefusal: Int? = null
     var dropSendAck = false
     var failedSendRunId: String? = null
     var sendErrorCode = "internal_error"
@@ -4333,7 +4361,16 @@ class WearChatEventFlowTest {
             discoveryGate?.await()
             reachablePhone
           },
-        transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
+        transport =
+          WearMessageTransport { nodeId, _, bytes ->
+            val refusal = transportRefusal
+            val request = (WearProtocolCodec.decode(bytes) as? WearDecodeResult.Success)?.message as? WearMessage.Request
+            if (refusal != null && request?.method == WearRpcMethod.ChatSend) {
+              transportRefusal = null
+              throw ApiException(Status(refusal))
+            }
+            respond(nodeId, bytes)
+          },
       )
 
     var vm: WearViewModel
@@ -4374,7 +4411,10 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun replyToNotification(text: String = "My reply"): NotificationManager {
+    fun replyToNotification(
+      text: String = "My reply",
+      phoneReachable: Boolean = true,
+    ): NotificationManager {
       shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
       val manager = app.getSystemService(NotificationManager::class.java)
       val session = checkNotNull(state.selectedSession).key
@@ -4387,6 +4427,7 @@ class WearChatEventFlowTest {
         ),
       )
 
+      if (!phoneReachable) changeReachablePhone(null)
       val input = Intent()
       RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
       manager.activeNotifications
