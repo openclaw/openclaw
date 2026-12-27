@@ -3531,6 +3531,9 @@ async function checkMemberAndNodeGrants(
         closeConnections,
         cancelRuns,
         stopDeviceWork,
+        // Runs while the profile's own work may be stuck, so the devices must already be stopping.
+        cancelProfileWork: () =>
+          vi.waitFor(() => expect(stopDeviceWork).toHaveBeenCalledWith([peer(20)])),
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
       if (action === "endReplacedDevice") {

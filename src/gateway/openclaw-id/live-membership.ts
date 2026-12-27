@@ -645,11 +645,11 @@ export function createLiveMembership(owner: {
           },
           changedRoles,
         );
-        if (removedProfile) {
-          await owner.onReduced?.(removedProfile);
-        }
         if (removedDevices.length) {
           owner.onDevicesRemoved?.(removedDevices);
+        }
+        if (removedProfile) {
+          await owner.onReduced?.(removedProfile);
         }
         return { ok: true };
       });
