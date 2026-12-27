@@ -94,7 +94,8 @@ export async function loadAnchoredMessage(
         !current() ||
         isChatHistoryDenied(error) ||
         (error instanceof GatewayProtocolRequestError &&
-          isGatewaySessionTargetChangedError(error, "chat.history")) ||
+          (isGatewaySessionTargetChangedError(error, "chat.history") ||
+            error.message === "sessionId does not belong to sessionKey")) ||
         !(
           error instanceof GatewayProtocolRequestTimeoutError ||
           (error instanceof GatewayProtocolRequestError &&

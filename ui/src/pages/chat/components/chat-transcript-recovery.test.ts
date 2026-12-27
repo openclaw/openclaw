@@ -378,6 +378,10 @@ describe("chat transcript full-message recovery", () => {
           { ...history([]), windowReset: true },
           { sessionId: "wrong", messages: [] },
           new GatewayRequestError({ code: "FORBIDDEN" }),
+          new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "sessionId does not belong to sessionKey",
+          }),
         ]) {
           expect(await read(denied)).toBeNull();
           expect(request).toHaveBeenCalledTimes(1);
