@@ -499,7 +499,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
 
   private closeSpeaker(
     session: DiscordRealtimeSpeakerSession,
-    disposition: RealtimeVoiceCloseDisposition = "abort",
+    disposition: RealtimeVoiceCloseDisposition | "idle" = "abort",
   ): void | Promise<void> {
     let completion: void | Promise<void>;
     try {
@@ -530,7 +530,10 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       this.speakers.delete(speaker.userId);
     }
     this.sessions.delete(speaker);
-    void this.closeSpeaker(speaker.session);
+    void this.closeSpeaker(
+      speaker.session,
+      reason === "idle" || reason === "input-timeout" ? "idle" : "abort",
+    );
     logger.info(
       `discord voice: realtime speaker retired user=${speaker.userId} reason=${reason}${reason === "input-timeout" ? "; idle speaker input expired; speak again to reconnect" : ""}`,
     );

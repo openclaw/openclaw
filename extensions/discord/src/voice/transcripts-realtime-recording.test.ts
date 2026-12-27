@@ -165,21 +165,17 @@ defineDiscordVoiceTests((harness) => {
           );
         }
         provider.onTranscript?.("assistant", "Answer.", true);
-        if (kind === "ignored") {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 30);
-          });
-          expect(texts()).toEqual([first]);
-        } else {
-          await vi.waitFor(() => expect(texts()).toEqual([first, "Answer."]));
-        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        expect(texts()).toEqual(kind === "queued" ? [] : [first]);
       } finally {
         batch.resolve();
         await f.entry.processingQueue;
       }
       const expected = {
         queued: [first, "Answer."],
-        unanswered: [first, "Answer.", "Second question?"],
+        unanswered: [first, "Second question?", "Answer."],
         ignored: [first, "Second question?", "Answer."],
       };
       await vi.waitFor(() => expect(texts()).toEqual(expected[kind]));
@@ -212,6 +208,7 @@ defineDiscordVoiceTests((harness) => {
     const provider = lastRealtimeBridgeParams();
     provider.onTranscript?.("user", "First question?", true);
     await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
+    provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
     transcribeAudioFileMock.mockImplementationOnce(async () => {
       await batch.promise;
       return unavailable;
@@ -279,6 +276,7 @@ defineDiscordVoiceTests((harness) => {
         if (kind !== "delayed") {
           provider.onTranscript?.("user", "First question?", true);
         }
+        provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
         await send(2);
         first.resolve();
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
@@ -341,6 +339,98 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it.each(["combined", "failed", "idle", "replaced", "owned", "ambiguous"] as const)(
+    "preserves capture ordering for %s input",
+    async (kind) => {
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      await startTranscripts(f.manager, f.sink);
+      const idle = kind === "idle" || kind === "replaced";
+      const replacement = vi.fn();
+      if (!idle) {
+        transcribeAudioFileMock.mockResolvedValueOnce(
+          kind === "combined" ? unavailable : { text: "First?" },
+        );
+        await f.audio(OWNER, 1);
+        if (kind !== "combined") {
+          const provider = lastRealtimeBridgeParams();
+          provider.onTranscript?.("user", "First?", true);
+          if (kind !== "ambiguous") {
+            provider.onEvent?.({
+              direction: "server",
+              type: "response.created",
+              responseId: "first",
+            });
+          }
+          if (kind === "failed") {
+            provider.onResponseDone?.({
+              status: "failed",
+              responseId: "first",
+              message: "No answer",
+            });
+          }
+        }
+      }
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Next?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(idle ? 1 : 2));
+        const provider = lastRealtimeBridgeParams();
+        provider.onTranscript?.("user", kind === "combined" ? "First? Next?" : "Next?", true);
+        provider.onTranscript?.("assistant", "Answer.", true);
+        if (idle) {
+          const retired = harness.lastRealtimeBridge();
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 30);
+          });
+          const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+          try {
+            harness.beginSpeakerTurn(f.entry, { userId: "guest", senderIsOwner: false }).close();
+            expect(retired.session.close).toHaveBeenCalledOnce();
+          } finally {
+            clock.mockRestore();
+          }
+          if (kind === "replaced") {
+            await startTranscripts(f.manager, replacement, "new-capture");
+          }
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        expect(texts()).toEqual(
+          kind === "owned"
+            ? ["First?", "Answer."]
+            : kind === "failed" || kind === "ambiguous"
+              ? ["First?"]
+              : [],
+        );
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      await vi.waitFor(() =>
+        expect(texts()).toEqual(
+          kind === "owned"
+            ? ["First?", "Answer.", "Next?"]
+            : kind === "replaced"
+              ? []
+              : kind === "failed" || kind === "ambiguous"
+                ? ["First?", "Next?", "Answer."]
+                : ["Next?", "Answer."],
+        ),
+      );
+      expect(replacement).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not write a pending answer after the meeting capture is replaced", async () => {
     const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
     const beginTurn = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
@@ -400,6 +490,11 @@ defineDiscordVoiceTests((harness) => {
     const batch = createDeferred<void>();
     await startTranscripts(f.manager, f.sink);
     await f.audio(OWNER, 1);
+    lastRealtimeBridgeParams().onEvent?.({
+      direction: "server",
+      type: "response.created",
+      responseId: "first",
+    });
     transcribeAudioFileMock.mockImplementationOnce(async () => {
       await batch.promise;
       return { text: "Next question?" };

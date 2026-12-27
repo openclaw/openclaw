@@ -76,6 +76,8 @@ export class DiscordRealtimeSpeakerSession {
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
   private assistantBytes = 0;
+  private responseInput: DiscordRealtimeRecordingInput | undefined;
+  private retiredForIdle = false;
   private assistantIsClosed = false;
   private readonly assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
@@ -121,7 +123,7 @@ export class DiscordRealtimeSpeakerSession {
     this.outputEnabled = !params.standby;
     this.recording = new DiscordRealtimeRecording({
       entry: this.params.entry,
-      isCurrent: () => this.lifecycle.status !== "stopped",
+      isCurrent: () => this.retiredForIdle || this.lifecycle.status !== "stopped",
       warn: (message) => logger.warn(message),
     });
     this.harness = createRealtimeVoiceSessionHarness<AgentProxyConsultState>({
@@ -346,6 +348,13 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.markProviderGenerationObserved();
+        if (outcome.status !== "completed" && this.responseInput) {
+          const index = this.replyInputs.indexOf(this.responseInput);
+          if (index >= 0) {
+            this.replyInputs.splice(index, 1);
+          }
+        }
+        this.responseInput = undefined;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -388,7 +397,7 @@ export class DiscordRealtimeSpeakerSession {
     );
   }
 
-  close(disposition: RealtimeVoiceCloseDisposition = "abort"): void | Promise<void> {
+  close(disposition: RealtimeVoiceCloseDisposition | "idle" = "abort"): void | Promise<void> {
     if (this.lifecycle.status === "closing" || (!this.bridge && !this.inputOpen)) {
       return this.closeCompletion;
     }
@@ -400,14 +409,25 @@ export class DiscordRealtimeSpeakerSession {
     const finish = () => {
       const dispose = () => {
         this.lifecycle.status = "stopped";
-        this.assistantIsClosed = true;
-        this.assistantClosed.resolve();
-        this.providerContinuityEpoch += 1;
+        if (!this.retiredForIdle) {
+          this.assistantIsClosed = true;
+          this.assistantClosed.resolve();
+          this.providerContinuityEpoch += 1;
+        }
         this.harness.close();
         this.turns.clear();
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
+      if (disposition === "idle" && this.assistantTail) {
+        this.retiredForIdle = true;
+        dispose();
+        void this.assistantTail.then(() => {
+          this.retiredForIdle = false;
+          this.recording.close();
+        });
+        return;
+      }
       const recordingCompletion = this.recording.finish();
       this.assistantClosed.resolve();
       const assistantCompletion = this.assistantTail;
@@ -617,13 +637,17 @@ export class DiscordRealtimeSpeakerSession {
       this.questionReady.get(input)?.resolve();
     }
     this.lastReplyInput = undefined;
+    this.responseInput = undefined;
     this.replyInputs.length = 0;
     this.pendingQuestions.length = 0;
   }
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
     const input = this.pendingQuestions.shift();
-    const stored = this.recording.transcript(text, input);
+    const stored = this.recording.transcript(
+      text,
+      this.responseInput === input ? input : undefined,
+    );
     if (input) {
       if (stored) {
         this.questionWrites.set(input, stored);
@@ -634,7 +658,7 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordAssistantFinal(text: string): void {
-    const input = this.replyInputs[0] ?? this.lastReplyInput;
+    const input = this.responseInput ?? this.replyInputs.at(-1) ?? this.lastReplyInput;
     const capture = input?.capture;
     const trimmed = text.trim();
     if (
@@ -653,7 +677,11 @@ export class DiscordRealtimeSpeakerSession {
     }
     const startedAt = Date.now();
     const providerEpoch = this.providerContinuityEpoch;
-    this.lastReplyInput = this.replyInputs.shift() ?? input;
+    const index = this.replyInputs.indexOf(input);
+    if (index >= 0) {
+      this.replyInputs.splice(0, index + 1);
+    }
+    this.lastReplyInput = input;
     this.assistantPending += 1;
     this.assistantBytes += bytes;
     const publish = async () => {
@@ -684,7 +712,7 @@ export class DiscordRealtimeSpeakerSession {
       }
       if (
         this.assistantIsClosed ||
-        this.lifecycle.status === "stopped" ||
+        (!this.retiredForIdle && this.lifecycle.status === "stopped") ||
         this.providerContinuityEpoch !== providerEpoch ||
         !input.captureEligible ||
         !capture.isCurrent()
@@ -771,6 +799,7 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      this.responseInput = this.replyInputs.at(-1);
       this.playback.beginResponse();
     }
     if (event.direction === "server" && event.type === "input_audio_buffer.speech_started") {
