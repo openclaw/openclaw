@@ -388,14 +388,16 @@ export async function executeCliProcess(params: {
     }
     stdoutBytes += chunkBytes;
     stdoutHash.update(chunk);
-    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
-    if (chunk && stdoutCapture.truncatedBytes === 0) {
-      appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
-    }
+    let captured = chunk;
     if (framedByClaudeCli && streamingParser?.pushRecord) {
-      streamingParser.pushRecord(chunk.slice(0, -1));
+      const line = streamingParser.pushRecord(chunk.slice(0, -1));
+      captured = line === undefined ? "" : `${line}\n`;
     } else {
       streamingParser?.push(chunk);
+    }
+    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${captured}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
+    if (captured && stdoutCapture.truncatedBytes === 0) {
+      appendCapturedOutput(stdoutCapture, captured, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
     if (streamingParser?.getErrorText()) {
       stopForParserRefusal?.();

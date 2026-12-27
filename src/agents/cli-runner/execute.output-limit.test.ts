@@ -7,6 +7,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
 import { runPreparedCliAgent as runPreparedCliAgentImpl } from "../cli-runner.js";
 import * as cliTranscript from "../command/attempt-execution.helpers.js";
@@ -18,6 +19,7 @@ import {
   supervisorSpawnMock,
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
+import { CLI_BACKEND_LOG_OUTPUT_ENV, cliBackendLog } from "./log.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -262,7 +264,14 @@ describe("CLI stream-json output limit", () => {
       return runPreparedCliAgent(context);
     };
 
-    await expect(run("anthropic")).resolves.toMatchObject({ payloads: [{ text: "inspected" }] });
+    using info = vi.spyOn(cliBackendLog, "info").mockImplementation(() => {});
+    const result = await withEnvAsync({ [CLI_BACKEND_LOG_OUTPUT_ENV]: "1" }, () =>
+      run("anthropic"),
+    );
+    expect(result.payloads).toEqual([{ text: "inspected" }]);
+    const stdout = info.mock.calls.find(([message]) => message.startsWith("cli stdout:"))?.[0];
+    expect(stdout).toContain("inspected");
+    expect(stdout?.includes("A".repeat(64))).toBe(false);
     await expect(run("independent")).rejects.toMatchObject({
       reason: "format",
       message: `CLI JSONL line exceeded ${maxPendingLineChars} characters; refusing to parse output.`,

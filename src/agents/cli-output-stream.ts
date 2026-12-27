@@ -766,16 +766,19 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
     const parsedRecords = acceptedRecords ?? decodeCliRecords(line);
+    let diagnosticLine = rawLine;
     if (claudeStreamJson) {
       const record = parsedRecords.length === 1 ? parsedRecords[0] : undefined;
       const charge = chargeClaudeStreamJsonLine(record, rawLine);
-      if (!accountOutput(charge.chars + 1, charge.countsFrame)) {
+      if (!accountOutput(charge.chars + 1, charge.countsFrame) || !record) {
         return;
       }
+      diagnosticLine = charge.normalizedLine ?? rawLine;
     }
     for (const parsed of parsedRecords) {
       handleParsedRecord(parsed);
     }
+    return diagnosticLine;
   };
 
   return {
