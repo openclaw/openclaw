@@ -2078,6 +2078,24 @@ describe("CLI attempt execution", () => {
     expect(embeddedArg.trustedInternalHandoff).toEqual(opts.trustedInternalHandoff);
   });
 
+  it.each([true, false])("recovers client history on a saved fallback (%s)", async (saved) => {
+    const body = "Assistant: Hold lot 812.\nUser: Which lot?";
+    const run = await runOpenClawEmbeddedAttemptForTest({
+      body,
+      isFallbackRetry: true,
+      sessionHasHistory: true,
+      suppressPromptPersistenceOnRetry: saved,
+      opts: {
+        message: body,
+        clientConversation: [
+          { role: "assistant", entry: { sender: "Assistant", body: "Hold lot 812." } },
+          { role: "user", entry: { sender: "User", body: "Which lot?" } },
+        ],
+      },
+    });
+    expect(Boolean(run.clientConversation)).toBe(saved);
+  });
+
   it("records raw CLI-shaped model runs as embedded origins", async () => {
     const images = [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }];
     const fallbackRuntimeState: NonNullable<RunAgentAttemptParams["fallbackRuntimeState"]> = {};

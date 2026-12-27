@@ -247,6 +247,20 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
   });
 }
 
+export function resolveClientConversation(
+  params: {
+    opts: AgentCommandOpts;
+    suppressPromptPersistenceOnRetry?: boolean;
+    isFallbackRetry: boolean;
+  },
+  effectivePrompt: string,
+) {
+  return params.suppressPromptPersistenceOnRetry ||
+    (!params.isFallbackRetry && effectivePrompt === params.opts.message)
+    ? params.opts.clientConversation
+    : undefined;
+}
+
 export function resolveFallbackRetryPrompt(params: {
   body: string;
   isFallbackRetry: boolean;

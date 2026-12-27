@@ -202,14 +202,19 @@ export async function createEmbeddedRunSessionPromptState(input: {
   // break the provider prompt cache. Only a turn that cannot be replayed, or an attempt
   // whose tail is not a request to resend, continues through the hidden prompt.
   const continueTranscript = (unsettledTail: boolean, includeToolFailureInstruction?: boolean) => {
-    if (!unsettledTail && canReplayCurrentUserTurn()) {
+    const question = params.clientConversation?.at(-1)?.entry.body;
+    const restoreClientPrompt =
+      question !== undefined &&
+      params.userTurnTranscriptRecorder?.getPersistedMessage?.()?.content === question;
+    if (!restoreClientPrompt && !unsettledTail && canReplayCurrentUserTurn()) {
       activePrompt.replayCurrentTranscript = true;
       return;
     }
+    const instruction = includeToolFailureInstruction
+      ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
+      : CONTINUATION_PROMPT;
     activateInternalPrompt(
-      includeToolFailureInstruction
-        ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : CONTINUATION_PROMPT,
+      restoreClientPrompt ? `${params.prompt}\n\n${instruction}` : instruction,
     );
   };
   const waitForCurrentUserMessagePersistence = async () => {

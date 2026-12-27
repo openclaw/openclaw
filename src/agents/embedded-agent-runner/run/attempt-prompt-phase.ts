@@ -1,4 +1,5 @@
 import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { resolveCompactionThreshold } from "../../../../packages/agent-core/src/harness/compaction/compaction-threshold.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -20,6 +21,7 @@ import { createCompactionRequestBudget } from "../../sessions/compaction/request
 import {
   SAFETY_MARGIN,
   createFixedRequestTokenEstimator,
+  createFreshLlmBoundaryTokenEstimator,
 } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
@@ -55,6 +57,7 @@ import {
   resolveCurrentUserTurnContextKey,
   sessionMessagesContainIdempotencyKey,
 } from "./pre-persisted-user-turn.js";
+import { estimateLlmBoundaryTokenPressure } from "./preemptive-compaction.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
@@ -186,6 +189,60 @@ export async function runEmbeddedAttemptPromptPhase(
       input.sessionLock.ownedTranscriptWriteContext.assertCommitAllowed?.();
       return { promptStartedAt, transcriptLeafId };
     }
+    let clientHistory = "";
+    const recorder = attempt.userTurnTranscriptRecorder;
+    const contextWindowTokens = attempt.contextTokenBudget ?? attempt.model.contextWindow;
+    if (
+      attempt.clientConversation &&
+      contextWindowTokens !== undefined &&
+      !attempt.sessionForkRequest &&
+      !activeContextEngine?.info.ownsCompaction &&
+      preparedUserTurnMessage?.content === attempt.prompt &&
+      recorder?.replaceTextBeforePersistence &&
+      !recorder.hasPersisted() &&
+      !recorder.getPendingInputMessage?.()
+    ) {
+      const messages = activeSession.messages;
+      const last = messages.at(-1);
+      const usage = last?.role === "assistant" ? last.usage?.contextUsage : undefined;
+      const { resolveContinuedUserMessage } = await import("../../../gateway/agent-prompt.js");
+      const current = resolveContinuedUserMessage(attempt.clientConversation, messages);
+      // November has no generic request-boundary retry budget. Require a measured
+      // tail and price the full request both ways before omitting any history.
+      if (
+        current &&
+        attempt.prompt.endsWith(current) &&
+        usage?.state === "available" &&
+        Number.isFinite(usage.totalTokens) &&
+        usage.totalTokens > 0
+      ) {
+        const request = { messages, prompt: attempt.prompt };
+        const fixedTokenPressure = estimateFixedRequest({
+          systemPrompt: systemPromptText,
+          tools: activeSession.agent.state.tools,
+        });
+        const pressure = Math.max(
+          estimateLlmBoundaryTokenPressure({ ...request, fixedTokenPressure }),
+          createFreshLlmBoundaryTokenEstimator({ fixedTokenPressure })({
+            ...request,
+            imageCount: attempt.images?.length,
+          }),
+        );
+        if (
+          pressure <
+          resolveCompactionThreshold({
+            contextWindowTokens,
+            reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
+          })
+        ) {
+          clientHistory = attempt.prompt.slice(0, attempt.prompt.length - current.length);
+          recorder.replaceTextBeforePersistence(current);
+          preparedUserTurnMessage.content = current;
+          attempt.transcriptPrompt = current;
+          attempt.prompt = current;
+        }
+      }
+    }
     const promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
       attempt,
       activeSession,
@@ -260,7 +317,7 @@ export async function runEmbeddedAttemptPromptPhase(
       effectiveWorkspace,
       sandbox,
       attempt,
-      prompt: promptContext.promptSubmission.prompt,
+      prompt: clientHistory + promptContext.promptSubmission.prompt,
       skipPromptSubmission,
     });
     runAbortController.signal.throwIfAborted();

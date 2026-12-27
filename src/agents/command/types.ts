@@ -8,6 +8,7 @@ import type {
 } from "../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
+import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { ImageContent as LlmImageContent } from "../../llm/types.js";
@@ -56,6 +57,7 @@ export type AgentRunContext = {
 /** Full trusted option surface for running an agent command. */
 export type AgentCommandOpts = {
   message: string;
+  clientConversation?: ConversationEntry[];
   /** User-visible transcript body; defaults to message and excludes runtime-only context. */
   transcriptMessage?: string;
   /** Durable media metadata for the user-visible transcript turn. */
@@ -265,6 +267,7 @@ export type AgentCommandOpts = {
 
 /** Public ingress clears the same host-owned fields its option type excludes. */
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+  clientConversation: undefined,
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,

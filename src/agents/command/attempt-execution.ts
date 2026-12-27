@@ -73,6 +73,7 @@ import {
   buildClaudeCliFallbackContextPrelude,
   resolveCompletionToolPolicy,
   claudeCliSessionTranscriptHasContent,
+  resolveClientConversation,
   resolveFallbackRetryPrompt,
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
@@ -661,6 +662,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
+    clientConversation: resolveClientConversation(params, effectivePrompt),
     // CLI retries cannot replay a persisted turn after orphan-user repair removes it.
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,

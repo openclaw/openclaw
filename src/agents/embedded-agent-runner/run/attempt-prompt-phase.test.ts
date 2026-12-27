@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import {
+  buildAgentMessageFromConversationEntries,
+  type ConversationEntry,
+} from "../../../gateway/agent-prompt.js";
 import type { Context, ImageContent, Model, SimpleStreamOptions } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
@@ -16,6 +20,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -87,6 +92,81 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  const chats = [
+    "replayed",
+    "edited",
+    "remapped",
+    "projected",
+    "forked",
+    "engine",
+    "large",
+    "measured",
+    "unmeasured",
+  ];
+  it.each(chats)("%s chat", async (kind) => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    if (kind === "engine") {
+      input.activeContextEngine = createContextEngine({
+        info: { id: "recent", name: "Recent history", ownsCompaction: true },
+      });
+    }
+    if (kind === "forked") {
+      input.attempt.sessionForkRequest = { ownOutputLimit: false };
+    }
+    const runtime = input.prepared.sessionRuntime;
+    runtime.agentSession.compactionEnabled = true;
+    input.attempt.contextTokenBudget = 32_768;
+    input.attempt.model = { ...testModel, input: ["text", "image"] };
+    const answer = "The preview is at ./preview.png";
+    const reply = createAssistant(testModel, answer, "stop", kind === "measured" ? 27_809 : 1);
+    if (kind === "unmeasured") {
+      reply.usage.contextUsage = { state: "unavailable" };
+    }
+    const original = kind === "large" ? "Batch of apples. ".repeat(3_000).trim() : "Which file?";
+    runtime.agentSession.activeSession.agent.state.messages = [
+      {
+        role: "user",
+        content: original,
+        timestamp: 1,
+        ...(kind === "projected"
+          ? { __openclaw: { modelPromptProjection: { version: 1, text: "Review inventory." } } }
+          : {}),
+      },
+      reply,
+    ];
+    const question = "Read /host/demo/SKILL.md";
+    const entries = [
+      { role: "user", entry: { sender: "User", body: kind === "edited" ? "Where?" : original } },
+      { role: "assistant", entry: { sender: "Assistant", body: answer } },
+      { role: "user", entry: { sender: "User", body: question } },
+    ] satisfies ConversationEntry[];
+    const full = buildAgentMessageFromConversationEntries(entries);
+    const prompt = kind === "remapped" ? full.replace("/host/", "/workspace/") : full;
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: full },
+      target: () => undefined,
+    });
+    input.attempt.clientConversation = entries;
+    input.attempt.prompt = prompt;
+    input.attempt.transcriptPrompt = full;
+    input.attempt.userTurnTranscriptRecorder = recorder;
+    runtime.preparedUserTurnMessage = await recorder.resolveMessage();
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    if (kind === "replayed") {
+      expect(mocks.preparePromptExecution).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expect.stringContaining("./preview.png") }),
+      );
+    }
+    const saved = kind === "replayed" ? question : full;
+    expect(runtime.preparedUserTurnMessage?.content).toBe(saved);
+    expect((await recorder.resolveMessage())?.content).toBe(saved);
+    expect(mocks.preparePromptAssembly.mock.calls[0]?.[0].attempt.prompt).toBe(
+      kind === "replayed" ? question : prompt,
+    );
+  });
+
   it.each([false, true])(
     "gates prepared prompt-path images before inference (block: %s)",
     async (block) => {

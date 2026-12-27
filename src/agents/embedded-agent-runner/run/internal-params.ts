@@ -3,6 +3,7 @@ import type { SessionAdmissionTransition } from "../../../config/sessions/sessio
 import type { PreparedSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { SessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
+import type { ConversationEntry } from "../../../gateway/agent-prompt.js";
 import type { Model } from "../../../llm/types.js";
 import type { ReplyMessageJoinObservation } from "../../../sessions/session-controller.message-join-observation.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
@@ -52,6 +53,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  clientConversation?: ConversationEntry[];
   /** In-process reservation cleanup, never part of a worker launch payload. */
   releaseUnstartedProbe?: () => void;
   /** The reply owner checkpoints the source before recovery rewrites its context. */
@@ -130,6 +132,7 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
 export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
   Pick<
     RunEmbeddedAgentInternalParams,
+    | "clientConversation"
     | "onContextAccountingEvent"
     | "onCompactionRequestBudget"
     | "runCleanupSettlement"
