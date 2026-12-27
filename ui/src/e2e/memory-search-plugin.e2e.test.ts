@@ -70,7 +70,6 @@ suite.define(() => {
             "config.get": sourceConfigSnapshot(config, "memory-search-config"),
             "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
             "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
-            "doctor.memory.status": { agentId: "main", provider: "local", embedding: { ok: true } },
             "memory.search": response,
             "agents.workspace.get": file,
           },
@@ -171,11 +170,6 @@ suite.define(() => {
         ],
         methodResponses: {
           "config.get": sourceConfigSnapshot(config, "lancedb"),
-          "doctor.memory.status": {
-            agentId: "research",
-            provider: reference.providerId,
-            health: { status: "ready" },
-          },
           "memory.search": {
             version: 2,
             agentId: "research",
@@ -188,11 +182,21 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
       const memories = page.locator(".memory-memories");
       const input = memories.getByRole("searchbox");
+      const searchProvider = async () => {
+        const match = { version: 1, agentId: "research", query: "Ada" };
+        const after = await gateway.deferNext("memory.search", match);
+        await input.press("Enter");
+        await gateway.waitForRequest("memory.search", { after, match });
+        await gateway.rejectDeferred("memory.search", {
+          code: "INVALID_REQUEST",
+          message:
+            'memory plugin "memory-lancedb" uses the provider runtime; retry memory.search with version: 2',
+        });
+        await gateway.waitForRequest("memory.search", { after, match: { ...match, version: 2 } });
+      };
       await input.fill("Ada");
-      await input.press("Enter");
-      await gateway.waitForRequest("memory.search", {
-        match: { version: 2, agentId: "research", query: "Ada" },
-      });
+      await searchProvider();
+      expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(0);
       const row = memories.getByRole("button", { name: /Ada prefers tea/ });
       const detail = memories.locator(".memory-memories__detail");
       const pending = await gateway.deferNext("memory.get");
@@ -204,7 +208,7 @@ suite.define(() => {
       await expect(detail.getByRole("status")).toBeVisible();
       await gateway.resolveDeferred("memory.get", { status: "not_found" });
       await expect(detail.getByRole("alert")).toContainText("Search again");
-      await input.press("Enter");
+      await searchProvider();
       await expect(detail).toHaveCount(0);
       const failed = await gateway.deferNext("memory.get");
       await row.click();
@@ -214,6 +218,16 @@ suite.define(() => {
       await expect(detail).not.toContainText("private diagnostics");
       await detail.getByRole("button", { name: "Retry" }).click();
       await expect(detail).toHaveText("Ada prefers tea with lemon.");
+      await gateway.deferNext("memory.search", { version: 2 });
+      await searchProvider();
+      await gateway.rejectDeferred("memory.search", {
+        code: "UNAVAILABLE",
+        message:
+          "On a shared Gateway, reading an agent's private memory requires an administrator.",
+      });
+      await expect(memories.getByRole("alert")).toContainText("Ask a Gateway administrator");
+      await expect(memories.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      expect(await gateway.getRequests("memory.search")).toHaveLength(6);
       expect(await gateway.getRequests("agents.workspace.get")).toHaveLength(0);
     });
   });
@@ -233,11 +247,6 @@ suite.define(() => {
             { plugins: { slots: { memory: "knowledge" } } },
             "knowledge",
           ),
-          "doctor.memory.status": {
-            agentId: "main",
-            provider: "knowledge",
-            health: { status: "ready" },
-          },
           "memory.search": {
             providerId: "knowledge",
             hits: [{ reference, excerpt: "Orchid field guide" }],

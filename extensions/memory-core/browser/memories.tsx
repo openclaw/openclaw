@@ -5,7 +5,6 @@ import type {
   ControlUiSettingsContext,
   ControlUiSettingsSnapshot,
   ControlUiSettingsView,
-  DoctorMemoryStatusPayload,
   MemorySearchResponse,
 } from "openclaw/plugin-sdk/control-ui";
 import type {
@@ -98,7 +97,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   const [query, setQuery] = createSignal("");
   const [searchRead, setSearchRead] = createSignal<{
     query: string;
-    result: Promise<SearchResultPage | undefined>;
+    result: Promise<SearchResultPage | "denied" | undefined>;
   }>();
   const searchResult = createMemo(() => searchRead()?.result);
   const [openResult, setOpenResult] = createSignal<SearchResult | null>(null);
@@ -110,17 +109,12 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     detailRequests.clear();
   });
 
-  async function searchVersion(agentId: string) {
-    if (
-      props.snapshot.engine.id === "memory-core" ||
-      !props.snapshot.advertisedMethods?.includes("doctor.memory.status")
-    ) {
-      return 1;
-    }
-    const status = await props.context
-      .request<DoctorMemoryStatusPayload>("doctor.memory.status", { agentId })
-      .catch(() => undefined);
-    return status?.health ? 2 : 1;
+  function requiresAdmin(error: unknown) {
+    return (
+      error instanceof Error &&
+      error.message ===
+        "On a shared Gateway, reading an agent's private memory requires an administrator."
+    );
   }
 
   function search(value: string) {
@@ -140,16 +134,21 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     detailRequests.clear();
     setQuery(normalizedQuery);
     setOpenResult(null);
-    const result = searchVersion(agentId)
-      .then((version) => {
+    const params = { query: normalizedQuery, agentId };
+    const result = props.context
+      .request<MemorySearchResponse>("memory.search", { ...params, version: 1 })
+      .catch((error: unknown) => {
         if (searchRequest !== request || props.context.signal.aborted) {
           return undefined;
         }
-        return props.context.request<MemorySearchResponse | ProviderPage>("memory.search", {
-          version,
-          query: normalizedQuery,
-          agentId,
-        });
+        if (
+          asNullableRecord(error)?.code !== "INVALID_REQUEST" ||
+          !(error instanceof Error) ||
+          !error.message.endsWith("uses the provider runtime; retry memory.search with version: 2")
+        ) {
+          throw error;
+        }
+        return props.context.request<ProviderPage>("memory.search", { ...params, version: 2 });
       })
       .then((response) => {
         if (!response || searchRequest !== request || props.context.signal.aborted) {
@@ -162,6 +161,9 @@ function MemoryMemories(props: MemoryMemoriesProps) {
       .catch((error: unknown) => {
         if (searchRequest !== request || props.context.signal.aborted) {
           return undefined;
+        }
+        if (requiresAdmin(error)) {
+          return "denied" as const;
         }
         throw error;
       });
@@ -259,7 +261,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         : isExpandableWorkspaceResult(result);
     const label = native ? (result.citations?.[0]?.label ?? result.reference.id) : result.path;
     const panelId = () => `memory-detail-${index()}`;
-    const [read, setRead] = createSignal<Promise<ProviderRecord | null>>();
+    const [read, setRead] = createSignal<Promise<ProviderRecord | "denied" | null>>();
     let currentFrom: number | undefined;
     function readRecord(from?: number) {
       const { connected, agentId } = props.snapshot;
@@ -274,18 +276,25 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             reference: result.reference,
             from,
           })
-          .catch(() => null),
+          .catch((error: unknown) => (requiresAdmin(error) ? ("denied" as const) : null)),
       );
     }
     function ProviderDetail() {
       const record = createMemo(() => read());
       function content() {
         const value = record();
+        if (value === "denied") {
+          return <p role="alert">{t("memoryPage.memories.adminRequired")}</p>;
+        }
         if (!value) {
           return (
             <div role="alert">
               {t("memoryPage.memories.readFailed")}{" "}
-              <button class="btn btn--sm" onClick={() => readRecord(currentFrom)}>
+              <button
+                class="btn btn--sm"
+                disabled={!props.snapshot.connected}
+                onClick={() => readRecord(currentFrom)}
+              >
                 {t("memoryPage.memories.retry")}
               </button>
             </div>
@@ -303,9 +312,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
               (value.nextFrom ? (
                 <button
                   class="btn btn--sm"
+                  disabled={!props.snapshot.connected}
                   onClick={() => {
                     const page = record();
-                    if (page?.status === "ok") {
+                    if (page && page !== "denied" && page.status === "ok") {
                       readRecord(page.nextFrom);
                     }
                   }}
@@ -385,6 +395,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             data-settings-info
             aria-expanded={openResult() === result ? "true" : "false"}
             aria-controls={panelId()}
+            disabled={!props.snapshot.connected && openResult() !== result}
             onClick={() => {
               if (native && openResult() !== result) {
                 readRecord();
@@ -473,7 +484,13 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             fallback={<Empty>{t("memoryPage.memories.idle")}</Empty>}
             keyed
           >
-            {(result) => <Results ready={result} />}
+            {(result) =>
+              result === "denied" ? (
+                <p role="alert">{t("memoryPage.memories.adminRequired")}</p>
+              ) : (
+                <Results ready={result} />
+              )
+            }
           </Show>
         </Errored>
       </Loading>
@@ -521,6 +538,9 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                 </button>
               </Loading>
             </form>
+            {!props.snapshot.connected && (
+              <Empty status>{t("memoryPage.memories.reconnect")}</Empty>
+            )}
             <SearchStatus />
           </>
         )}

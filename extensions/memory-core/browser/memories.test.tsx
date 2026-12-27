@@ -305,3 +305,43 @@ it("shows stale guidance alongside empty results and clears it after a fresh sea
   expect(readText()).not.toContain(warning);
   expect(readText()).not.toContain(action);
 });
+
+it("retains provider text and pauses reads and retries across disconnects", async () => {
+  update({ advertisedMethods: ["memory.search", "memory.get"] });
+  const reference = { providerId: "knowledge", id: "guide" };
+  request
+    .mockResolvedValueOnce({ providerId: "knowledge", hits: [{ reference, excerpt: "Excerpt" }] })
+    .mockResolvedValueOnce({
+      status: "ok",
+      reference,
+      text: "Page one",
+      truncated: true,
+      nextFrom: 101,
+    })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ status: "ok", reference, text: "Page two" });
+  search();
+  await waitText("Excerpt");
+  update({ connected: false });
+  expect(rows()[0]?.disabled).toBe(true);
+  clickRow();
+  expect(request).toHaveBeenCalledTimes(1);
+  update({ connected: true });
+  clickRow();
+  await waitText("Page one");
+  const next = () => findButton(element, /^Show next part$/);
+  update({ connected: false });
+  expectText(element, ["Page one", "Reconnect to the Gateway"]);
+  expect(next()?.disabled).toBe(true);
+  next()?.click();
+  expect(request).toHaveBeenCalledTimes(2);
+  update({ connected: true });
+  next()?.click();
+  await waitText("Couldn’t open this memory.");
+  update({ connected: false });
+  expect(retry()?.disabled).toBe(true);
+  update({ connected: true });
+  retry()?.click();
+  await waitText("Page two");
+  expect(request).toHaveBeenLastCalledWith("memory.get", { agentId: "main", reference, from: 101 });
+});

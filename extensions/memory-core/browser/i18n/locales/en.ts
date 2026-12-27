@@ -25,6 +25,8 @@ const en = {
       score: "score {score}",
       sourceMemory: "memory",
       sourceSessions: "chat history",
+      adminRequired: "Ask a Gateway administrator to look up this agent’s private memories.",
+      reconnect: "Reconnect to the Gateway to search or open memories.",
       readFailed: "Couldn’t open this memory.",
       gone: "This memory is no longer available. Search again for current results.",
       nextPage: "Show next part",
