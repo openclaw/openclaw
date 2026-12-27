@@ -292,17 +292,8 @@ export function resolveFailureAlert(
     ? (resolveFailureAlertChannel(primaryAnnounceRoute.channel, primaryAnnounceRoute.to) ?? "last")
     : undefined;
   const hasAnnounceRouteSelector =
-    jobConfig?.channel !== undefined ||
-    jobConfig?.to !== undefined ||
-    failureDestination?.channel !== undefined ||
-    failureDestination?.to !== undefined ||
-    globalConfig?.channel !== undefined ||
-    globalConfig?.to !== undefined;
-  const hasAlertRouteSelector =
-    hasAnnounceRouteSelector ||
-    jobConfig?.accountId !== undefined ||
-    failureDestination?.accountId !== undefined ||
-    globalConfig?.accountId !== undefined;
+    alternateRoute?.channel !== undefined || alternateRoute?.to !== undefined;
+  const hasAlertRouteSelector = hasAnnounceRouteSelector || alternateRoute?.accountId !== undefined;
   const channel =
     mode === "announce" && !hasAnnounceRouteSelector && primaryChannel
       ? primaryChannel
