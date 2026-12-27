@@ -334,8 +334,11 @@ export function prepareEmbeddedRunTerminal(input: {
     }
   }
   const mergeToolMedia = input.mergeToolMedia ?? mergeAttemptToolMediaPayloads;
+  // A clean yield pauses the run rather than ending it: there is no final assistant message to
+  // own tool media, so merging it here made an ownerless media payload that WebChat final
+  // delivery rejected, failing the paused run before its wake could resume it.
   const payloadsWithToolMedia =
-    sourceReplyDeliveryState === "pending"
+    sourceReplyDeliveryState === "pending" || cleanYield
       ? payloads
       : mergeToolMedia(
           {

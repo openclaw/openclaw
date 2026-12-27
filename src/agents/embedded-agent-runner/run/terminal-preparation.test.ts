@@ -599,6 +599,59 @@ describe("prepareEmbeddedRunTerminal", () => {
         expect(result.result.payloads).toBeUndefined();
       },
     );
+    it("keeps tool media off a clean yield, which has no final reply to own it", async () => {
+      // Live sequence: a subagent fetched a file (tool media), armed a background
+      // exec and yielded. The media became a standalone final payload, and WebChat
+      // final delivery failed the paused run for lack of an owning assistant message.
+      const assistant = {
+        ...assistantMessage("aborted"),
+        content: [
+          { type: "toolCall" as const, id: "yield-call", name: "sessions_yield", arguments: {} },
+        ],
+      };
+      const attempt = attemptResult({
+        terminal: { kind: "aborted", source: "yield_cleanup" },
+        assistantTexts: [],
+        lastAssistant: assistant,
+        currentAttemptAssistant: undefined,
+        currentAttemptCompletedAssistant: assistant,
+        yieldDetected: true,
+        yieldExecWakeArmed: true,
+        runtimeContinuationStarted: false,
+        toolMediaUrls: ["/tmp/fetched-notes.md"],
+        toolMetas: [{ toolName: "exec" }, { toolName: "exec" }],
+      });
+      const terminal = makeTerminalInput({
+        attempt,
+        runParams: { authProfileStateMode: "read-only" },
+      });
+      const prepared = await prepareAttempt({
+        runParams: terminal.runParams,
+        attempt,
+        model: "mock-1",
+        activeErrorContext: { provider: "openai", model: "mock-1" },
+        terminalState: terminal.terminalState,
+      });
+      expect(prepared.payloadsWithToolMedia ?? []).toEqual([]);
+      const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+      expectComplete(result);
+      expect(result.result.meta).toMatchObject({ yielded: true, livenessState: "paused" });
+      expect(result.result.payloads).toBeUndefined();
+    });
+    it("still attaches tool media to a genuine final reply", async () => {
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({
+          assistantTexts: ["Here is the file."],
+          toolMediaUrls: ["/tmp/fetched-notes.md"],
+        }),
+      });
+      expect(prepared.payloadsWithToolMedia).toEqual([
+        expect.objectContaining({
+          text: "Here is the file.",
+          mediaUrls: ["/tmp/fetched-notes.md"],
+        }),
+      ]);
+    });
     it.each([
       ...["exec", "node_exec", "gateway_exec", "sandbox_exec"].map((toolName) => ({
         toolName,
