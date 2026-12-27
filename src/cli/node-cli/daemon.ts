@@ -160,12 +160,16 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   managed: GatewayServiceCommandSnapshot,
-  effectiveWorkingDirectory: string | undefined,
+  effective: Pick<GatewayServiceCommandSnapshot, "programArguments" | "workingDirectory"> | null,
 ): { message: string; hints: string[] } | undefined {
-  const launcher = classifyNodeRunLauncher(managed.programArguments)?.kind;
+  const effectiveWorkingDirectory = effective?.workingDirectory;
+  const launchers = [managed.programArguments, effective?.programArguments].map(
+    (args) => classifyNodeRunLauncher(args)?.kind,
+  );
   if (
     !serviceEnv.OPENCLAW_CONFIG_PATH?.trim() &&
-    (managed.environment?.OPENCLAW_WRAPPER?.trim() || (launcher && launcher !== "standalone"))
+    (managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+      launchers.some((kind) => kind && kind !== "standalone"))
   ) {
     return undefined;
   }
@@ -191,7 +195,7 @@ function formatNodeServiceConfigMismatch(
   return {
     message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
     hints: [
-      `To keep the service's config, set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
+      `To keep the service's config, ${process.platform === "win32" ? `run $env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(serviceConfig)} in PowerShell, or set "OPENCLAW_CONFIG_PATH=${serviceConfig}" in Command Prompt,` : `set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)}`} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
       `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
     ],
   };
@@ -206,7 +210,7 @@ export async function findNodeServiceConfigMismatch(): Promise<string | undefine
   const mismatch = formatNodeServiceConfigMismatch(
     mergeGatewayServiceEnv(process.env, command),
     managed,
-    command?.workingDirectory,
+    command,
   );
   return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
 }
@@ -429,11 +433,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(
-        serviceEnv,
-        existingManagedCommand,
-        existingServiceCommand?.workingDirectory,
-      )
+    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand, existingServiceCommand)
     : undefined;
   if (configMismatch) {
     fail(configMismatch.message, configMismatch.hints);

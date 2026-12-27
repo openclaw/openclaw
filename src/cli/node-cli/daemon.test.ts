@@ -461,6 +461,24 @@ describe("runNodeDaemonInstall", () => {
       }),
     ],
     [
+      "a wrapper that a drop-in launches",
+      () => {
+        const definition = {
+          programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+          environment: {},
+        };
+        return {
+          ...definition,
+          programArguments: [
+            path.join(launcherDirs.make("openclaw-node-launcher-"), "openclaw"),
+            "node",
+            "run",
+          ],
+          managedDefinition: definition,
+        };
+      },
+    ],
+    [
       "a relative config path without a working directory",
       () => ({
         programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
@@ -488,6 +506,22 @@ describe("runNodeDaemonInstall", () => {
     mocks.service.readCommand.mockResolvedValue(command());
     await runNodeDaemonInstall({ force: true });
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("gives PowerShell and Command Prompt forms in the Windows refusal", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const config = path.resolve("Node Data", "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_CONFIG_PATH: config },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join("\n");
+    expect(output).toContain(`$env:OPENCLAW_CONFIG_PATH = '${config}'`);
+    expect(output).toContain(`set "OPENCLAW_CONFIG_PATH=${config}"`);
   });
 
   it("reads a relative service config path from the service's working directory", async () => {
