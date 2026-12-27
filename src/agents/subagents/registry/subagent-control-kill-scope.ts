@@ -52,7 +52,9 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { hasSubagentRunEnded } from "./subagent-run-liveness.js";
 
 type KillBinding = {
   entry: SubagentRunRecord;
@@ -116,6 +118,13 @@ function hasClaimedKill(entry: SubagentRunRecord | undefined): boolean {
     entry?.killIntent !== undefined || entry?.killReconciliation?.taskCancellationAccepted === true
   );
 }
+
+const canRetireTaskWake = (entry: SubagentRunRecord) =>
+  Boolean(entry.taskRunId) &&
+  entry.execution.status === "terminal" &&
+  hasSubagentRunEnded(entry) &&
+  entry.killReconciliation?.supersededAt === undefined &&
+  !isSubagentPausedByYield(entry);
 
 export async function withSubagentKillScope<T>(
   params: KillSelection,
@@ -211,11 +220,15 @@ export async function withSubagentKillScope<T>(
       }
       const childOwner = resolveSubagentChildAgentId(snapshot);
       const exact = params.exactRunSelection || authority.status === "legacy-unverified";
-      const entry = exact
-        ? subagentRuns.get(snapshot.runId)
-        : getLatestOwnedSubagentRun(snapshot.childSessionKey, childOwner, params.cfg);
+      const wakeTask =
+        ownsRoot && snapshot.requesterSettleWake && canRetireTaskWake(snapshot)
+          ? snapshot
+          : undefined;
+      const latest = () =>
+        getLatestOwnedSubagentRun(snapshot.childSessionKey, childOwner, params.cfg, wakeTask);
+      const entry = exact ? subagentRuns.get(snapshot.runId) : latest();
       const selectedForChild = selected.get(snapshot.childSessionKey) ?? new Set();
-      const selectedOwner = exact ? `${childOwner}\0${snapshot.runId}` : childOwner;
+      const selectedOwner = exact || wakeTask ? `${childOwner}\0${snapshot.runId}` : childOwner;
       if (
         !entry ||
         !isSameSubagentRunOwner(entry, snapshot) ||
@@ -225,12 +238,13 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+        (!wakeTask || canRetireTaskWake(candidate)) &&
         (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
           !ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry: candidate }));
-      if (!ownerCurrent(entry) || (!exact && !isCurrentSubagentRun(entry, params.cfg))) {
+      if (!ownerCurrent(entry)) {
         continue;
       }
       selectedForChild.add(selectedOwner);
@@ -238,10 +252,11 @@ export async function withSubagentKillScope<T>(
       selectedCount += 1;
       const errors = new Set<string>();
       let session: SubagentKillSession | undefined;
-      const { childSessionKey } = entry;
-      const latest = () => getLatestOwnedSubagentRun(childSessionKey, childOwner, params.cfg);
-      const retirement = subagentRuns.captureRetirement(entry, (candidate) =>
-        isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
+      const retirement = subagentRuns.captureRetirement(
+        entry,
+        (candidate) =>
+          (!wakeTask || canRetireTaskWake(candidate)) &&
+          isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
@@ -255,7 +270,7 @@ export async function withSubagentKillScope<T>(
           isSameSubagentRunOwner(candidate, entry) &&
           ownsRun() &&
           ownerCurrent(current) &&
-          (exact || isCurrentSubagentRun(current, params.cfg))
+          (exact || isSameSubagentRunOwner(latest(), current))
         );
       };
       const canTraverse = () => {

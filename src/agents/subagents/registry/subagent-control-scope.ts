@@ -58,6 +58,7 @@ import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
+  isSameSubagentTask,
   getSubagentRunRuntimeKey,
   recordLatestSubagentRun,
 } from "./subagent-run-generation.js";
@@ -281,11 +282,7 @@ export function captureExecRequestSubagentSelection(params: {
       requesterRuns
         .filter((entry) =>
           isSameSubagentRun(
-            getLatestLiveSubagentRunByChildSessionKey(
-              entry.childSessionKey,
-              undefined,
-              entry.childAgentId,
-            ),
+            getLatestOwnedSubagentRun(entry.childSessionKey, entry.childAgentId, cfg, entry),
             entry,
           ),
         )
@@ -532,9 +529,16 @@ export function getLatestOwnedSubagentRun(
   childSessionKey: string,
   agentId: string | undefined,
   _cfg: OpenClawConfig,
+  task?: SubagentRunRecord,
 ): SubagentRunRecord | undefined {
+  if (task?.killReconciliation?.supersededAt !== undefined) {
+    return undefined;
+  }
   const key = childSessionKey.trim();
-  return getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId) ?? undefined;
+  const matches = task?.taskRunId
+    ? (candidate: SubagentRunRecord) => isSameSubagentTask(candidate, task)
+    : undefined;
+  return getLatestLiveSubagentRunByChildSessionKey(key, matches, agentId) ?? undefined;
 }
 
 export function isCurrentSubagentRun(entry: SubagentRunRecord, cfg: OpenClawConfig): boolean {

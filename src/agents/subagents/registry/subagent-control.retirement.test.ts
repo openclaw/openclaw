@@ -21,11 +21,13 @@ import {
 } from "../../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
+import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
 import {
   createSubagentRunRecord,
   isSubagentRegistryWriteCommand as isRegistryWrite,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import {
   records,
   requesterWakeDriver,
@@ -447,6 +449,56 @@ it("does not create a missing child database while binding cancellation", async 
     releaseRuns("missing-blocker", "unprepared");
   }
 });
+
+it.each<{ reuse: string; taskRunId?: string; retired: string[] }>([
+  { reuse: "different task", taskRunId: "first", retired: ["a", "b"] },
+  { reuse: "same task retry", taskRunId: "next", retired: [] },
+  { reuse: "legacy run", taskRunId: undefined, retired: [] },
+  { reuse: "missing end time", taskRunId: "first", retired: ["b"] },
+  { reuse: "superseded", taskRunId: "first", retired: [] },
+])(
+  "stops only the current wake batch after child session reuse ($reuse)",
+  async ({ reuse, taskRunId, retired }) => {
+    const batchRunIds = ["a", "b"];
+    const now = Date.now();
+    const child = (runId: string, session = runId) =>
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: childKey(session),
+        childSessionIdentity: identity(session),
+        childAgentId: "main",
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+      });
+    for (const runId of batchRunIds) {
+      await writeSession(runId);
+      const row = child(runId);
+      row.taskRunId = runId === "a" ? taskRunId : "sibling";
+      const endedAt = runId === "a" && reuse === "missing end time" ? undefined : now;
+      row.execution = { status: "terminal", endedAt, outcome: { status: "ok" } };
+      row.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      if (runId === "a" && reuse === "superseded") {
+        row.killReconciliation = { killedAt: now, supersededAt: now };
+      }
+      await replaceRun(row);
+    }
+    await replaceRun({ ...child("newer", "a"), taskRunId: "next", generation: 2 });
+    const before = savedRun("newer");
+    await abortControlledSubagents({
+      cfg: getRuntimeConfig(),
+      sessionKey: controllerSessionKey,
+      agentId: "main",
+      requesterTurnRunId: buildAnnounceIdempotencyKey("requester-settle:main:agent:main:main:a,b"),
+    });
+    const saved = loadSubagentRegistryFromSqlite();
+    for (const id of batchRunIds) {
+      const row = saved.get(id);
+      expect(row?.suppressCompletionDelivery === true, id).toBe(retired.includes(id));
+      expect(row?.requesterSettleWake === undefined, id).toBe(retired.includes(id));
+    }
+    expect(saved.get("newer")).toEqual(before);
+  },
+);
 
 function historicalCancellation() {
   vi.mocked(resolveContextEngine).mockReset();
