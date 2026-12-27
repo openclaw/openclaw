@@ -277,6 +277,27 @@ describe("question custody", () => {
       }
     });
 
+    it("does not report a missing answer for input the active run still holds", async () => {
+      const fixture = createQuestionDispatch("held-input");
+      try {
+        const result = await fixture.dispatch({
+          replyResolver: async (_ctx, opts) => {
+            requireRunState(opts).admission = {
+              status: "skipped",
+              reason: "question-response-indeterminate",
+            };
+            return undefined;
+          },
+        });
+        expect(fixture.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+        expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
+        expect(result.deferredToActiveRun).toBe("steer");
+        fixture.expectActive();
+      } finally {
+        fixture.operation.complete();
+      }
+    });
+
     it("delivers a host question refusal when the agent owns normal replies", async () => {
       const fixture = createQuestionDispatch("host-refusal");
       const question = registerPendingAgentQuestion({

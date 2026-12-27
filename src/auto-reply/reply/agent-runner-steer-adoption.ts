@@ -9,6 +9,8 @@ import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { claimUnconfirmedInputNotice } from "../../sessions/reply-operation-steered-input.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -502,6 +504,15 @@ export async function runActiveReplySteer(
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
+      const chat = channelRouteDedupeKey({
+        channel: followupRun.originatingChannel,
+        to: followupRun.originatingTo,
+        accountId: followupRun.originatingAccountId,
+        threadId: followupRun.originatingThreadId,
+      });
+      if (!claimUnconfirmedInputNotice(activeReplyOperation, chat)) {
+        return "handled";
+      }
       return markReplyPayloadForSourceSuppressionDelivery({
         text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,

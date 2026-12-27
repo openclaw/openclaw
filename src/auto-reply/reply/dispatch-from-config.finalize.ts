@@ -400,8 +400,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     );
   };
   const replyAdmission = state.replyOperationRunState.admission;
-  const acceptedMode = replyAdmission?.status === "accepted" ? replyAdmission.mode : undefined;
   const skippedReason = replyAdmission?.status === "skipped" ? replyAdmission.reason : undefined;
+  const acceptedMode =
+    replyAdmission?.status === "accepted"
+      ? replyAdmission.mode
+      : skippedReason === "question-response-indeterminate" && replies.length === 0
+        ? "steer"
+        : undefined;
   const queueCapRejected = skippedReason === "queue-cap";
   const missingReplyNoticeAllowed =
     queueCapRejected ||

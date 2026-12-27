@@ -9,6 +9,7 @@ type SteeredInputState = {
   steers: number;
   steeredAtSourceReplies?: number;
   gatedSteers?: number;
+  unconfirmedNoticeChats?: Set<string>;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -109,4 +110,13 @@ export function claimSteeredUserInputAcknowledgmentGate(
   }
   state.gatedSteers = state.steers;
   return "required";
+}
+
+export function claimUnconfirmedInputNotice(operation: object, chat: string): boolean {
+  const notified = (readState(operation).unconfirmedNoticeChats ??= new Set());
+  if (notified.has(chat)) {
+    return false;
+  }
+  notified.add(chat);
+  return true;
 }
