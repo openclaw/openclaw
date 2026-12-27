@@ -482,19 +482,17 @@ async function readRestoreUndoBundle(
   return live;
 }
 
-function compareUndoBundle(files: SkillBundle, live: SkillBundle) {
+function matchesUndoBundle(files: SkillBundle, live: SkillBundle, checkModes = true) {
   if (files.size !== live.size) {
-    return undefined;
+    return false;
   }
-  let sameModes = true;
   for (const [file, { buffer, mode }] of files) {
     const current = live.get(file);
-    if (!current?.buffer.equals(buffer)) {
-      return undefined;
+    if (!current?.buffer.equals(buffer) || (checkModes && current.mode !== mode)) {
+      return false;
     }
-    sameModes &&= current.mode === mode;
   }
-  return sameModes ? "exact" : "content";
+  return true;
 }
 
 async function archivedRestoreUndoVersion(
@@ -511,27 +509,23 @@ async function archivedRestoreUndoVersion(
     );
   }
   const live = await readRestoreUndoBundle(ctx.config, paths.skillDir, name);
-  let legacyId: string | undefined;
+  const [, sourceId] = latest.id.split(":");
   for (const { id } of await listVersions(paths.versionsDir)) {
+    if (sourceId && id !== sourceId) {
+      continue;
+    }
     let files: SkillBundle;
     try {
       files = await readRestorableVersion(ctx.config, name, id, path.join(paths.versionsDir, id));
     } catch (error) {
-      if (error instanceof WorkshopWriteError || legacyId) {
+      if (error instanceof WorkshopWriteError) {
         continue;
       }
       throw error;
     }
-    const match = compareUndoBundle(files, live);
-    if (match === "exact") {
+    if (matchesUndoBundle(files, live, Boolean(sourceId))) {
       return { id, live };
     }
-    if (match === "content") {
-      legacyId ??= id;
-    }
-  }
-  if (legacyId) {
-    return { id: legacyId, live };
   }
   throw restoreUndoMismatch(name);
 }
@@ -575,7 +569,7 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
       if (undo) {
         try {
           const claimed = await readRestoreUndoBundle(ctx.config, detached, params.name);
-          if (compareUndoBundle(undo.live, claimed) !== "exact") {
+          if (!matchesUndoBundle(undo.live, claimed)) {
             throw restoreUndoMismatch(params.name);
           }
           if (await fs.lstat(paths.skillDir).catch(ignoreMissingPath)) {
@@ -653,7 +647,8 @@ export async function restoreWorkshopSkill(
         : params.versionId
           ? `restored version ${target.id}`
           : `undid ${target.action.replace("_", " ")}`);
-    return { summary, versionId };
+    const changeId = versionId ? undefined : `${randomUUID()}:${target.id}`;
+    return { summary, versionId, changeId };
   });
 }
 
