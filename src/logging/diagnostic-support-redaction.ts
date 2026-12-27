@@ -27,6 +27,10 @@ const IDENTIFIER_SUPPORT_FIELD_RE =
   /(?:account[-_]?id|chat[-_]?id|conversation[-_]?id|email|message[-_]?id|phone|thread[-_]?id|user[-_]?id|username)/iu;
 const PRIVATE_MAP_SUPPORT_FIELD_RE =
   /^(?:accounts|chats|conversations|dms|messages|threads|users)$/iu;
+const CHANNEL_PRIVATE_MAP_RE =
+  /^(?:aliases|channelRules|channels|clubRules|direct|dms|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
+const CHANNEL_PRIVATE_FIELD_RE =
+  /^(?:account|allowedChannels|allowedShips|approvers|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|dmAllowlist|followUsers|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
@@ -116,6 +120,13 @@ function sanitizeSupportKey(
     identifiers.set(key, placeholder);
   }
   return placeholder;
+}
+
+function isPrivateChannelKey(parent: string, key: string): boolean {
+  return CHANNEL_PRIVATE_MAP_RE.test(parent)
+    ? key !== "*"
+    : PRIVATE_MAP_SUPPORT_FIELD_RE.test(parent) ||
+        (parent !== "modelByChannel" && /[^A-Za-z*]/u.test(key));
 }
 
 function createSupportRecord(): Record<string, unknown> {
@@ -685,12 +696,17 @@ function sanitizeSupportValue(
   redaction: SupportRedactionContext,
   key: string,
   depth: number,
-  config: boolean,
+  config: boolean | "channel",
 ): unknown {
   if (value == null || typeof value === "boolean") {
     return value;
   }
-  const privateField = isPrivateSupportField(key) || (config && CONFIG_PRIVATE_FIELD_RE.test(key));
+  const privateField =
+    isPrivateSupportField(key) ||
+    (config && CONFIG_PRIVATE_FIELD_RE.test(key)) ||
+    (config === "channel" &&
+      value !== "" &&
+      (CHANNEL_PRIVATE_FIELD_RE.test(key) || (key === "channels" && Array.isArray(value))));
   if (typeof value === "number") {
     const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
     return privateField && !isModelLimit ? "<redacted>" : value;
@@ -734,12 +750,16 @@ function sanitizeSupportValue(
   }
   const sanitized = createSupportRecord();
   const { count, entries } = limitedSupportObjectEntries(record);
+  const entryConfig = config && depth === 1 && key === "channels" ? "channel" : config;
   for (const { key: entryKey, value: entryValue } of entries) {
-    const outputKey = sanitizeSupportKey(entryKey, redaction, privateMap);
+    const mapEntry = config === "channel" && CHANNEL_PRIVATE_MAP_RE.test(key);
+    const childKey = key === "modelByChannel" ? "channels" : mapEntry ? `#${entryKey}` : entryKey;
+    const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
+    const outputKey = sanitizeSupportKey(entryKey, redaction, privateKey);
     sanitized[outputKey] =
       !config && isPrivateSupportField(entryKey)
         ? "<redacted>"
-        : sanitizeSupportValue(entryValue, redaction, entryKey, depth + 1, config);
+        : sanitizeSupportValue(entryValue, redaction, childKey, depth + 1, entryConfig);
   }
   addTruncationMetadata(sanitized, count);
   return sanitized;

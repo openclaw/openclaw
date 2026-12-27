@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import {
   redactPublicSupportDiagnosticLine,
   redactSupportDiagnosticLine,
@@ -297,6 +298,110 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportSnapshotValue(200, redaction, "statusCode")).toBe(200);
     expect(sanitizeSupportConfigValue(15555551212, redaction, "ownerId")).toBe("<redacted>");
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
+  });
+
+  it("hides chat and person names in channel config without losing its structure", () => {
+    const entry = { requireMention: false };
+    const slack = {
+      channels: {
+        CABCDEFGH: entry,
+        c08gqh53ejm: entry,
+        general: entry,
+        channel: entry,
+        "*": entry,
+      },
+      mentionAliases: { Alice: "U01234567" },
+      approvers: ["alice", "bob"],
+      defaultTo: "channel:lobby",
+      defaultAccount: "work",
+      reactionAllowlist: ["alice"],
+    };
+    const accounts = { work: { channels: { CABCDEFGH: entry } } };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          slack: { ...slack, accounts },
+          unknown: { places: { "place-1": entry }, groups: "damaged", defaultTo: "" },
+          telegram: { defaultTo: 12345 },
+          irc: { channels: ["lobby", "friends"] },
+          modelByChannel: { "nextcloud-talk": { lobby: "openai/gpt-5.5" } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        slack: {
+          channels: {
+            "<identifier#3>": entry,
+            "<identifier#4>": entry,
+            "<identifier#5>": entry,
+            "<identifier#6>": entry,
+            "*": entry,
+          },
+          mentionAliases: { "<identifier#7>": "<redacted-id>" },
+          approvers: { redacted: true, count: 2 },
+          defaultTo: "<redacted>",
+          defaultAccount: "<redacted>",
+          reactionAllowlist: { redacted: true, count: 1 },
+          accounts: { "<identifier#2>": { channels: { "<identifier#3>": entry } } },
+        },
+        unknown: { places: { "<identifier#8>": entry }, groups: "damaged", defaultTo: "" },
+        telegram: { defaultTo: "<redacted>" },
+        irc: { channels: { redacted: true, count: 2 } },
+        modelByChannel: { "nextcloud-talk": { "<identifier#1>": "openai/gpt-5.5" } },
+      },
+    });
+  });
+
+  it("covers every free-form name in the bundled channel schemas", () => {
+    const readable = new Set([
+      "personas", // Voice settings chosen by the owner.
+      "providers", // Speech provider names.
+      "stickerSets", // Sticker collections, no people or chats.
+    ]);
+    const uncovered = new Set<string>();
+    let covered = 0;
+    const visit = (
+      schema: Record<string, unknown> | undefined,
+      trail: string[],
+      wrap: (value: unknown) => unknown,
+    ) => {
+      if (!schema || trail.length > 14) {
+        return;
+      }
+      for (const branch of ["anyOf", "oneOf", "allOf"]) {
+        for (const option of (schema[branch] as Record<string, unknown>[] | undefined) ?? []) {
+          visit(option, trail, wrap);
+        }
+      }
+      visit(schema.items as Record<string, unknown> | undefined, trail, (value) => wrap([value]));
+      for (const [key, child] of Object.entries(schema.properties ?? {})) {
+        visit(child, [...trail, key], (value) => wrap({ [key]: value }));
+      }
+      const free = schema.additionalProperties;
+      if (free && typeof free === "object" && Object.keys(free).length > 0) {
+        const sanitized = sanitizeSupportConfigValue(
+          { channels: wrap({ Zebra: true }) },
+          { env: {}, stateDir: tempDir },
+        );
+        const name = trail.at(-1) ?? "";
+        if (!readable.has(name) && !readable.has(trail.at(-2) ?? "")) {
+          covered += 1;
+          if (JSON.stringify(sanitized).includes("Zebra")) {
+            uncovered.add(trail.join("."));
+          }
+        }
+        visit(free as Record<string, unknown>, [...trail, "*"], (value) => wrap({ "1": value }));
+      }
+    };
+    for (const { channelId, schema } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
+      visit(schema, [channelId], (value) => ({ [channelId]: value }));
+    }
+
+    expect(covered).toBeGreaterThan(50);
+    expect([...uncovered]).toEqual([]);
   });
 
   it("retains config value sanitization around credential argument pairs", () => {
