@@ -92,16 +92,6 @@ vi.mock("./native-cli-launch.js", async (importOriginal) => {
   return { ...actual, resolveNativeCliLaunch: nativeLaunchMock.resolve };
 });
 
-const backoffMock = vi.hoisted(() => ({ skip: false }));
-vi.mock("openclaw/plugin-sdk/retry-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/retry-runtime")>();
-  return {
-    ...actual,
-    sleepWithAbort: async (...args: Parameters<typeof actual.sleepWithAbort>) =>
-      backoffMock.skip ? undefined : await actual.sleepWithAbort(...args),
-  };
-});
-
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -116,7 +106,6 @@ const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", time
 beforeEach(async () => {
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
-  backoffMock.skip = false;
   streamMock.consume.mockReset();
   containedMock.prepare.mockReset().mockResolvedValue({
     command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
@@ -751,7 +740,6 @@ function failedToolStream(
   final?: string,
   terminalStatus: "completed" | "cancelled" = "completed",
   narration?: string,
-  status: "completed" | "failed" = "failed",
 ) {
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
@@ -761,7 +749,7 @@ function failedToolStream(
       await params.onOutputEvent({
         type: "tool_call",
         toolCallId: "t-1",
-        status,
+        status: "failed",
         text: "Send failed",
       });
       if (final) {
@@ -772,67 +760,20 @@ function failedToolStream(
   );
 }
 
-const messagingSent = { didSendViaMessagingTool: true };
-const narratedSilence = {
-  final: "NO_REPLY",
-  terminalStatus: "completed" as const,
-  narration: "Checking the inbox.",
-};
-it.each<{
-  final?: string;
-  trigger: string;
-  terminalStatus: "completed" | "cancelled";
-  explained: boolean;
-  kept?: string;
-  narration?: string;
-  status?: "completed" | "failed";
-  facts?: Record<string, boolean>;
-}>([
+const narration = "Checking the inbox.";
+it.each([
   { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
   { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true },
   { final: "NO_REPLY", trigger: "user", terminalStatus: "cancelled", explained: true },
   { final: "NO_REPLY", trigger: "user", terminalStatus: "completed", explained: false },
-  { ...narratedSilence, facts: messagingSent, trigger: "cron", status: "failed", explained: true },
-  {
-    ...narratedSilence,
-    facts: { ...messagingSent, didDeliverSourceReplyViaMessageTool: true },
-    trigger: "cron",
-    status: "failed",
-    explained: false,
-  },
-  { ...narratedSilence, facts: {}, trigger: "cron", status: "failed", explained: false },
-  { ...narratedSilence, facts: messagingSent, trigger: "user", status: "failed", explained: false },
-  {
-    ...narratedSilence,
-    facts: messagingSent,
-    trigger: "cron",
-    status: "completed",
-    explained: false,
-  },
-  {
-    ...narratedSilence,
-    narration: "I saved two records.",
-    terminalStatus: "cancelled",
-    facts: {},
-    trigger: "user",
-    status: "completed",
-    explained: false,
-    kept: "I saved two records.",
-  },
-])(
-  "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus, narration $narration, tool $status, $facts)",
-  async ({
-    final,
-    trigger,
-    terminalStatus,
-    explained,
-    kept,
-    narration,
-    status,
-    facts = messagingSent,
-  }) => {
-    toolsMock.close.mockResolvedValue(facts);
-    failedToolStream(final, terminalStatus, narration, status);
+  { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true, narration },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "completed", explained: false, narration },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "cancelled", explained: false, narration },
+] as const)(
+  "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus, narration $narration)",
+  async ({ final, trigger, terminalStatus, explained, narration: said }) => {
+    toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
+    failedToolStream(final, terminalStatus, said);
     const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
@@ -840,12 +781,10 @@ it.each<{
     const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
     if (explained) {
       expect(text).toContain("reported a failed tool operation");
-    } else if (kept) {
-      expect(text).toBe(kept);
-      expect(result.assistantTexts).toEqual([kept]);
     } else {
-      expect(text).toBe("NO_REPLY");
-      expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+      const reply = terminalStatus === "cancelled" ? said : "NO_REPLY";
+      expect(text).toBe(reply);
+      expect(result.assistantTexts).toEqual([reply]);
     }
   },
 );
@@ -1672,10 +1611,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
-  const taskDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update", toolCallId: "task-1" };
   const toolStart: AcpRuntimeEvent = { ...tool, tag: "tool_call", status: "in_progress" };
   const toolDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update" };
-  const taskStart: AcpRuntimeEvent = { ...toolStart, toolCallId: "task-1" };
+  const taskDone: AcpRuntimeEvent = { ...toolDone, toolCallId: "task-1" };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1824,157 +1762,34 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Visible.",
     },
     {
-      name: "mixed text before a token after a tagged tool start",
-      events: [chunk("Visible."), toolStart, toolDone, chunk("NO_REPLY")],
-      text: "NO_REPLY",
-      visible: "Visible.",
-    },
-    {
       name: "mixed text before a token after a blank chunk and a new tool",
-      events: [
-        chunk("Visible.", "a"),
-        taskDone,
-        chunk(" ", "b"),
-        toolStart,
-        toolDone,
-        chunk("NO_REPLY", "b"),
-      ],
+      events: [chunk("Hi.", "a"), taskDone, chunk(" ", "b"), toolStart, chunk("NO_REPLY", "b")],
       text: "NO_REPLY",
-      visible: "Visible.",
+      visible: "Hi.",
     },
     {
-      name: "mixed text before a token after a silent wake-up and a new tool",
-      events: [
-        chunk("Visible."),
-        taskDone,
-        chunk("NO_REPLY"),
-        toolStart,
-        toolDone,
-        chunk("NO_REPLY"),
-      ],
+      name: "identified text continued by a blank chunk across a tool start before a token",
+      events: [chunk("Hi.", "a"), toolStart, chunk(" ", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "NO_REPLY",
-      visible: "Visible.",
+      visible: "Hi. ",
     },
     {
-      name: "an identified short answer continued across a tool start",
+      name: "an identified short answer continued across a tool start before a token",
       events: [chunk("N", "a"), toolStart, chunk("o", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "No",
       visible: "No",
     },
     {
-      name: "narration streamed in pieces between two tools before a token",
-      events: [
-        toolStart,
-        toolDone,
-        chunk("N"),
-        chunk("ow checking."),
-        taskStart,
-        taskDone,
-        chunk("NO_REPLY"),
-      ],
-      text: "NO_REPLY",
-      visible: "Now checking.",
-    },
-    {
-      name: "a blank continuation of identified narration across a tool start",
-      events: [
-        chunk("Visible.", "a"),
-        toolStart,
-        chunk(" ", "a"),
-        toolDone,
-        chunk("NO_REPLY", "b"),
-      ],
-      text: "NO_REPLY",
-      visible: "Visible. ",
-    },
-    {
-      name: "a blank continuation of identified narration after a tool completion",
-      events: [
-        chunk("Visible.", "a"),
-        toolStart,
-        toolDone,
-        chunk(" ", "a"),
-        chunk("NO_REPLY", "b"),
-      ],
-      text: "NO_REPLY",
-      visible: "Visible. ",
-    },
-    {
-      name: "an answer after a tool start kept across a blank continuation",
-      events: [toolStart, chunk("First.", "a"), toolDone, chunk(" ", "a"), chunk("Second.", "b")],
-      text: "First. \n\nSecond.",
-      visible: "First. \n\nSecond.",
-    },
-    {
-      name: "an identified token continued across a later tool start",
-      events: [
-        chunk("Visible.", "a"),
-        taskDone,
-        chunk("NO_REPLY", "b"),
-        toolStart,
-        toolDone,
-        chunk("{% endraw %}", "b"),
-      ],
-      text: "Visible.",
-      visible: "Visible.",
+      name: "an identified token continued after a later tool start",
+      events: [chunk("Hi.", "a"), chunk("NO_REPLY", "b"), toolStart, chunk("{% endraw %}", "b")],
+      text: "Hi.",
+      visible: "Hi.",
     },
     {
       name: "a token followed by another tool",
-      events: [chunk("Visible."), toolStart, toolDone, chunk("NO_REPLY"), taskStart, taskDone],
+      events: [chunk("Visible."), toolStart, chunk("NO_REPLY"), tool],
       text: "Visible.",
       visible: "Visible.",
-    },
-    {
-      name: "a short answer after a tool before a silent wake-up",
-      events: [toolStart, toolDone, chunk("No"), taskDone, chunk("NO_REPLY")],
-      text: "No",
-      visible: "No",
-    },
-    {
-      name: "mixed text before a token after a task update, a blank chunk and a new tool",
-      events: [chunk("Visible."), taskDone, chunk(" "), toolStart, toolDone, chunk("NO_REPLY")],
-      text: "NO_REPLY",
-      visible: "Visible.",
-    },
-    {
-      name: "three answer messages around a completion and a blank continuation",
-      events: [
-        toolStart,
-        chunk("First.", "a"),
-        chunk("Second.", "b"),
-        toolDone,
-        chunk(" ", "b"),
-        chunk("Third.", "c"),
-      ],
-      text: "First.\n\nSecond. \n\nThird.",
-      visible: "First.\n\nSecond. \n\nThird.",
-    },
-    {
-      name: "an answer continued across a tool start after an earlier answer",
-      events: [
-        chunk("First.", "a"),
-        chunk("N", "b"),
-        toolStart,
-        chunk("o", "b"),
-        toolDone,
-        chunk("NO_REPLY", "c"),
-      ],
-      text: "First.\n\nNo",
-      visible: "First.\n\nNo",
-    },
-    {
-      name: "an answer between parallel tools before a silent wake-up",
-      events: [
-        chunk("Visible."),
-        toolStart,
-        taskStart,
-        toolDone,
-        chunk("Answer."),
-        taskDone,
-        chunk("NO_REPLY"),
-      ],
-      text: "Answer.",
-      visible: "Answer.",
     },
     {
       name: "punctuation after an anonymous interleaved tool update",
@@ -2050,13 +1865,6 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       agent: "antigravity",
       events: [chunk("Started."), usage, taskDone, chunk("\n\nNO_REPLY"), usage],
       text: "Started.",
-      visible: "Started.",
-    },
-    {
-      name: "a silent wake-up after a new tool",
-      agent: "antigravity",
-      events: [chunk("Started."), usage, toolStart, toolDone, chunk("\n\nNO_REPLY"), usage],
-      text: "NO_REPLY",
       visible: "Started.",
     },
     {
@@ -2415,166 +2223,59 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(silentCommentary).not.toHaveBeenCalled();
     expect(silentBlockReply).not.toHaveBeenCalled();
   });
-  it.each([
-    ["an answer", "", ["Set for 8:00 AM."], "Set for 8:00 AM.", 1],
-    ["silence", "", ["NO_REPLY"], "NO_REPLY", 1],
-    ["a silent wake-up after a kept answer", "Done.", [null, "NO_REPLY"], "Done.", 2],
-  ] as const)(
-    "does not glue pre-tool commentary onto a recovered Antigravity retry with %s",
-    async (_, answer, retry, reply, commentaries) => {
-      backoffMock.skip = true;
-      let prompts = 0;
-      streamMock.consume.mockImplementation(
-        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-          prompts += 1;
-          await params.onPromptStarted?.({ authoritative: true });
-          if (prompts === 1) {
-            await params.onOutputEvent?.({
-              type: "text_delta",
-              stream: "output",
-              text: "Checking reminders...",
-            });
-            await params.onOutputEvent?.({
-              type: "tool_call",
-              toolCallId: "read-1",
-              status: "completed",
-              text: "Read complete",
-            });
-            await params.onOutputEvent?.({
-              type: "text_delta",
-              stream: "output",
-              text: `${answer}\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n`,
-            });
-          } else {
-            for (const text of retry) {
-              await params.onOutputEvent?.(
-                text === null
-                  ? {
-                      type: "tool_call",
-                      tag: "tool_call_update",
-                      toolCallId: "task-1",
-                      status: "completed",
-                      text: "Task complete",
-                    }
-                  : { type: "text_delta", stream: "output", text },
-              );
-            }
-          }
-          return { sawOutput: true, terminalStatus: "completed" };
-        },
-      );
-      const runtime = makeRuntime();
-      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-      const onPartialReply = vi.fn();
-      const onCommentaryText = vi.fn();
-      const result = await runAttempt(
-        makeInput({ onPartialReply, onCommentaryText }),
-        runtime,
-        ["fixture"],
-        "antigravity",
-      );
-      expect(result.terminal.kind).toBe("ok");
-      expect(prompts).toBe(2);
-      expect(onCommentaryText).toHaveBeenCalledTimes(commentaries);
-      expect(onCommentaryText).toHaveBeenNthCalledWith(1, {
-        itemId: expect.stringContaining(":acp:commentary:1"),
-        text: "Checking reminders...",
-      });
-      expect(result.assistantTexts).toEqual([reply]);
-      expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
-    },
-  );
-  const notice = "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
-  it.each([
-    {
-      name: "the notice continuing narration",
-      first: [chunk("Checking.", "a"), toolStart, chunk(notice, "a")],
-      retry: [chunk("NO_REPLY")],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "a token cut from its notice",
-      first: [chunk("Checking."), toolStart, chunk(`NO_REPLY${notice}`)],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "a token cut from its notice after a blank continuation of narration",
-      first: [chunk("Checking.", "a"), toolStart, chunk(" ", "a"), chunk(`NO_REPLY${notice}`, "b")],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "a token from before the last start",
-      first: [chunk("Checking."), toolStart, chunk("NO_REPLY", "a"), taskStart, chunk(notice, "a")],
-      reply: "Checking.",
-    },
-    {
-      name: "a blank message after the notice",
-      first: [chunk("Checking."), toolStart, chunk(notice, "a"), chunk(" ", "b")],
-      retry: [chunk("NO_REPLY")],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "a token after the notice",
-      first: [chunk("Checking."), toolStart, chunk(notice, "a"), chunk("NO_REPLY", "b")],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "an answer cut from its notice before a retry that starts a tool and stays silent",
-      first: [chunk(`Done.${notice}`)],
-      retry: [toolStart, toolDone, chunk("NO_REPLY")],
-      reply: "Done.",
-    },
-    {
-      name: "an answer moved aside before a silent token cut from its notice and a silent retry",
-      first: [chunk("Answer."), usage, taskDone, chunk(`NO_REPLY${notice}`)],
-      retry: [toolStart, toolDone, chunk("NO_REPLY")],
-      reply: "Answer.",
-    },
-    {
-      name: "narration cut from its notice before a retry that starts a tool and stays silent",
-      first: [chunk("Checking.", "a"), toolStart, chunk(notice, "a")],
-      retry: [taskStart, taskDone, chunk("NO_REPLY")],
-      reply: "NO_REPLY",
-    },
-    {
-      name: "an older token cut from its notice before a newer token",
-      first: [
-        chunk("Checking."),
-        toolStart,
-        chunk("NO_REPLY", "a"),
-        taskStart,
-        chunk(notice, "a"),
-        chunk("NO_REPLY", "b"),
-      ],
-      reply: "NO_REPLY",
-    },
-  ])("times a cut Antigravity notice by its own message: $name", async (scenario) => {
-    backoffMock.skip = true;
+  it("does not glue pre-tool commentary onto a recovered Antigravity retry answer", async () => {
     let prompts = 0;
     streamMock.consume.mockImplementation(
-      async (params: {
-        onPromptStarted?: () => void;
-        onEvent?: (event: AcpRuntimeEvent) => void;
-        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
-      }) => {
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         prompts += 1;
-        params.onPromptStarted?.();
-        for (const event of prompts === 1 ? scenario.first : (scenario.retry ?? [])) {
-          if (event.type === "status") {
-            params.onEvent?.(event);
-          } else {
-            await params.onOutputEvent?.(event);
-          }
+        await params.onPromptStarted?.({ authoritative: true });
+        if (prompts === 1) {
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "Checking reminders...",
+          });
+          await params.onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "read-1",
+            status: "completed",
+            text: "Read complete",
+          });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+          });
+        } else {
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "Set for 8:00 AM.",
+          });
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
     const runtime = makeRuntime();
     vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    const onPartialReply = vi.fn();
+    const onCommentaryText = vi.fn();
+    const result = await runAttempt(
+      makeInput({ onPartialReply, onCommentaryText }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(result.terminal.kind).toBe("ok");
     expect(prompts).toBe(2);
-    expect(result.assistantTexts).toEqual([scenario.reply]);
-  });
+    expect(onCommentaryText).toHaveBeenCalledTimes(1);
+    expect(onCommentaryText).toHaveBeenCalledWith({
+      itemId: expect.stringContaining(":acp:commentary:1"),
+      text: "Checking reminders...",
+    });
+    expect(result.assistantTexts).toEqual(["Set for 8:00 AM."]);
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
+  }, 10_000);
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();
     const lateText: string[] = [];
@@ -3967,6 +3668,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
     { name: "as the first output after a silent reply", ...silent, ...noRead },
     {
+      name: "after an answer, when the retry runs a tool and stays silent",
+      first: ["Done.\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+      second: ["tool", "NO_REPLY"],
+      reply: "Done.",
+      ...noRead,
+    },
+    {
       name: "with a measured first request",
       ...silent,
       original: { cachedReadTokens: 4 },
@@ -3992,7 +3700,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   ])(
     "retries a backend error that follows a silent reply $name",
-    async ({ first, reply, original, retry, total, coverage }) => {
+    async ({ first, reply, original, retry, total, coverage, ...rest }) => {
+      const second = "second" in rest ? rest.second : ["Gates passed."];
       const usage: AcpRuntimeEvent = usageUpdate(10_000);
       const prompts: string[] = [];
       const requestIds: string[] = [];
@@ -4001,9 +3710,11 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           prompts.push(params.turn.text);
           requestIds.push(params.turn.requestId);
           await params.onPromptStarted?.({ authoritative: true });
-          for (const next of prompts.length === 1 ? first : ["Gates passed."]) {
+          for (const next of prompts.length === 1 ? first : second) {
             if (next === "usage") {
               await params.onEvent?.(usage);
+            } else if (next === "tool") {
+              await params.onOutputEvent?.({ type: "tool_call", toolCallId: "t-1", text: "Read" });
             } else {
               await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: next });
             }

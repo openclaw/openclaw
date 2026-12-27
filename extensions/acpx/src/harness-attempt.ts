@@ -596,10 +596,8 @@ export async function runAcpHarnessAttempt(params: {
   let toolStarts = 0;
   let lastSilentAt = -1;
   let lastVisibleAt = -1;
-  let segmentChunks: { start: number; end: number; at: number }[] = [];
-  let committedSegment:
-    | { text: string; chunks: typeof segmentChunks; visibleBefore: number }
-    | undefined;
+  let segmentFirstAt = -1;
+  let segmentLastAt = -1;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -633,13 +631,12 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
-      lastSilentAt = segmentChunks[0]?.at ?? toolStarts;
+      lastSilentAt = segmentFirstAt;
     } else if (segmentText.trim()) {
       text = joinedText();
-      committedSegment = { text: segmentText, chunks: segmentChunks, visibleBefore: lastVisibleAt };
-      lastVisibleAt = segmentChunks.at(-1)?.at ?? toolStarts;
+      lastVisibleAt = segmentLastAt;
     }
-    segmentChunks = [];
+    segmentFirstAt = -1;
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
@@ -1866,13 +1863,8 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             if (event.text.trim()) {
-              const end = segmentText.length + event.text.length;
-              const last = segmentChunks.at(-1);
-              if (last?.at === toolStarts) {
-                last.end = end;
-              } else {
-                segmentChunks.push({ start: segmentText.length, end, at: toolStarts });
-              }
+              segmentFirstAt = segmentFirstAt < 0 ? toolStarts : segmentFirstAt;
+              segmentLastAt = toolStarts;
             }
             segmentText += event.text;
             if (segmentMayBeSilent) {
@@ -1955,21 +1947,6 @@ export async function runAcpHarnessAttempt(params: {
         sawSilentSegment = true;
         text = "";
       }
-      const segment = committedSegment;
-      committedSegment = undefined;
-      if (segment) {
-        const cut = AGY_NOTICE.exec(segment.text.trimEnd())?.index ?? segment.text.length;
-        const kept = segment.text.slice(0, cut);
-        const keptSilent = isSilentReplyText(plainSilentLine(kept));
-        const lastKept = segment.chunks.findLast((chunk) =>
-          kept.slice(chunk.start, chunk.end).trim(),
-        );
-        lastVisibleAt = keptSilent || !lastKept ? segment.visibleBefore : lastKept.at;
-        if (keptSilent) {
-          sawSilentSegment = true;
-          lastSilentAt = Math.max(lastSilentAt, segment.chunks[0]?.at ?? -1);
-        }
-      }
       if (!backend) {
         return {
           retry: false,
@@ -2009,7 +1986,7 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     finishSegment();
     let backendError = takeBackendError(true);
-    let answerBeforeRetry = false;
+    let retried = false;
     if (
       backendError?.retry &&
       !approvalFailure &&
@@ -2018,7 +1995,7 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
-      answerBeforeRetry = lastVisibleAt >= 0 && lastVisibleAt === toolStarts;
+      retried = true;
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
@@ -2037,7 +2014,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (
       !cancelled &&
-      !answerBeforeRetry &&
+      !retried &&
       toolStarts > 0 &&
       lastSilentAt === toolStarts &&
       lastVisibleAt < toolStarts
