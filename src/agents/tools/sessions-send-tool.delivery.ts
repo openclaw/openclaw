@@ -250,14 +250,11 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 async function prepareOwnerSteer(
   params: SessionsSendDeliveryParams,
   operation: ReplyOperation,
-  target: ReturnType<typeof captureReplyMessageInjectionTarget>,
+  target: NonNullable<ReturnType<typeof captureReplyMessageInjectionTarget>>,
   caller: ReplyToolAuthorityOverlay,
   assertCurrent: () => void,
   collaborative: boolean,
-): Promise<{ options?: Partial<ReplyMessageInjectionOptions>; release: () => void } | undefined> {
-  if (!target) {
-    return { release() {} };
-  }
+): Promise<{ options: Partial<ReplyMessageInjectionOptions>; release: () => void } | undefined> {
   const peerOwned =
     target.runId !== undefined &&
     getAgentRunContext(target.runId)?.replyOwnedByPeerSession === true;
@@ -449,12 +446,14 @@ export async function trySessionsSendActiveRunDelivery(
       const target = ownerInput && captureReplyMessageInjectionTarget(activeOperation);
       if (
         ownerInput &&
-        shouldWaitForAutomation(target?.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation)
+        (!target ||
+          shouldWaitForAutomation(target.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation))
       ) {
         return {};
       }
       const ownerSteer =
         ownerInput &&
+        target &&
         (await prepareOwnerSteer(
           params,
           activeOperation,

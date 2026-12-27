@@ -406,7 +406,8 @@ agent-to-agent, incognito, and sandbox restrictions still apply. See
 A send-only caller gets a reply only while it waits. Send-only access does not protect you
 from what a target with more privileges does.
 
-Removing access does not cancel a message that the target already accepted.
+Removing access does not cancel a message that the target already accepted. The exception is a
+message sent as you that a running turn has not read yet, where the runtime can withdraw it.
 
 An operator with `operator.sessions.write` can use `steer` and `notify` for sessions they
 created.
