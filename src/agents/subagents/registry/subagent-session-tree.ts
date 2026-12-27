@@ -1,8 +1,10 @@
 import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 export type AdmittedSubagentOwner = {
   key: string;
@@ -34,9 +36,11 @@ export function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagen
   return (
     (!owner.agentId || (agent !== undefined && normalizeAgentId(agent) === owner.agentId)) &&
     (storePath === undefined || owner.storePaths.includes(storePath)) &&
-    (entry.completionRequesterSessionId === undefined ||
-      owner.sessionId === undefined ||
-      entry.completionRequesterSessionId === owner.sessionId)
+    (!entry.completionRequesterSessionId ||
+      matchesSubagentChildSessionIdentity(
+        { childSessionIdentity: owner.sessionId ? { sessionId: owner.sessionId } : undefined },
+        { sessionId: entry.completionRequesterSessionId },
+      ))
   );
 }
 
@@ -44,13 +48,19 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
   const runs = new Set<SubagentRunRecord>();
   const parentsByKey = new Map<string, SubagentRunRecord[]>();
   const ownsRoot = (entry: SubagentRunRecord) => isOwnedByAdmittedSession(entry, owner);
-  const spawnedBy = (entry: SubagentRunRecord, parent: SubagentRunRecord) =>
-    (!entry.requesterTurnRunId ||
-      !subagentRuns.has(entry.requesterTurnRunId) ||
-      entry.requesterTurnRunId === parent.runId) &&
-    (entry.completionRequesterSessionId === undefined ||
-      parent.childSessionIdentity?.sessionId === undefined ||
-      entry.completionRequesterSessionId === parent.childSessionIdentity.sessionId);
+  const spawnedBy = (entry: SubagentRunRecord, parent: SubagentRunRecord) => {
+    const spawner = entry.requesterTurnRunId
+      ? subagentRuns.get(entry.requesterTurnRunId)
+      : undefined;
+    return (
+      (!spawner || isSameSubagentRunOwner(spawner, parent)) &&
+      (!entry.completionRequesterSessionId ||
+        matchesSubagentChildSessionIdentity(parent, {
+          sessionId: entry.completionRequesterSessionId,
+          lifecycleRevision: entry.completionRequesterLifecycleRevision,
+        }))
+    );
+  };
   const belongs = (entry: SubagentRunRecord) =>
     ownsRoot(entry) ||
     (parentsByKey.get(resolveControllerSessionKey(entry)) ?? []).some((parent) =>

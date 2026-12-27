@@ -171,8 +171,8 @@ export function forceKillAdmittedSession(params: {
     throw new SessionForceKillReadError(params.sessionKey, snapshot.error);
   }
   const session = snapshot.value;
-  const entry = session.entry;
-  if (!entry) {
+  const sessionEntry = session.entry;
+  if (!sessionEntry) {
     return {
       receipt: { found: false, sessionKey: session.canonicalKey },
       cleanup: Promise.resolve(),
@@ -180,7 +180,7 @@ export function forceKillAdmittedSession(params: {
   }
   const sessionKey = session.canonicalKey;
   const agentId = normalizeAgentId(session.agentId);
-  const sessionId = entry.sessionId;
+  const sessionId = sessionEntry.sessionId;
   const physicalStorePath = session.readSource?.path;
   const target = captureSessionTarget({
     storeScope: session.storePath,
@@ -304,7 +304,7 @@ export function forceKillAdmittedSession(params: {
     sessionKey,
     agentId,
     sessionId,
-    lifecycleRevision: entry.lifecycleRevision,
+    lifecycleRevision: sessionEntry.lifecycleRevision,
     plan,
     mark,
     held,
