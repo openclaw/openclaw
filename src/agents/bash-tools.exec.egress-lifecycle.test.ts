@@ -406,11 +406,11 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
 
   it("runs without the proxy only when it does not limit traffic", async () => {
     const owner = await createInvocation("egress-opt-out");
-    const args = {
+    const proxiedArgs = {
       command: 'printf "proxy=%s ca=%s" "${HTTPS_PROXY:-none}" "${NODE_EXTRA_CA_CERTS:-none}"',
-      secretProxy: false,
       yieldMs: 30_000,
     };
+    const args = { ...proxiedArgs, secretProxy: false };
     await expect(owner.exec(args)).rejects.toThrow("secrets.egressProxy.allowedHosts");
     expect(createExecSchema({ host: "gateway" }).properties).not.toHaveProperty("secretProxy");
 
@@ -439,7 +439,7 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     const text = collectTextContentBlocks((await owner.exec(args)).content).join("\n");
     expect(text).toContain("proxy=http://operator.example:8080 ca=none");
     expect(text).toContain("Secret proxy off for this command");
-    const proxied = await owner.exec({ ...args, secretProxy: undefined });
+    const proxied = await owner.exec(proxiedArgs);
     expect(collectTextContentBlocks(proxied.content).join("\n")).toContain("@127.0.0.1:");
   });
 
