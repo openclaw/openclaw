@@ -71,7 +71,7 @@ export class DiscordRealtimeSpeakerSession {
     DiscordRealtimeRecordingInput,
     ReturnType<typeof createDeferred<void>>
   >();
-  private readonly questionWrites = new WeakMap<DiscordRealtimeRecordingInput, Promise<void>>();
+  private responseStartedAt: number | undefined;
   private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -355,6 +355,7 @@ export class DiscordRealtimeSpeakerSession {
           }
         }
         this.responseInput = undefined;
+        this.responseStartedAt = undefined;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -638,17 +639,15 @@ export class DiscordRealtimeSpeakerSession {
     }
     this.lastReplyInput = undefined;
     this.responseInput = undefined;
+    this.responseStartedAt = undefined;
     this.replyInputs.length = 0;
     this.pendingQuestions.length = 0;
   }
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
     const input = this.pendingQuestions.shift();
-    const stored = this.recording.transcript(text);
+    this.recording.transcript(text, input);
     if (input) {
-      if (stored) {
-        this.questionWrites.set(input, stored);
-      }
       this.questionReady.get(input)?.resolve();
     }
     return input;
@@ -672,7 +671,7 @@ export class DiscordRealtimeSpeakerSession {
       logger.warn("discord voice: assistant transcript backlog exceeded");
       return;
     }
-    const startedAt = Date.now();
+    const startedAt = this.responseStartedAt;
     const providerEpoch = this.providerContinuityEpoch;
     const index = this.replyInputs.indexOf(input);
     if (index >= 0) {
@@ -689,7 +688,7 @@ export class DiscordRealtimeSpeakerSession {
         }
       }
       const question = this.questionReady.get(input);
-      if (input.unavailable && question) {
+      if (input.unavailable && question && !this.recording.writeFor(input)) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
@@ -703,9 +702,9 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      const stored = this.questionWrites.get(input);
-      if (stored) {
-        await stored;
+      const stored = this.recording.writeFor(input);
+      if (stored && !(await stored) && input.unavailable) {
+        return;
       }
       if (
         this.assistantIsClosed ||
@@ -796,6 +795,7 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      this.responseStartedAt = Date.now();
       this.responseInput = this.replyInputs.at(-1);
       this.playback.beginResponse();
     }

@@ -106,12 +106,17 @@ export async function processDiscordVoiceSegment(
     return { status: "empty", conversationAuthorized };
   }
   if (recording?.capture.isCurrent()) {
-    await publishRecordingUtterance(
-      recording.capture,
-      entry,
-      { id: userId, label: speakerLabel },
-      { text: transcript, startedAt: recording.startedAt },
-    );
+    try {
+      await publishRecordingUtterance(
+        recording.capture,
+        entry,
+        { id: userId, label: speakerLabel },
+        { text: transcript, startedAt: recording.startedAt },
+      );
+    } catch (error) {
+      logger.warn(`discord voice: participant append failed: ${formatErrorMessage(error)}`);
+      return { status: "excluded" };
+    }
   }
   return { status: "transcribed", text: transcript, conversationAuthorized };
 }

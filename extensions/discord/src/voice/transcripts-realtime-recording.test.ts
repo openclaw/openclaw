@@ -344,6 +344,83 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it.each(["release", "leave"] as const)(
+    "holds a combined question behind an earlier write on %s",
+    async (mode) => {
+      const f = await fixture("bidi", false, { tools: { media: { audio: { enabled: false } } } });
+      const gate = createDeferred<void>();
+      await startTranscripts(f.manager, f.sink);
+      const send = async (marker: number) => {
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, marker));
+        await receiving;
+        await f.entry.processingQueue;
+      };
+      await send(1);
+      const provider = lastRealtimeBridgeParams();
+      f.sink.mockImplementationOnce(() => gate.promise);
+      provider.onTranscript?.("user", "Earlier.", true);
+      const texts = () => f.sink.mock.calls.map(([row]) => row.text);
+      try {
+        await send(2);
+        await send(3);
+        provider.onTranscript?.("user", "Combined?", true);
+        provider.onTranscript?.("assistant", "Reply.", true);
+        if (mode === "leave") {
+          const leaving = f.manager.leave({ guildId: "g1" });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 30);
+          });
+          gate.resolve();
+          await leaving;
+        } else {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 550);
+          });
+          expect(texts()).toEqual(["Earlier."]);
+          gate.resolve();
+        }
+        await vi.waitFor(() => expect(texts()).toEqual(["Earlier.", "Combined?", "Reply."]));
+      } finally {
+        gate.resolve();
+      }
+    },
+  );
+
+  it("keeps the observed response start rather than the final arrival time", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "one" });
+      clock.mockReturnValue(start + 3000);
+      provider.onTranscript?.("assistant", "Reply.", true);
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
+    expect(f.sink.mock.calls[1]![0].startedAt).toBe(new Date(start).toISOString());
+  });
+
+  it("keeps an untimed answer after a batch sink rejection", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    f.sink.mockRejectedValueOnce(new Error("one failed append"));
+    await f.audio(OWNER, 1);
+    lastRealtimeBridgeParams().onTranscript?.("assistant", "Reply.", true);
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
+    expect(f.sink.mock.calls[1]![0]).toMatchObject({
+      text: "Reply.",
+      speaker: { id: "assistant" },
+    });
+    expect(f.sink.mock.calls[1]![0]).not.toHaveProperty("startedAt");
+  });
+
   it("does not attribute an untagged participant final to an earlier active response", async () => {
     const f = await fixture("bidi");
     const batch = createDeferred<void>();
