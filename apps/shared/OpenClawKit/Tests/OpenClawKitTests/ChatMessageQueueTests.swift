@@ -471,6 +471,17 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == gatewayOrder.map(\.id))
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
+
+        // Another message still waits: it stays behind the released one, not ahead of the reply.
+        model.replaceMessages([question, followUp, later, answer])
+        for (message, run) in [(followUp, "b"), (later, "c")] {
+            model.outboxCommandIDsByMessageID[message.id] = run
+            model.outboxMessageIDsByCommandID[run] = message.id
+            model.outboxStatesByMessageID[message.id] = .confirming
+            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        }
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messages.map(\.id) == [question, answer, followUp, later].map(\.id))
     }
 
     enum MergedRow: CaseIterable { case withReceipts, beforeReceipts, offPage }

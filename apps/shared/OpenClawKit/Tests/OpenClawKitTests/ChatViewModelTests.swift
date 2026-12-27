@@ -13337,7 +13337,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
-    @Test(arguments: ["followed", "started", "snapshot", "queue"])
+    @Test(arguments: ["followed", "started", "snapshot", "queue", "alone"])
     func `stop leaves the messages waiting behind the reply`(known: String) async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
@@ -13362,14 +13362,15 @@ struct ChatViewModelTests {
         _ = await stopping.increment()
         await MainActor.run {
             // The Gateway lists queued inputs with the reply, in ID order.
-            vm.updateActiveSessionRunIDs(["a-waiting", "z-reply"])
+            vm.updateActiveSessionRunIDs(known == "alone" ? ["a-waiting"] : ["a-waiting", "z-reply"])
+            vm.gatewayHeldInputRunIDs = known == "alone" ? ["a-waiting"] : []
             if known == "followed" { vm.pendingRuns = ["z-reply"] }
             if known == "started" { vm.acceptLiveRunSequence(runID: "z-reply", sequence: 1) }
             vm.abort()
         }
         await waitForObservedState { !vm.isAborting }
 
-        #expect(await transport.calls.abortedRunIds == ["z-reply"])
+        #expect(await transport.calls.abortedRunIds == (known == "alone" ? [] : ["z-reply"]))
     }
 
     @Test func `abort requests do not clear pending until aborted event`() async throws {

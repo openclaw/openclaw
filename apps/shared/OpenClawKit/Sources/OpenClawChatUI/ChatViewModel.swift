@@ -913,7 +913,10 @@ public final class OpenClawChatViewModel {
                     stopping = try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
                         .replyingRunIDs(among: runIDs)
                 } catch {
-                    if self.currentAbortKey == abortKey { self.reportChatLoadFailure(error) }
+                    if self.currentAbortKey == abortKey {
+                        self.reportFailure(
+                            String(localized: "Couldn’t stop the reply. Try again."), error, while: "stop")
+                    }
                 }
             }
             for runID in stopping {
