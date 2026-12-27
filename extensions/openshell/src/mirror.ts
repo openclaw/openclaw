@@ -26,6 +26,20 @@ async function isOwnedMirrorStage(directory: string): Promise<boolean> {
   return marker?.isFile() === true && marker.size === 0;
 }
 
+function normalizeMirrorExcludedName(name: string, literalNames: boolean): string {
+  return literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name);
+}
+
+function hasKnownMirrorIdentity(
+  left: { dev: bigint | number; ino: bigint | number },
+  right: { dev: bigint | number; ino: bigint | number },
+): boolean {
+  return (
+    process.platform !== "win32" ||
+    (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n)
+  );
+}
+
 function createExcludeMatcher(
   hostRoot: string,
   relativeDir: string,
@@ -35,7 +49,7 @@ function createExcludeMatcher(
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
   let aliases: Promise<ShadowMatcher> | undefined;
   return async (name: string) => {
-    if (excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name))) {
+    if (excluded.has(normalizeMirrorExcludedName(name, literalNames))) {
       return true;
     }
     if (
@@ -140,6 +154,18 @@ async function isMirrorOwnedRecoveryDirectory(directory: string): Promise<boolea
   return stats?.isDirectory() === true && (await isOwnedMirrorStage(directory));
 }
 
+export async function isMirrorHostOnlyChild(
+  parentDirectory: string,
+  name: string,
+  depth: number,
+): Promise<boolean> {
+  const candidatePath = path.join(parentDirectory, name);
+  if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
+    return true;
+  }
+  return await matchesMirrorExcludedComponent(parentDirectory, name, depth);
+}
+
 async function matchesMirrorExcludedComponent(
   parentDirectory: string,
   name: string,
@@ -148,7 +174,7 @@ async function matchesMirrorExcludedComponent(
   const excludeDirs =
     depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
   const excludeSet = depth === 0 ? DEFAULT_MIRROR_EXCLUDE_SET : NESTED_MIRROR_EXCLUDE_SET;
-  if (excludeSet.has(depth === 0 ? normalizeLowercaseStringOrEmpty(name) : name.toLowerCase())) {
+  if (excludeSet.has(normalizeMirrorExcludedName(name, depth !== 0))) {
     return true;
   }
   const candidatePath = path.join(parentDirectory, name);
@@ -161,13 +187,10 @@ async function matchesMirrorExcludedComponent(
     if (!excludedStats || !sameFileIdentity(candidateStats, excludedStats)) {
       continue;
     }
-    const knownIdentity =
-      process.platform !== "win32" ||
-      (candidateStats.dev !== 0n &&
-        candidateStats.ino !== 0n &&
-        excludedStats.dev !== 0n &&
-        excludedStats.ino !== 0n);
-    if (knownIdentity && (candidateStats.isDirectory() || candidateStats.nlink === 1n)) {
+    if (
+      hasKnownMirrorIdentity(candidateStats, excludedStats) &&
+      (candidateStats.isDirectory() || candidateStats.nlink === 1n)
+    ) {
       return true;
     }
   }
@@ -189,17 +212,15 @@ async function directoryContainsMirrorHostOnlyPath(
   }
   for (const name of names) {
     const candidatePath = path.join(directory, name);
-    if (await matchesMirrorExcludedComponent(directory, name, depth)) {
+    if (await isMirrorHostOnlyChild(directory, name, depth)) {
       return true;
     }
     const child = await lstatIfExists(candidatePath, "ENOENT");
-    if (child?.isDirectory()) {
-      if (await isOwnedMirrorStage(candidatePath)) {
-        return true;
-      }
-      if (await directoryContainsMirrorHostOnlyPath(candidatePath, depth + 1)) {
-        return true;
-      }
+    if (
+      child?.isDirectory() &&
+      (await directoryContainsMirrorHostOnlyPath(candidatePath, depth + 1))
+    ) {
+      return true;
     }
   }
   return false;
@@ -273,9 +294,7 @@ export async function createMirrorShadowMatcher(
             if (!left || !right || !sameFileIdentity(left, right)) {
               continue nextShadow;
             }
-            const knownIdentity =
-              process.platform !== "win32" ||
-              (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n);
+            const knownIdentity = hasKnownMirrorIdentity(left, right);
             if (knownIdentity && (left.isDirectory() || left.nlink === 1n)) {
               continue;
             }

@@ -18,7 +18,11 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
-import { containsMirrorHostOnlyPath, isMirrorHostOnlyPath } from "./mirror.js";
+import {
+  containsMirrorHostOnlyPath,
+  isMirrorHostOnlyChild,
+  isMirrorHostOnlyPath,
+} from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,
@@ -101,10 +105,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (isMirrorHostOnlyError(err)) {
         throw err;
       }
-      throw new Error(
-        `Sandbox boundary checks failed; cannot list directories: ${target.containerPath}`,
-        { cause: err },
-      );
+      throw toSandboxMutationError(err, "list directories", target.containerPath);
     }
     const hostPath = target.hostPath;
     const root = await fsRoot(target.mountHostRoot);
@@ -113,13 +114,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
-      if (
-        await isMirrorHostOnlyPath(
-          target.mountHostRoot,
-          [...baseParts, name],
-          target.mirrorDepthOffset,
-        ).catch(() => true)
-      ) {
+      const childDepth = target.mirrorDepthOffset + baseParts.length;
+      if (await isMirrorHostOnlyChild(hostPath, name, childDepth).catch(() => true)) {
         continue;
       }
       entries.push({ name, isDirectory });
@@ -167,7 +163,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (method === "create" && error instanceof FsSafeError && error.code === "already-exists") {
         return "exists";
       }
-      throw error;
+      throw toSandboxMutationError(error, action, target.containerPath);
     }
     await this.backend.syncLocalPathToRemote(hostPath, target.containerPath, {
       localRoot: target.mountHostRoot,
@@ -263,10 +259,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (isOptionalReadAbsentError(err)) {
         return null;
       }
-      throw new Error(
-        `Sandbox boundary checks failed; cannot inspect files: ${target.containerPath}`,
-        { cause: err },
-      );
+      throw toSandboxMutationError(err, "inspect files", target.containerPath);
     }
     await this.assertNotMirrorExcluded(target, "inspect files");
     const stats = await lstatIfExists(hostPath, "ENOENT_OR_ENOTDIR");
@@ -304,11 +297,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         throw error;
       }
       if (hasNativeFsPath(error)) {
-        const reason = extractErrorCode(error) ?? "error";
-        throw new Error(
-          `Sandbox boundary checks failed; cannot ${action}: ${target.containerPath} (${reason})`,
-          { cause: error },
-        );
+        throw toSandboxMutationError(error, action, target.containerPath);
       }
       throw error;
     }
@@ -595,17 +584,27 @@ function toSandboxMutationError(error: unknown, action: string, containerPath: s
   const reason = mirrorRefusalReason(error);
   return Object.assign(
     new Error(`Sandbox boundary checks failed; cannot ${action}: ${containerPath} (${reason})`, {
-      cause: error,
+      cause: toSanitizedCause(error, containerPath, reason),
     }),
     { code: reason },
   );
 }
 
+function toSanitizedCause(error: unknown, containerPath: string, reason: string): Error {
+  const message = `Sandbox path refusal: ${containerPath} (${reason})`;
+  if (error instanceof FsSafeError) {
+    return new FsSafeError(error.code, message);
+  }
+  const code = extractErrorCode(error);
+  return code ? Object.assign(new Error(message), { code }) : new Error(message);
+}
+
 function toSandboxReadError(error: unknown, containerPath: string, normalizeAbsent = false): Error {
+  const reason = mirrorRefusalReason(error);
   const cause =
     normalizeAbsent && isOptionalReadAbsentError(error)
-      ? new FsSafeError("not-found", "file not found", { cause: error })
-      : error;
+      ? new FsSafeError("not-found", "file not found")
+      : toSanitizedCause(error, containerPath, reason);
   return new Error(`Sandbox boundary checks failed; cannot read files: ${containerPath}`, {
     cause,
   });

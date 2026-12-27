@@ -464,6 +464,9 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
         "Sandbox boundary checks failed; cannot inspect files: /sandbox/blocked (EACCES)",
       );
       expect((statError as Error).message).not.toContain(workspaceDir);
+      const statCause = String((statError as { cause?: unknown }).cause ?? "");
+      expect(statCause).toContain("/sandbox/blocked");
+      expect(statCause).not.toContain(workspaceDir);
       await expect(bridge.readFile({ filePath: "blocked/secret.txt" })).rejects.toThrow();
     } finally {
       await fs.chmod(blocked, 0o700);
@@ -524,6 +527,9 @@ it.runIf(process.platform !== "win32")(
       "Sandbox boundary checks failed; cannot read files: /sandbox/subdir/secret.txt",
     );
     expect((error as Error).message).not.toContain(workspaceDir);
+    const causeText = String((error as { cause?: unknown }).cause ?? "");
+    expect(causeText).toContain("/sandbox/subdir/secret.txt");
+    expect(causeText).not.toContain(workspaceDir);
   },
 );
 
@@ -542,6 +548,9 @@ it.runIf(process.platform !== "win32")(
       "Sandbox boundary checks failed; cannot write files: /sandbox/alias/escape.txt (symlink)",
     );
     expect((error as Error).message).not.toContain(workspaceDir);
+    const causeText = String((error as { cause?: unknown }).cause ?? "");
+    expect(causeText).toContain("/sandbox/alias/escape.txt");
+    expect(causeText).not.toContain(workspaceDir);
   },
 );
 
