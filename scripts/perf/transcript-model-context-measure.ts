@@ -37,8 +37,10 @@ const { values } = parseArgs({
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
     "outbox-writes": { type: "boolean", default: false },
+    "profile-state-writes": { type: "boolean", default: false },
   },
 });
+assert(!(values["outbox-writes"] && values["profile-state-writes"]), "Select one write workload");
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
 const { reader } = values;
@@ -122,7 +124,23 @@ const outbox = values["outbox-writes"]
   ? await import("../../src/agents/harness/context-engine-turn-outbox.kernel.worker.js")
   : undefined;
 
-function writeOutbox(scope: (typeof scopes)[number]) {
+const profileState = values["profile-state-writes"]
+  ? await import("../../src/agents/auth-profiles/sqlite-json-write.js")
+  : undefined;
+const withWrites = Boolean(outbox || profileState);
+
+function writeBetweenReads(scope: (typeof scopes)[number]) {
+  const options = { agentId: scope.agentId, path: scope.storePath, env };
+  if (profileState) {
+    runOpenClawAgentWriteTransaction(
+      ({ db }) =>
+        profileState.writeAuthProfileJsonCell(db, "state", "agent", {
+          usageStats: { synthetic: { lastUsed: Date.now() } },
+        }),
+      options,
+    );
+    return;
+  }
   assert(outbox);
   const input = {
     engineId: "synthetic",
@@ -140,7 +158,6 @@ function writeOutbox(scope: (typeof scopes)[number]) {
       role: "user" as const,
     },
   };
-  const options = { agentId: scope.agentId, path: scope.storePath, env };
   runOpenClawAgentWriteTransaction(
     (database) => outbox.enqueueContextEngineTurnIntent({ database, ...input }),
     options,
@@ -247,7 +264,7 @@ const observeStatement = (event: unknown) => {
   if (measuring) {
     statementCount += 1;
     if (
-      outbox &&
+      withWrites &&
       event &&
       typeof event === "object" &&
       "sql" in event &&
@@ -303,8 +320,8 @@ try {
       const golden = JSON.stringify(latest);
       for (let index = 0; index < warmups; index++) {
         const scope = scopes[index % sessions]!;
-        if (outbox) {
-          writeOutbox(scope);
+        if (withWrites) {
+          writeBetweenReads(scope);
         }
         read(scope);
       }
@@ -322,8 +339,8 @@ try {
       let eventCount = 0;
       for (let index = 0; index < iterations; index++) {
         const scope = scopes[index % sessions]!;
-        if (outbox) {
-          writeOutbox(scope);
+        if (withWrites) {
+          writeBetweenReads(scope);
         }
         if (probe) {
           withOpenClawAgentDatabaseReadOnly(
@@ -373,6 +390,7 @@ try {
         eventCount,
         statementCount,
         outboxWrites: outbox ? { turns: iterations, navigationQueries } : undefined,
+        profileStateWrites: profileState ? { turns: iterations, navigationQueries } : undefined,
         eventsPerRead: latest.length,
         firstSessionEventBytes: Buffer.byteLength(golden),
         firstSessionEventSha256: hash("sha256", golden),
@@ -380,10 +398,10 @@ try {
         readMs: latencies ? summarizeBenchmarkTimings(latencies) : undefined,
         wallMs: values.mode === "timing" ? wallMs : undefined,
         cpuMs: values.mode === "timing" ? (cpu.user + cpu.system) / 1000 : undefined,
-        [outbox ? "cpuUsPerIteration" : "cpuUsPerRead"]:
+        [withWrites ? "cpuUsPerIteration" : "cpuUsPerRead"]:
           values.mode === "timing" ? (cpu.user + cpu.system) / iterations : undefined,
         allocatedBytes,
-        [outbox ? "allocatedBytesPerIteration" : "allocatedBytesPerRead"]:
+        [withWrites ? "allocatedBytesPerIteration" : "allocatedBytesPerRead"]:
           allocatedBytes === undefined ? undefined : allocatedBytes / iterations,
         gcMs: values.mode === "timing" ? pauses.reduce((sum, pause) => sum + pause, 0) : undefined,
         gcCount: values.mode === "timing" ? pauses.length : undefined,
