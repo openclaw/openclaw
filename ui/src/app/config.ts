@@ -31,7 +31,7 @@ type ApplicationConfig = {
   readOnlyConfig?: ReadOnlyConfigNotice;
   embedSandboxMode: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls: boolean;
-  automaticallyFetchFavicons: boolean;
+  automaticallyFetchFavicons?: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
   audioRecordingsEnabled?: boolean;
@@ -75,7 +75,6 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   environment: null,
   embedSandboxMode: "strict",
   allowExternalEmbedUrls: false,
-  automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
   audioRecordingsEnabled: false,

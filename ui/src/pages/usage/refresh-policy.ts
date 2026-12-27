@@ -50,6 +50,12 @@ export class UsageRefreshPolicy {
     }
   }
 
+  restartProviderRetries(): void {
+    this.pollPending = false;
+    this.resetRetryCycle();
+    this.markProviderLoaded(null);
+  }
+
   resetPayload(): void {
     this.sessionsLoadedAtMs = null;
     this.providerLoadedAtMs = null;

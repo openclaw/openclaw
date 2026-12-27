@@ -737,7 +737,7 @@ extension OpenClawChatViewModel {
         self.appendFinalChatMessageIfPresent(chat)
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
-        return self.clearStreamingActivityAfterHistory(context)
+        return self.clearStreamingActivityAfterHistory(context, endedRun: terminalRunID)
     }
 
     private func presentRunFailure(_ chat: OpenClawChatEventPayload, runID: String) {
@@ -1272,7 +1272,7 @@ extension OpenClawChatViewModel {
         }
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
-        return self.clearStreamingActivityAfterHistory(context)
+        return self.clearStreamingActivityAfterHistory(context, endedRun: evt.runId)
     }
 
     /// Words the transcript already records leave with the run. Otherwise a finished run keeps its
@@ -1280,7 +1280,10 @@ extension OpenClawChatViewModel {
     /// (`liveText` hides recorded words). Clearing them at a terminal event that carried no reply
     /// left the turn with neither for that round trip; the transcript collapsed and lost its
     /// scroll position.
-    private func clearStreamingActivityAfterHistory(_ context: HistoryRequest) -> Task<Void, Never> {
+    private func clearStreamingActivityAfterHistory(
+        _ context: HistoryRequest,
+        endedRun runID: String) -> Task<Void, Never>
+    {
         #if os(iOS)
         let waitingForToolReceipts = !self.toolActivities.isEmpty
         #else
@@ -1288,7 +1291,7 @@ extension OpenClawChatViewModel {
         let waitingForToolReceipts = self.cliAssistantStream != nil && !self.toolActivities.isEmpty
         #endif
         if !waitingForToolReceipts, self.liveText(self.streamingAssistantText) == nil {
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runID)
         }
         return Task {
             _ = await self.refreshHistoryAfterRun(historyRequest: context)
@@ -1297,11 +1300,11 @@ extension OpenClawChatViewModel {
             #if os(iOS)
             // A stopped run's visible steps stay, settled, until history records their calls.
             if self.messages.last?.isInterruptedReply == true {
-                self.settleToolActivitiesAfterStop()
+                self.settleToolActivities(ofStoppedRun: runID)
                 return
             }
             #endif
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runID)
         }
     }
 
@@ -1337,13 +1340,13 @@ extension OpenClawChatViewModel {
 
     func finishPendingRunAfterTerminalOkSendAck(_ response: OpenClawChatSendResponse) {
         self.retirePendingRun(response.runId, hapticEvent: .runCompleted)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: response.runId)
     }
 
     func finishPendingRunIfTerminalSendAck(_ response: OpenClawChatSendResponse) -> Bool {
         guard response.status == "timeout" || response.status == "error" else { return false }
         self.removePendingLocalUserEcho(for: response.runId)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: response.runId)
         self.errorText = String(localized: "Couldn’t send your message.")
         self.retirePendingRun(response.runId, hapticEvent: .runFailed)
         self.logDiagnostic(
@@ -1398,7 +1401,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t finish the reply.")
             #endif
             self.retirePendingRun(runId, hapticEvent: .runFailed)
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runId)
             return false
         }
         if refresh.applied, refresh.supportsInFlightRunState {
@@ -1422,7 +1425,7 @@ extension OpenClawChatViewModel {
         }
         if refresh.applied, terminalState == .completed, allowNoOutputCompletion {
             self.retirePendingRun(runId, hapticEvent: .runCompleted)
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runId)
             return false
         }
         return true
@@ -1442,7 +1445,7 @@ extension OpenClawChatViewModel {
     func clearPendingRunIfAssistantMessagePresent(runId: String, after timestamp: Double) -> Bool {
         guard let hapticEvent = assistantHapticEvent(after: timestamp) else { return false }
         self.retirePendingRun(runId, hapticEvent: hapticEvent)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: runId)
         return true
     }
 

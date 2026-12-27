@@ -73,8 +73,9 @@ const mocks = vi.hoisted(() => ({
   })),
   loadProviderUsageSummary: vi.fn(async (): Promise<UsageSummary> => emptyUsageSummary()),
   listProviderUsagePluginDescriptors: vi.fn(() => [
-    { provider: "anthropic", displayName: "Claude" },
-    { provider: "deepseek", displayName: "DeepSeek" },
+    { provider: "anthropic", displayName: "Claude", profileTypes: ["oauth"] },
+    { provider: "legacy", displayName: "Legacy" },
+    { provider: "deepseek", displayName: "DeepSeek", profileTypes: ["api_key"] },
     { provider: "openai", displayName: "OpenAI" },
   ]),
 }));
@@ -546,6 +547,39 @@ describe("models.authStatus", () => {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("only offers usage on the exact credential kinds an active plugin can read", async () => {
+    await useRealHealth();
+    setPreparedAuthStore({
+      version: 1,
+      profiles: {
+        plan: oauthCredential("anthropic"),
+        admin: { type: "api_key", provider: "anthropic", key: "fixture" },
+        credits: { type: "api_key", provider: "deepseek", key: "fixture" },
+        inactive: {
+          type: "api_key",
+          provider: "deepseek",
+          key: "fixture-inactive",
+          setup: { modelRef: "deepseek/chat", configJson: "{}", replacement: true },
+        },
+        unsupported: oauthCredential("no-usage"),
+        providerOnly: oauthCredential("legacy"),
+      },
+    });
+    const options = createOptions({ agentId: "main" });
+    await handler(options);
+    const result = firstRespondCall(options)?.[1] as ModelAuthStatusResult;
+    const profiles = result.providers.flatMap((provider) => provider.profiles);
+    expect(profiles.find((profile) => profile.profileId === "inactive")).toMatchObject({
+      reasonCode: "setup_inactive",
+    });
+    expect(
+      profiles
+        .filter((profile) => profile.accountUsage)
+        .map((profile) => profile.profileId)
+        .toSorted(),
+    ).toEqual(["credits", "plan"]);
   });
 
   it("reports rejection only for the effective setup key without exposing account details", async () => {

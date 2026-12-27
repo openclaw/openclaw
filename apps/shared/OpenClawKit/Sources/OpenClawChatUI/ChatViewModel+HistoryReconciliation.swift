@@ -715,23 +715,29 @@ extension OpenClawChatViewModel {
     /// Retained local rows keep their place after their nearest surviving predecessor, or before their nearest
     /// surviving successor when no predecessor survives. A row with neither is newer than every history row and
     /// goes to the end. Appending them moved unpersisted voice consult answers below every later turn.
+    /// A user message follows every row it was sent after, even one that history moved below its neighbor.
     static func insertingRetainedMessages(
         _ retainedIDs: Set<UUID>,
         from previous: [OpenClawChatMessage],
         into reconciled: [OpenClawChatMessage]) -> [OpenClawChatMessage]
     {
         guard !retainedIDs.isEmpty else { return reconciled }
-        let anchors = Set(reconciled.lazy.map(\.id))
+        let anchors = Dictionary(
+            reconciled.lazy.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first })
         var retained: [UUID?: [Int]] = [:]
         var firstAnchor: UUID?
         var anchor: UUID?
+        var lastAnchor: (id: UUID, position: Int)?
         var count = 0
         for index in previous.indices {
             let id = previous[index].id
-            if anchors.contains(id) {
+            if let position = anchors[id] {
                 firstAnchor = firstAnchor ?? id
                 anchor = id
+                if position >= lastAnchor?.position ?? 0 { lastAnchor = (id, position) }
             } else if retainedIDs.contains(id) {
+                if previous[index].role.lowercased() == "user" { anchor = lastAnchor?.id }
                 retained[anchor, default: []].append(index)
                 count += 1
             }
