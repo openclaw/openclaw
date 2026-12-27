@@ -34,8 +34,10 @@ Commands and their replies are part of the history. Login, pairing, and sensitiv
 `/side` are not saved. Editing or deleting a message in the channel does not change
 the saved history.
 
-A chat session without a name gets a topic title in the background. Names you set
-yourself are kept.
+OpenClaw names new chats in the background. If you send only links, or fewer than
+four words without a link, it waits for the first turn to finish and uses the start
+of the reply for context. Text with a link starts naming immediately. A name you set
+yourself always wins.
 
 ## DM isolation
 

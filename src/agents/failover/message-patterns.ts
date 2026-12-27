@@ -309,11 +309,12 @@ function matchesErrorPatterns(raw: string, patterns: readonly ErrorPattern[]): b
 export function matchesFormatErrorPattern(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.format);
 }
-export function isUnsupportedReasoningEffortParameterError(raw: string): boolean {
+export function isUnsupportedReasoningEffortParameterError(raw: string, code?: string): boolean {
   if (/supported values(?: are)?:/i.test(raw)) {
     return false;
   }
   return (
+    code === "unsupported_parameter" ||
     /\b(?:unknown|unrecognized|unsupported|unexpected)\s+(?:field|parameter|(?:keyword\s+)?argument)\s*:?\s*["'`\\]*reasoning_effort(?![\w./-])/i.test(
       raw,
     ) ||

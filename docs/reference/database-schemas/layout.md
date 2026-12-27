@@ -171,6 +171,30 @@ Desktops and app previews attached to a conversation stop when you reset or dele
 
 **Stop attached machines before you downgrade.** Older builds do not clean them up, so they keep running.
 
+### Guest worker tickets
+
+Only a configured internal guest runner uses `worker_guest_tickets`. This
+first-use table grants no access. One outstanding ticket per person reserves
+runtime on its UTC grant day, not while waiting. Retries and cancellations must
+match the original session ID, lifecycle revision, and canonical chat address.
+The table stores only their combined digest. Older address-only tickets can
+still reconcile or expire, but cannot be rebound to a session.
+Unconfirmed launches hold capacity across restarts and session deletion until
+reconciled. The queue prunes settled tickets after seven days.
+
+**Before downgrading a store that has used guest tickets:** stop new guest
+admissions, stop the guest workers, and reconcile every launch and teardown
+with the provider. Do not roll back while a hold is unresolved. Draining the
+queue does not remove its table. Even when the table is empty, the pre-feature
+schema-43 database port rejects it as unknown.
+
+Keep a verified backup of the current state. To roll back, restore a verified
+backup from before the ticket table was installed, using its matching older
+binary. Test the restore on a copy first. Reconcile or replay later writes
+from the retained current state only where their owners can do so safely. If
+there is no matching backup or later writes cannot be preserved, stay on the
+new version. Do not drop the table to force the port.
+
 ### Cloud repository workspaces
 
 Repository-only [cloud sessions](/gateway/cloud-workers#dispatching-a-session) keep checkpoints as bare Git repositories at `state/repository-workspaces/<workspace-id>.git`. They hold only changed files, so restoring a full checkout also needs the original upstream commit. **Back them up together with the shared and per-agent databases.**

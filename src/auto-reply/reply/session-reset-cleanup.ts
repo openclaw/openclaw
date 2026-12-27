@@ -2,6 +2,7 @@ import { clearPreparedEmbeddedAgentSettings } from "../../agents/agent-project-s
 import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
+import { createCausedAbortError } from "../../agents/run-termination.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
 import { stopRetainedSessionSends } from "../../agents/tools/sessions-send-self-hold.js";
 import { retainPreparedSessionGenerationFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -10,10 +11,7 @@ import { withSessionEntriesFromStoreInWorker } from "../../config/sessions/sessi
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import {
-  consumeSelectedSystemEventEntries,
-  peekSystemEventEntries,
-} from "../../infra/system-events.js";
+import { clearSystemEvents } from "../../infra/system-events.js";
 import {
   agentSessionKeysMatchByRequestKey,
   normalizeAgentId,
@@ -215,8 +213,10 @@ export function clearSessionResetRuntimeState(
     if (owner && owner !== normalizeAgentId(opts.agentId)) {
       continue;
     }
-    const queueKey = resolveSystemEventQueueKey(key, opts.agentId);
-    consumeSelectedSystemEventEntries(queueKey, peekSystemEventEntries(queueKey));
+    clearSystemEvents(
+      resolveSystemEventQueueKey(key, opts.agentId),
+      opts.cause === "reset" ? createCausedAbortError("reset") : undefined,
+    );
   }
 
   if (opts.activeReplySessionId) {

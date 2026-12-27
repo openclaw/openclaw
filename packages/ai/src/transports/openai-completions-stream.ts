@@ -574,6 +574,9 @@ export async function processCompletionsStream(
         flushGemmaToolCallRecoverer(false);
         sawNativeToolCallDelta = true;
         flushReasoningTagTextPartitioner(false);
+        for (const part of deepSeekTextFilter?.settle() ?? []) {
+          appendVisibleTextDelta(part);
+        }
         for (const toolCall of toolCallDeltas) {
           const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
           let block =
@@ -644,6 +647,9 @@ export async function processCompletionsStream(
   if (!finishReason && (directMode || options?.sawStreamDONE?.() === false)) {
     throw new Error("Stream ended without finish_reason");
   }
+  // Managed streams can end on a clean [DONE] without a finish_reason; settle
+  // there too so a call that only ever carried `null` keeps its typed error.
+  normalizeToolCallDeltas.settle();
   flushGemmaToolCallRecoverer();
   flushReasoningTagTextPartitioner();
   appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);

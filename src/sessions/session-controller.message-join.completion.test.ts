@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
+import { withImageCompletionSteering } from "../agents/image-completion-steering.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../auto-reply/reply/reply-tool-authority-inbound.js";
@@ -33,7 +34,7 @@ afterEach(() => testing.resetSessionControllerForTest());
 
 type Case = {
   wake?: "exec" | "cron";
-  sourceTool?: "subagent_announce" | "sessions_send";
+  sourceTool?: "subagent_announce" | "sessions_send" | "image_generate";
   sender?: string;
   senderIsOwner?: boolean;
   ingress?: "telegram" | "discord" | "webchat";
@@ -71,6 +72,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "deferred",
     { settleCwd: "other" },
   ],
+  ["requester guides an image completion", "accepted", { sourceTool: "image_generate" }],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
   [
@@ -162,6 +164,8 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     };
     const origin = c.omitOrigin ? undefined : aliceOrigin;
     const isWake = Boolean(c.wake);
+    const image = c.sourceTool === "image_generate";
+    const sourceSessionKey = image ? "image_generate:sample" : "agent:main:subagent:child";
     Object.assign(run.run, {
       agentId: "main",
       agentDir: state.agentDir(),
@@ -176,10 +180,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       messageProvider: provider,
       inputProvenance: {
         kind: isWake ? "internal_system" : "inter_session",
-        ...(isWake ? {} : { sourceSessionKey: "agent:main:subagent:child" }),
+        ...(isWake ? {} : { sourceSessionKey }),
         sourceTool: c.wake ?? c.sourceTool ?? "subagent_settle",
       },
-      requesterOrigin: isWake && !c.sameChat && !c.incumbentOrigin ? undefined : aliceOrigin,
+      requesterOrigin:
+        image || (isWake && !c.sameChat && !c.incumbentOrigin) ? undefined : aliceOrigin,
       ...(isWake && origin
         ? {
             internalEventExecution: {
@@ -204,7 +209,17 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       if (!operation) {
         throw new Error("Expected completion execution owner");
       }
-      await operation.bindToolAuthoritySnapshotAsync(prepareReplyRunToolAuthority(run, entry));
+      const prepare = () => prepareReplyRunToolAuthority(run, entry);
+      const snapshot = image
+        ? withImageCompletionSteering(
+            { origin: aliceOrigin, sourceSessionKey, sessionId: entry.sessionId },
+            prepare,
+          )
+        : prepare();
+      await operation.bindToolAuthoritySnapshotAsync(snapshot);
+      if (image) {
+        expect(operation.requesterPrincipalKey).toBeUndefined();
+      }
       const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
       const runId = `announce:requester-settle:${name}`;
       claimAgentRunContext(runId, {

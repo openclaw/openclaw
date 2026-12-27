@@ -132,8 +132,10 @@ Set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`, and deny `w
 
 | Key                                   | Default | Meaning                                                                                   |
 | ------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `tools.exec.applyPatch.workspaceOnly` | `true`  | `apply_patch` can change workspace files only, even without a sandbox.                    |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                     |
 | `tools.fs.workspaceOnly`              | Unset   | `true` limits `read`, `write`, `edit`, `apply_patch`, and image loading to the workspace. |
+
+Session permission modes can override both settings. Required workspace roots and sandbox limits still apply. See [apply_patch settings](/tools/apply-patch#settings).
 
 Do not use a broad folder such as your home directory as a workspace. It would expose `~/.openclaw`.
 

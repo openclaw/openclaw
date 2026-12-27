@@ -1,6 +1,9 @@
 {
   "id": "microsoft",
   "categories": ["voice"],
+  "homepage": "https://explore.microsoft.com/en-us/edge/features/read-aloud",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://www.microsoft.com/en-us/servicesagreement",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false

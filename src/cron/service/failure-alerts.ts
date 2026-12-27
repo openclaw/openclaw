@@ -211,6 +211,7 @@ export function resolveFailureAlert(
     > &
     Partial<Pick<CronStoredJob, "createdActor">>,
   resolvedPrimary?: CronDeliveryTrace["resolved"],
+  primaryWebhookReportsRun = true,
 ): ResolvedFailureAlert | null {
   const prepared = state.preparedFailureAlert;
   if (prepared) {
@@ -311,8 +312,13 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
-  // The primary webhook already reports errors. Suppress only after resolving overrides.
-  if (mode === "webhook" && primaryRoute?.mode === "webhook" && to === primaryRoute.to) {
+  // Suppress only after resolving overrides.
+  if (
+    primaryWebhookReportsRun &&
+    mode === "webhook" &&
+    primaryRoute?.mode === "webhook" &&
+    to === primaryRoute.to
+  ) {
     return null;
   }
   const explicitThread =
@@ -698,7 +704,9 @@ function buildFailureAlertPayload(params: {
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" && params.route.mode !== "webhook"
+    ...(params.status === "error" &&
+    params.route.mode !== "webhook" &&
+    refusal !== "automation-gateway-secret-changed"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");

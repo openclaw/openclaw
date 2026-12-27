@@ -12,7 +12,7 @@ import {
   renderComposerFixture,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { ContextNotice } from "./components/chat-composer-context.tsx";
+import { ChatComposerContextPanel, ContextNotice } from "./components/chat-composer-context.tsx";
 
 type ComposerOverrides = Parameters<typeof renderComposerFixture>[0];
 
@@ -98,7 +98,10 @@ const weekly = (provider: string, displayName: string, usedPercent: number) =>
   planProvider(provider, displayName, [["Week", usedPercent]]);
 
 beforeAll(async () => {
-  await import("./components/chat-composer-quota-metrics.tsx");
+  await Promise.all([
+    ChatComposerContextPanel.preload(),
+    import("./components/chat-composer-quota-metrics.tsx"),
+  ]);
 });
 
 afterEach(async () => {

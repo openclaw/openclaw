@@ -120,7 +120,10 @@ export async function inRun<T>(
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
   requesterOrigin?: RequesterOrigin,
-  session = { sessionKey: SESSION, sessionId: SESSION_ID },
+  session: { sessionKey: string; sessionId: string; agentId?: string } = {
+    sessionKey: SESSION,
+    sessionId: SESSION_ID,
+  },
 ) {
   const runAdmission = prepareAdmission(runId, "requester-cron-test", {
     cfg: runtimeConfig.getRuntimeConfig(),
@@ -133,8 +136,8 @@ export async function inRun<T>(
       runContext.getAdmittedRunDelegatedAuthority(admittedRun),
       "admitted run",
     );
-    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
-    registerAgentRunContext(runId, { agentId, ...session });
+    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? session.agentId ?? "main";
+    registerAgentRunContext(runId, { ...session, agentId });
     const caller = {
       agentId,
       sessionKey: session.sessionKey,
@@ -212,7 +215,7 @@ export type CreatorTransportTools = {
 };
 
 export async function createCreatorTransportTools(params: {
-  session?: { sessionKey: string; sessionId: string };
+  session?: { sessionKey: string; sessionId: string; agentId?: string };
   transport: "cli" | "embedded";
   requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
@@ -233,7 +236,7 @@ export async function createCreatorTransportTools(params: {
   const { runId } = admitted.operationalRunInstance;
   const toolsAllow = expectDefined(config.tools?.allow, "fixture tool allowlist");
   const session = params.session ?? { sessionKey: SESSION, sessionId: SESSION_ID };
-  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
+  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? session.agentId ?? "main";
   const toolContext = { ...session, runId, workspaceDir, agentAccountId: "default", senderIsOwner };
   const expectedTools = expect.arrayContaining(
     toolsAllow.map((name) => expect.objectContaining({ name })),

@@ -12,6 +12,7 @@ import { commitPresence, upsertPresence } from "../../infra/system-presence.js";
 import { logRejectedLargePayload } from "../../logging/diagnostic-payload.js";
 import { removeRemoteNodeInfo } from "../../skills/runtime/remote.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
+import { CONTROL_UI_HANDSHAKE_TIMEOUT_MS } from "../control-ui-bootstrap-contract.js";
 import { getHeader } from "../http-header-value.js";
 import {
   getRemoteControlUiIngressContext,
@@ -213,7 +214,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   let cleanupTransport: (() => void) | void;
   let retainClientUntilNodeDrain = false;
   const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs({
-    configuredTimeoutMs: params.preauthHandshakeTimeoutMs,
+    configuredTimeoutMs:
+      params.preauthHandshakeTimeoutMs ??
+      (connectionKind === "gateway" && requestOrigin?.trim()
+        ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+        : undefined),
   });
   const handshakeTimer = setTimeout(() => {
     if (!client) {

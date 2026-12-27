@@ -11,9 +11,20 @@ import {
   type RunFailurePresentation,
 } from "../../../../../src/shared/run-failure-notice.js";
 import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
+import { formatUiErrorDetails } from "../../../lib/format-error.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 
 export const isSingleFailure = (repeatCount: number | undefined) => (repeatCount ?? 1) === 1;
+
+export function readChatFallbackFailureText(summary: string) {
+  const message = formatUiErrorDetails(formatWebUiIconErrorText(summary)).trim();
+  const firstLine = message.split(/\r?\n/u, 1)[0] ?? "";
+  return {
+    message,
+    title: firstLine || t("chat.recovery.failedTitle"),
+    details: message.slice(firstLine.length).trim() || undefined,
+  };
+}
 
 export function usesProviderModelRecovery(failure: RunFailureNotice) {
   const reason = failure.cause?.failoverReason;

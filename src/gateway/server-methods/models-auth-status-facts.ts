@@ -28,10 +28,10 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../../infra/provider-usage.types.js";
+import { resolveModelProviderCapabilities } from "../../plugins/provider-login-options.js";
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "../server-model-catalog-auth.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { resolveConfigBoundProfileIds } from "./models-auth-status-config.js";
 import type { ModelAuthStatusProvider } from "./models-auth-status.types.js";
 

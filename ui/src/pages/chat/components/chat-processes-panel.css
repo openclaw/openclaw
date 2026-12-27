@@ -92,7 +92,6 @@
   color: var(--accent);
   border-radius: 50%;
   background: var(--bg);
-  animation: btn-spinner-spin 1.6s linear infinite;
 }
 
 .chat-processes__spinner::before {
@@ -100,7 +99,8 @@
   position: absolute;
   inset: 0;
   background: currentColor;
-  mask: var(--spinner-mask);
+  mask: var(--spinner-mask-small);
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 .chat-processes__open {
   white-space: normal;
@@ -584,7 +584,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-processes__spinner {
+  .chat-processes__spinner::before {
     animation: none;
   }
 }

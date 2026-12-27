@@ -181,9 +181,10 @@ export function applyHistoryRun(
               : "error",
         suppressErrorNotice: sessionInfo.suppressErrorNotice,
         errorMessage:
-          sessionInfo.status === "failed" || sessionInfo.status === "timeout"
-            ? (failureMessage ?? sessionInfo.lastRunError)
-            : sessionInfo.lastRunError,
+          sessionInfo.status === "killed"
+            ? sessionInfo.lastRunError
+            : (failureMessage ??
+              (sessionInfo.status === "done" ? undefined : sessionInfo.lastRunError)),
       });
       setChatRunOwner(state, terminalRunId);
       const terminal = projection.runs[terminalRunId];

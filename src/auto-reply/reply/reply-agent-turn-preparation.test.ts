@@ -740,3 +740,38 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
   expect(run.scheduledAutomation?.assertCurrent).toBe(enqueued.assertCurrent);
   expect((await admitted(prepare(ordinary))).queued.run.scheduledAutomation).toBeUndefined();
 });
+
+it.each([
+  { atAdmission: true, expected: "read-only" },
+  { atAdmission: false, expected: "workspace" },
+] as const)(
+  "applies the scheduling owner's setting at queued admission: $expected",
+  async ({ atAdmission, expected }) => {
+    const queued = createRun();
+    queued.run.permissionMode = "workspace";
+    let readOnly = !atAdmission;
+    queued.toolsAllow = { mode: "exact", allow: ["message"] };
+    const readOwnerReadOnly = vi.fn(async () => readOnly);
+    queued.run.scheduledAutomation = {
+      occurrence: TEST_SCHEDULED_OCCURRENCE,
+      job: { id: "daily" } as ScheduledSessionAutomation["job"],
+      admissionSource: "requester-schedule",
+      assertCurrent: () => {},
+      readOwnerReadOnly,
+    };
+    const turn = await admitted(
+      prepare(queued, {
+        opts: {
+          onQueuedFollowupAdmitted: async () => {
+            readOnly = atAdmission;
+          },
+        },
+      }),
+    );
+    expect(readOwnerReadOnly).toHaveBeenCalledOnce();
+    expect(turn.queued.toolsAllow).toEqual({ mode: "exact", allow: ["message"] });
+    expect(turn.queued.run.permissionCeiling).toBeUndefined();
+    expect(turn.queued.run.permissionMode).toBe(expected);
+    expect(queued.run.permissionMode).toBe("workspace");
+  },
+);

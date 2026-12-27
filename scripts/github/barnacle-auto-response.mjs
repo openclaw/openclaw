@@ -9,6 +9,7 @@ import {
   ownershipProtection,
   reader,
   securityProtection,
+  snapshotAfterComment,
   snapshotOf,
   trustedBarnacle,
   verifiedComment,
@@ -913,7 +914,8 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   const io = reader(github, github, context, 4500);
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
-  const observe = () => snapshotOf(github, github, io, issueNumber, kind, false);
+  const observation = [github, github, io, issueNumber, kind, false];
+  const observe = () => snapshotOf(...observation);
   const before = await observe();
   const protection = (snapshot) =>
     cheapProtection(snapshot.pr) ||
@@ -939,7 +941,7 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   if (!verifiedComment(stored, body, context.barnacleAppId, Boolean(existing))) {
     throw new Error("Barnacle response readback mismatch; closure withheld");
   }
-  const final = await observe();
+  const final = await snapshotAfterComment(stored, ...observation);
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||

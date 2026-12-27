@@ -70,11 +70,11 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   flush();
   expect(props.draft).toBe("axb");
   expect(visits).toBe(0);
-  const last = { ...items[2]!, sendState: "waiting-model" as const, sendRunId: "run" };
+  const last = { ...items[2]!, sendState: "sending" as const, sendRunId: "run" };
   const updated = { ...props, queue: [...items.slice(0, 2), last] };
   const announcement = container.querySelector(".agent-chat__run-status-announcement")!;
   renderComposerInto(container, updated);
-  expect(announcement.textContent).toBe("Preparing model");
+  expect(announcement.textContent).toBe("Sending message");
   renderComposerInto(container, {
     ...updated,
     runStatus: { phase: "done", sessionKey: "main", runId: "run", occurredAt: 1 },
@@ -143,7 +143,7 @@ it("distinguishes stopped messages from later follow-ups as the queue changes", 
   await expect.poll(() => state(second.id)).toBe("Paused");
   expect(row("failed")?.querySelector(".chat-queue__badge")?.textContent).toBe("Failed");
   expect(row("held")?.querySelector(".chat-queue__badge")?.textContent).toBe("Needs review");
-  expect(row("steer")?.querySelector(".chat-queue__badge")?.textContent).toBe("Steer");
+  expect(row("steer")?.querySelector(".chat-queue__badge")).toBeNull();
   for (const item of pausedProps.queue) {
     expect(state(item.id)).toBe("Paused");
   }
@@ -151,6 +151,63 @@ it("distinguishes stopped messages from later follow-ups as the queue changes", 
   renderComposerInto(container, { ...pausedProps, offline: true });
   await expect.poll(() => row(second.id)?.textContent).toContain("Waiting for reconnect");
   expect(state(second.id)).toBe("Paused");
+});
+
+it("keeps paused messages resumable until the session cannot accept them", async () => {
+  const onQueueResume = vi.fn();
+  const queue = [
+    {
+      id: "first",
+      text: "Add the open questions.",
+      createdAt: 1,
+      sendState: "waiting-idle" as const,
+    },
+  ];
+  const { container, props } = renderComposerFixture({
+    queue,
+    pausedQueueIds: new Set(["first"]),
+    canAbort: true,
+    onAbort: vi.fn(),
+    submitDisabledReason: "session history read timed out",
+    onQueueResume,
+    onQueueSteer: vi.fn(),
+  });
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const resume = page.getByRole("button", { name: "Resume", exact: true });
+  await resume.click();
+  expect(onQueueResume).toHaveBeenCalledOnce();
+  const steer = page.getByRole("button", { name: "Steer queued message", exact: true });
+  await expect.element(steer).toBeDisabled();
+  steer.element().focus();
+  await expect
+    .element(page.getByRole("tooltip").getByText("session history read timed out"))
+    .toBeVisible();
+
+  renderComposerInto(container, { ...props, connected: false, offline: true });
+  await expect.element(page.getByText("Waiting for reconnect", { exact: true })).toBeVisible();
+  await resume.click();
+  expect(onQueueResume).toHaveBeenCalledTimes(2);
+
+  renderComposerInto(container, {
+    ...props,
+    canSend: false,
+    disabledReason: "Sending is off for this session",
+  });
+  await expect.element(resume).toBeDisabled();
+  await expect
+    .poll(() => container.querySelector(".chat-queue__paused-reason")?.textContent)
+    .toBe("Sending is off for this session");
+
+  renderComposerInto(container, {
+    ...props,
+    canSend: false,
+    providerPaused: true,
+  });
+  await expect.element(resume).toBeDisabled();
+  await expect
+    .element(page.getByText("Review the provider’s findings to resume", { exact: true }))
+    .toBeVisible();
 });
 
 it("uses the current composer send shortcut when editing a paused queued message", async () => {

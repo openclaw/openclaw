@@ -341,6 +341,7 @@ export function resolveSourcePackageAliasesForVite(): ControlUiViteAlias[] {
     sourcePackageAlias("normalization-core", "grapheme"),
     sourcePackageAlias("normalization-core", "json-coercion"),
     sourcePackageAlias("normalization-core", "json-schema"),
+    sourcePackageAlias("normalization-core", "markdown-escape"),
     sourcePackageAlias("normalization-core", "markdown-plain-text"),
     sourcePackageAlias("normalization-core", "number-coercion"),
     sourcePackageAlias("normalization-core", "phone-presentation"),
@@ -663,7 +664,9 @@ function compactControlUiDocument(html: string): string {
       return;
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
-      node.value = " ";
+      node.value = /^(?:head|svg|g|defs|linearGradient)$/u.test(node.parentNode?.nodeName ?? "")
+        ? ""
+        : " ";
     }
     if ("content" in node) {
       compactIndentation(node.content);

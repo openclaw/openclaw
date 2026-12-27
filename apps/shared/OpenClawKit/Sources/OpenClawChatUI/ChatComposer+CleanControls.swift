@@ -88,7 +88,7 @@ extension OpenClawChatComposer {
     /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
     private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
         HStack(spacing: 0) {
-            ChatDictationWaveform(control: control)
+            ChatDictationWaveform(phase: control.phase) { control.resolvedLevel }
                 .frame(maxWidth: .infinity)
                 .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
             ChatDictationFinishButton(phase: control.phase) {
@@ -224,9 +224,6 @@ extension OpenClawChatComposer {
         if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            if self.viewModel.composerOffersEffortChoices {
-                self.cleanInlineEffortMenu.fixedSize(horizontal: true, vertical: false)
-            }
         }
     }
     #endif
@@ -263,7 +260,8 @@ extension OpenClawChatComposer {
         }
         .accessibilityLabel("Model")
         .accessibilityValue(self.viewModel.composerInlineModelLabel)
-        .accessibilityHint(self.cleanInlineModelDisabledHint ?? "")
+        .accessibilityHint(self.cleanInlineModelDisabledHint ?? (self.viewModel.composerOffersEffortChoices
+                ? self.viewModel.composerPhoneEffortLabel : ""))
         .accessibilityIdentifier("chat-composer-inline-model")
         #else
         Menu {
@@ -360,13 +358,12 @@ extension OpenClawChatComposer {
         .frame(width: compact ? 104 : 160, height: self.cleanControlHeight)
         .contentShape(Rectangle())
         #elseif os(iOS)
-        // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
             name: self.viewModel.composerInlineModelChipName,
-            markAsset: self.viewModel.composerInlineModelMarkAsset)
-        {
-            self.cleanPhoneMenuChevron
-        }
+            markAsset: self.viewModel.composerInlineModelMarkAsset,
+            effort: self.viewModel.showsThinkingPicker ? self.viewModel.phoneEffortLevel : nil,
+            speed: self.viewModel.selectedModelSupportsFastMode
+                ? ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection) : nil)
         #else
         if compact || self.dynamicTypeSize.isAccessibilitySize {
             Image(systemName: "cpu")
@@ -393,15 +390,7 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    #if os(iOS)
-    private var cleanPhoneMenuChevron: some View {
-        Image(systemName: "chevron.down")
-            .font(OpenClawChatTypography.composerChevronGlyph)
-            .opacity(0.8)
-            .accessibilityHidden(true)
-    }
-    #endif
-
+    #if !os(iOS)
     private var cleanInlineEffortMenu: some View {
         #if os(macOS)
         OpenClawChatEffortControl(
@@ -426,37 +415,6 @@ extension OpenClawChatComposer {
             .help(self.cleanInlineEffortDisabledHint ?? self.viewModel.composerInlineEffortLabel)
             .accessibilityHint(self.cleanInlineEffortDisabledHint ?? "")
             .fixedSize()
-        #elseif os(iOS)
-        // The phone opens the effort bar over the composer (ChatEffortBar). The chip always opens it; while
-        // the bar's controls are locked it says why. A model with nothing to choose has no chip.
-        ChatComposerPanelButton(panel: .effort, isFocused: self.isFocused) {
-            ChatComposerSection {
-                let ink = self.composerPanels?.panel == .effort
-                    ? CleanChatComposerMetrics.footerStrongInk
-                    : CleanChatComposerMetrics.footerInk
-                HStack(spacing: 3) {
-                    CleanChatEffortGauge(
-                        angle: self.viewModel.composerInlineEffortAngle,
-                        speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
-                        accentProgress: self.viewModel.thinkingLevel == "ultra",
-                        width: CleanChatComposerMetrics.effortGaugeWidth,
-                        ink: ink,
-                        needleInk: CleanChatComposerMetrics.footerStrongInk)
-                    self.cleanPhoneMenuChevron
-                }
-                .foregroundStyle(ink)
-                .padding(.leading, 7)
-                // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
-                .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
-                .frame(height: self.cleanControlHeight)
-                .contentShape(Rectangle())
-            }
-        }
-        // A model with speed options and no levels: the bar shows only Speed, and so does the chip.
-        .accessibilityLabel(self.viewModel.showsThinkingPicker ? "Effort" : "Speed")
-        .accessibilityValue(self.viewModel.composerPhoneEffortLabel)
-        .accessibilityHint(self.cleanInlineEffortDisabledHint ?? "")
-        .accessibilityIdentifier("chat-composer-inline-effort")
         #else
         Menu {
             if self.viewModel.showsThinkingPicker {
@@ -491,6 +449,7 @@ extension OpenClawChatComposer {
         .accessibilityIdentifier("chat-composer-inline-effort")
         #endif
     }
+    #endif
 
     var modelSignInButton: some View {
         #if os(iOS)
@@ -547,22 +506,17 @@ extension OpenClawChatComposer {
         return nil
     }
 
+    #if !os(iOS)
     private var cleanInlineEffortDisabledHint: String? {
-        #if os(iOS)
-        // The same words the effort bar shows under its locked controls.
-        if let reason = self.viewModel.composerPhoneEffortLockReason {
-            return reason
-        }
-        #else
         if !self.viewModel.composerEffortMutationAvailable {
             return String(localized: "Thinking and Fast controls require operator.write or operator.admin access.")
         }
         if self.viewModel.isUpdatingSessionSettings {
             return String(localized: "Saving session settings…")
         }
-        #endif
         return nil
     }
+    #endif
 
     /// Send/Talk observes the draft independently of the expensive model menu.
     var cleanCaptureAndPrimaryControls: some View {
@@ -637,14 +591,11 @@ extension OpenClawChatComposer {
 }
 
 #if os(iOS)
-/// The model chip's label: the provider's mark, the name and a chevron. The shield's 44 pt target already
-/// leaves visible space before it, so the chip pads only toward the effort gauge. Only the name truncates.
-private struct CleanComposerModelChipLabel<Chevron: View>: View {
+private struct CleanComposerModelChipLabel: View {
     let name: String
-    /// The provider's `ProviderIcon-*` asset; a provider without a shipped mark shows only the name.
     let markAsset: String?
-    @ViewBuilder let chevron: () -> Chevron
-    /// Leaves room for an identifiable prefix, the ellipsis and the chevron at the default text size.
+    let effort: String?
+    let speed: ChatSpeedBolt?
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
     /// One point under the name's size, like the Control UI's trigger mark beside its label.
     @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
@@ -668,7 +619,18 @@ private struct CleanComposerModelChipLabel<Chevron: View>: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            self.chevron().fixedSize()
+            if let effort {
+                Text(verbatim: effort)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .callout))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+            if let speed {
+                speed.image.resizable().scaledToFit()
+                    .frame(width: self.markSize, height: self.markSize)
+                    .accessibilityHidden(true)
+            }
         }
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)

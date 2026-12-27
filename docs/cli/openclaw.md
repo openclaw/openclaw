@@ -145,6 +145,9 @@ and [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#t
 | `true`               | Apply changes automatically.                                                          |
 
 <Warning>
+Changes to a channel bot's own settings, such as Telegram privacy mode, always ask a person, whatever
+this setting or the session's access.
+
 `true`, or an explicit Full Access selection, can authorize changes that enable code execution on the
 host, even when the agent's own exec and edit tools are denied.
 </Warning>

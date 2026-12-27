@@ -154,10 +154,10 @@ openclaw update status --json
 openclaw update status --timeout 10
 ```
 
-| Flag                  | Default | Description                                                                                                 |
-| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `--json`              | `false` | Print machine-readable status JSON.                                                                         |
-| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or longer if you set a larger value. |
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--json`              | `false` | Print machine-readable status JSON.                                                                              |
+| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or 10 seconds more than a value above 20. |
 
 **Settings changed** lists settings that Doctor migrated. If the history database is
 too large to read from the CLI, use `openclaw gateway call update.status`.
@@ -173,6 +173,7 @@ too large to read from the CLI, use `openclaw gateway call update.status`.
 | `runStatusPending: "offline-maintenance"`     | Database maintenance is running. Retry later.                                                                                                                                   |
 | `runStatusError`                              | History could not be read. Run fields are omitted.                                                                                                                              |
 | `inspectionErrors`                            | Sections that stalled or failed, with `section` and `message`.                                                                                                                  |
+| `serviceDefinition.warnings`                  | Service warnings, including [systemd shutdown limits](/platforms/linux#gateway-service-systemd).                                                                                |
 | `owedSteps`                                   | [Owed steps](/cli/update/how-updates-run#owed-steps) with `id`, `runId`, and `reason`. Absent when nothing is owed.                                                             |
 | `migrationWarnings`, `migrationWarningsError` | Unfinished plugin data or settings upgrades and their repair commands.                                                                                                          |
 | `historicalMigrationNotices`                  | `Past session import` notices for skipped legacy entries.                                                                                                                       |
@@ -254,7 +255,7 @@ broadcasts `update.run.changed` with `runId`, `phase`, `status`, and `updatedAtM
 | `restart-unavailable`                                                                                                         | `OPENCLAW_NO_RESPAWN` blocks updates started by the Gateway. Update from a terminal.                                                                           |
 | `gateway-readiness-unverified`, `still-starting`                                                                              | Readiness was not confirmed in time. The Gateway keeps running; check `openclaw gateway status --deep`.                                                        |
 | `state-migrated-no-rollback`, `rollback-state-unverified`                                                                     | Automatic rollback is unsafe. See [Recovery limits](/cli/update/how-updates-run#recovery-limits).                                                              |
-| `plugin-target-unavailable`                                                                                                   | A plugin target could not be resolved. Run `openclaw plugins update <id>`.                                                                                     |
+| `plugin-target-unavailable`                                                                                                   | A plugin target could not be resolved. Stop the Gateway, run `openclaw plugins update <id>`, then start the Gateway again.                                     |
 | `agent-database-lease-active`                                                                                                 | Another process kept an agent database open. Let it finish, then run `openclaw update repair`.                                                                 |
 | `host-owned-plugin-link`                                                                                                      | See [Runtime retention failures](#runtime-retention-failures).                                                                                                 |
 | `package-publication-recovery`, `interrupted-update-recovery`, `interrupted-update-finalization`, `package-backup-retention`  | Warnings: OpenClaw finished an earlier interrupted update. See [Replacing the package directory](/cli/update/how-updates-run#replacing-the-package-directory). |

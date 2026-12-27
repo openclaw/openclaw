@@ -94,8 +94,7 @@ The plugins declare these model references:
 
 Any model you configure under `models.providers.rerank` works as `rerank/<model id>`.
 
-The ONNX, SubQ, and TypeSafe AI plugins are not published yet. Their setup pages
-explain how to use them.
+The ONNX, SubQ, and TypeSafe AI plugins are installed separately. See their setup pages.
 
 Then set the model:
 

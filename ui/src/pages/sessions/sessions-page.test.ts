@@ -651,9 +651,9 @@ describe("sessions page lifecycle", () => {
   });
 
   it("derives per-row archive gates and retains failed selections", async () => {
-    const active = sessionRow("active", { archived: false });
+    const active = sessionRow("active", { archived: false, label: "Garden" });
     const archived = sessionRow("archived", { archived: true });
-    const retryError = `Session ${active.key} changed before deletion. Retry.`;
+    const retryError = "Workspace busy";
     const { page, sessions, deleteRequest } = await createDeletionPage([active, archived]);
     deleteRequest.mockRejectedValueOnce(new Error(retryError));
     selectRows(page, active, archived);
@@ -668,7 +668,7 @@ describe("sessions page lifecycle", () => {
       sessions: [{ key: active.key, archived: false }],
     });
     expect([...page.selectedSessions.keys()]).toEqual([active.key]);
-    expect(page.error).toBe(retryError);
+    expect(page.error).toBe("Garden: Workspace busy");
   });
 
   it("drops stale mutation state, errors, menus, and navigation after disconnect", async () => {

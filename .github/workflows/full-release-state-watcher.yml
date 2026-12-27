@@ -9,7 +9,7 @@ on:
       source_admitted:
         type: boolean
         required: true
-      # Retained for callers pinned to the existing reusable-workflow interface.
+      # Explicit route only: boat or ubuntu-24.04. Never forward a caller label to runs-on.
       runner_label:
         type: string
         required: true
@@ -42,9 +42,9 @@ on:
         required: true
     secrets:
       BOAT_API_KEY:
-        required: true
+        required: false
       BOAT_RUNNER_APP_PRIVATE_KEY:
-        required: true
+        required: false
     outputs:
       state:
         value: ${{ jobs.watch.outputs.state }}
@@ -81,7 +81,7 @@ jobs:
       !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
-      (inputs.mode == 'decision' || inputs.mode == 'drain')
+      (inputs.mode == 'decision' || inputs.mode == 'drain') && inputs.runner_label == 'boat'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -149,10 +149,11 @@ jobs:
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
       (inputs.mode == 'decision' || inputs.mode == 'drain') &&
-      needs.provision.result == 'success'
+      ((inputs.runner_label == 'boat' && needs.provision.result == 'success') ||
+      (inputs.runner_label == 'ubuntu-24.04' && needs.provision.result == 'skipped'))
     needs: [provision]
     runs-on: >-
-      ${{ needs.provision.outputs.attempt != format('{0}', github.run_attempt) && 'ubuntu-24.04' ||
+      ${{ (inputs.runner_label == 'ubuntu-24.04' || needs.provision.outputs.attempt != format('{0}', github.run_attempt)) && 'ubuntu-24.04' ||
       fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
       toJSON(needs.provision.outputs.label))) }}
     timeout-minutes: 720
@@ -170,10 +171,17 @@ jobs:
       performance_conclusion: ${{ steps.state.outputs.productPerformance_conclusion }}
     steps:
       - name: Require a current-attempt Boat runner
-        if: needs.provision.outputs.attempt != format('{0}', github.run_attempt)
+        if: inputs.runner_label == 'boat' && needs.provision.outputs.attempt != format('{0}', github.run_attempt)
         run: |
           echo "::error::The previous attempt's Boat runner has been removed or is awaiting cleanup. Re-run this watcher's Provision Boat decision watcher or Provision Boat drain watcher job; recovery reconciles earlier allocations before replacement."
           exit 1
+
+      # Keep the 12-hour job budget for Boat. Hosted runners stop at six hours;
+      # count setup against 330 minutes and reserve the rest for evidence upload.
+      - name: Set hosted collection deadline
+        id: budget
+        if: inputs.runner_label == 'ubuntu-24.04'
+        run: echo "deadline=$(( $(date +%s) + 330 * 60 ))" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release state tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,12 +257,27 @@ jobs:
           NPM_QUALIFICATION_RESULT: ${{ inputs.npm_qualification_result }}
           PLUGIN_NPM_PREPARATION_RESULT: ${{ inputs.plugin_npm_preparation_result }}
           DOCKER_PREPARATION_RESULT: ${{ inputs.docker_preparation_result }}
+          HOSTED_DEADLINE: ${{ steps.budget.outputs.deadline }}
+          PROVISION_RESULT: ${{ needs.provision.result }}
           FULL_RELEASE_STATE_MODE: ${{ inputs.mode }}
           FULL_RELEASE_EXECUTION_PLAN_PATH: ${{ runner.temp }}/full-release-execution-plan/full-release-execution-plan.json
           FULL_RELEASE_STATE_PATH: ${{ runner.temp }}/full-release-${{ inputs.mode == 'decision' && 'decision/full-release-decision.json' || 'diagnostics/full-release-diagnostic-manifest.json' }}
         run: |
           set -euo pipefail
-          node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
+          if [[ "$PROVISION_RESULT" == success ]]; then
+            exec node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
+          fi
+          remaining=$(( HOSTED_DEADLINE - $(date +%s) ))
+          status=124
+          if (( remaining > 0 )); then
+            # SIGTERM lets the collector write its cancelled snapshot before upload.
+            timeout --kill-after=60s "${remaining}s" node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE" && exit 0
+            status=$?
+          fi
+          if (( status == 124 || status == 137 )); then
+            echo "::error::Hosted ${FULL_RELEASE_STATE_MODE} collection incomplete. Use the 12-hour Boat route for longer validations."
+          fi
+          exit "$status"
 
       - name: Summarize locale validation
         if: always() && inputs.mode == 'drain' && steps.state.outputs.state != ''
@@ -303,7 +326,7 @@ jobs:
     name: Await Boat watcher startup
     needs: [provision]
     if: >-
-      !cancelled() && inputs.source_admitted && needs.provision.result == 'success' &&
+      !cancelled() && inputs.source_admitted && inputs.runner_label == 'boat' && needs.provision.result == 'success' &&
       needs.provision.outputs.attempt == format('{0}', github.run_attempt)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -365,7 +388,7 @@ jobs:
     name: Remove Boat watcher
     needs: [provision, watch]
     if: >-
-      always() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      always() && inputs.source_admitted && inputs.runner_label == 'boat' && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
       (inputs.mode == 'decision' || inputs.mode == 'drain') &&

@@ -1,6 +1,8 @@
 {
   "id": "vercel-ai-gateway",
   "categories": ["models"],
+  "homepage": "https://vercel.com/ai-gateway",
+  "termsOfServiceUrl": "https://vercel.com/legal/ai-product-terms",
   "activation": {
     "onStartup": false
   },

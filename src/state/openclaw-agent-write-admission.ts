@@ -1,7 +1,9 @@
 import { channel } from "node:diagnostics_channel";
 import { stat } from "node:fs/promises";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
+import { resolveAgentIdFromSqliteDatabasePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import {
   canShareSqliteDatabaseAdmissions,
@@ -130,6 +132,7 @@ type DirectReservationCaller =
 
 function observeWriteAdmission<T>(
   operation: "direct" | "worker" | "ordered-read",
+  pathname: string,
   timing: AgentDatabaseWriteTiming | undefined,
   run: (timing: ReservationTiming) => Promise<T>,
   caller?: DirectReservationCaller | WorkerReservationCaller,
@@ -179,6 +182,8 @@ function observeWriteAdmission<T>(
       queueWaitMs: Math.round(observed.startedAt - enqueuedAt),
       writerExecutionMs: Math.round(observed.finishedAt - observed.startedAt),
       completionDelayMs: Math.round(completedAt - observed.finishedAt),
+      // Never the full path: the file name stands in outside the standard agent layout.
+      database: resolveAgentIdFromSqliteDatabasePath(pathname) ?? path.basename(pathname),
     };
     if (reservationDiagnostics.hasSubscribers) {
       reservationDiagnostics.publish(fields);
@@ -405,6 +410,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
     }
     return await observeWriteAdmission(
       "direct",
+      pathname,
       timing,
       (observed) => {
         observeBlockingWriter(pathname, observed);
@@ -471,12 +477,14 @@ export async function runOpenClawAgentWorkerWrite<T>(
     }
   }
   const worker: SqliteWorkerReservationObservation = { operations: new Set() };
+  const pathname = resolveOpenClawAgentSqlitePath(options);
   return observeWriteAdmission(
     "worker",
+    pathname,
     timing,
     (observed) =>
       runAgentDatabasePathWriteAdmission(
-        resolveOpenClawAgentSqlitePath(options),
+        pathname,
         () => withSqliteWorkerReservationObservation(worker, run),
         true,
         observed,
@@ -616,7 +624,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
           const pathname = paths[index];
           return pathname === undefined
             ? Promise.resolve().then(run)
-            : observeWriteAdmission("ordered-read", undefined, (timing) => {
+            : observeWriteAdmission("ordered-read", pathname, undefined, (timing) => {
                 const option = selected.get(pathname)!;
                 if (!option.readIdentity) {
                   return runAgentDatabasePathWriteAdmission(

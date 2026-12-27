@@ -45,6 +45,7 @@ import {
   stageLaunchAgent,
 } from "./launchd-install.js";
 import {
+  capturePassThroughOutput,
   captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
@@ -864,6 +865,21 @@ describe("launchd uninstall", () => {
       "launchctl bootout failed: launchctl bootout permission denied",
     );
     expect(state.files.has(PLIST)).toBe(true);
+  });
+
+  it.each([
+    ["gateway", { OPENCLAW_PROFILE: "work" }, "gateway-work.log"],
+    ["node", { OPENCLAW_LOG_PREFIX: "node" }, "node.log"],
+  ] as const)("says where the %s service log stays", async (kind, extra, fileName) => {
+    let output = "";
+    const stdout = capturePassThroughOutput((text) => (output += text));
+    state.serviceLoaded = false;
+    state.files.clear();
+
+    await uninstallLaunchAgent({ env: { ...ENV, ...extra }, stdout }, kind);
+
+    expect(output).toContain("Service log is not removed");
+    expect(output).toContain(`/Users/test/Library/Logs/openclaw/${fileName}`);
   });
 
   it.each(["stopped symlink", "concurrently removed"])(

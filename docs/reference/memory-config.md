@@ -69,8 +69,9 @@ For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID fr
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
 
-- **Scope-only change:** the next memory search rebuilds the index before it
-  returns results. This can re-embed content and incur provider costs.
+- **Scope-only change:** the next memory search starts a background rebuild
+  and returns indexed notes that are still in scope. This can re-embed content
+  and incur provider costs.
 - **Any other change:** vector search pauses with a warning until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
@@ -421,6 +422,8 @@ The warning "Memory file watching is tracking ..." gives the number of watched p
 | `query.minScore`   | `number` | `0.35`  | Minimum relevance score before recency decay, including importance and project weighting |
 
 `query.maxResults` applies to `memory_search` with `corpus=memory` or `corpus=sessions`. `corpus=wiki` and `corpus=all` default to 10. A `maxResults` in the tool call overrides either.
+
+Built-in hybrid search weights semantic matches at `0.7` and keyword matches at `0.3`. Maximal marginal relevance (MMR) uses a lambda of `0.7`. These values are fixed.
 
 Dated daily notes lose rank as they age, by half every 30 days. `MEMORY.md`, `USER.md`, and other evergreen files do not.
 

@@ -161,7 +161,7 @@ Moderators assign these badges to skills and packages: `highlighted`, `official`
 | T-EXEC-001    | High       | Critical | **Critical** | P0       |
 | T-PERSIST-001 | High       | Critical | **Critical** | P0       |
 | T-EXFIL-003   | Medium     | Critical | **Critical** | P0       |
-| T-IMPACT-001  | Medium     | Critical | **High**     | P1       |
+| T-IMPACT-001  | Medium     | Critical | **Critical** | P0       |
 | T-EXEC-002    | High       | High     | **High**     | P1       |
 | T-EXEC-004    | Medium     | High     | **High**     | P1       |
 | T-ACCESS-003  | Medium     | High     | **High**     | P1       |

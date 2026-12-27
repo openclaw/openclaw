@@ -31,6 +31,20 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
+## MCP tool calls
+
+The built-in agent can send the trace and span IDs of an MCP tool call to a trusted server and its proxies. This is off by default. To opt in, enable trace export through `diagnostics-otel` and map the server name to its exact HTTP(S) origin in the Gateway config:
+
+```json5
+{ mcp: { traceparentOrigins: { docs: "https://mcp.example.test" } } }
+```
+
+Use the origin only, without a path or credentials. The name and origin must match a current `mcp.servers` entry in the Gateway config. A server record alone, a bundle manifest or a node-host setting cannot grant this permission. OpenClaw adds `traceparent` only for sampled, recording spans on Streamable HTTP and SSE resource POSTs to that origin. It checks the method and origin again on each redirect. If a connection resolver selects a different origin, the call proceeds without an automatic trace header. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
+
+The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) does not forward the CLI run’s `traceparent`. This includes Claude CLI with `tools.exec.host: "node"`, even when the Gateway connects to an opted-in MCP server.
+
+With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add an automatic MCP trace header in that mode.
+
 ## Control UI browser telemetry
 
 With [`diagnostics.otel.controlUi`](/gateway/opentelemetry/configuration#trace-the-control-ui) on, the browser sends spans, JS errors, web vitals and session events. It never sends console output, input values, message or tool content, or element text.

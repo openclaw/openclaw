@@ -45,7 +45,11 @@ import {
   retainSharedCodexAppServerClientIfCurrent,
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
-import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
+import {
+  createClientHarness,
+  createCodexInferenceReadResponses,
+  stubCodexInferenceTransportEnv,
+} from "./test-support.js";
 import {
   createCodexLifecycleHarness,
   readEmptyNativeConfig,
@@ -249,48 +253,82 @@ describe("startCodexAttemptThread", () => {
     },
   );
 
-  it("retires a failed startup client after another active lease releases", async () => {
-    const retained = createAttemptClientHarness();
+  it.each([
+    { name: "keeps the shared client when Codex refuses one thread", keeps: true },
+    {
+      name: "keeps the shared client when one folder has unreadable skills",
+      skillErrors: [{ path: "/project/SKILL.md", message: "invalid frontmatter" }],
+      keeps: true,
+    },
+    {
+      name: "keeps the shared client when it is too busy to confirm its configuration",
+      sharedConfigErrorCode: -32_001,
+      keeps: true,
+    },
+    {
+      name: "retires a client whose shared configuration refuses every thread",
+      sharedConfigErrorCode: -32_603,
+      keeps: false,
+    },
+  ])("$name", async ({ skillErrors = [], sharedConfigErrorCode, keeps }) => {
+    const paths = createAttemptPaths(tempRoots);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(paths.agentDir, "custom-state"));
+    const results: Record<string, unknown> = {
+      ...createCodexInferenceReadResponses(),
+      "skills/list": { data: [{ cwd: paths.workspaceDir, skills: [], errors: skillErrors }] },
+    };
+    const retained = createClientHarness({
+      onWrite: (line, send) => {
+        const { id, method, params } = JSON.parse(line) as {
+          id?: number;
+          method: string;
+          params?: { cwd?: string };
+        };
+        if (id === undefined || method === "initialize") {
+          return;
+        }
+        if (sharedConfigErrorCode && method === "config/read" && !params?.cwd) {
+          send({ id, error: { code: sharedConfigErrorCode, message: "shared refusal" } });
+          return;
+        }
+        const result = results[method];
+        send(result ? { id, result } : { id, error: { code: -32_600, message: "refused" } });
+      },
+    });
     const replacement = createAttemptClientHarness();
-    const startSpy = vi
-      .spyOn(CodexAppServerClient, "start")
+    vi.spyOn(CodexAppServerClient, "start")
       .mockResolvedValueOnce(retained.client)
       .mockResolvedValueOnce(replacement.client);
-    const appServer = resolveCodexAppServerRuntimeOptions({ pluginConfig });
-    const paths = createAttemptPaths(tempRoots);
-
-    const retainedLease = getLeasedSharedCodexAppServerClient({
-      startOptions: appServer.start,
+    const leaseOptions = {
+      startOptions: resolveCodexAppServerRuntimeOptions({ pluginConfig }).start,
       agentDir: paths.agentDir,
-    });
+    };
+    const peerLease = getLeasedSharedCodexAppServerClient(leaseOptions);
     await answerInitialize(retained);
-    await expect(retainedLease).resolves.toBe(retained.client);
+    await expect(peerLease).resolves.toBe(retained.client);
 
-    const { run } = startThreadWithHarness(5_000, new AbortController().signal, {
+    const { run } = startThreadWithHarness(5_000, undefined, {
       harness: retained,
       paths,
       skipStartSpy: true,
     });
-    const threadStart = await waitForThreadStart(retained);
-    retained.send({
-      id: threadStart.id,
-      error: { code: -32000, message: "401 authentication_error: Invalid bearer token" },
-    });
-
-    await expect(run).rejects.toThrow("Invalid bearer token");
+    await expect(run).rejects.toThrow(
+      skillErrors.length > 0 ? "skill discovery returned errors" : "refused",
+    );
     expect(retained.process.stdin.destroyed).toBe(false);
+    const releaseShared = retainSharedCodexAppServerClientIfCurrent(retained.client);
+    expect(releaseShared !== undefined).toBe(keeps);
+    releaseShared?.();
 
     expect(releaseLeasedSharedCodexAppServerClient(retained.client)).toBe(true);
-    await vi.waitFor(() => expect(retained.process.stdin.destroyed).toBe(true));
-
-    const replacementLease = getLeasedSharedCodexAppServerClient({
-      startOptions: appServer.start,
-      agentDir: paths.agentDir,
-    });
-    await answerInitialize(replacement);
-    await expect(replacementLease).resolves.toBe(replacement.client);
-    expect(startSpy).toHaveBeenCalledTimes(2);
-    expect(releaseLeasedSharedCodexAppServerClient(replacement.client)).toBe(true);
+    const next = keeps ? retained : replacement;
+    const nextLease = getLeasedSharedCodexAppServerClient(leaseOptions);
+    if (!keeps) {
+      await vi.waitFor(() => expect(retained.process.stdin.destroyed).toBe(true));
+      await answerInitialize(replacement);
+    }
+    await expect(nextLease).resolves.toBe(next.client);
+    expect(releaseLeasedSharedCodexAppServerClient(next.client)).toBe(true);
   });
 
   it("preserves the healthy shared client and incognito history after a prewrite resume refusal", async () => {

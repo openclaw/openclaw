@@ -688,6 +688,7 @@ export function createModelProviderLogin(options: {
     },
     saving: presentation.wizardSaving,
     doneAction,
+    completionPickerRequested: () => modelSelection.requested,
     completionModelPicker: () => {
       view.read();
       return modelSelection.picker();

@@ -8,6 +8,11 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import type { ImageLightboxItem, ImageLightboxProps } from "./image-lightbox.types.ts";
 
+// mock-isolation: Reject the document import after the native lightbox has opened.
+vi.mock("./file-preview-document.tsx", () => {
+  throw new Error("Document renderer failed to load");
+});
+
 vi.mock("@panzoom/panzoom", () => ({
   default: vi.fn(() => ({
     destroy: vi.fn(),
@@ -289,6 +294,24 @@ it.each([false, true])(
     expect(container.querySelector("openclaw-image-lightbox")).toBeNull();
   },
 );
+
+it("keeps retry and navigation in the dialog if the document renderer fails to load", async () => {
+  const photo = { src: "blob:photo", title: "Photo" };
+  const { modal } = await renderLightbox({
+    gallery: {
+      index: 0,
+      filePreview: { initial: photo, returnFocusTarget: container },
+      items: [
+        async () => photo,
+        async () => ({ src: "", title: "notes.md", document: { contents: "# Notes" } }),
+      ],
+    },
+  });
+  button(modal, ".next").click();
+  await waitForSolid(() => expect(button(modal, "dialog [role=alert] button")).toBeTruthy());
+  button(modal, ".previous").click();
+  await waitForSolid(() => expect(modal.querySelector("img")?.src).toBe(photo.src));
+});
 
 it("rejects opposing navigation while a move is pending", async () => {
   mockDecoder();

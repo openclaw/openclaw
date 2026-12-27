@@ -125,6 +125,12 @@ describe("Workboard context and session-scoped reads", () => {
         other: "agent:main:catalog:ä",
       },
       {
+        kind: "long-event",
+        stored: "Agent:Main:catalog:" + "x".repeat(3000) + "A",
+        key: "agent:main:catalog:" + "x".repeat(3000) + "A",
+        other: "agent:main:catalog:" + "x".repeat(3000) + "B",
+      },
+      {
         kind: "kelvin-event",
         stored: "Agent:Main:Key",
         key: "agent:main:key",

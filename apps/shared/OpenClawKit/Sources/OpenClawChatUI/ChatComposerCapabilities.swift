@@ -96,7 +96,7 @@ struct ChatComposerCapabilitySwitches {
 
     func skillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
         guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
-        return self.overrides.skills[skill.key] ?? !skill.agentFiltered
+        return skill.learned || self.overrides.skills[skill.key] ?? !skill.agentFiltered
     }
 
     func connectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
@@ -120,6 +120,7 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
     public let missingDependencies: Bool
     public let blocked: Bool
     public let agentFiltered: Bool
+    public let learned: Bool
 
     public var id: String {
         self.key
@@ -132,7 +133,8 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
         baseEnabled: Bool,
         missingDependencies: Bool,
         blocked: Bool,
-        agentFiltered: Bool = false)
+        agentFiltered: Bool = false,
+        learned: Bool = false)
     {
         self.key = key
         self.name = name
@@ -141,6 +143,7 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
         self.missingDependencies = missingDependencies
         self.blocked = blocked
         self.agentFiltered = agentFiltered
+        self.learned = learned
     }
 }
 
@@ -265,6 +268,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
     public let toolOverrideMutationAvailable: Bool
     public let toolOverrideMutationRequiresGatewayUpgrade: Bool
     public let canSelectFullPermission: Bool
+    public let learnedSkillArchiveAvailable: Bool
     public let loadFailureMessage: String?
 
     public init(
@@ -284,6 +288,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         toolOverrideMutationAvailable: Bool = false,
         toolOverrideMutationRequiresGatewayUpgrade: Bool = false,
         canSelectFullPermission: Bool = false,
+        learnedSkillArchiveAvailable: Bool = false,
         loadFailureMessage: String? = nil)
     {
         self.sessionSettingsAvailable = sessionSettingsAvailable
@@ -302,6 +307,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         self.toolOverrideMutationAvailable = toolOverrideMutationAvailable
         self.toolOverrideMutationRequiresGatewayUpgrade = toolOverrideMutationRequiresGatewayUpgrade
         self.canSelectFullPermission = canSelectFullPermission
+        self.learnedSkillArchiveAvailable = learnedSkillArchiveAvailable
         self.loadFailureMessage = loadFailureMessage
     }
 }

@@ -5,6 +5,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
+  GATEWAY_CREDENTIAL_COPY,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import bundledProviderNames from "./provider-names.generated.js";
@@ -206,6 +207,20 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
   },
+  gateway_credential_missing: {
+    title: "Credentials not found",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  gateway_provider_not_in_session: {
+    title: "Provider outside this session",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
   persistent_chain_lost: {
     title: "Persistent lost the response chain",
     description:
@@ -235,6 +250,7 @@ export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
   REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
 );
 export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
+export const REQUEST_TIMEOUT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.timeout)}`;
 export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
   formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
 );

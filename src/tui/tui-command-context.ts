@@ -17,12 +17,14 @@ export type CommandHandlerContext = {
   openOverlay: (component: Component) => OverlayHandle;
   closeOverlay: (handle: OverlayHandle) => void;
   refreshSessionInfo: () => Promise<void>;
-  loadHistory: (reason?: "toggle-thinking") => Promise<unknown>;
+  loadHistory: (reason?: "reset" | "toggle-thinking") => Promise<unknown>;
   setSession: (key: string, agentId?: string) => Promise<void>;
   beginNewSessionDraft?: () => (createdKey?: string) => void;
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   cancelQueuedStartupSubmit?: () => boolean;
+  clearMessageQueue?: () => void;
+  pauseMessageQueue?: (scope?: { sessionKey: string; agentId: string }) => void;
   setActivityStatus: SetTuiActivityStatus;
   onEmojiShortcodesChanged?: () => void;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
@@ -31,9 +33,9 @@ export type CommandHandlerContext = {
     requestSelection?: { sessionKey: string; agentId: string },
   ) => boolean;
   noteLocalRunId?: (runId: string) => void;
-  noteLocalBtwRunId?: (runId: string) => void;
+  noteLocalBtwRunId?: (runId: string, previousRunId?: string) => void;
   forgetLocalRunId?: (runId: string) => void;
-  forgetLocalBtwRunId?: (runId: string) => void;
+  forgetLocalBtwRunId?: (runId: string, outcome?: "empty") => void;
   consumeCompletedRunForPendingSend?: (runId: string) => boolean;
   isRunObserved?: (runId: string) => boolean;
   flushPendingHistoryRefreshIfIdle?: () => void;
@@ -46,6 +48,10 @@ export type CommandHandlerContext = {
   localCli?: ReturnType<typeof createTuiLocalCliRunner>;
   attachImageFromPath?: (rawPath: string) => Promise<void>;
   takePendingAttachments?: () => TuiPendingImageAttachment[];
-  restorePendingAttachments?: (attachments: readonly TuiPendingImageAttachment[]) => void;
+  restorePendingAttachments?: (
+    attachments: readonly TuiPendingImageAttachment[],
+    text: string,
+    selection: { sessionKey: string; agentId: string },
+  ) => void;
   requestExit: (result?: Partial<TuiResult>) => void;
 };

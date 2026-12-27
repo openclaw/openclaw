@@ -59,6 +59,7 @@ Tools allowed by policy. Call each by its exact name.
 Deferred tools: agents_list, agents_wait, ask_user, automations, browser, dashboard, gateway, memory_get, memory_search, nodes, plugins, portal, screen, session_status, sessions_history, sessions_list, sessions_search, sessions_send, sessions_spawn, show_widget, skills_read, skills_search, subagents, tts, web_fetch
 Call dispatch_action with the name in id and all parameters in args. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.
 A Tools section in AGENTS.md guides usage. It never makes a tool available.
+Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.
 File tools use host workspace /workspace. exec uses container /sandbox/workspace or relative workdir paths, never host paths. Prefer relative paths for both. In replies, relative file paths resolve from the working directory; write other paths as absolute.
 Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool.
 Use `screen` to drive the Control UI only on web or app turns, never on messaging turns.

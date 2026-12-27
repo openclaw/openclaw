@@ -121,6 +121,15 @@ function assertStaticTaskPath(value: string): void {
   }
 }
 
+function resolveCmdActionLauncher(
+  action: { path: string; arguments: string },
+  env: GatewayServiceEnv,
+): string | undefined {
+  return action.path.toLowerCase() === getWindowsCmdExePath(env).toLowerCase()
+    ? /^\/d \/s \/c ""([^"%\r\n]+\.(?:cmd|bat))""$/i.exec(action.arguments.trim())?.[1]
+    : undefined;
+}
+
 async function readTaskLauncher(
   launcherPath: string,
   onLauncherContent?: LauncherContentObserver,
@@ -359,10 +368,7 @@ async function readWindowsTaskCommand(
     if (action?.workingDirectory) {
       assertStaticTaskPath(action.workingDirectory);
     }
-    const cmdLauncher =
-      action && action.path.toLowerCase() === getWindowsCmdExePath(env).toLowerCase()
-        ? /^\/d \/s \/c ""([^"%\r\n]+\.(?:cmd|bat))""$/i.exec(action.arguments.trim())?.[1]
-        : undefined;
+    const cmdLauncher = action && resolveCmdActionLauncher(action, env);
     const wscriptLauncher =
       action &&
       ["wscript.exe", getWindowsSystem32ExePath("wscript.exe", env).toLowerCase()].includes(
@@ -540,7 +546,7 @@ async function readWindowsTaskCommand(
       options?.allowMissingDefinition &&
       target.kind === "scheduled-task" &&
       hasErrnoCode(error, "ENOENT") &&
-      (await hasOrphanedGatewayStartupEntry(env, deadline))
+      (await hasOrphanedGatewayLauncher(env, deadline))
     ) {
       assertInspectionDeadline();
       return null;
@@ -704,7 +710,7 @@ export async function managedGatewayStartupEntries(env: GatewayServiceEnv, scrip
   return entries;
 }
 
-export async function hasOrphanedGatewayStartupEntry(
+export async function hasOrphanedGatewayLauncher(
   env: GatewayServiceEnv,
   deadline?: number,
 ): Promise<boolean> {
@@ -713,13 +719,25 @@ export async function hasOrphanedGatewayStartupEntry(
     return false;
   }
   const entries = await managedGatewayStartupEntries(env, scriptPath);
+  if (!entries) {
+    return false;
+  }
+  const task = probeScheduledTaskState(
+    resolveTaskName(env),
+    deadline === undefined ? undefined : deadline - performance.now(),
+    deadline,
+  );
+  if (task.status !== "found") {
+    return task.status === "missing" && entries.length > 0;
+  }
+  const action = task.actions?.length === 1 ? task.actions[0] : undefined;
+  if (action?.type !== 0 || task.state !== 3) {
+    return false;
+  }
+  const launcher =
+    resolveCmdActionLauncher(action, env) ?? (action.arguments.trim() ? "" : action.path);
   return (
-    Boolean(entries?.length) &&
-    probeScheduledTaskState(
-      resolveTaskName(env),
-      deadline === undefined ? undefined : deadline - performance.now(),
-      deadline,
-    ).status === "missing"
+    path.win32.normalize(launcher).toLowerCase() === path.win32.normalize(scriptPath).toLowerCase()
   );
 }
 

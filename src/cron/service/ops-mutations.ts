@@ -640,7 +640,7 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
       }
       return undefined;
     } catch (error) {
-      const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Use openclaw sessions list --json, then openclaw sessions delete to retry.`;
+      const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Stop leftover commands in Processes or on the Gateway computer, then use openclaw sessions list --json and openclaw sessions delete if its chat remains.`;
       state.deps.log.warn({ jobId: id, err: message }, "cron: session cleanup failed");
       return message;
     } finally {

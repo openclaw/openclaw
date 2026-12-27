@@ -10,6 +10,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
@@ -134,6 +135,7 @@ export function projectChatTranscript(
     projectAutomations,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
+    fallbackRunError: props.fallbackRunError,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -377,6 +379,10 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
+  const hideAttachedContext = [
+    props.sessionKey,
+    (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
+  ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
@@ -409,6 +415,7 @@ export function projectChatTranscript(
       agents: props.agents,
       senderAgentAvatars: props.senderAgentAvatars,
       mainKey: props.mainKey,
+      hideAttachedContext,
       basePath: props.basePath,
       userId: props.userId ?? null,
       userName: props.userName ?? null,
@@ -498,6 +505,7 @@ export function projectChatTranscript(
     props.agents,
     props.senderAgentAvatars,
     props.mainKey,
+    hideAttachedContext,
     props.userId,
     props.userName,
     showOwnSenderName,
@@ -682,7 +690,6 @@ export function projectChatTranscript(
         onPermissionRetry: actions.onPermissionRetry,
         onOpenHelper: item.helperSessionKey ? subagentActions.onOpenSession : undefined,
         recovery: props,
-        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

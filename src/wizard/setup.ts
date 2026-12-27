@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -314,6 +315,7 @@ async function runSetupWizardOnce(
       formatQuickstartGatewaySummary(
         quickstartGateway,
         quickstartGateway.hasExisting && !hasExplicitQuickstartGatewayOverrides,
+        opts.gatewayBindDisplay,
       ),
       "QuickStart",
     );
@@ -578,6 +580,9 @@ async function runSetupWizardOnce(
     secretInputMode: opts.secretInputMode,
     prompter,
   });
+  if (allowWorkspaceChange) {
+    await fs.mkdir(workspaceDir, { recursive: true });
+  }
   const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
   const onboardingAgent = await ensureOnboardingAgent({
     config: gateway.nextConfig,
@@ -606,6 +611,7 @@ async function runSetupWizardOnce(
   const modelAuth = await completeSetupModelAuth({
     config: nextConfig,
     baseConfig: preModelAuthConfig,
+    sourceConfig: currentSetupSnapshot.sourceConfig,
     stagedCandidate: stagedModelAuth,
     opts,
     prompter,
@@ -768,7 +774,9 @@ async function runSetupWizardOnce(
     runtime,
   });
   await acknowledgeMigrationPromotion?.();
-  if (finalizeResult.launchedTui) {
+  if (finalizeResult.requestedServiceFailed) {
+    runtime.exit(1);
+  } else if (finalizeResult.launchedTui) {
     runtime.exit(0);
   }
 }
