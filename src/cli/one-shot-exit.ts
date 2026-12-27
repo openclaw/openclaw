@@ -4,6 +4,7 @@ import { writeSync } from "node:fs";
 import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
+import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
 import { waitForCliSignalExit } from "./signal-exit-barrier.js";
 
@@ -39,14 +40,19 @@ export async function runCliWithExitFinalization(params: {
   run: () => Promise<void>;
   onError: (error: unknown) => void | Promise<void>;
   finalize?: () => Promise<void>;
-  exitWithRetainedWork?: (code: number) => never;
+  executableArgv?: string[];
   runtime?: RuntimeEnv;
 }): Promise<void> {
   const runtime = params.runtime ?? defaultRuntime;
+  const command = params.executableArgv && resolveCliArgvInvocation(params.executableArgv);
+  const standaloneExec =
+    command?.commandPath[0] === "agent" &&
+    command.commandPath[1] === "exec" &&
+    !command.hasHelpOrVersion;
   const retained: { pending?: () => boolean } = {};
   let finalizationFailure: { error: unknown } | undefined;
   try {
-    await (params.exitWithRetainedWork ? retainedWork.run(retained, params.run) : params.run());
+    await (standaloneExec ? retainedWork.run(retained, params.run) : params.run());
   } catch (error) {
     if (error instanceof ExitError) {
       if (!requestExitAfterOneShotOutput(runtime, error.code)) {
@@ -88,12 +94,10 @@ export async function runCliWithExitFinalization(params: {
       if (signalExitCode !== undefined || requestedCode !== undefined) {
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
       }
-      // Only the executable owns process exit. Finish independent CLI finalizers and deliver
-      // the retained-state receipt before abandoning a plugin's still-live disposal handle.
-      if (params.exitWithRetainedWork && retained.pending?.()) {
+      if (standaloneExec && retained.pending?.()) {
         await new Promise<void>((resolve) => drainProcessOutput(resolve));
         if (retained.pending()) {
-          params.exitWithRetainedWork(resolveProcessExitCode(1));
+          process.exit(resolveProcessExitCode(1));
         }
       }
       if (settledExitWatchdog !== undefined) {

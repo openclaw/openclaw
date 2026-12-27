@@ -108,7 +108,7 @@ describe("one-shot CLI completion", () => {
 
   it("finishes normally when retained work settles during independent finalization", async () => {
     let pending = true;
-    const exit = vi.fn((): never => {
+    const exit = vi.spyOn(process, "exit").mockImplementation((): never => {
       throw new Error("unexpected process exit");
     });
     await runCliWithExitFinalization({
@@ -119,7 +119,7 @@ describe("one-shot CLI completion", () => {
       finalize: async () => {
         pending = false;
       },
-      exitWithRetainedWork: exit,
+      executableArgv: ["node", "openclaw", "agent", "exec"],
       onError: ignoreError,
     });
     expect(exit).not.toHaveBeenCalled();

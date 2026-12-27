@@ -11,6 +11,7 @@ import {
   createAgentCleanupScope,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
+import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -103,7 +104,7 @@ export async function agentExecCommand(
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
   let sandboxCleanupError: Error | undefined;
-  let retireSandbox: ((drain: () => Promise<void>) => Promise<void>) | undefined;
+  let retireSandbox: LocalWorkRetirement | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -276,6 +277,7 @@ export async function agentExecCommand(
         silentRuntime,
       );
     };
+    let stopLocalAuditWriter: (() => Promise<void>) | undefined;
     const invokeWithSandboxBackend = async () => {
       if (!inheritInstalledPlugins) {
         return invoke();
@@ -297,7 +299,13 @@ export async function agentExecCommand(
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,
           setRetirement: (retire) => {
-            retireSandbox = retire;
+            retireSandbox = async (disposeMcp) => {
+              try {
+                await retire(disposeMcp);
+              } finally {
+                await stopLocalAuditWriter?.().catch(() => undefined);
+              }
+            };
           },
           onCleanupError: (error) => {
             sandboxCleanupError = toErrorObject(error, "Sandbox backend cleanup failed");
@@ -320,7 +328,6 @@ export async function agentExecCommand(
             runWithPluginInstallRoots,
           );
     const run = async () => {
-      let stopLocalAuditWriter: (() => Promise<void>) | undefined;
       if (isExecutionIdentityCollectionEnabled(runConfig)) {
         try {
           stopLocalAuditWriter = (
@@ -336,7 +343,9 @@ export async function agentExecCommand(
           ),
         );
       } finally {
-        await stopLocalAuditWriter?.().catch(() => undefined);
+        if (!retireSandbox) {
+          await stopLocalAuditWriter?.().catch(() => undefined);
+        }
       }
     };
     const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");

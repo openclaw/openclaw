@@ -66,25 +66,25 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-type LocalWorkRetirement = (drain: () => Promise<void>) => Promise<void>;
+export type LocalWorkRetirement = (disposeMcp: () => Promise<void>) => Promise<void>;
 
 export async function waitForLocalBackgroundWork(
   signal: AbortSignal | undefined,
   retire?: LocalWorkRetirement,
 ): Promise<void> {
-  const drain = async () => {
-    await waitForGatewayRootWorkIdle({
-      signal,
-      onWaiting: (count) =>
-        process.stderr.write(
-          `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
-        ),
-    });
+  await waitForGatewayRootWorkIdle({
+    signal,
+    onWaiting: (count) =>
+      process.stderr.write(
+        `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
+      ),
+  });
+  const disposeMcp = async () => {
     const { peekSessionMcpRuntimeManager } =
       await import("../agents/agent-bundle-mcp-manager-cleanup.js");
     await peekSessionMcpRuntimeManager()?.disposeAll();
   };
-  await (retire ? retire(drain) : drain());
+  await (retire ? retire(disposeMcp) : disposeMcp());
 }
 
 export async function runWithLocalStateOwner<T>(params: {

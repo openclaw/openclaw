@@ -253,7 +253,7 @@ async function runEntryMain(): Promise<void> {
           return withCliProcessScope(() =>
             runMainOrRootHelp(process.argv, {
               finalize,
-              exitWithRetainedWork: (code) => process.exit(code),
+              executable: true,
             }),
           );
         };
@@ -374,7 +374,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
 
 export async function runMainOrRootHelp(
   argv: string[],
-  options: { finalize?: () => Promise<void>; exitWithRetainedWork?: (code: number) => never } = {},
+  options: { finalize?: () => Promise<void>; executable?: true } = {},
 ): Promise<void> {
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
@@ -382,7 +382,7 @@ export async function runMainOrRootHelp(
     await import("./cli/one-shot-exit.js");
   await runCliWithExitFinalization({
     finalize: options.finalize,
-    exitWithRetainedWork: options.exitWithRetainedWork,
+    executableArgv: options.executable ? argv : undefined,
     run: async () => {
       if (isNativeHookRelayArgv(argv) && !argv.includes("--help") && !argv.includes("-h")) {
         const { runNativeHookRelayCliFromArgv } = await import("./cli/native-hook-relay-cli.js");

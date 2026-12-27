@@ -6,7 +6,13 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as mcpCleanup from "../agents/agent-bundle-mcp-manager-cleanup.js";
+import { createSessionMcpRuntimeManager } from "../agents/agent-bundle-mcp-manager.js";
+import {
+  makeManagerRuntime,
+  unopenedMcpConfig,
+} from "../agents/agent-bundle-mcp-manager.test-support.js";
 import { getSandboxBackendFactory, registerSandboxBackend } from "../agents/sandbox/backend.js";
+import { hasExecutionIdentityAdmissionSink } from "../audit/execution-identity-admission.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withStateDirectory } from "../config/state-dir.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
@@ -17,6 +23,7 @@ import { createRuntimeTestRegistry } from "../plugins/registry-runtime.test-help
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { runWithGatewayDetachedWorkAdmission } from "../process/gateway-work-admission.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { runAgentExecWithMock } from "./agent-exec.test-helpers.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -85,12 +92,25 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
     const operator = dirs.make("exec-backend-operator-");
     const persistent = mode === "persistent" ? dirs.make("exec-backend-state-") : undefined;
     const drainMcp = vi.spyOn(mcpCleanup, "peekSessionMcpRuntimeManager");
+    const lateClientCleanup = vi.fn(async () => {});
+    const scheduler = createTestGatewayScheduler();
+    const lateManager = createSessionMcpRuntimeManager({
+      scheduler,
+      createRuntime: async (input) =>
+        makeManagerRuntime(input, undefined, { joinCleanup: lateClientCleanup }),
+    });
+    onTestFinished(async () => {
+      await lateManager.disposeAll();
+      await scheduler.stop();
+    });
+    const audit = mode === "normal" || mode === "persistent" || mode === "interrupted";
     vi.stubEnv("OPENCLAW_STATE_DIR", operator);
     const config = path.join(operator, "openclaw.json");
     await fs.writeFile(
       config,
       JSON.stringify({
         agents: { defaults: { sandbox: { mode: "all", backend: id } } },
+        logging: { audit: { executionIdentity: audit } },
         plugins: { load: { paths: [plugin] }, entries: { mxc: { enabled: true } } },
       }),
     );
@@ -111,6 +131,18 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
         detached = runWithGatewayDetachedWorkAdmission(async () => {
           entered.resolve();
           await allowRead.promise;
+          if (audit) {
+            expect(hasExecutionIdentityAdmissionSink()).toBe(true);
+          }
+          if (mode === "interrupted") {
+            await lateManager.getOrCreate({
+              sessionId: "late-admitted",
+              workspaceDir: operator,
+              cfg: unopenedMcpConfig,
+              manifestRegistry: { plugins: [] },
+            });
+            drainMcp.mockReturnValue(lateManager);
+          }
           detachedState = resolveStateDir();
           observed = getSandboxBackendFactory(id);
         }, "test:one-shot-sandbox");
@@ -184,7 +216,13 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
     }
     expect(observed).toBe(mode === "unsettled" ? null : factory);
     expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
-    expect(drainMcp).toHaveBeenCalledTimes(1);
+    expect(drainMcp).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    if (mode === "interrupted") {
+      expect(lateClientCleanup).toHaveBeenCalledOnce();
+    }
+    if (audit) {
+      expect(hasExecutionIdentityAdmissionSink()).toBe(false);
+    }
     if (mode !== "unsettled") {
       expect(drainMcp.mock.invocationCallOrder[0]!).toBeLessThan(
         release.mock.invocationCallOrder[0]!,

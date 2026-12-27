@@ -5,6 +5,7 @@ import {
   getSandboxBackendCapabilities,
   requireSandboxBackendFactory,
 } from "../agents/sandbox/backend.js";
+import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
 import { retainOneShotProcessWork } from "../cli/one-shot-exit.js";
 import { withStateDirectory } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,7 +33,7 @@ export async function withAgentExecSandboxBackend<T>(
     temporaryState: boolean;
     signal: AbortSignal;
     onCleanupError: (error: unknown) => void;
-    setRetirement: (retire: (drain: () => Promise<void>) => Promise<void>) => void;
+    setRetirement: (retire: LocalWorkRetirement) => void;
   },
   invoke: () => Promise<T>,
 ): Promise<T> {
@@ -68,10 +69,8 @@ export async function withAgentExecSandboxBackend<T>(
         }
         throw error;
       });
-    // Keep detached callers and late disposers in this invocation until its state owner drains.
-    // A physically pending retirement belongs to that owner, not the outer CLI plugin work list.
     params.setRetirement(
-      AsyncLocalStorage.bind(async (drain: () => Promise<void>) => {
+      AsyncLocalStorage.bind(async (disposeMcp: () => Promise<void>) => {
         const settle = (step: string, cleanup: () => Promise<void>) =>
           work.run(() =>
             runOwnedAgentCleanup({
@@ -85,10 +84,10 @@ export async function withAgentExecSandboxBackend<T>(
             }),
           );
         try {
-          await drain();
           if (getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
             await settle("sandbox background work", () => waitForGatewayRootWorkIdle({}));
           }
+          await disposeMcp();
           await settle("sandbox plugin retirement", () =>
             acquired.release().finally(factories.clear),
           );
