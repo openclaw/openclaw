@@ -95,6 +95,14 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     [{ message: "Retry in 6 seconds." }, 6_000],
     [{ error: { message: "Retry in 6 seconds." } }, 6_000],
     [{ received: { message: "Retry in 6 seconds." } }, 300_000],
+    ['429 {"trace":{"message":"Retry in 6 seconds."}}', 300_000],
+    [
+      'HTTP 429 Too Many Requests: {"trace":{"message":"Retry in 6 seconds."},"error":{"message":"Retry in 12 seconds."}}',
+      12_000,
+    ],
+    ['429\nevent: error\ndata: {"received":{"message":"Retry in 6 seconds."}}', 300_000],
+    [{ message: '429 {"trace":{"message":"Retry in 6 seconds."}}' }, 300_000],
+    ['429 {"message":"Retry in 6 seconds."', 300_000],
     [{ message: `Invalid value for 'mode': "Retry in 6 seconds."` }, 300_000],
   ] as const)("reads only the current wait in a detached response (%j)", (body, expected) => {
     const error = Object.assign(new Error("Too many requests"), {

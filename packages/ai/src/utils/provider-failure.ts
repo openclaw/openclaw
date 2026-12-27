@@ -145,17 +145,25 @@ export function providerErrorParts(error: unknown) {
 // An SDK can report a status outside the response and put the only
 // explicit wait inside it. An attempt list owns its own selection.
 export function detachedRetryMessage(source: unknown) {
-  const value = typeof source === "string" ? source : providerErrorParts(source).bodyValue;
-  if (typeof value === "string" && !/^\s*[{[]/u.test(value)) {
-    return value;
+  let value: unknown = typeof source === "string" ? source : providerErrorParts(source).bodyValue;
+  // A message can itself contain an HTTP error. Decode each envelope before
+  // reading prose so a quoted request or trace cannot displace a quota reset.
+  for (;;) {
+    if (typeof value === "string") {
+      if (!/(?:^\s*[{[]|[{[]\s*["{[])/u.test(value)) {
+        return value;
+      }
+      value = readRetryDiagnostic(stripRetryTiming(value.trim()));
+    }
+    const nested = ownDataValue(value, "error");
+    if (Array.isArray(ownDataValue(nested, "attempts") ?? ownDataValue(value, "attempts"))) {
+      return undefined;
+    }
+    value = ownDataValue(nested, "message") ?? ownDataValue(value, "message");
+    if (typeof value !== "string") {
+      return undefined;
+    }
   }
-  const body = typeof value === "string" ? safeParseJsonRecord(value) : value;
-  const nested = ownDataValue(body, "error");
-  if (Array.isArray(ownDataValue(nested, "attempts") ?? ownDataValue(body, "attempts"))) {
-    return undefined;
-  }
-  const message = ownDataValue(nested, "message") ?? ownDataValue(body, "message");
-  return typeof message === "string" ? message : undefined;
 }
 
 // Extraction and rejection filtering must traverse the same diagnostic fields.
