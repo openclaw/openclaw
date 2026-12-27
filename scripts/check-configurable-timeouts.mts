@@ -14,40 +14,107 @@ import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-ut
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
-function nativeCallArguments(text: string, rust: boolean) {
+function rustCallArguments(text: string) {
   const offsets = new Set<number>();
-  const groups: ("call" | "fields" | false)[] = [];
-  let startsArgument = false;
-  const tokens = rust
-    ? /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+\s*:|\w+|\S/gu
-    : /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
+  const tokens = Array.from(
+    text.matchAll(
+      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:let|for)\b|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
+    ),
+  ).filter(([token]) => !token.startsWith("//") && !token.startsWith("/*"));
+  const at = (i: number) => tokens[i]?.[0] ?? "";
+  type Group = {
+    kind: "call" | "argument-block" | "other";
+    locals: Map<string, Set<number>>;
+    fields?: Set<number>;
+    binding?: string;
+  };
+  const startsArgument = (before: string) => before.endsWith("(") || before === ",";
+  const endsArgument = (after: string) => after === ")" || after === ",";
+  const groups: Group[] = [{ kind: "other", locals: new Map() }];
+  for (const [i, { 0: token, index }] of tokens.entries()) {
+    const group = groups.at(-1)!;
+    const prev = at(i - 1);
+    const next = at(i + 1);
+    if (token === "for" || (token === "let" && at(i + 2) !== "=")) {
+      group.locals.clear();
+    }
+    if (token.endsWith("(") || token === "[") {
+      groups.push({
+        kind: token !== "(" && token.endsWith("(") ? "call" : "other",
+        locals: prev === "fn" ? new Map() : group.locals,
+      });
+    } else if (token.endsWith("{")) {
+      const argument = group.kind === "call" && startsArgument(prev);
+      const binding = token !== "{" && prev === "=" && at(i - 3) === "let" ? at(i - 2) : undefined;
+      groups.push({
+        kind: argument && token === "{" ? "argument-block" : "other",
+        locals: new Map(),
+        fields: binding ? new Set() : argument && token !== "{" ? offsets : undefined,
+        binding,
+      });
+    } else if (token === "]" || token === "}" || token === ")") {
+      if (groups.length > 1) {
+        groups.pop();
+        if (group.binding && group.fields && next === ";") {
+          groups.at(-1)!.locals.set(group.binding, group.fields);
+        }
+      }
+    } else {
+      if (next === ":") {
+        group.fields?.add(index);
+      }
+      const fields = group.locals.get(token);
+      if (fields) {
+        const direct =
+          group.kind === "call" &&
+          startsArgument(prev === "&" ? at(i - 2) : prev) &&
+          endsArgument(next);
+        const tail =
+          group.kind === "argument-block" &&
+          prev === ";" &&
+          next === "}" &&
+          endsArgument(at(i + 2));
+        if (direct || tail) {
+          for (const field of fields) {
+            offsets.add(field);
+          }
+        }
+        group.locals.delete(token);
+      }
+    }
+  }
+  return offsets;
+}
+
+function nativeCallArguments(text: string) {
+  const offsets = new Set<number>();
+  const groups: boolean[] = [];
+  const tokens =
+    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
     if (/^["'#/]/u.test(token)) {
       continue;
     }
     if (token.endsWith("(")) {
-      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token) ? "call" : false);
-    } else if (token === "[" || token.endsWith("{")) {
-      groups.push(
-        rust && startsArgument && token.length > 1 && groups.at(-1) === "call" ? "fields" : false,
-      );
+      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token));
+    } else if (token === "[" || token === "{") {
+      groups.push(false);
     } else if (token === "]" || token === "}" || token === ")") {
       groups.pop();
-    } else if (
-      rust ? groups.at(-1) === "fields" && token.endsWith(":") : groups.at(-1) === "call"
-    ) {
+    } else if (groups.at(-1)) {
       offsets.add(index);
     }
-    startsArgument = token.endsWith("(") || token === ",";
   }
   return offsets;
 }
 
 function nativeTimeouts(file: string, text: string) {
   const hits: TimeoutHit[] = [];
-  const args = /\.(?:kt|py|rs|swift)$/u.test(file)
-    ? nativeCallArguments(text, file.endsWith(".rs"))
-    : undefined;
+  const args = file.endsWith(".rs")
+    ? rustCallArguments(text)
+    : /\.(?:kt|py|swift)$/u.test(file)
+      ? nativeCallArguments(text)
+      : undefined;
   let offset = 0;
   const fixed =
     /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:--(?:connect-timeout|max-time|timeout)|-TimeoutSec)\s+[1-9][0-9]*(?=\s|$)/gu;
