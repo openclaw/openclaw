@@ -47,7 +47,6 @@ export function resolveToolArtwork(
   );
   const keys = new Map<string, string[]>();
   artwork.clear();
-  artwork.clear();
   for (const group of tools.groups) {
     for (const tool of group.tools) {
       const pluginId = tool.pluginId;

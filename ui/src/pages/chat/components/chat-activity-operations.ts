@@ -14,7 +14,23 @@ import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
 } from "../chat-spawned-subagent.ts";
-import type { ActivityOperationGroup } from "./chat-message-bubble-options.ts";
+import type {
+  ActivityOperationGroup,
+  ActivityOperationProps,
+} from "./chat-message-bubble-options.ts";
+
+export function openOperationArtwork(
+  groups: ActivityOperationGroup[],
+  { options, contexts }: Pick<ActivityOperationProps, "options" | "contexts">,
+) {
+  const rows = [...groups];
+  for (const { card, children } of rows) {
+    options.pluginToolIcons?.get(unwrapToolCallForDisplay(card).name);
+    if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
+      rows.push(...children);
+    }
+  }
+}
 
 export function isInlineCommandCard(card: ToolCard): boolean {
   const call = unwrapToolCallForDisplay(card);

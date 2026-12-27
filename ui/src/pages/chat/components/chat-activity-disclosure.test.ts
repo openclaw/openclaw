@@ -226,6 +226,56 @@ function preparedOutcome(
   };
 }
 
+it("admits artwork only for rows revealed by each activity disclosure", async () => {
+  const runId = "nested-artwork";
+  const tools = [
+    { id: "parent", name: "parent_tool" },
+    { id: "child", name: "child_tool", parent: "parent" },
+    { id: "grandchild", name: "grandchild_tool", parent: "child" },
+    { id: "sibling", name: "sibling_tool" },
+  ];
+  const blocks = tools.flatMap(({ id, name, parent }) => {
+    const context = { runId, ...(parent ? { parentToolCallId: parent } : {}) };
+    return [
+      createToolCall(id, name, {}, context),
+      createToolResultBlock(id, name, "done", { ...context, isError: false }),
+    ];
+  });
+  const message = createAssistantMessage(blocks, {
+    runId,
+    activity: tools.map(({ id, name }) => preparedOutcome("completed", id, { name, title: name })),
+  });
+  const groups = [createToolGroup("nested", [createMessageEntry("nested-entry", message)])];
+  const get = vi.fn((_name: string, _mode?: "cached" | "open") => undefined);
+  const expanded = new Set<string>();
+  async function open(name?: string) {
+    activityRoot.render(groups, {
+      ...visibleTools,
+      pluginToolIcons: { get },
+      isToolMessageExpanded: (id) => expanded.has(id),
+      onToggleToolMessageExpanded: (id) => expanded.add(id),
+      isToolExpanded: (id) => expanded.has(id),
+      onToggleToolExpanded: (id) => expanded.add(id),
+    });
+    await settleToolBridges(summaryContainer);
+    const row = name
+      ? summaryContainer.querySelector(`[aria-label="${name}"]`)?.closest(".chat-tool-row")
+      : summaryContainer.querySelector(".chat-activity-group__summary");
+    if (!(row instanceof HTMLButtonElement)) {
+      throw new Error("Expected an expandable tool row");
+    }
+    get.mockClear();
+    row.click();
+    return get.mock.calls
+      .filter(([, mode]) => mode !== "cached")
+      .map(([tool]) => tool)
+      .toSorted();
+  }
+  expect(await open()).toEqual(["parent_tool", "sibling_tool"]);
+  expect(await open("parent_tool")).toEqual(["child_tool", "parent_tool"]);
+  expect(await open("child_tool")).toEqual(["child_tool", "grandchild_tool"]);
+});
+
 it.each([
   { outcome: "completed", isError: false },
   { outcome: "failed", isError: true },

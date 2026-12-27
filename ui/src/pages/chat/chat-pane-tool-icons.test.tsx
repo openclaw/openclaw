@@ -189,19 +189,11 @@ it("retries failed discovery only when the same tool is reopened", async () => {
 });
 
 it.each(["retained pane", "hidden document"])(
-  "keeps settled artwork across visible reconnects and waits for return from a %s",
+  "retires settled artwork on reconnect and waits for demand after a %s",
   async (scenario) => {
     const setVisibility = mockDocumentVisibility();
     const discovery = Promise.withResolvers<void>();
-    const { view, request, fixture, openTool, expectReads } = mountHistory(
-      [namedTool],
-      discovery.promise,
-    );
-    fixture.pane.applyGatewaySnapshot({
-      ...fixture.context.gateway.snapshot,
-      hello: { ...fixture.context.gateway.snapshot.hello!, server: { bootId: "stable-boot" } },
-      pluginCapabilities: { ok: true, descriptors: [], generation: 1 },
-    });
+    const { view, fixture, openTool, expectReads } = mountHistory([namedTool], discovery.promise);
     await openTool();
     const expectArtwork = () =>
       expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
@@ -217,15 +209,17 @@ it.each(["retained pane", "hidden document"])(
       await vi.dynamicImportSettled();
     };
 
-    await waitForSolid(() =>
-      expect(request).toHaveBeenCalledWith("plugins.list", {}, expect.anything()),
-    );
+    await waitForSolid(() => expectReads(1, 0));
     await present(false);
     discovery.resolve();
     await vi.dynamicImportSettled();
     expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
     await present(true);
     await waitForSolid(expectArtwork);
+    expectReads(1);
+    await present(false);
+    await present(true);
+    expectArtwork();
     expectReads(1);
     const snapshot = fixture.context.gateway.snapshot;
     for (const visible of [true, false]) {
@@ -237,24 +231,19 @@ it.each(["retained pane", "hidden document"])(
       await vi.dynamicImportSettled();
       expectReads(1);
       await present(true);
-      expectArtwork();
+      expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
       expectReads(1);
     }
 
     await present(false);
-    for (let i = 0; i < 2; i++) {
+    for (const visibility of ["hidden", "visible"] as const) {
       reconnect(fixture);
       await vi.dynamicImportSettled();
-    }
-    expectReads(1);
-
-    if (scenario === "retained pane") {
-      setVisibility("hidden");
-      flush();
-      setVisibility("visible");
-      flush();
-      await vi.dynamicImportSettled();
       expectReads(1);
+      if (scenario === "retained pane") {
+        setVisibility(visibility);
+        flush();
+      }
     }
     await present(true);
     await openTool(1);

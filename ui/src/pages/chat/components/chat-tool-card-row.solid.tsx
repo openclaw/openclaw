@@ -528,7 +528,9 @@ function ToolMessageSummary(props: {
       onClick={() => {
         if (!props.state.toolMessageExpanded) {
           for (const tool of props.state.toolCards) {
-            props.options.pluginToolIcons?.get(unwrapToolCallForDisplay(tool).name);
+            if (props.options.toolCardOverrides?.get(tool) !== null) {
+              props.options.pluginToolIcons?.get(unwrapToolCallForDisplay(tool).name);
+            }
           }
         }
         props.options.onToggleToolMessageExpanded?.(

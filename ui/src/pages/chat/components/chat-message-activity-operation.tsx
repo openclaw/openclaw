@@ -12,7 +12,7 @@ import {
   resolveSpawnedSubagent,
   readSubagentCancellation,
 } from "../chat-spawned-subagent.ts";
-import { descendantCards } from "./chat-activity-operations.ts";
+import { descendantCards, openOperationArtwork } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
@@ -48,8 +48,12 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
         onOpenWorkspaceFile: context().onOpenWorkspaceFile,
         expanded: expanded(),
         hideSummary: props.hideSummary,
-        onToggleExpanded: () =>
-          props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
+        onToggleExpanded: () => {
+          if (!expanded()) {
+            openOperationArtwork(props.group.children, props);
+          }
+          props.options.onToggleToolExpanded?.(context().disclosureId, expanded());
+        },
         activityCards: [props.group.card, ...descendantCards(props.group)],
         executionCards: props.group.executionCards,
       }}
@@ -244,7 +248,17 @@ export function LifecycleOperations(props: {
           type="button"
           aria-expanded={expanded() ? "true" : "false"}
           aria-label={label()}
-          onClick={() => first().options.onToggleToolExpanded?.(disclosureId(), expanded())}
+          onClick={() => {
+            if (!expanded()) {
+              for (const op of props.operations) {
+                openOperationArtwork(
+                  props.operations.length === 1 ? op.group.children : [op.group],
+                  op,
+                );
+              }
+            }
+            first().options.onToggleToolExpanded?.(disclosureId(), expanded());
+          }}
         />
         <Show
           when={

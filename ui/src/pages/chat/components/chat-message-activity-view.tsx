@@ -29,7 +29,11 @@ import {
   ChatActivityHeadline,
   createActivityHeadlinePresentation,
 } from "./chat-activity-headline.solid.tsx";
-import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
+import {
+  descendantCards,
+  isExecutedCommandCard,
+  openOperationArtwork,
+} from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
   collectRenderableActivityGroup,
@@ -59,6 +63,7 @@ function prepareActivityGroup(
   source: {
     data: ActivityGroupData;
     cardGroups: ActivityOperationGroup[];
+    rows: ProjectedActivity[];
     currentRunActivity: ReadonlySet<ReturnType<typeof readPreparedActivity>[number]>;
     activeGroup: boolean;
     visibleActivity: ReadonlySet<ProjectedActivity>;
@@ -286,7 +291,14 @@ function prepareActivityGroup(
     },
     groupSummaryLabel,
     visibleActivity,
-    summaryActivity,
+    openArtwork() {
+      openOperationArtwork(cardGroups, { options: opts, contexts: toolContexts });
+      for (const item of source.rows) {
+        if (item.name && !item.compaction && item.kind !== "status") {
+          opts.pluginToolIcons?.get(item.name);
+        }
+      }
+    },
     reviewOutcome,
     approvalReviews,
     activityDisclosureId,
@@ -360,11 +372,7 @@ function ActivityGroupBody(props: {
           onFocus={syncOverflow}
           onClick={() => {
             if (!state().activityExpanded) {
-              for (const item of state().summaryActivity) {
-                if (item.name) {
-                  props.options.pluginToolIcons?.get(item.name);
-                }
-              }
+              state().openArtwork();
             }
             props.options.onToggleToolMessageExpanded?.(
               state().activityDisclosureId,
@@ -435,8 +443,9 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const operations = entries.flatMap((entry) =>
         entry.operation ? [entry.operation.group] : (entry.message?.operations ?? []),
       );
+      const rows = entries.flatMap((entry) => (entry.activity ? [entry.activity] : []));
       const selected = new Set([
-        ...entries.flatMap((entry) => (entry.activity ? [entry.activity] : [])),
+        ...rows,
         ...operations.flatMap((operation) =>
           [operation.card, ...descendantCards(operation)].flatMap((card) => {
             const activity = context.state.preparedByCard.get(card);
@@ -448,6 +457,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const prepared = prepareActivityGroup(operationCopy.label, context.options, {
         data: context.state,
         cardGroups: operations,
+        rows,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
         activeGroup: isTail && activeGroup,
         visibleActivity: selected,
