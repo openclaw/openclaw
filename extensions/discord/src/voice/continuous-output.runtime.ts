@@ -130,10 +130,12 @@ export class DiscordContinuousOutput {
         },
         onError: (error) => this.fail(error),
       });
-      Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 1n);
       this.outputs.add(output);
       this.generating = output;
       Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));
+    }
+    if (audible) {
+      Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 1n);
     }
     Atomics.add(this.params.clock, DISCORD_CONTINUOUS_SOURCE_BYTES, BigInt(audio.length));
     this.generating.append(audio, audible);

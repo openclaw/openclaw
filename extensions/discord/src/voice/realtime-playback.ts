@@ -397,8 +397,8 @@ export class DiscordRealtimePlayback<TState> {
     this.completeExactSpeechResponse();
   }
 
-  enqueueExactSpeechMessage(text: string): void {
-    if (this.params.stopped() || !this.retainExactSpeechMessage(text)) {
+  enqueueExactSpeechMessage(text: string, recordingInput?: DiscordRealtimeRecordingInput): void {
+    if (this.params.stopped() || !this.retainExactSpeechMessage(text, recordingInput)) {
       return;
     }
     this.drainQueuedExactSpeechMessages();

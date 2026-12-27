@@ -200,8 +200,8 @@ export class DiscordRealtimeSpeakerSession {
         }
         return this.params.player.handleBargeIn("active-speaker-audio");
       },
-      onAcceptedTranscript: (text, speakerContext, providerEpoch) =>
-        this.consults.handleAcceptedTranscript(text, speakerContext, providerEpoch),
+      onAcceptedTranscript: (text, speakerContext, providerEpoch, recordingInput) =>
+        this.consults.handleAcceptedTranscript(text, speakerContext, providerEpoch, recordingInput),
       playback: this.playback,
       recordInputAudio: (audio) => this.harness.recordInputAudio(audio),
       wakeNames: () => this.policy.wakeNames,
@@ -334,16 +334,20 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         void this.trackOperation(() =>
-          this.turns.handleFinalUserTranscript(text, () => {
-            if (!questionInput) {
-              return;
-            }
-            const index = this.replyInputs.indexOf(questionInput);
-            if (index >= 0) {
-              this.replyInputs.splice(index, 1);
-              this.lastReplyInput = questionInput;
-            }
-          }),
+          this.turns.handleFinalUserTranscript(
+            text,
+            () => {
+              if (!questionInput) {
+                return;
+              }
+              const index = this.replyInputs.indexOf(questionInput);
+              if (index >= 0) {
+                this.replyInputs.splice(index, 1);
+                this.lastReplyInput = questionInput;
+              }
+            },
+            questionInput,
+          ),
         ).catch((error: unknown) => this.logRealtimeError(formatErrorMessage(error)));
       },
       onToolCall: (event, session) => {

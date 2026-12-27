@@ -22,6 +22,7 @@ export function createDiscordRecordingFixture({
     occupied = false,
     cfg: OpenClawConfig = {},
     roleGated = false,
+    talkback = false,
   ) {
     const client = createClient();
     client.fetchMember.mockImplementation(async (_guildId, userId) => ({
@@ -54,7 +55,11 @@ export function createDiscordRecordingFixture({
         voice: {
           enabled: true,
           mode,
-          realtime: { provider: "openai", requireWakeName: true },
+          realtime: {
+            provider: "openai",
+            requireWakeName: true,
+            ...(talkback ? { toolPolicy: "none" as const, debounceMs: 0 } : {}),
+          },
           ...(occupied
             ? { autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }] }
             : {}),
