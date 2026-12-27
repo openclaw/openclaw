@@ -440,7 +440,12 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   if (outgoing) {
     first = marker.prior;
   }
-  if (!outgoing && matchesHandoff(marker, status) && marker.assignmentStart) {
+  if (
+    !outgoing &&
+    matchesHandoff(marker, status) &&
+    marker.assignmentStart &&
+    (status !== READY_FOR_MAINTAINER || marker.assignmentStart <= end)
+  ) {
     const start = Math.max(since, marker.assignmentStart);
     const returned = Math.max(
       snapshot.changeRequestedAt > Math.min(marker.at, end) ? snapshot.changeRequestedAt : 0,

@@ -1387,11 +1387,18 @@ describe("Barnacle maintainer handoffs", () => {
       pass;
     const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
     assert.equal((await scan())[0]?.since, firstProof);
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-09T00:00:00Z" }];
+    h.state.reviews = requestedChanges(RECENT, READY).reviews;
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    assert.partialDeepStrictEqual((await scan())[0], { task: "authorize CI", since: firstProof });
     const author = "status: ⏳ waiting on author";
     h.state.timeline.push(
       statusEvent(author, "2026-10-05T00:00:00Z"),
       statusEvent(author, "2026-10-06T00:00:00Z", "unlabeled"),
     );
+    assert.deepEqual(await scan(), []);
+    h.state.workflowRuns = [];
+    h.state.reviews = [];
     assert.deepEqual(await scan(), []);
   });
 
