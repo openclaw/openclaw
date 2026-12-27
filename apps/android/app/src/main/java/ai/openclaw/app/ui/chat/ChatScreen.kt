@@ -1967,8 +1967,8 @@ private fun ChatMessageList(
       row = session,
       transcript = transcriptAnchor,
     )
-  val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
-  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
+  val toolBridge = remember(fullMessageOwner, selectionGeneration, gatewayOffline) { if (gatewayOffline) null else LiveToolActivityBridge() }
+  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge?.update(history.toolScope, pendingToolCalls).orEmpty() }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),

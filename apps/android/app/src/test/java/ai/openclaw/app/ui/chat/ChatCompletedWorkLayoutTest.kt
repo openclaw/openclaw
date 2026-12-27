@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayExecApprovalInboxState
 import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
@@ -315,6 +316,33 @@ class ChatCompletedWorkLayoutTest {
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
     once.assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun disconnectRetiresLiveOutputEvenWhenTheSameChatReopens() {
+    showToolResults(emptyList())
+    val connection = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
+    val online = connection.value
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check report"}}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"check","result":"Report unavailable","isError":true}}""")
+    }
+    val tools = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    tools.assertIsDisplayed().performClick()
+    composeRule.onNode(hasText("check report") and hasClickAction()).performClick()
+    val output = composeRule.onNodeWithText("Report unavailable", useUnmergedTree = true)
+    output.assertIsDisplayed()
+    composeRule.runOnIdle {
+      controller.onDisconnected("Offline")
+      connection.value = online.copy(isConnected = false, statusText = "Offline")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.gatewayConnectionDisplay.value.isConnected && model.chatToolActivities.value.isEmpty() } }
+    output.assertDoesNotExist()
+    tools.assertDoesNotExist()
+    composeRule.runOnIdle { connection.value = online }
+    composeRule.waitUntil { composeRule.runOnIdle { model.gatewayConnectionDisplay.value.isConnected } }
+    composeRule.runOnIdle { assertEquals(SESSION, model.chatSessionKey.value) }
+    tools.assertDoesNotExist()
   }
 
   @Test

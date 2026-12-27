@@ -7518,7 +7518,6 @@ class ChatController internal constructor(
     if (owner.gatewayStableId == null || payload.nonBlankString("sessionKey") != owner.sessionKey) return false
     if (payload.nonBlankString("agentId")?.let { it != owner.agentId } == true) return false
     if (payload.nonBlankString("sessionId")?.let { it != _sessionId.value } == true) return false
-    if (hasTerminalRunTelemetry(run.runId)) return false
     if (isLocallyOwnedRun(run.runId)) return true
     val session = currentSelectedSession() ?: return false
     return historyWindow?.owner == currentHistoryOwner() && session.ownerAgentId == owner.agentId &&
@@ -7612,6 +7611,7 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
+          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           if (sessionTool && (owner == null || !ownsSessionToolRun(owner, payload))) return
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]

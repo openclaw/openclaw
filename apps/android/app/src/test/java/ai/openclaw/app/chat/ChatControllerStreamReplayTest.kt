@@ -971,6 +971,20 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun delayedLegacyResultCannotRecreateATerminalRunsTool() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("z-original"))
+        tool("z-original", "late-call")
+        assertEquals(1, controller.toolActivities.value.size)
+        terminal("z-original", "lifecycle-end")
+        assertTrue(controller.toolActivities.value.isEmpty())
+        tool("z-original", "late-call", "result")
+        assertTrue(controller.toolActivities.value.isEmpty())
+      }
+    }
+
+  @Test
   fun concurrentRunsKeepReusedToolIdsAndTheirOwnCompletion() =
     runTest {
       withPendingRunReplay {
