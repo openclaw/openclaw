@@ -8,6 +8,7 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import type { InternalHookEvent } from "../../hooks/internal-hooks.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
 import type { HookRunner } from "../../plugins/hooks.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { flushPendingSessionsChangedEvents } from "../server-methods/session-change-event.js";
@@ -498,6 +499,7 @@ export async function directSessionReq<TPayload = unknown>(
   params: Record<string, unknown>,
   opts?: {
     context?: Record<string, unknown>;
+    gatewayScope?: boolean;
     client?: SessionsHandlerOptions["client"];
     isWebchatConnect?: SessionsHandlerOptions["isWebchatConnect"];
     sessionMutationAuthorization?: SessionsHandlerOptions["sessionMutationAuthorization"];
@@ -547,6 +549,8 @@ export async function directSessionReq<TPayload = unknown>(
   ) {
     await initializeSessionReadContext(context);
   }
+  const client = opts?.client ?? null;
+  const isWebchatConnect = opts?.isWebchatConnect ?? (() => false);
   const options: SessionsHandlerOptions = {
     req: (opts?.inProcessRequestAuthority
       ? { type: "req", id: method, method, params }
@@ -566,16 +570,23 @@ export async function directSessionReq<TPayload = unknown>(
       opts?.onResponse?.(result);
     },
     context,
-    client: opts?.client ?? null,
-    isWebchatConnect: opts?.isWebchatConnect ?? (() => false),
+    client,
+    isWebchatConnect,
     sessionMutationAuthorization: opts?.sessionMutationAuthorization,
     hasCurrentClientAuthority: opts?.hasCurrentClientAuthority,
   };
-  await handler(
-    opts?.inProcessRequestAuthority
-      ? bindInProcessRequestMutationAuthority(options, undefined, undefined)
-      : options,
-  );
+  const request = opts?.inProcessRequestAuthority
+    ? bindInProcessRequestMutationAuthority(options, undefined, undefined)
+    : options;
+  if (opts?.gatewayScope) {
+    const resolveGatewayContext = (context.resolveGatewayContext ??= () => context);
+    await withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext, client: client ?? undefined, isWebchatConnect },
+      () => handler(request),
+    );
+  } else {
+    await handler(request);
+  }
   await flushPendingSessionsChangedEvents(context);
   if (!result) {
     throw new Error(`${method} did not respond`);

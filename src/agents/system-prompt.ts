@@ -218,6 +218,7 @@ export type AgentSystemPromptParams = {
   memoryCitationsMode?: MemoryCitationsMode;
   preparedMemoryPrompt?: PreparedMemoryPromptSection;
   preparedWatchedSessions?: PreparedWatchedSessionsPrompt;
+  automationsPrompt?: string;
   projectMemoryBootstrap?: string[];
   activeProjectKeys?: readonly string[];
   projectKey?: string;
@@ -688,6 +689,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     provider_dynamic_suffix: () => providerDynamicSuffix,
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
     continuation: () => buildContinuationLines(params, isMinimal, presentationTools),
+    automations: () => !isMinimal && hasAutomations && params.automationsPrompt,
     runtime: () => [
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,

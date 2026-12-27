@@ -22,6 +22,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
+import { prepareAutomationsPrompt } from "../../automations-prompt.js";
 import {
   buildBootstrapPromptWarningNotice,
   buildBootstrapTruncationReportMeta,
@@ -78,6 +79,7 @@ function buildPermissionNotice(mode: EmbeddedRunAttemptParams["permissionMode"])
 }
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
+  automationProfileIds?: ReadonlySet<string>;
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
   modelProfile?: PreparedModelProfile;
   attempt: Omit<
@@ -394,6 +396,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
     preparedTtsPreferences,
+    automationsPrompt,
   ] = await settleCurrentReadPreparations([
     prepareToolContextSections(
       initialPromptTools,
@@ -426,6 +429,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : [],
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
+    effectivePromptMode === "full"
+      ? prepareAutomationsPrompt(params.automationProfileIds)
+      : undefined,
   ] as const);
   params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);
   let currentWatchedSessions = preparedWatchedSessions;
@@ -514,6 +520,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ),
       includeMemorySection,
       preparedMemoryPrompt,
+      automationsPrompt,
       projectMemoryBootstrap,
       activeProjectKeys,
       projectKey,

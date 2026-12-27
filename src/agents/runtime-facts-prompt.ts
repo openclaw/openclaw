@@ -60,7 +60,7 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
     : undefined;
 }
 
-export const REMINDER_OFFERS_HEADING = "## Reminder offers";
+const REMINDER_OFFERS_HEADING = "## Reminder offers";
 export const REMINDER_OFFERS_OFF = `${REMINDER_OFFERS_HEADING}\nOff: don't make the one-time reminder offer now. Reminders the user asks for and offers to automate repeated requests are unaffected.`;
 export const REMINDER_OFFERS_ON = `${REMINDER_OFFERS_HEADING}\nOn: when the user's own trip, deadline or price goal comes up, offer reminders once in one multiSelect \`ask_user\`, unless the user doesn't want them; save only those chosen.`;
 

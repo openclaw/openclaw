@@ -546,6 +546,7 @@ export async function upgradeStateDirectory(params: {
               const paths = credentialMigrations.map((target) => target.path);
               const backup = await backupDoctorMigrationDatabases({
                 env,
+                onPostgresCleanupWarning: (warning) => log.warn(warning),
                 databasePaths: paths,
                 pendingDatabasePaths: paths,
                 pendingMigrations: credentialMigrations.map((target) => ({

@@ -847,7 +847,7 @@ extension OpenClawChatViewModel {
             request.cursorGeneration == self.historyCursorGeneration
     }
 
-    func invalidateHistoryCursor(replacingCanonicalHistory: Bool = false) {
+    func invalidateHistoryCursor(replacingCanonicalHistory: Bool = false, cuttingTranscript: Bool = false) {
         // A new route/session must not wait for an unresponsive old transport.
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
@@ -855,6 +855,7 @@ extension OpenClawChatViewModel {
         self.historyDeltaCursor = nil
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
+        self.historyCutsTranscript = self.historyCutsTranscript || cuttingTranscript
         #if os(iOS)
         self.pendingRewind?.historyRevision = nil
         self.appliedRewindRevision = nil
@@ -1001,6 +1002,10 @@ extension OpenClawChatViewModel {
         if replacingCanonicalHistory { self.pendingRewind?.historyRevision = payload.sessionRow?.lifecycleRevision }
         #endif
         self.historyRequiresCanonicalReplacement = false
+        if self.historyCutsTranscript {
+            self.historyCutsTranscript = false
+            self.appliedTranscriptCuts += 1
+        }
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
             .union(canonical.map(\.id)).intersection(nextMessages.map(\.id))
         // Explicit idle includes terminal persistence. Only a current, complete

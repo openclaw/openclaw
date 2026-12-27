@@ -6,6 +6,7 @@ import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
+  REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE,
   resolveRealtimeVoiceAgentControlIntent,
 } from "../../../talk/agent-run-control-shared.js";
 import {
@@ -348,9 +349,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const options = quiet ?? params.options;
   const resultToSubmit =
     stopped && !quiet
-      ? buildRealtimeVoiceAgentCancelProviderResult(
-          "The person stopped this request in the chat. Do not restart it.",
-        )
+      ? buildRealtimeVoiceAgentCancelProviderResult(REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE)
       : params.result;
   const { result, onAccepted: onLateResultAccepted } =
     final && !cancelledAgentCall && !stopped && options?.suppressResponse !== true
