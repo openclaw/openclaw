@@ -40,7 +40,7 @@ import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessi
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
-import { isAgentRunRestartAbortReason } from "./run-termination.js";
+import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -197,6 +197,23 @@ export async function followMcpTask(
     defaults.sessionsYieldAvailabilityRef?.value === true,
     defaults.sessionKey,
   );
+  const complete = async (result: McpTaskResult) => {
+    const text = session.backgrounded ? await renderResult(result, session) : "";
+    session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
+    if (result.isError) {
+      await finish(failure(text));
+      return;
+    }
+    appendOutput(session, "stdout", `\n${text}`);
+    await finish({
+      status: "completed",
+      exitCode: 0,
+      exitSignal: null,
+      durationMs: Date.now() - startedAt,
+      aggregated: session.aggregated,
+      timedOut: false,
+    });
+  };
   const follow = async () => {
     const releaseLease = call.acquireLease();
     try {
@@ -207,33 +224,30 @@ export async function followMcpTask(
       if (!session.backgrounded) {
         settled.resolve(result);
       }
-      const text = session.backgrounded ? await renderResult(result, session) : "";
-      session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
-      if (result.isError) {
-        await finish(failure(text));
-      } else {
-        appendOutput(session, "stdout", `\n${text}`);
-        await finish({
-          status: "completed",
-          exitCode: 0,
-          exitSignal: null,
-          durationMs: Date.now() - startedAt,
-          aggregated: session.aggregated,
-          timedOut: false,
-        });
-      }
+      await complete(result);
       settled.resolve(result);
     } catch (error) {
       settled.reject(error);
       if (stopController.signal.aborted) {
+        let result: McpTaskResult | undefined;
         try {
-          await task.cancel();
-          await finish(
-            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
-          );
+          result = await task.cancel();
         } catch (cancelError) {
           session.cleanupUncertain = true;
           await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+          return;
+        }
+        if (
+          result &&
+          !operatorAuthority?.signal?.aborted &&
+          readAgentRunAbortCause(requestSignal?.reason) !== "authority-revoked"
+        ) {
+          session.notifyOnExit = false;
+          await complete(result);
+        } else {
+          await finish(
+            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
+          );
         }
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();

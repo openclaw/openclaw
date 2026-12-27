@@ -72,6 +72,7 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withoutAgentPostgresTrajectoryArchive } from "../../state/openclaw-agent-trajectory-archive-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
+import { TRANSCRIPT_REPORT_RUN_TABLES } from "../../state/openclaw-agent-transcript-report-runs-schema.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
@@ -252,9 +253,9 @@ export async function loadAgentPortDescriptor(
     }
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 49 ||
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 50 ||
       ![
-        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
@@ -406,6 +407,7 @@ export async function loadAgentPortDescriptor(
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
           SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+          ...TRANSCRIPT_REPORT_RUN_TABLES,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             [

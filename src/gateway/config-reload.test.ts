@@ -220,6 +220,23 @@ describe("diffConfigPaths", () => {
 describe("buildGatewayReloadPlan", () => {
   const emptyRegistry = createTestRegistry([]);
   registerPluginServiceReloadTests();
+  it("applies HTTP proxy enrollment without restarting in-flight trace exports", () => {
+    const enrolled = {
+      diagnostics: { otel: { enabled: true, httpTraceparentProxies: ["127.0.0.1"] } },
+    };
+    const local = { diagnostics: { otel: { enabled: true } } };
+    setActivePluginRegistry(exporterRegistry(["diagnostics.otel", "diagnostics.enabled"]));
+    const changed = diffGatewayReloadPaths(enrolled, local, listConfigReloadRefinementPrefixes());
+    const ingress = buildGatewayReloadPlan(changed);
+    expect(ingress.restartServices).toEqual(new Set());
+    expect(ingress.restartGateway).toBe(false);
+    expect(ingress.noopPaths).toEqual(["diagnostics.otel.httpTraceparentProxies"]);
+    expect(
+      buildGatewayReloadPlan([...changed, "diagnostics.otel.endpoint"]).restartServices,
+    ).toEqual(new Set(["exporter"]));
+    setActivePluginRegistry(emptyRegistry);
+    expect(buildGatewayReloadPlan(changed).restartGateway).toBe(false);
+  });
   it("selects only attached service owners for their declared config and preserves unknown restart policy", () => {
     const serviceRegistry = exporterRegistry(
       ["diagnostics.otel", "diagnostics.enabled"],

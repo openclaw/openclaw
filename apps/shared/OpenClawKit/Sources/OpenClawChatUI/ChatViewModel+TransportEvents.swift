@@ -788,6 +788,16 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: ChatPayloadDecoding.trimmedNonEmptyString(chat.runId))
     }
 
+    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
+    func runStarted(_ run: String) -> Bool {
+        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
+        let state = self.liveRunStateStorage[run]
+        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+            self.streamingAssistantRunID == run ||
+            self.turnToolCallsById.values.contains { $0.runID == run } ||
+            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
+    }
+
     #if os(iOS)
     private static func isTimeout(_ reason: String?) -> Bool {
         reason == "timeout" || reason == "timed_out"
@@ -852,16 +862,6 @@ extension OpenClawChatViewModel {
             return
         }
         self.appendTerminalReply(message, runId: run)
-    }
-
-    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
-    private func runStarted(_ run: String) -> Bool {
-        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
-        let state = self.liveRunStateStorage[run]
-        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
-            self.streamingAssistantRunID == run ||
-            self.turnToolCallsById.values.contains { $0.runID == run } ||
-            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
     private func savedText(of run: String) -> [String]? {
@@ -1583,9 +1583,11 @@ extension OpenClawChatViewModel {
                                 inputRunIDs: inputRunIDs)
                             let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                             try Task.checkCancellation()
+                            self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
-                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                                consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                             return (payload, incoming)
                         })
                     if result.cancelled { return }
@@ -1596,9 +1598,11 @@ extension OpenClawChatViewModel {
                         inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
+                    self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
-                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                        consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
@@ -1610,6 +1614,12 @@ extension OpenClawChatViewModel {
                         + "error=\(error.localizedDescription)")
             }
         }
+    }
+
+    private func noteGatewayHeldInputs(_ payload: OpenClawChatHistoryPayload, asked: [String]) {
+        let held = payload.heldInputRunIDs.intersection(asked)
+        self.gatewayHeldInputRunIDs.subtract(asked)
+        self.gatewayHeldInputRunIDs.formUnion(held)
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {
