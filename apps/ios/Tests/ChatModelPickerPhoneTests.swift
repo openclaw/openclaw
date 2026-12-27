@@ -75,8 +75,11 @@ struct ChatModelPickerPhoneTests {
         }
     }
 
-    @Test(arguments: [OpenClawChatTransportEvent.modelSelectionChanged, .chatMetadataChanged()])
-    func `a replacement catalog keeps the model pending after startup`(_ event: OpenClawChatTransportEvent) async {
+    @Test(arguments: [OpenClawChatTransportEvent.modelSelectionChanged, .chatMetadataChanged(), .seqGap], [false, true])
+    func `a replacement catalog keeps the model pending after startup`(
+        _ event: OpenClawChatTransportEvent,
+        _ firstCompleted: Bool) async
+    {
         let catalog = CatalogReads()
         let transport = OpeningTransport(catalog: catalog)
         let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
@@ -84,7 +87,16 @@ struct ChatModelPickerPhoneTests {
         model.load()
         await transport.checking.wait()
         await catalog.first.wait()
+        if firstCompleted {
+            catalog.finishFirst.open()
+            await model.presentationModelCatalogRequest?.task.value
+            #expect(model.hasReceivedModelCatalog)
+        }
         let replacement = model.handleTransportEvent(event)
+        if case .seqGap = event {
+            transport.release.open()
+            transport.publish.open()
+        }
         await catalog.second.wait()
         catalog.finishFirst.open()
         transport.release.open()

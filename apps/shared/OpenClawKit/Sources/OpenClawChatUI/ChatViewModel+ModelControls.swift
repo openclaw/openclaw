@@ -24,10 +24,10 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
-    func invalidateModelChoices(forPolicyChange: Bool = false) {
+    func invalidateModelChoices(awaitingRefresh: Bool = false) {
         #if os(iOS)
         self.refreshingConfirmedModel = false
-        self.isAwaitingModelCatalog = forPolicyChange
+        self.isAwaitingModelCatalog = awaitingRefresh
         #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
@@ -77,7 +77,7 @@ extension OpenClawChatViewModel {
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         #if os(iOS)
-        if self.isLoading, !self.hasReceivedModelCatalog, requestID == self.nextModelCatalogRequestID {
+        if self.isLoading, !self.refreshingConfirmedModel, requestID == self.nextModelCatalogRequestID {
             self.isAwaitingModelCatalog = true
         }
         defer {
