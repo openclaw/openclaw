@@ -73,7 +73,9 @@ it.each([undefined, 250, 35_000])(
   "bounds MCP initialization at its %s deadline",
   async (configured) => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     onTestFinished(
       bindUiTimeouts((key) => (key === "ui.mcp-app.initialize" ? configured : undefined)),
     );

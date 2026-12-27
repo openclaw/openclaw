@@ -243,7 +243,9 @@ describe("openai completions transport", () => {
     },
   ])("streams loopback requests with $name", async ({ model, context, expected, callTimeout }) => {
     vi.stubEnv("OPENCLAW_TIMEOUTS", '{"ai.openai-sdk-request":800000}');
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     let captured: { path?: string; timeout?: string; model?: string; roles?: string[] } = {};
     await withServer(
       (req, res, body) => {

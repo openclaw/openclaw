@@ -212,7 +212,9 @@ describe("channels controller WhatsApp linking", () => {
 
   it("uses the remaining configured QR startup budget beyond six busy admissions", async () => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     onTestFinished(
       bindUiTimeouts((key) => (key === "ui.whatsapp.login-start" ? 30_001 : undefined)),
     );
