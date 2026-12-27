@@ -93,6 +93,7 @@ import {
   type ChatSubmitGuard,
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
+import { verifyStoredChatQueueItem } from "./composer-queue-persistence.ts";
 import { recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
@@ -782,9 +783,9 @@ async function submitChat(
         : undefined;
     };
     if (reservation) {
-      if (original) {
-        reservation.ownsRestoredDraft = (pane) =>
-          pane !== host &&
+      if (submittedFileDraft) {
+        reservation.ownsDraft = (pane) =>
+          (pane !== host || Boolean(reservation.verify)) &&
           savedDraft?.current() !== false &&
           matchingOwner(!savedDraft?.recalled) === pane;
       }
@@ -794,11 +795,6 @@ async function submitChat(
       if (attachments && !earlier) {
         reservation.displaced = () => !matchingOwner(true);
       }
-      reservation.discard = () => {
-        if (isParked()) {
-          releaseAdmittedInput();
-        }
-      };
     }
     let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
     let settleAfterAdmission = false;
@@ -951,7 +947,7 @@ async function submitChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    if (admittedDurably) {
+    const settleDraft = () => {
       if (settleAfterAdmission && savedDraft?.current() !== false) {
         const target = matchingOwner();
         if (target) {
@@ -960,13 +956,44 @@ async function submitChat(
             previousGoalDraftMode,
           };
         } else if (savedDraft && !original?.resolveOwner() && accountIsCurrent()) {
-          await savedDraft.clearStored(
+          return savedDraft.clearStored(
             { replyTarget: Boolean(replyTarget), keepReferences: keepsReference },
             () => restoredOwner()?.getComposerPersistence?.(),
           );
         }
       }
+      return undefined;
+    };
+    if (admittedDurably) {
+      const settling = settleDraft();
+      if (settling) {
+        await settling;
+      }
       releaseAdmittedInput();
+    } else if (admissionResult === "unverified" && settleAfterAdmission && reservation) {
+      reservation.verify = () => {
+        const result = accountIsCurrent()
+          ? verifyStoredChatQueueItem(host, admission.scope, queued)
+          : "unverified";
+        if (result === "unverified") {
+          return result;
+        }
+        reservation.verify = () => result;
+        if (result === "missing") {
+          reservation.release();
+          forgetParkedChatQueueItem(owner.ownerGatewayKey, admission.scope, queued.id);
+          owner.change(host, queued.id);
+          retireOutboxPayload(queued);
+        } else {
+          const settling = settleDraft();
+          if (settling) {
+            void settling.then(reservation.release, reservation.release);
+          } else {
+            reservation.release();
+          }
+        }
+        return result;
+      };
     }
     if (
       inlineEdit &&

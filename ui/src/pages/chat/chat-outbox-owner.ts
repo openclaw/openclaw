@@ -327,6 +327,7 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    this.admissions.verifyPaused(host);
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);

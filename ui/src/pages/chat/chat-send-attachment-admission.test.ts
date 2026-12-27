@@ -50,6 +50,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPageNavigationContext, showSession } from "./chat-page.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
+import { isChatQueueShelfItem } from "./chat-progress.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
@@ -881,6 +882,13 @@ it("delivers two attachments in submission order when the second payload finishe
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
+function displayedPausedIds(host: Parameters<typeof clearChatQueue>[0]) {
+  const parked = parkedChatQueueRows(host);
+  return host.chatQueue
+    .filter((row) => parked?.has(row.id) && isChatQueueShelfItem(row))
+    .map((row) => row.id);
+}
+
 function stopFileFixture(caption: string, activeRun = true, mode: "queue" | "steer" = "queue") {
   const send = vi.fn((params: unknown) => ({
     runId: requireRecord(params, "send").idempotencyKey,
@@ -969,7 +977,9 @@ it.for(["durable text", "file finishes first", "failed first file", "clear after
       await handleAbortChat(pane, { scope: "session", preserveDraft: true });
       expect(await withinTest(handleSendChat(pane, "Fresh correction"), signal)).toBe(true);
       expect(messages()).toEqual(["Fresh correction"]);
-      clearChatQueue(pane);
+      expect(displayedPausedIds(pane)).toEqual([follower.id]);
+      clearChatQueue(pane, [follower.id]);
+      expect(parkedChatQueueRows(pane)?.size).toBe(1);
     }
     const secondSent = createDeferred();
     onTestFinished(
@@ -980,7 +990,14 @@ it.for(["durable text", "file finishes first", "failed first file", "clear after
       }),
     );
     firstWrite.release.resolve();
-    expect(await withinTest(first, signal)).toBe(!failed && !clear);
+    expect(await withinTest(first, signal)).toBe(!failed);
+    if (clear) {
+      const remaining = listStoredChatOutboxes(pane).flatMap(({ queue }) => queue);
+      expect(remaining.map(({ text }) => text)).toEqual(["First file"]);
+      await expectPayload(pane, remaining[0], [dataUrls[0]!]);
+      expect(displayedPausedIds(pane)).toEqual([remaining[0]!.id]);
+      clearChatQueue(pane, [remaining[0]!.id]);
+    }
     if (!clear) {
       await withinTest(secondSent.promise, signal);
     }
@@ -1161,10 +1178,11 @@ it.for([
     expect(listStoredChatOutboxes(host)).toEqual([]);
     expect(wire()).toEqual([]);
     host.chatRunId = null;
-    const act = action === "Resume" ? resumeChatQueue : clearChatQueue;
     const early = when === "before";
-    if (early) {
-      act(host);
+    const earlyResume = early && action === "Resume";
+    expect(displayedPausedIds(host)).toEqual([]);
+    if (earlyResume) {
+      resumeChatQueue(host);
       expect(parkedChatQueueRows(host)).toBeUndefined();
       expect(wire()).toEqual([]);
     }
@@ -1182,11 +1200,12 @@ it.for([
     expect(wire().map(({ message }) => message)).toEqual(early ? [] : ["Fresh input"]);
     expect(listStoredChatOutboxes(host)).toEqual([]);
     firstWrite.release.resolve();
-    const accepted = !(early && action === "Clear");
-    expect(await Promise.all(submissions)).toEqual(accepted ? [true, true, true] : [false, false]);
-    if (!early) {
+    expect(await Promise.all(submissions)).toEqual(
+      early && action === "Clear" ? [true, true] : [true, true, true],
+    );
+    if (!earlyResume) {
       await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
-      expect(wire().map(({ message }) => message)).toEqual(["Fresh input"]);
+      expect(wire().map(({ message }) => message)).toEqual(early ? [] : ["Fresh input"]);
       const rows = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
       expect(rows.map(({ id }) => id)).toEqual(parkedIds);
       expect(rows.map(({ text, sendAttempts }) => [text, sendAttempts])).toEqual([
@@ -1196,7 +1215,12 @@ it.for([
       for (const [i, row] of rows.entries()) {
         await expectPayload(host, row, [dataUrls[i]!]);
       }
-      act(host);
+      expect(displayedPausedIds(host)).toEqual(parkedIds);
+      if (action === "Clear") {
+        clearChatQueue(host, displayedPausedIds(host));
+      } else {
+        resumeChatQueue(host);
+      }
     }
     await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     const messages = wire().map(({ message }) => message);
@@ -1248,10 +1272,10 @@ it.each(["Resume", "Clear", "Resume after switching chats"] as const)(
       host.sessionKey = "agent:main:elsewhere";
       host.chatAttachments = [next];
     } else if (action === "Clear") {
-      clearChatQueue(host);
+      expect(displayedPausedIds(host)).toEqual([]);
     }
     gate.release.resolve();
-    expect(await sending).toBe(action !== "Clear");
+    expect(await sending).toBe(true);
     if (action === "Resume after switching chats") {
       expect(host.chatQueue).toEqual([]);
       expect(host.chatMessage).toBe("Draft C");
@@ -1262,10 +1286,13 @@ it.each(["Resume", "Clear", "Resume after switching chats"] as const)(
     const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     await drain();
     expect(wire()).toEqual([]);
-    if (action !== "Clear") {
-      const rows = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
-      expect(rows.map(({ id }) => id)).toEqual(parked);
-      await expectPayload(host, rows[0], [dataUrls[0]!]);
+    const rows = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(rows.map(({ id }) => id)).toEqual(parked);
+    await expectPayload(host, rows[0], [dataUrls[0]!]);
+    if (action === "Clear") {
+      expect(displayedPausedIds(host)).toEqual(parked);
+      clearChatQueue(host, displayedPausedIds(host));
+    } else {
       resumeChatQueue(host);
       await drain();
       expect(wire()).toMatchObject([
@@ -1326,23 +1353,23 @@ it.each([
       true,
       mode,
     );
-    const act = action === "Resume" ? resumeChatQueue : clearChatQueue;
     const parked = [...(parkedChatQueueRows(host) ?? [])];
     expect(parked).toHaveLength(2);
     expect(wire()).toEqual([]);
-    if (when === "before") {
-      act(host);
+    const earlyResume = when === "before" && action === "Resume";
+    expect(displayedPausedIds(host)).toEqual([]);
+    if (earlyResume) {
+      resumeChatQueue(host);
       expect(wire()).toEqual([]);
     }
     const fresh = when === "after" ? handleSendChat(host, "After Stop") : undefined;
     gate.release.resolve();
-    const accepted = when === "after" || action === "Resume";
-    expect(await Promise.all([first, second])).toEqual([accepted, accepted]);
+    expect(await Promise.all([first, second])).toEqual([true, true]);
     await fresh;
     const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
-    if (when === "after") {
+    if (!earlyResume) {
       await drain();
-      expect(wire().map(({ message }) => message)).toEqual(["After Stop"]);
+      expect(wire().map(({ message }) => message)).toEqual(fresh ? ["After Stop"] : []);
       const rows = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
       expect(rows.map(({ id }) => id)).toEqual(parked);
       expect(rows.map(({ text, sendAttempts }) => [text, sendAttempts])).toEqual([
@@ -1350,7 +1377,12 @@ it.each([
         ["Text second", 0],
       ]);
       await expectPayload(host, rows[0], dataUrls);
-      act(host);
+      expect(displayedPausedIds(host)).toEqual(parked);
+      if (action === "Clear") {
+        clearChatQueue(host, displayedPausedIds(host));
+      } else {
+        resumeChatQueue(host);
+      }
     }
     await drain();
     const sent = wire().slice(when === "after" ? 1 : 0);
@@ -1384,7 +1416,8 @@ it.for(["Resume", "early Clear", "late Clear"] as const)(
       await drain();
       expect(wire().map(({ message }) => message)).toEqual(["Text second"]);
     } else if (action === "early Clear") {
-      clearChatQueue(host);
+      expect(displayedPausedIds(host)).toHaveLength(1);
+      clearChatQueue(host, displayedPausedIds(host));
     }
     gate.release.resolve();
     expect(await first).toBe(false);
@@ -1396,7 +1429,8 @@ it.for(["Resume", "early Clear", "late Clear"] as const)(
     );
     expect(file.sendState).toBe("failed");
     if (action === "late Clear") {
-      clearChatQueue(host);
+      expect(displayedPausedIds(host)).toHaveLength(1);
+      clearChatQueue(host, displayedPausedIds(host));
     }
     const draft = owner.failedDraft(file.id);
     expect(draft?.draftText).toBe("File first");
@@ -2119,6 +2153,143 @@ it.each([
   },
 );
 
+async function clickAdmissionSend({ state, pane }: MountedAdmissionPane, action: string) {
+  const button = await vi.waitFor(() => {
+    const primary = findPrimaryButton(pane);
+    expect(primary.getAttribute("aria-label")).toMatch(/^(Send|Queue) message$/);
+    expect(primary.disabled, action).toBe(false);
+    return primary;
+  });
+  const submit = vi.spyOn(state, "handleSendChat");
+  const index = submit.mock.calls.length;
+  button.click();
+  const call = await vi.waitFor(() => expectDefined(submit.mock.results[index], "Send click"));
+  if (call.type === "throw") {
+    throw call.value;
+  }
+  return { completion: expectDefined(call.value, "submission") };
+}
+
+it.for(["repeat", "Resume first", "changed caption", "missing row"] as const)(
+  "resolves an unverified paused PDF before another delivery: %s",
+  async (scenario, { signal }) => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const { original, mountPage, visit, send } = mountedAdmissionFixture([], true);
+    const source = await visit(mountPage(original), original);
+    const { state, pane } = source;
+    const caption = "Read this brief";
+    const revised = "Read the updated brief";
+    const file = createStagedAttachment("unverified-pdf");
+    const bytes = "JVBERi0xLjQK";
+    state.settings = { ...state.settings, chatFollowUpMode: "queue" };
+    state.chatRunId = "active-run";
+    state.chatAttachments = [file];
+    state.handleChatDraftChange(caption);
+    state.composerDraftChanged?.();
+    const scope = expectDefined(resolveChatComposerDurableScope(state), "draft scope");
+    await vi.waitFor(async () => {
+      const saved = await readDurableComposerDraft(scope);
+      expect(saved.status === "found" && saved.draft.text).toBe(caption);
+      expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
+    });
+    const gate = holdPayloadWrite();
+    const { completion } = await clickAdmissionSend(source, "original Send");
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await completion;
+    });
+    await enteredBeforeSettling(gate.entered.promise, completion);
+    await state.handleAbortChat({ scope: "session", preserveDraft: true });
+    state.chatRunId = null;
+    const parked = [...(parkedChatQueueRows(state) ?? [])];
+    expect(parked).toHaveLength(1);
+    const missing = scenario === "missing row";
+    const changed = scenario === "changed caption";
+    const key = storageTargetForComposer(state).key;
+    const read = sessionStorage.getItem.bind(sessionStorage);
+    const write = sessionStorage.setItem.bind(sessionStorage);
+    let attempted = false;
+    const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+      if (target === key && value.includes('"attachmentPayload"') && value.includes(caption)) {
+        attempted = true;
+        if (missing) {
+          return;
+        }
+      }
+      write(target, value);
+    });
+    const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (attempted && target === key) {
+        throw new Error("Queue readback unavailable");
+      }
+      return read(target);
+    });
+    gate.release.resolve();
+    expect(await withinTest(completion, signal)).toBe(false);
+    expect(attempted).toBe(true);
+    const editor = expectDefined(pane.composerElement, "paused composer");
+    expect(editor.value).toBe(caption);
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      "data:application/pdf;base64," + bytes,
+    ]);
+    if (scenario === "repeat") {
+      const blocked = await clickAdmissionSend(source, "Send during read failure");
+      expect(await withinTest(blocked.completion, signal)).toBe(false);
+      expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(1);
+      expect(editor.value).toBe(caption);
+    }
+    const resume = () =>
+      vi.waitFor(() =>
+        expectDefined(
+          pane.querySelector<HTMLButtonElement>("button.chat-queue__resume:not(:disabled)"),
+          "Resume",
+        ),
+      );
+    if (scenario === "Resume first") {
+      (await resume()).click();
+      expect([...(parkedChatQueueRows(state) ?? [])]).toEqual(parked);
+      expect(editor.value).toBe(caption);
+    }
+    if (changed) {
+      typeComposerDraft(editor, revised);
+    }
+    reader.mockRestore();
+    writer.mockRestore();
+    const stored = () => listStoredChatOutboxes(state).flatMap(({ queue }) => queue);
+    const rows = stored();
+    expect(rows.map(({ id }) => id)).toEqual(missing ? [] : parked);
+    expect(send).not.toHaveBeenCalled();
+    if (scenario !== "Resume first") {
+      const next = await clickAdmissionSend(source, "Send after read recovery");
+      expect(await withinTest(next.completion, signal)).toBe(changed || missing);
+    }
+    const wire = () => send.mock.calls.map(([, params]) => requireRecord(params, "delivery"));
+    const request = (message: string) => ({
+      message,
+      sessionKey: original,
+      attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content: bytes }],
+    });
+    const fresh = changed || missing ? [request(changed ? revised : caption)] : [];
+    await vi.waitFor(() => expect(wire()).toMatchObject(fresh));
+    expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(1 + fresh.length);
+    if (!missing) {
+      expect(stored().map(({ id }) => id)).toEqual(parked);
+      (await resume()).click();
+    }
+    await vi.waitFor(() => {
+      expect(wire()).toMatchObject(
+        missing ? fresh : [...fresh, { ...request(caption), idempotencyKey: rows[0]!.sendRunId }],
+      );
+      expect(pane.composerElement?.value).toBe("");
+      expect(state.chatAttachments).toEqual([]);
+    });
+    await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+    expect(wire()).toHaveLength(changed ? 2 : 1);
+    expect(parkedChatQueueRows(state)).toBeUndefined();
+    expect(stored()).toEqual([]);
+  },
+);
+
 it.for([
   "staged repeat",
   "unpaused repeat",
@@ -2160,23 +2331,6 @@ it.for([
     const changed = !scenario.endsWith("repeat");
     const editedText = scenario === "changed caption" ? edited : originalText;
     const editedBytes = scenario === "replacement PDF" ? "JVBERi0yLjAK" : firstBytes;
-    const clickSend = async ({ state, pane }: MountedAdmissionPane) => {
-      const button = await vi.waitFor(() => {
-        const primary = findPrimaryButton(pane);
-        expect(primary.getAttribute("aria-label")).toMatch(/^(Send|Queue) message$/);
-        const action = state === source.state ? "original Send" : "restored Send";
-        expect(primary.disabled, action).toBe(false);
-        return primary;
-      });
-      const submit = vi.spyOn(state, "handleSendChat");
-      const index = submit.mock.calls.length;
-      button.click();
-      const call = await vi.waitFor(() => expectDefined(submit.mock.results[index], "Send click"));
-      if (call.type === "throw") {
-        throw call.value;
-      }
-      return { completion: expectDefined(call.value, "submission") };
-    };
 
     if (paused) {
       source.state.chatRunId = "active-run";
@@ -2208,7 +2362,7 @@ it.for([
     }
     const gate = holdPayloadWrite();
     const restore = createDeferred();
-    const { completion } = await clickSend(source);
+    const { completion } = await clickAdmissionSend(source, "original Send");
     onTestFinished(async () => {
       restore.resolve();
       gate.release.resolve();
@@ -2270,7 +2424,7 @@ it.for([
         typeComposerDraft(editor, caption);
       }
     }
-    const second = await clickSend(returned);
+    const second = await clickAdmissionSend(returned, "restored Send");
     if (!paused) {
       gate.release.resolve();
     }
@@ -2582,7 +2736,7 @@ it.for(["Resume", "Clear paused", "failed write"] as const)(
   async (action, { signal }) => {
     const { original, send, mountPage, visit, gate, submissions, target, firstStored } =
       await switchWithWaitingDrafts();
-    const { state } = await visit(mountPage(original), original);
+    const { state, pane } = await visit(mountPage(original), original);
     if (action === "failed write") {
       const write = sessionStorage.setItem.bind(sessionStorage);
       vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
@@ -2595,24 +2749,29 @@ it.for(["Resume", "Clear paused", "failed write"] as const)(
     const stopping = state.handleAbortChat({ scope: "session", preserveDraft: true });
     expect(send).not.toHaveBeenCalled();
     expect([...firstStored.keys()]).toEqual([]);
-    if (action === "Clear paused") {
-      clearChatQueue(state);
-    } else if (action === "Resume") {
+    if (action === "Resume") {
       resumeChatQueue(state);
     }
     await stopping;
-    const accepted = action === "Resume";
+    const accepted = action !== "failed write";
     expect(await withinTest(Promise.all(submissions.slice(1)), signal)).toEqual([
       accepted,
       accepted,
     ]);
     const messages = waitingDrafts.map(({ text }) => text.trim());
-    if (accepted) {
+    if (action === "Resume") {
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(messages.length));
       expect(send.mock.calls.map(([, params]) => requireRecord(params, "send").message)).toEqual(
         messages,
       );
     } else {
+      if (action === "Clear paused") {
+        const clear = await vi.waitFor(() => {
+          expect(pane.querySelectorAll("[data-chat-queue-item]")).toHaveLength(messages.length);
+          return within(pane).getByRole("button", { name: "Clear paused messages" });
+        });
+        clear.click();
+      }
       await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
       expect(send).not.toHaveBeenCalled();
       expect(state.chatQueue.map(({ text, sendState }) => [text, sendState])).toEqual(
@@ -2632,7 +2791,7 @@ it.for(["Resume", "Clear paused", "failed write"] as const)(
     expect(parkedChatQueueRows(state)).toBeUndefined();
     gate.release.resolve();
     expect(await submissions[0]).toBe(false);
-    expect(send).toHaveBeenCalledTimes(accepted ? messages.length : 0);
+    expect(send).toHaveBeenCalledTimes(action === "Resume" ? messages.length : 0);
     expect(listStoredChatOutboxes(state)).toEqual([]);
     expect(state.chatMessage).toBe("A newer draft");
   },
@@ -2684,15 +2843,18 @@ it.for(["confirm", "reject", "clear", "remove"] as const)(
       expect(stored()).toMatchObject([{ id: item.id, sendRunId: runId, sendAttempts: 0 }]);
       expect(send).not.toHaveBeenCalled();
       if (outcome === "clear") {
-        clearChatQueue(host);
+        expect(displayedPausedIds(host)).toEqual([]);
       } else if (outcome === "remove") {
         expect(removeQueuedMessage(host, item.id, { discard: true })).toBe("removed");
-      }
-      if (outcome === "clear" || outcome === "remove") {
         expect(stored()).toEqual([]);
       }
       picker.resolve(outcome === "confirm" || outcome === "clear");
-      expect(await followUp).toBe(outcome === "confirm");
+      expect(await followUp).toBe(outcome === "confirm" || outcome === "clear");
+      if (outcome === "clear") {
+        expect(displayedPausedIds(host)).toEqual([item.id]);
+        clearChatQueue(host, [item.id]);
+        expect(stored()).toEqual([]);
+      }
       await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
       expect(send).not.toHaveBeenCalled();
       if (outcome === "confirm") {

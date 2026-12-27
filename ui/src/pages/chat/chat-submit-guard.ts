@@ -166,7 +166,9 @@ export async function withChatSubmitGuard<T>(
     pendingAdmissions.set(host, pending);
   }
   const releaseAdmission = () => {
-    reservation?.release();
+    if (!reservation?.verify) {
+      reservation?.release();
+    }
     if (!pending?.delete(admission)) {
       return;
     }

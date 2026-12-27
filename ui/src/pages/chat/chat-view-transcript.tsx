@@ -61,6 +61,7 @@ export function ChatTranscriptCompanion(
 }
 
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
+const CATALOG_FILE_CARD_HEIGHT_PX = 44 + 2 * (14 + 1);
 
 export function ChatTranscript(input: ChatTranscriptInput) {
   const filtering = createMemo(() =>
@@ -132,12 +133,22 @@ export function ChatTranscript(input: ChatTranscriptInput) {
           )}
         </Show>
         <Show when={input.props.catalogAttachments?.length}>
-          <ChatLazyBoundary>
-            <CatalogAttachmentCards
-              files={input.props.catalogAttachments}
-              onDownload={input.props.onDownloadCatalogAttachment}
-            />
-          </ChatLazyBoundary>
+          {(count) => (
+            <ChatLazyBoundary
+              fallback={
+                <div
+                  class="chat-thread-inner"
+                  aria-busy="true"
+                  style={{ height: `${count() * CATALOG_FILE_CARD_HEIGHT_PX}px` }}
+                />
+              }
+            >
+              <CatalogAttachmentCards
+                files={input.props.catalogAttachments}
+                onDownload={input.props.onDownloadCatalogAttachment}
+              />
+            </ChatLazyBoundary>
+          )}
         </Show>
       </ChatThread>
     </>

@@ -125,6 +125,39 @@ export type ChatQueueAdmissionResult =
   | "storage-failed"
   | "unverified";
 
+export function verifyStoredChatQueueItem(
+  state: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+): "admitted" | "missing" | "unverified" {
+  const storage = getSafeSessionStorage();
+  if (!storage || !outboxPayloadMatchesOwner(state, item)) {
+    return "unverified";
+  }
+  try {
+    const store = readStore(storage, storageTargetForComposer(state));
+    const row = store.sessions[storedChatOutboxScopeKey(scope)]?.queue?.find(
+      (entry) => entry.id === item.id,
+    );
+    if (!row) {
+      const payload = item.attachmentPayload?.key;
+      const retained = [
+        ...Object.values(store.sessions),
+        ...Object.values(store.recovery).map((entry) => entry.session),
+      ].some((session) =>
+        session.queue?.some(
+          (entry) => entry.id === item.id || (payload && entry.attachmentPayload?.key === payload),
+        ),
+      );
+      return retained ? "unverified" : "missing";
+    }
+    const expected = serializeQueueItemForScope(item, scope);
+    return expected && queueItemsEqual(row, expected, scope) ? "admitted" : "unverified";
+  } catch {
+    return "unverified";
+  }
+}
+
 export function admitStoredChatComposerQueueItemResult(
   state: ChatComposerScope,
   captured: ReturnType<typeof captureChatOutboxAdmission>,

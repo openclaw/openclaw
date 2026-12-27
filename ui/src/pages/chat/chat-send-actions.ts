@@ -23,9 +23,8 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
-import { isChatQueueShelfItem, isQueuedSendInlineState } from "./chat-progress.ts";
+import { isChatQueueShelfItem } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { forgetParkedChatQueueItem } from "./chat-queue-parked.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import {
   locateVisibleQueuedMessage,
@@ -35,7 +34,10 @@ import {
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import {
+  chatOfflineQueueStorageError,
+  formatChatQueueAdmissionError,
+} from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
@@ -125,42 +127,25 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
 
 export function resumeChatQueue(host: ChatHost): void {
+  if (!chatOutboxOwner(host).admissions.verifyPaused(host)) {
+    setChatError(host, formatChatQueueAdmissionError("unverified", false));
+    return;
+  }
   setChatQueuePaused(host, false);
   void flushChatQueueForEvent(host);
 }
 
-export function clearChatQueue(host: ChatHost, displayedIds?: readonly string[]): void {
-  if (!parkedChatQueueRows(host)?.size) {
-    return;
-  }
-  if (!displayedIds) {
-    const owner = chatOutboxOwner(host);
-    for (const item of owner.admissions.waitingRows()) {
-      if (!item.sessionKey || !item.sendRunId || !parkedChatQueueRows(host)?.has(item.id)) {
-        continue;
-      }
-      const scope = { sessionKey: item.sessionKey, agentId: item.agentId };
-      if (
-        chatOutboxItemMatchesPane(host, scope, item) &&
-        !owner.retainedQueueIds(host, scope).has(item.id)
-      ) {
-        owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, item.sendRunId);
-        forgetParkedChatQueueItem(owner.ownerGatewayKey, scope, item.id);
-      }
-    }
-  }
-  for (const id of displayedIds ?? host.chatQueue.map((item) => item.id)) {
+export function clearChatQueue(host: ChatHost, displayedIds: readonly string[]): void {
+  for (const id of displayedIds) {
     if (!parkedChatQueueRows(host)?.has(id) || isQueuedMessageBeingEdited(host, id)) {
       continue;
     }
     const current = locateVisibleQueuedMessage(host, id);
     if (
       current &&
-      (displayedIds
-        ? isChatQueueShelfItem(current.item) &&
-          !current.item.sendAttempts &&
-          current.item.sendState !== "executing-command"
-        : !isQueuedSendInlineState(current.item)) &&
+      isChatQueueShelfItem(current.item) &&
+      !current.item.sendAttempts &&
+      current.item.sendState !== "executing-command" &&
       removeQueuedMessage(host, id, { discard: true }) === "rejected"
     ) {
       setChatError(host, chatOfflineQueueStorageError());

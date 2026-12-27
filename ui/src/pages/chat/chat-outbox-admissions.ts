@@ -23,9 +23,9 @@ type Reservation = {
   cancelled?: "discarded" | "interrupted";
   isParked?: () => boolean | undefined;
   displaced?: () => boolean;
-  ownsRestoredDraft?: (composer: Composer) => boolean;
+  ownsDraft?: (composer: Composer) => boolean;
   row?: ChatQueueItem;
-  discard?: () => void;
+  verify?: () => "admitted" | "missing" | "unverified";
   resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
 };
 
@@ -86,13 +86,33 @@ export class ChatOutboxAdmissions {
     return undefined;
   }
 
+  verifyPaused(host: Composer & { sessionKey: string }): boolean {
+    for (const entry of this.reservations) {
+      if (
+        entry.verify &&
+        sameScope(entry.scope, resolveUiConversationIdentity(host, host.sessionKey)) &&
+        entry.verify() === "unverified"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload", composer?: Composer) {
     const earlier: Reservation[] = [];
     for (const entry of this.reservations) {
       if (entry.cancelled || !sameScope(entry.scope, scope)) {
         continue;
       }
-      if (composer && entry.ownsRestoredDraft?.(composer)) {
+      const repeat = composer && entry.ownsDraft?.(composer);
+      if (entry.verify) {
+        if (entry.verify() !== "missing" && repeat) {
+          return false;
+        }
+        continue;
+      }
+      if (repeat) {
         return false;
       }
       if (!entry.isParked?.()) {
@@ -173,9 +193,6 @@ export class ChatOutboxAdmissions {
         const resumed = entry.resumed;
         entry.resumed = undefined;
         resumed?.wake?.();
-        if (runId) {
-          entry.discard?.();
-        }
       }
     }
     for (const request of this.requests) {
