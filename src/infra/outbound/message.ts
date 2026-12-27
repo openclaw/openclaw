@@ -13,7 +13,7 @@ import {
   type DurableMessageBatchSendResult,
   type SerializedDurableMessagePayloadOutcome,
 } from "../../channels/message/runtime.js";
-import type { DurableMessageSendIntent } from "../../channels/message/types.js";
+import type { DurableMessageSendIntent, MessageReceipt } from "../../channels/message/types.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelPollResult } from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -52,7 +52,7 @@ import { normalizeOutboundReplyFacts } from "./reply-policy.js";
 import { buildOutboundSessionContext, type OutboundSessionContext } from "./session-context.js";
 import { resolveOutboundTarget } from "./targets.js";
 
-const SEND_BUFFER_MEDIA_URL = "buffer://message-send/attachment";
+export const SEND_BUFFER_MEDIA_URL = "buffer://message-send/attachment";
 
 const loadMessageConfigRuntime = createLazyRuntimeModule(
   () => import("./message.config.runtime.js"),
@@ -139,6 +139,7 @@ export type MessageSendResult = {
   mediaUrl: string | null;
   mediaUrls?: string[];
   result?: OutboundDeliveryResult | { messageId: string };
+  batchReceipt?: MessageReceipt;
   deliveryStatus?: "sent" | "suppressed" | "partial_failed" | "failed";
   suppressionReason?: Extract<DurableMessageBatchSendResult, { status: "suppressed" }>["reason"];
   error?: string;
@@ -466,17 +467,13 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     }
     const sent = send.status === "sent" || send.status === "partial_failed" ? send : undefined;
     const results = sent?.results ?? [];
-    const lastResult = results.at(-1);
-    const result =
-      lastResult && sent && results.length > 1
-        ? { ...lastResult, receipt: sent.receipt }
-        : lastResult;
     const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes);
     const sentBeforeError = send.status !== "sent" && sendMayHaveReachedRecipient;
 
     return {
       ...baseResult,
-      result,
+      result: results.at(-1),
+      ...(sent && results.length > 1 ? { batchReceipt: sent.receipt } : {}),
       deliveryStatus: send.status,
       mediaDelivered: results.reduce((count, { receipt }) => {
         const parts = receipt?.parts.filter(

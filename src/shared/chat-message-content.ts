@@ -9,6 +9,7 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import { isSentElsewhereMessage } from "./transcript-only-openclaw-assistant.js";
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
@@ -245,6 +246,7 @@ function assistantSilenceOverride(message: unknown): boolean | undefined {
   if (
     record.display === true ||
     readTerminalSourceReplyDeliveryMirror(message) ||
+    isSentElsewhereMessage(message) ||
     hasPersistedMedia(message) ||
     hasNonEmptyStringArray(asOptionalRecord(record.openclawDelivery)?.mediaUrls)
   ) {
@@ -309,6 +311,7 @@ export function prepareAssistantTranscriptText(
   }
   return record.display !== true &&
     !readTerminalSourceReplyDeliveryMirror(message) &&
+    !isSentElsewhereMessage(message) &&
     text !== undefined
     ? (readTaggedReplyControl(text)?.text ?? stripMixedSilentReplyTokens(text) ?? text)
     : text;

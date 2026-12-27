@@ -362,6 +362,7 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
     entry.display === true ||
     entry.display === false ||
     readTerminalSourceReplyDeliveryMirror(entry) ||
+    isSentElsewhereMessage(entry) ||
     isProjectedForwardedMessage(entry)
   ) {
     return message;
@@ -695,7 +696,11 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
   if (entry.display === false) {
     return true;
   }
-  if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
+  if (
+    entry.display === true ||
+    readTerminalSourceReplyDeliveryMirror(entry) ||
+    isSentElsewhereMessage(entry)
+  ) {
     return false;
   }
   if (isProjectedForwardedMessage(entry)) {

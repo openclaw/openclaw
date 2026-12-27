@@ -33,6 +33,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { projectSessionDisplayMessage } from "../../gateway/session-display-projection.js";
 import { readSessionHistorySnapshotAsync } from "../../gateway/session-history-state.js";
 import * as actions from "../../infra/outbound/message-action-runner.js";
 import * as logger from "../../logger.js";
@@ -857,6 +858,8 @@ it("keeps the send result when the private row write fails", async () => {
 
 it.each([
   ["native", "Ivan id:456", "Ivan"],
+  ["native-doc", "Ivan id:456", "Ivan"],
+  ["no-reply", "Ivan id:456", "Ivan"],
   ["album", "Ivan id:456", "Ivan"],
   ["unknown", "Ivan id:456", "Ivan"],
   ["webchat", "Ivan (@ivan) id:456", "Ivan"],
@@ -873,10 +876,12 @@ it.each([
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
     const native = origin === "native";
+    const nativeDoc = origin === "native-doc";
+    const noReply = origin === "no-reply";
     const album = origin === "album";
     let posted = "";
     const telegram = { enabled: true, apiRoot: "http://127.0.0.1:1", botToken: "123:test" };
-    if (native || album) {
+    if (native || nativeDoc || album) {
       const api = await startJsonLoopback((body, res) => {
         posted = body;
         const first = { message_id: 1, chat: { id: 456 } };
@@ -942,13 +947,14 @@ it.each([
     });
     registerMessageChannel({
       ...telegramPlugin,
-      outbound: { ...(album ? telegramPlugin.outbound : {}), deliveryMode: "direct" },
+      outbound: { ...(album || nativeDoc ? telegramPlugin.outbound : {}), deliveryMode: "direct" },
       actions: {
         describeMessageTool: () => ({ actions: ["send"] }),
         prepareSendPayload: album ? async ({ payload }) => payload : undefined,
-        handleAction: native
-          ? telegramPlugin.actions!.handleAction
-          : async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
+        handleAction:
+          native || nativeDoc
+            ? telegramPlugin.actions!.handleAction
+            : async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
       },
     });
     const tool = createMessageTool({
@@ -993,31 +999,41 @@ it.each([
     }
     const photos = ["first.png", "second.png"];
     const mediaUrls = photos.map((photo) => path.join(state.workspaceDir, photo));
+    const sourcePdf = path.join(state.workspaceDir, "source.pdf");
     if (album) {
       await Promise.all(mediaUrls.map((file) => fs.writeFile(file, createNoisyPngBuffer(16, 16))));
     }
+    if (nativeDoc) {
+      await fs.writeFile(sourcePdf, "%PDF-1.7");
+    }
     const args = album
       ? { mediaUrls }
-      : privateTurn
-        ? { media }
-        : { message: native ? "Draft" : "Private note" };
+      : nativeDoc
+        ? { media: sourcePdf, filename: "report.pdf" }
+        : privateTurn
+          ? { media }
+          : { message: noReply ? "Ticket ready\nNO_REPLY" : native ? "Draft" : "Private note" };
     await tool.execute("note", { action: "send", channel, target: "456", ...args });
     const history = (await readSessionHistorySnapshotAsync({ target })).history.messages;
     if (native) {
       expect(JSON.parse(posted)).toMatchObject({ text: "Approved" });
     }
-    if (album) {
+    if (album || nativeDoc) {
       expect([...posted.matchAll(/filename="?([\w.-]+)"?\r?\n/g)].map((match) => match[1])).toEqual(
-        photos,
+        album ? photos : ["source.pdf"],
       );
     }
     const body = album
       ? photos.join(", ")
-      : privateTurn
-        ? "report.pdf"
-        : native
-          ? "Approved"
-          : "Private note";
+      : nativeDoc
+        ? "source.pdf"
+        : noReply
+          ? "Ticket ready\nNO_REPLY"
+          : privateTurn
+            ? "report.pdf"
+            : native
+              ? "Approved"
+              : "Private note";
     const heading = `**To ${recipient} · Telegram**`;
     const text = origin === "unknown" ? heading : `${heading}\n\n${body}`;
     for (const rows of [live, history]) {
@@ -1041,6 +1057,9 @@ it.each([
     expect(stored[0]).toHaveProperty("__openclaw.runId", run);
     expect(history[0]).not.toHaveProperty("__openclaw.runId");
     expect(eventRunIds).toEqual([undefined]);
+    if (noReply) {
+      expect(projectSessionDisplayMessage(stored[0])).toEqual({ role: "assistant", text });
+    }
     expect(projectPublicSessionItems(stored)).toEqual([]);
     expect(projectTranscriptForModel(stored)).toEqual([]);
   });

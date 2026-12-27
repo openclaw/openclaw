@@ -35,6 +35,7 @@ import type { MessageActionResult } from "../../infra/outbound/message-action-co
 import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
+import { SEND_BUFFER_MEDIA_URL } from "../../infra/outbound/message.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { resolveOutboundMediaUrls } from "../../infra/outbound/reply-payload-parts.js";
 import * as mirror from "../../infra/outbound/source-reply-mirror.js";
@@ -811,10 +812,27 @@ function* createMessageToolSteps(
               const recipient = await sentMessageRecipient(store, result).catch(() => undefined);
               const payloads = posted.length ? posted : (result.deliveredPayloads ?? []);
               const sent = asOptionalRecord(result.payload);
-              const receipt = asOptionalRecord(asOptionalRecord(sent?.result)?.receipt);
+              const receipt = asOptionalRecord(
+                sent?.batchReceipt ?? asOptionalRecord(sent?.result)?.receipt ?? sent?.receipt,
+              );
               const parts = Array.isArray(receipt?.parts) ? receipt.parts : [];
               const confirmed = parts.map((part) => asOptionalRecord(part));
-              const media = payloads.flatMap(resolveOutboundMediaUrls);
+              const media = payloads.flatMap((payload) => {
+                const urls = resolveOutboundMediaUrls(payload);
+                const channelData = asOptionalRecord(
+                  asOptionalRecord(payload.channelData)?.[result.channel],
+                );
+                const appliedFilename =
+                  urls.length === 1 ? normalizeOptionalString(channelData?.filename) : undefined;
+                return urls.map((url) => ({
+                  url,
+                  appliedFilename:
+                    appliedFilename ??
+                    (url === SEND_BUFFER_MEDIA_URL
+                      ? normalizeOptionalString(actionParams.filename)
+                      : undefined),
+                }));
+              });
               const refused =
                 confirmed.some((part) => part?.kind !== "unknown") &&
                 Number(sent?.mediaDelivered) < media.length;
@@ -824,11 +842,9 @@ function* createMessageToolSteps(
                   part?.kind === "voice" ||
                   Boolean(normalizeOptionalString(part?.uploadedFilename)),
               );
-              const fallbackUploadName =
-                media.length === 1 ? normalizeOptionalString(actionParams.filename) : undefined;
               const names = refused
                 ? []
-                : media.map((url, index) => {
+                : media.map(({ url, appliedFilename }, index) => {
                     const uploaded =
                       mediaParts.length === media.length
                         ? normalizeOptionalString(mediaParts[index]?.uploadedFilename)
@@ -837,7 +853,7 @@ function* createMessageToolSteps(
                               .map((part) => normalizeOptionalString(part?.uploadedFilename))
                               .find(Boolean)
                           : undefined;
-                    const name = uploaded ?? fallbackUploadName;
+                    const name = uploaded ?? appliedFilename;
                     return name ? basenameFromAnyPath(name) : fileName(url);
                   });
               const text = payloads.map((p) => p.text).join("\n");

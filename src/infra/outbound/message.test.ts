@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 
 const mocks = vi.hoisted(() => ({
@@ -416,5 +417,41 @@ describe("sendMessage", () => {
         stage: "platform_send",
       },
     ]);
+  });
+
+  it("keeps per-result identity separate from batchReceipt on multipart sends", async () => {
+    const firstReceipt = createMessageReceiptFromOutboundResults({
+      results: [{ channel: "forum", messageId: "m1" }],
+      kind: "card",
+    });
+    firstReceipt.parts[0]!.uploadedFilename = "report.pdf";
+    const secondReceipt = createMessageReceiptFromOutboundResults({
+      results: [{ channel: "forum", messageId: "m2" }],
+      kind: "media",
+    });
+    secondReceipt.parts[0]!.uploadedFilename = "second.png";
+    mocks.deliverOutboundPayloads.mockResolvedValueOnce([
+      { channel: "forum", messageId: "m1", receipt: firstReceipt },
+      { channel: "forum", messageId: "m2", receipt: secondReceipt },
+    ]);
+
+    const result = await send({ content: "" });
+
+    expect(result.result).toMatchObject({
+      messageId: "m2",
+      receipt: {
+        primaryPlatformMessageId: "m2",
+        platformMessageIds: ["m2"],
+        parts: [{ platformMessageId: "m2", uploadedFilename: "second.png" }],
+      },
+    });
+    expect(result.batchReceipt).toMatchObject({
+      primaryPlatformMessageId: "m1",
+      platformMessageIds: ["m1", "m2"],
+      parts: [
+        { platformMessageId: "m1", uploadedFilename: "report.pdf" },
+        { platformMessageId: "m2", uploadedFilename: "second.png" },
+      ],
+    });
   });
 });
