@@ -81,6 +81,7 @@ export async function createLiveAuthority(
   onReduced: (id: string) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
+  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>,
 ) {
   let initialRead = readStartup;
   const scopeDigest = await ownerScopeDigest();
@@ -318,6 +319,8 @@ export async function createLiveAuthority(
     active,
     onReduced,
     scheduler,
+    undefined,
+    onDevicesRemoved,
   );
   const record = await authority.load();
   source.upgradedEndpoint = record?.upgradedEndpoint;

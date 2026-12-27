@@ -93,10 +93,7 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
             >
               {(device) => <p>{t("openclawId.revokeNode", { device: device.label })}</p>}
             </For>
-            <p class="ocid-access__hint">
-              Removed devices disconnect now, and their running tasks stop. Completed work and
-              conversations stay here.
-            </p>
+            <p class="ocid-access__hint">{roleText("deviceRemovalEffects")}</p>
           </div>
           <div class="ocid-access__actions">
             <button

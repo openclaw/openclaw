@@ -131,6 +131,7 @@ export function createOpenClawIdAuthority(
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
+  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>,
 ) {
   const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
@@ -485,6 +486,7 @@ export function createOpenClawIdAuthority(
       current: () => record,
       source: store.clientRecovery,
       onReduced: onMemberAccessReduced,
+      onDevicesRemoved,
     }),
     clientRecovery: createClientRecoveryOperations({
       serialize,

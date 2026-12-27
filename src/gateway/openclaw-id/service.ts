@@ -64,6 +64,8 @@ export type OpenClawIdEffects = {
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
+  /** Stops replies and commands started from removed devices. Expired and replaced ones keep theirs. */
+  stopDeviceWork?: (peerKeys: readonly string[]) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
     cause?: OpenClawIdConnectionCloseCause,
@@ -272,6 +274,18 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
+  /** The removal is already saved, so a failed stop is logged, not reported as a failed removal. */
+  const stopDeviceWork = async (peerKeys: readonly string[]) => {
+    if (!peerKeys.length) {
+      return;
+    }
+    try {
+      await (await getEffects())?.stopDeviceWork?.(peerKeys);
+    } catch (error) {
+      params.log.warn(`openclaw-id: could not stop a removed device's work: ${String(error)}`);
+    }
+  };
+
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
     const lifetime = authorityLifetime.signal;
     await selectProtocol();
@@ -314,6 +328,7 @@ export function createOpenClawIdService(params: {
               onReduced,
               scheduler,
               initialRead,
+              stopDeviceWork,
             );
             let started = false;
             try {
@@ -563,6 +578,9 @@ export function createOpenClawIdService(params: {
       return result;
     }
     const removal = await applyEvents(result.events);
+    await stopDeviceWork(
+      result.events.flatMap((event) => (event.type === "disconnect" ? event.peer_keys : [])),
+    );
     return removal ? { ...result, removal } : result;
   };
 

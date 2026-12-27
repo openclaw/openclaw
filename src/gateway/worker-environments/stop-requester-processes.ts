@@ -10,13 +10,19 @@ import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
-export type AccessLossSelector = OperatorStartedWorkSelector | { openclawIdLineage: RootLineage };
+export type WorkerAccessLossSelector =
+  | OperatorStartedWorkSelector
+  | { openclawIdLineage: RootLineage };
+
+export type AccessLossSelector =
+  | WorkerAccessLossSelector
+  | { openclawIdPeerKeys: ReadonlySet<string> };
 
 export type RunningWorkerProcess = { workerId: string; processId: string };
 
 export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
-  selected: AccessLossSelector & {
+  selected: WorkerAccessLossSelector & {
     session?: ChatRef & { sessionId: string };
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },

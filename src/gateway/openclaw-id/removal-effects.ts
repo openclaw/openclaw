@@ -77,6 +77,12 @@ export function createOpenClawIdRemovalEffects(params: {
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
+    async stopDeviceWork(peerKeys) {
+      await stopWorkStartedBy(params.context(), {
+        openclawIdPeerKeys: new Set(peerKeys),
+        stopReason: "access-removed",
+      });
+    },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));
     },

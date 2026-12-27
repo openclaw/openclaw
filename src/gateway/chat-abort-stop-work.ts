@@ -46,7 +46,11 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
 import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
-import { accessLossStopText, AUTOMATION_ROLE_LOWERED_TEXT } from "./operator-refusal.js";
+import {
+  accessLossStopText,
+  AUTOMATION_ROLE_LOWERED_TEXT,
+  deviceRemovedStopText,
+} from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -132,7 +136,9 @@ async function stopOperatorWork(
           initiator?.openclawIdPrincipal?.authority &&
           sameScheduleLineage(params.openclawIdLineage, initiator.openclawIdPrincipal.authority),
         )
-      : matchesOperatorStartedWork(params, initiator)) &&
+      : "openclawIdPeerKeys" in params
+        ? params.openclawIdPeerKeys.has(initiator?.openclawIdPrincipal?.peerKey ?? "")
+        : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
@@ -194,15 +200,17 @@ async function stopOperatorWork(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
-      settlementFailures.push(error);
-      context.logGateway.warn(
-        `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
-      );
-      return { unconfirmed: true, workerIds: [] };
-    },
-  );
+  // Cloud workers record who started a command, not which device, so a device's commands stay there.
+  const workerResult: Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> =
+    "openclawIdPeerKeys" in params
+      ? { unconfirmed: false, workerIds: [] }
+      : await stopWorkerProcessesStartedBy(context, params).catch((error: unknown) => {
+          settlementFailures.push(error);
+          context.logGateway.warn(
+            `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
+          );
+          return { unconfirmed: true, workerIds: [] };
+        });
   const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,
@@ -279,7 +287,10 @@ async function stopOperatorWork(
               sessionId: conversation.pin.sessionId,
               lifecycleRevision: conversation.pin.lifecycleRevision ?? undefined,
             },
-            message: accessLossStopText(count, name),
+            message:
+              "openclawIdPeerKeys" in params
+                ? deviceRemovedStopText(count, name)
+                : accessLossStopText(count, name),
             literal: true,
           },
           lease.assertCurrent,

@@ -89,6 +89,7 @@ function serviceFor(authority: Awaited<ReturnType<typeof linkedClaw>>["authority
       keys.map((key) => `conn-${key.slice(5, 9)}`),
     ),
     cancelRuns: vi.fn(async (connections: readonly string[]) => connections.length),
+    stopDeviceWork: vi.fn(async () => {}),
     closeConnections: vi.fn(),
     revokeDeviceTokens: vi.fn(async (tokens) => [...tokens]),
     describeActivity: vi.fn((keys: readonly string[]) =>
@@ -208,6 +209,7 @@ describe("Gateway membership authority and enforcement", () => {
     const connection = `conn-${bob.slice(5, 9)}`;
     expect(effects.captureConnections).toHaveBeenCalledWith([bob]);
     expect(effects.cancelRuns).toHaveBeenCalledWith([connection]);
+    expect(vi.mocked(effects.stopDeviceWork!).mock.calls).toEqual([[[bob]]]);
     expect(effects.closeConnections).toHaveBeenCalledWith([connection]);
     expect(effects.revokeDeviceTokens).toHaveBeenCalledWith([
       { deviceId: "bob-device", role: "operator", peerKey: bob },

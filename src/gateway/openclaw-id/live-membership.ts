@@ -154,6 +154,7 @@ export function createLiveMembership(owner: {
   source?: ClientRecoveryTrustSource;
   profiles: OpenClawIdMemberProfiles;
   onReduced?: (profileId: string) => Promise<void>;
+  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>;
 }) {
   const registered = registrationForRun(owner.source);
   async function state(guard: () => void) {
@@ -371,6 +372,7 @@ export function createLiveMembership(owner: {
         let nodes = trust.nodes ?? [];
         const changedRoles = new Map<string, string>();
         let removedProfile: string | undefined;
+        let removedDevices: string[] = [];
         let profileReport = record.invite_reports;
         let deadline: number | undefined;
         if (op.action === "inviteMember" || op.action === "inviteNode") {
@@ -575,6 +577,7 @@ export function createLiveMembership(owner: {
           );
           const { removed, refusal } = deviceRemoval(subject, op.peerKey, actor);
           check(!refusal, refusal);
+          removedDevices = [...removed];
           if (subject.registration.role === "owner") {
             nodes = nodes.filter((n) => !n.parentPeerKey || !removed.has(n.parentPeerKey));
             invites = invites.filter(
@@ -643,6 +646,9 @@ export function createLiveMembership(owner: {
         );
         if (removedProfile) {
           await owner.onReduced?.(removedProfile);
+        }
+        if (removedDevices.length) {
+          await owner.onDevicesRemoved?.(removedDevices);
         }
         return { ok: true };
       });

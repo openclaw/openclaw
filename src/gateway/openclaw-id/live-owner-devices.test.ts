@@ -189,6 +189,7 @@ async function fixture(withMember = false) {
   let account: string = accountId;
   const run = Symbol("run");
   const instance = Symbol("instance");
+  const stopped: string[][] = [];
   const open = () =>
     createOpenClawIdAuthority(
       {
@@ -203,6 +204,12 @@ async function fixture(withMember = false) {
         },
       },
       () => true,
+      undefined,
+      undefined,
+      undefined,
+      async (peerKeys) => {
+        stopped.push(peerKeys.toSorted());
+      },
     );
   const authority = open();
   const api = authority.liveMembership;
@@ -235,6 +242,7 @@ async function fixture(withMember = false) {
     list,
     remove,
     authority,
+    stopped,
     accountId,
     read: async () => (await open().load())!.client_trust!,
   };
@@ -266,9 +274,10 @@ it("removes descendants, their accessories and invites together, retaining indep
   state,
 }) => {
   state.applyEnv();
-  const { a, d, list, remove, read } = await fixture();
+  const { a, b, c, d, list, remove, read, stopped } = await fixture();
   const actor = { kind: "owner" as const, peerKey: d.peerKey };
   await expect(remove(actor, a.peerKey)).resolves.toEqual({ ok: true });
+  expect(stopped).toEqual([[a, b, c].map(({ peerKey }) => peerKey).toSorted()]);
   const next = await read();
   await validateLiveTrust(next, await ownerScopeDigest());
   expect(next.subjects[0]?.devices).toEqual([d]);
@@ -291,6 +300,14 @@ it("expires only the idle approver and its tools, keeping the devices it approve
   expect(next?.subjects[0]?.devices).toEqual([c, b, d]);
   expect(next?.nodes?.map((n) => n.nodeId)).toEqual(["child", "other", "standalone"]);
   expect(next?.invites?.map((i) => i.inviteId)).toEqual(["B", "D"]);
+});
+
+it("doesn't stop the work of a device that expires", async ({ state }) => {
+  state.applyEnv();
+  const { a, authority, read, stopped } = await fixture();
+  await authority.dropInactive();
+  expect((await read()).subjects[0]?.devices).not.toContainEqual(a);
+  expect(stopped).toEqual([]);
 });
 
 it("records the approving owner peer on a new device and revokes it with that peer", async ({

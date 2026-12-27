@@ -238,6 +238,7 @@ describe("owner certificate expiry at the Gateway", () => {
     const effects: OpenClawIdEffects = {
       captureConnections: vi.fn((keys: readonly string[]) => keys.map((key) => `conn-${key}`)),
       cancelRuns: vi.fn(async () => 0),
+      stopDeviceWork: vi.fn(async () => {}),
       closeConnections: vi.fn(),
       revokeDeviceTokens: vi.fn(async (tokens) => [...tokens]),
     };
@@ -263,6 +264,7 @@ describe("owner certificate expiry at the Gateway", () => {
       expect(await claw.authority.resolvePeer(claw.w1)).toBeUndefined();
       expect(await claw.authority.resolvePeer(d2.peerKey)).toMatchObject({ kind: "owner" });
       expect(runtime.push).toHaveBeenLastCalledWith(2, [d2.peerKey]);
+      expect(effects.stopDeviceWork).not.toHaveBeenCalled();
     } finally {
       await service.stop();
     }

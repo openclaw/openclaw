@@ -419,13 +419,6 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/member-devices.tsx",
-      "text": "Removed devices disconnect now, and their running tasks stop. Completed work and conversations stay here."
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/access/member-devices.tsx",
       "text": "This browser is not on this member’s device list."
     },
     {

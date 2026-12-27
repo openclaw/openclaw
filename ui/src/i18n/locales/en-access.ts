@@ -17,6 +17,8 @@ const enAccess = {
     yourDevices: "Your devices",
     memberDevicesLabel: "{name}'s devices",
     currentDevice: "This device",
+    deviceRemovalEffects:
+      "Removed devices disconnect now, and their running tasks stop. Commands running on cloud workers may continue. Completed work and conversations stay here.",
     enrolled: "Added {date}",
     allAccess: "All remote access",
     requestGone: "This join request is no longer available.",

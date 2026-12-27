@@ -3519,6 +3519,19 @@ async function checkMemberAndNodeGrants(
     expect(b.grant.role).toBe("node");
     if (action === "endMember" || action === "endDevice" || action === "endReplacedDevice") {
       let session = a;
+      const stopDeviceWork = vi.fn(async (_peerKeys: readonly string[]) => {});
+      const captureConnections = vi.fn((peers: readonly string[]) =>
+        peers.includes(peer(20)) ? ["member-run"] : [],
+      );
+      const closeConnections = vi.fn();
+      const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      service.bindEffects(async () => ({
+        captureConnections,
+        closeConnections,
+        cancelRuns,
+        stopDeviceWork,
+        revokeDeviceTokens: async (tokens) => [...tokens],
+      }));
       if (action === "endReplacedDevice") {
         const context = { ...published.binding, role: "member" as const, accountId: "alice" };
         const kit = await issueClientRecoveryKit(context);
@@ -3552,17 +3565,6 @@ async function checkMemberAndNodeGrants(
         session = await admit({ ...member, signer });
       }
       expect(session.isCurrent()).toBe(true);
-      const captureConnections = vi.fn((peers: readonly string[]) =>
-        peers.includes(peer(20)) ? ["member-run"] : [],
-      );
-      const closeConnections = vi.fn();
-      const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
-      service.bindEffects(async () => ({
-        captureConnections,
-        closeConnections,
-        cancelRuns,
-        revokeDeviceTokens: async (tokens) => [...tokens],
-      }));
       await service.reconcileRuntimePolicy();
       const saved = {
         ...alice,
@@ -3581,6 +3583,7 @@ async function checkMemberAndNodeGrants(
       const head = await vi.waitFor(() => membership.list(owner, guard));
       closeConnections.mockClear();
       cancelRuns.mockClear();
+      expect(stopDeviceWork).not.toHaveBeenCalled();
       await membership.mutate(
         owner,
         {
@@ -3595,6 +3598,8 @@ async function checkMemberAndNodeGrants(
       expect(session.isCurrent()).toBe(false);
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
+      // Removing a member stops everything under their profile instead.
+      expect(stopDeviceWork.mock.calls).toEqual(action === "endMember" ? [] : [[[peer(20)]]]);
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",
