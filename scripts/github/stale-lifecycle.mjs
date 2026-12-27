@@ -666,7 +666,7 @@ function labelHandoff(snapshot, witnesses) {
       return unknown;
     }
     if (at > handoffAt) {
-      return { released: Math.max(released, at) };
+      return { released: Math.max(released, contributorReturn(snapshot, marker, since)) };
     }
   }
   if (marker.state === "needs-changes") {
@@ -688,32 +688,30 @@ function labelHandoff(snapshot, witnesses) {
 }
 
 function reminderStart(snapshot, ci, handoff) {
-  if (!ci.task) {
-    const approval = ci.approvalSince;
-    return approval && approval < handoff.since && ci.released >= handoff.since
-      ? approval
-      : handoff.since;
-  }
-  if (handoff.task && handoff.since <= ci.since) {
+  const approvalStart = ci.task ? ci.since : ci.approvalSince;
+  if (!ci.task && (!approvalStart || ci.released < handoff.since)) {
     return handoff.since;
   }
-  if (!handoff.task && (!handoff.released || handoff.released < ci.since)) {
-    return ci.since;
+  if (handoff.task && handoff.since <= approvalStart) {
+    return handoff.since;
+  }
+  if (!handoff.task && (!handoff.released || handoff.released < approvalStart)) {
+    return approvalStart;
   }
   const marker = reviewMarker(snapshot);
   if (!marker || marker.head !== snapshot.pr.head.sha) {
-    return ci.since;
+    return approvalStart;
   }
-  const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= ci.since);
+  const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= approvalStart);
   const labels = rewindRouting(
     snapshot.pr,
-    snapshot.timeline.filter((entry) => time(entry.created_at) > ci.since),
+    snapshot.timeline.filter((entry) => time(entry.created_at) > approvalStart),
     new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
   );
-  if (marker.at > ci.since) {
+  if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
     if (active.length !== 1 || labels.some((name) => AUTHOR_STATUSES.includes(name))) {
-      return ci.since;
+      return approvalStart;
     }
     const applied = timeline.findLast(
       (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
@@ -722,22 +720,23 @@ function reminderStart(snapshot, ci, handoff) {
     if (
       !since ||
       applied.actor?.id !== CLAWSWEEPER ||
-      (snapshot.changeRequestedAt > since && snapshot.changeRequestedAt <= ci.since)
+      (snapshot.changeRequestedAt > since && snapshot.changeRequestedAt <= approvalStart)
     ) {
-      return ci.since;
+      return approvalStart;
     }
-    return currentHeadWait(snapshot, marker, since, active[0], ci.since);
+    return currentHeadWait(snapshot, marker, since, active[0], approvalStart);
   }
   const prior = labelHandoff(
     {
       ...snapshot,
       timeline,
       pr: { ...snapshot.pr, labels },
-      changeRequestedAt: snapshot.changeRequestedAt <= ci.since ? snapshot.changeRequestedAt : 0,
+      changeRequestedAt:
+        snapshot.changeRequestedAt <= approvalStart ? snapshot.changeRequestedAt : 0,
     },
     [],
   );
-  return prior.task ? prior.since : ci.since;
+  return prior.task ? prior.since : approvalStart;
 }
 
 function activityAt(snapshot, witnesses, released, ignoredComment) {

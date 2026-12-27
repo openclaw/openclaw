@@ -710,6 +710,17 @@ describe("Barnacle maintainer handoffs", () => {
       task: "authorize CI",
       since: new Date(WARNING).toISOString(),
     });
+    h.state.workflowRuns.unshift({
+      ...h.state.workflowRuns[0],
+      id: 901,
+      created_at: RECENT,
+      conclusion: "skipped",
+    });
+    assert.partialDeepStrictEqual((await scan()).maintainerQueue[0], {
+      task: "proof decision",
+      since: new Date(WARNING).toISOString(),
+    });
+    h.state.workflowRuns.shift();
     marker.body = body.replace(
       ` handback=ready_for_maintainer_look handoff_reviewed_at=${WARNING}`,
       "",
@@ -1025,8 +1036,16 @@ describe("Barnacle maintainer handoffs", () => {
     const due = Date.parse(warning) + 7 * DAY;
     const scan = async (at) =>
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
-    assert.equal((await scan(due - 1)).reason, "warning-grace");
-    assert.equal((await scan(due)).action, "close");
+    for (const retained of [false, true]) {
+      if (retained) {
+        h.state.pr.labels.push(DECISION);
+        h.state.timeline = h.state.timeline.filter(
+          (entry) => !(entry.event === "unlabeled" && entry.label.name === DECISION),
+        );
+      }
+      assert.equal((await scan(due - 1)).reason, "warning-grace");
+      assert.equal((await scan(due)).action, "close");
+    }
     assert.deepEqual(h.writes, []);
   });
 
