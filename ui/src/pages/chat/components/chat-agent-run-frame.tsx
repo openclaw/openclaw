@@ -18,7 +18,7 @@ import {
 } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
+import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -52,7 +52,7 @@ import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
+  export: "ChatRunSourcePreviews",
 });
 
 type AgentRunFrameOptions = {
@@ -281,15 +281,30 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const sourcePreviews = actionOwner
-    ? extractChatSourcePreviews({
-        groups: replyGroups,
-        answer: actionOwner.message,
-        runId: frame.runId,
-        basePath: opts.basePath,
-        sessionPublicOrigin: opts.sessionPublicOrigin,
-      })
-    : [];
+  const sourcePreviews =
+    actionOwner &&
+    replyGroups.some(
+      (group) =>
+        group.runId === frame.runId &&
+        group.messages.some(
+          ({ message }) =>
+            message != null &&
+            extractToolCardsCached(message).some(
+              (card) =>
+                card.runId === frame.runId &&
+                (card.name === "web_search" || card.name === "web_fetch") &&
+                resolveToolCardOutcome(card, false) === "succeeded",
+            ),
+        ),
+    )
+      ? {
+          groups: replyGroups,
+          answer: actionOwner.message,
+          runId: frame.runId,
+          basePath: opts.basePath,
+          sessionPublicOrigin: opts.sessionPublicOrigin,
+        }
+      : null;
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
@@ -478,13 +493,15 @@ function RunFrame(props: FrameProps) {
     <Show when={props.frame.outcome.kind !== "active" && !completedFragment()}>
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
-    <Show when={state().sourcePreviews.length > 0}>
-      <ChatLazyBoundary>
-        <ChatSourcePreviews
-          sources={state().sourcePreviews}
-          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-        />
-      </ChatLazyBoundary>
+    <Show when={state().sourcePreviews}>
+      {(input) => (
+        <ChatLazyBoundary>
+          <ChatSourcePreviews
+            input={input()}
+            fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+          />
+        </ChatLazyBoundary>
+      )}
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">

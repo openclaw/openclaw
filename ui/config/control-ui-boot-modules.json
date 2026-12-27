@@ -1458,7 +1458,6 @@
   "ui/src/lib/chat/prepared-activity.ts",
   "ui/src/lib/chat/skill-reference-token.ts",
   "ui/src/lib/chat/skill-references.ts",
-  "ui/src/lib/chat/source-previews.ts",
   "ui/src/lib/chat/tool-approval-reviews.ts",
   "ui/src/lib/chat/tool-call-grouping.ts",
   "ui/src/lib/chat/tool-call-input.ts",
