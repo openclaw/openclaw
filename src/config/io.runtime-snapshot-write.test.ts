@@ -237,13 +237,23 @@ it.each(overrideLayouts)(
   },
 );
 
-it.each(["traceContextTargets", "traceparentOrigins"] as const)(
-  "rejects removing %s when a nested include would restore sharing",
-  async (key) => {
+it.each(
+  (["traceContextTargets", "traceparentOrigins"] as const).flatMap((key) => [
+    { key, retainOther: false, inherited: true },
+    { key, retainOther: true, inherited: true },
+    { key, retainOther: true, inherited: false },
+  ]),
+)(
+  "checks $key removal below a nested include (retainOther: $retainOther, inherited: $inherited)",
+  async ({ key, retainOther, inherited }) => {
     const { listConfiguredMcpServers } = await import("./mcp-config.js");
     const origin = "https://mcp.example.test";
-    const servers = { local: { url: origin + "/mcp" } };
-    const grants = { [key]: { local: origin } };
+    const servers = {
+      local: { url: origin + "/mcp" },
+      ...(retainOther ? { remote: { url: origin + "/other" } } : {}),
+    };
+    const kept = retainOther ? { remote: origin } : {};
+    const grants = { [key]: { local: origin, ...kept } };
     const root = {
       $include: "./defaults.json",
       mcp: { $include: "./included.json", servers, ...grants },
@@ -252,7 +262,7 @@ it.each(["traceContextTargets", "traceparentOrigins"] as const)(
       const outer = path.join(path.dirname(configPath), "defaults.json");
       const inner = path.join(path.dirname(configPath), "included.json");
       await fs.writeFile(outer, "{}");
-      await fs.writeFile(inner, JSON.stringify(grants));
+      await fs.writeFile(inner, JSON.stringify(inherited ? { [key]: { local: origin } } : {}));
       const bytes = () =>
         Promise.all([configPath, outer, inner].map((file) => fs.readFile(file, "utf8")));
       const before = await bytes();
@@ -260,14 +270,27 @@ it.each(["traceContextTargets", "traceparentOrigins"] as const)(
       if (!loaded.ok) {
         throw new Error(loaded.error);
       }
-      expect(loaded.config.mcp?.[key]).toEqual({ local: origin });
-      await expect(
-        replaceConfigFile({
-          sourceConfig: { ...loaded.config, mcp: { servers } },
-          baseHash: loaded.baseHash,
-        }),
-      ).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
-      expect(await bytes()).toEqual(before);
+      expect(loaded.config.mcp?.[key]).toEqual({ local: origin, ...kept });
+      const save = replaceConfigFile({
+        sourceConfig: {
+          ...loaded.config,
+          mcp: { servers, ...(retainOther ? { [key]: kept } : {}) },
+        },
+        baseHash: loaded.baseHash,
+      });
+      if (inherited) {
+        await expect(save).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
+        expect(await bytes()).toEqual(before);
+      } else {
+        await save;
+        const reloaded = await listConfiguredMcpServers();
+        if (!reloaded.ok) {
+          throw new Error(reloaded.error);
+        }
+        expect(reloaded.config.mcp?.[key]).toEqual({ remote: origin });
+        expect(reloaded.mcpServers).toEqual(servers);
+        expect((await bytes()).slice(1)).toEqual(before.slice(1));
+      }
     });
   },
 );

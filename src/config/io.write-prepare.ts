@@ -468,6 +468,7 @@ function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigr
 function projectRootAuthoredIncludeSibling(params: {
   path: string[];
   removed: string[][];
+  removalsOnly?: boolean;
   authored: unknown;
   baseline: unknown;
   sourceBeforeMigrations: unknown;
@@ -489,8 +490,11 @@ function projectRootAuthoredIncludeSibling(params: {
     params.removed.push(params.path);
     return { ok: true, present: false };
   }
-  const nestedInclude = hasOwnValidIncludeDirective(params.authored);
-  if (nestedInclude && (!isRecord(params.baseline) || !isRecord(params.next))) {
+  const removalsOnly = params.removalsOnly || hasOwnValidIncludeDirective(params.authored);
+  if (
+    removalsOnly &&
+    (!isRecord(params.authored) || !isRecord(params.baseline) || !isRecord(params.next))
+  ) {
     return { ok: false };
   }
   if (!params.baselinePresent) {
@@ -530,7 +534,7 @@ function projectRootAuthoredIncludeSibling(params: {
     const authoredPresent = Object.hasOwn(params.authored, key);
     const baselinePresent = Object.hasOwn(params.baseline, key);
     const nextPresent = Object.hasOwn(params.next, key);
-    if (nestedInclude && (key === "$include" || !authoredPresent || nextPresent)) {
+    if (removalsOnly && (key === "$include" || !authoredPresent)) {
       if (
         baselinePresent !== nextPresent ||
         !isDeepStrictEqual(params.baseline[key], params.next[key])
@@ -561,6 +565,7 @@ function projectRootAuthoredIncludeSibling(params: {
     const projected = projectRootAuthoredIncludeSibling({
       path: [...params.path, key],
       removed: params.removed,
+      removalsOnly,
       authored: authoredPresent ? params.authored[key] : {},
       baseline: params.baseline[key],
       sourceBeforeMigrations: getPathValue(params.sourceBeforeMigrations, [key]),
