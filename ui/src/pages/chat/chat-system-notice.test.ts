@@ -931,7 +931,7 @@ describe("model changes follow the running turn and saved answers", () => {
       ],
       [change(1)],
     ],
-  ] as const)("%s", (name, rows, expected, running) => {
+  ] as const)("%s", (name, rows, expected, running?: { runId: string; model?: string }) => {
     const messages = rows.map((row, i) => ({ ...row, timestamp: i + 1 }));
     const items = buildCachedChatItems(
       createProps({
