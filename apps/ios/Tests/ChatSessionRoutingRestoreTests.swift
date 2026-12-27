@@ -429,6 +429,58 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatDeliveryAgentId == nil)
     }
 
+    @Test @MainActor func `side chat protects staging and requests destination focus on same-agent handoff`() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.gatewayDefaultAgentId = "main"
+        app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        app.openChat(sessionKey: "agent:main:source")
+        app.chatPresentation.sync(appModel: app)
+        let parent = try #require(app.chatPresentation.viewModel)
+        let visit = ChatSideChatVisit(key: "agent:main:side", appModel: app, incognito: false)
+        defer {
+            visit.model.detachTransport()
+            parent.detachTransport()
+            app.focusChatSession(nil)
+        }
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Sample", senderLabel: "Main")
+        visit.model.beginAttachmentStaging()
+        #expect(!visit.startQuote(excerpt, appModel: app, focus: true))
+        #expect(visit.model.errorText != nil)
+        #expect(!parent.isNewChatDraft)
+        visit.model.endAttachmentStaging()
+        try #require(visit.startQuote(excerpt, appModel: app, focus: true))
+        #expect(parent.replyTarget == excerpt)
+        #expect(parent.newChatDraft?.requestsComposerFocus == true)
+    }
+
+    @Test @MainActor func `side chat new waits for roster before accepting and dismissing`() async throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.gatewayDefaultAgentId = "main"
+        app.openChat(sessionKey: "agent:main:source")
+        app.chatPresentation.sync(appModel: app)
+        let visit = ChatSideChatVisit(key: "agent:main:side", appModel: app, incognito: false)
+        defer {
+            visit.model.detachTransport()
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+        }
+        var dismissed = false
+        visit.installNewChatHandler(appModel: app) { dismissed = true }
+        app.applyGatewayAgentRoster([])
+        visit.model.input = "/new"
+        await visit.model.send()?.value
+        #expect(visit.model.input == "/new")
+        #expect(!dismissed)
+        app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        await visit.model.send()?.value
+        #expect(visit.model.input.isEmpty)
+        #expect(dismissed)
+        #expect(app.chatPresentation.viewModel?.isNewChatDraft == true)
+        #expect(visit.model.sessionKey == "agent:main:side")
+    }
+
     @Test @MainActor func `same-agent quote keeps the sheet dismissal focus path`() throws {
         let app = NodeAppModel()
         app.enterScreenshotFixtureMode()

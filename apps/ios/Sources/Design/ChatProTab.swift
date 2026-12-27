@@ -73,8 +73,13 @@ struct ChatProTab: View {
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
+    @State private var sideChatCoversComposer = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
+
+    private func sideChatDidDismiss() {
+        self.sideChatCoversComposer = false
+    }
 
     private var sideChatGeneration: UInt64? {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
@@ -104,6 +109,7 @@ struct ChatProTab: View {
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
+                    self.sideChatCoversComposer = true
                     self.sideChat = ChatSideChatVisit(
                         key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession)
                 } catch {
@@ -605,7 +611,7 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(item: self.$sideChat) { visit in
+            .sheet(item: self.$sideChat, onDismiss: self.sideChatDidDismiss) { visit in
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
@@ -873,6 +879,9 @@ struct ChatProTab: View {
                 }
                 .openClawChatComposerPanels(viewModel: viewModel)
                 .modifier(ChatConnectionStrip(strip: viewModel.statusStrip, input: self.connectionStripInput))
+                .environment(
+                    \.openClawChatIsObscured,
+                    self.isChatObscured || self.isQuestionDesktopVisible || self.sideChatCoversComposer)
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {

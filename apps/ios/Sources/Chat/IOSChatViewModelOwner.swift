@@ -238,7 +238,8 @@ final class IOSChatViewModelOwner {
         in model: OpenClawChatViewModel,
         quoting excerpt: OpenClawChatReplyTarget,
         appModel: NodeAppModel,
-        focusReplacementComposer: Bool) -> Bool
+        focusReplacementComposer: Bool,
+        dismissesSource: Bool = false) -> Bool
     {
         guard self.viewModel === model,
               self.isCurrent(appModel: appModel),
@@ -248,7 +249,7 @@ final class IOSChatViewModelOwner {
         let changesAgent = Self.transportAgentID(appModel.activeAgentID) != self.transportAgentID
         guard appModel.startNewChatDraft(
             in: model,
-            focusComposer: changesAgent && focusReplacementComposer,
+            focusComposer: (changesAgent || dismissesSource) && focusReplacementComposer,
             quoting: excerpt)
         else { return false }
         if changesAgent { self.sync(appModel: appModel) }

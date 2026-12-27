@@ -58,6 +58,26 @@ struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
 
+    func installNewChatHandler(appModel: NodeAppModel, dismiss: @escaping @MainActor () -> Void) {
+        self.model.openNewChat = { [weak appModel, weak model = self.model] onAccepted in
+            guard let appModel, let model, model.canCreateSessionForImmediateSwitch(),
+                  appModel.requestNewChat(onAccepted: onAccepted) else { return false }
+            dismiss()
+            return true
+        }
+    }
+
+    func startQuote(_ excerpt: OpenClawChatReplyTarget, appModel: NodeAppModel, focus: Bool) -> Bool {
+        let owner = appModel.chatPresentation
+        guard self.model.canCreateSessionForImmediateSwitch(), let parent = owner.viewModel else { return false }
+        return owner.startQuotedNewChat(
+            in: parent,
+            quoting: excerpt,
+            appModel: appModel,
+            focusReplacementComposer: focus,
+            dismissesSource: true)
+    }
+
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
@@ -96,13 +116,8 @@ struct ChatSideChatSheet: View {
             OpenClawChatView(
                 viewModel: self.visit.model,
                 startQuotedNewChat: { excerpt in
-                    let owner = self.appModel.chatPresentation
-                    guard let model = owner.viewModel,
-                          owner.startQuotedNewChat(
-                              in: model,
-                              quoting: excerpt,
-                              appModel: self.appModel,
-                              focusReplacementComposer: UIDevice.current.userInterfaceIdiom == .phone)
+                    guard self.visit.startQuote(
+                        excerpt, appModel: self.appModel, focus: UIDevice.current.userInterfaceIdiom == .phone)
                     else { return false }
                     self.dismiss()
                     return true
@@ -134,6 +149,13 @@ struct ChatSideChatSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
-        .onDisappear { self.visit.model.detachTransport() }
+        .onAppear {
+            let dismiss = self.dismiss
+            self.visit.installNewChatHandler(appModel: self.appModel) { dismiss() }
+        }
+        .onDisappear {
+            self.visit.model.openNewChat = nil
+            self.visit.model.detachTransport()
+        }
     }
 }
