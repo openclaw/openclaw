@@ -7,37 +7,21 @@ read_when:
 title: "Configuration"
 ---
 
-OpenClaw reads an optional <Tooltip tip="JSON5 supports comments and trailing commas">**JSON5**</Tooltip> config from `~/.openclaw/openclaw.json`. If the file is missing, OpenClaw uses safe defaults.
+OpenClaw reads an optional **JSON5** config (comments and trailing commas allowed) from `~/.openclaw/openclaw.json`. If the file is missing, OpenClaw uses safe defaults.
 
-Config writes require the active config path to be a regular file. Snapshot reads, including `backup create`, can follow a config-file symlink. The configured state directory may be a symlink: OpenClaw resolves its directory for atomic writes while retaining the configured path, and rejects a directory alias that changes during a write. To write config outside the default state directory, point `OPENCLAW_CONFIG_PATH` directly at the real file.
+Add a config to connect channels, control who can message the bot, or change models, tools, sandboxing, automation, sessions, and networking. The [Configuration reference](/gateway/configuration-reference) lists every section.
 
-Common reasons to add a config:
+`agents.defaults` sets how agents behave, and entries under `agents.entries` override it for one agent. Other root keys hold infrastructure and settings shared by all agents.
 
-- Connect channels and control who can message the bot
-- Set models, tools, sandboxing, or automation (cron, hooks)
-- Tune sessions, media, networking, or UI
-
-See the [Configuration reference](/gateway/configuration-reference) for every available field.
-
-Configuration follows a two-bucket rule: root siblings hold infrastructure and cross-agent defaults, while `agents.defaults` holds agent-loop behavior. Entries under `agents.entries` may override either bucket where the schema supports a per-agent override.
-
-Agents and automation should use `config.schema.lookup` for exact field-level
-docs before editing config. Use this page for task-oriented guidance and
-[Configuration reference](/gateway/configuration-reference) for the broader
-field map and defaults.
+To keep the config somewhere else, point `OPENCLAW_CONFIG_PATH` at the real file. OpenClaw does not write config through a symlinked file; a symlinked state directory is fine.
 
 <Tip>
-**New to configuration?** Start with `openclaw onboard` for interactive setup, or check out the [Configuration Examples](/gateway/configuration-examples) guide for complete copy-paste configs.
+**New to configuration?** Run `openclaw onboard` for guided setup, or copy a complete config from [Configuration examples](/gateway/configuration-examples).
 </Tip>
 
 ## Minimal config
 
-**Configuration example — do not run in a terminal.** This is a minimal complete
-file for a new setup. Save it as `~/.openclaw/openclaw.json` only if you do not
-already have a config. For an existing setup, merge only the settings you want
-into the matching objects; do not replace the file or remove unrelated settings.
-Use `openclaw config file` in a terminal to find the active path if it differs
-from the default.
+For a new setup, save this as `~/.openclaw/openclaw.json`. If you already have a config, merge the settings you want instead of replacing the file. `openclaw config file` prints the active path.
 
 ```json5
 // ~/.openclaw/openclaw.json
@@ -51,20 +35,16 @@ from the default.
 
 <Tabs>
   <Tab title="Interactive wizard">
-    **Terminal commands** — run on the machine hosting your Gateway. Use
-    `openclaw onboard` for onboarding or `openclaw configure` to edit selected
-    settings in an existing setup.
+    Run on the machine that hosts your Gateway:
 
     ```bash
     openclaw onboard       # full onboarding flow
-    openclaw configure     # config wizard
+    openclaw configure     # edit selected settings
     ```
 
   </Tab>
   <Tab title="CLI (one-liners)">
-    **Terminal commands** — each command reads or changes only the named path
-    in your active config, preserving unrelated settings. Run only the command
-    for the setting you intend to inspect, change, or remove.
+    Each command reads or changes only the named path:
 
     ```bash
     openclaw config get agents.defaults.workspace
@@ -74,93 +54,43 @@ from the default.
 
   </Tab>
   <Tab title="Control UI">
-    Open [http://127.0.0.1:18789](http://127.0.0.1:18789) and use the **Config** tab.
-    The Control UI renders a form from the live config schema, including field
-    `title` / `description` docs metadata plus plugin and channel schemas when
-    available, with a **Raw JSON** editor as an escape hatch. For drill-down
-    UIs and other tooling, the gateway also exposes `config.schema.lookup` to
-    fetch one path-scoped schema node plus immediate child summaries.
-    Settings show common fields first. Each section keeps its advanced fields
-    in a collapsed **Advanced (N)** group. Use **Show advanced** to expand all
-    groups. Settings search always includes both tiers and opens the matching
-    advanced group when needed. Per-channel settings under **Settings ->
-    Channels** use the same split and share the **Show advanced** preference,
-    with **Hide advanced** on the divider to collapse them again.
+    Open [http://127.0.0.1:18789](http://127.0.0.1:18789) and use the **Config** tab. Common fields appear first. Select **Show advanced** to see the rest, or search, which covers both. The **Raw JSON** editor edits the config as text.
   </Tab>
   <Tab title="Direct edit">
-    Edit `~/.openclaw/openclaw.json` directly, preserving unrelated settings.
-    Configuration examples are JSON5, not terminal commands: merge their keys
-    into the matching existing objects instead of replacing your whole file.
-    The Gateway watches the file and applies changes automatically (see [hot reload](/gateway/configuration/hot-reload)).
+    Edit `~/.openclaw/openclaw.json` and merge new keys into the existing objects. The Gateway watches the file and applies changes automatically (see [hot reload](/gateway/configuration/hot-reload)).
   </Tab>
 </Tabs>
+
+Agents and tools can read the docs for one field with `config.schema.lookup`, and read or write config over the [Config RPC](/gateway/configuration/config-rpc). `openclaw config schema` prints the full JSON Schema.
 
 ## Strict validation
 
 <Warning>
-OpenClaw only accepts configurations that fully match the schema. Unknown keys, malformed types, or invalid values cause the Gateway to **refuse to start**. Run `openclaw doctor --fix` to repair legacy keys before starting the Gateway. The only root-level exception is `$schema` (string), so editors can attach JSON Schema metadata.
+Unknown keys, malformed types, and invalid values make the Gateway **refuse to start**. Run `openclaw doctor --fix` to repair legacy keys. The only extra root key allowed is `$schema` (string), for editor support.
 </Warning>
 
-`openclaw config schema` prints the authoritative JSON Schema used by Control UI
-and validation. `config.schema.lookup` fetches a single path-scoped node plus
-child summaries for drill-down tooling. Field `title`/`description` docs metadata
-carries through nested objects, wildcard (`*`), array-item (`[]`), and `anyOf`/
-`oneOf`/`allOf` branches. Runtime plugin and channel schemas merge in when the
-manifest registry is loaded.
+When validation fails:
 
-Use `config.get` to read a redacted config snapshot without building the form
-schema. Request `config.schema` or `config.schema.lookup` when you need field
-metadata. The Gateway shares these results across clients and refreshes them
-when the active config or plugin generation changes. `config.get` only reads:
-Gateway startup and the config reload watcher record the last-known-good copy,
-so a settings page never waits for that bookkeeping.
+- `openclaw gateway run` reports the issues and exits with code `78`.
+- Only diagnostic commands work: `openclaw doctor`, `openclaw logs`, `openclaw health`, and `openclaw status`.
+- `openclaw doctor` shows the exact issues.
+- `openclaw doctor --fix` applies repairs. `--repair` is the same flag, and `--yes` skips prompts.
 
-Every config leaf has a common or advanced presentation tier in `uiHints`.
-`advanced: false` marks common settings and `advanced: true` marks advanced
-settings. A leaf inherits the nearest ancestor tier when it has no direct hint.
-Paths with no declared ancestor default to advanced. This affects presentation
-only, not validation, defaults, reload behavior, or whether the key can be set.
+An invalid edit to a running Gateway is skipped, and the last accepted config stays in use.
 
-Startup migration uses the same fixed, prompt-free transforms as `openclaw doctor --fix` and writes only when the entire migrated config validates, including plugins. The previous config stays in the `.bak` ring. Configs using `$include`, Nix-managed configs, and configs written by a newer OpenClaw version are not automatically migrated. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale) for the conditions and fallback.
+At startup the Gateway migrates legacy keys itself when the whole result validates. It does not migrate configs that use `$include`, are managed by Nix, or were written by a newer OpenClaw version. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
 
-When validation still fails:
+### Recover a damaged config
 
-- `openclaw gateway run` reports the config issues and exits with code `78`, with SQLite or PostgreSQL state
-- Only diagnostic commands work (`openclaw doctor`, `openclaw logs`, `openclaw health`, `openclaw status`)
-- Run `openclaw doctor` to see exact issues
-- Run `openclaw doctor --fix` (`--repair` is the same flag, and `--yes` skips prompts) to apply repairs
+OpenClaw blocks writes that would remove `gateway.mode` or shrink the file by more than half. The active config stays unchanged, and the rejected version is saved as `<path>.rejected.<timestamp>` when possible.
 
-The Gateway keeps a trusted last-known-good copy after each successful startup,
-but startup and hot reload do not restore it automatically - only `openclaw doctor --fix`
-does. If `openclaw.json` remains invalid after eligible startup migrations (including
-plugin-local validation), Gateway startup fails. An invalid hot reload is skipped and
-the current runtime keeps the last accepted config. When a write is blocked as an
-accidental clobber, OpenClaw attempts to save the rejected payload as
-`<path>.rejected.<timestamp>` for inspection. The warning reports whether that save
-succeeded. If it failed, the active config still stays unchanged.
-The Gateway blocks writes that look like accidental clobbers - dropping the effective
-`gateway.mode` or shrinking the file by more than half - unless the write explicitly
-allows destructive changes. Mode checks resolve `$include` and environment references
-first. Missing `meta` is recorded as a write anomaly. Promotion to last-known-good is
-skipped when a candidate contains a redacted secret placeholder such as `***` or `[redacted]`.
-Suspicious external reductions and stub-shaped snapshots also leave the trusted
-recovery copy unchanged during startup and hot reload. An ordinary accepted edit
-to an already-truncated file does not approve that earlier loss for replacing the
-backup, so Doctor can still restore the intact configuration.
-The health owner carries that anomaly across automatic metadata stamping and later
-reads; stamping a missing `meta` section does not restore the lost settings.
-Explicit Doctor repair can restore a suspicious reduction even when the remaining
-file still validates and the anomaly was already reported. It prefers an eligible
-intact `.bak` over the trusted, hash-verified `.last-good` copy, and saves the exact
-replaced bytes as `.clobbered.*`. A backup that is itself truncated is not used
-to repair that loss. When a healthy baseline is recorded, Doctor uses only backup
-bytes it previously recorded as healthy. Other backup bytes remain
-available for manual recovery. Startup and hot-reload recovery policy is unchanged.
+The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. If it looks cut off, the Gateway log and `openclaw doctor` name a copy to compare it with. To go back, open that copy and check that it has your settings. Then stop the Gateway, copy it over `openclaw.json`, and start the Gateway again. To keep your version, first check that `openclaw config validate` accepts it, that it has `gateway.mode`, and that no secret was replaced with `***`. Then copy it over `openclaw.json.last-good` and restart the Gateway, which ends the notice.
+
+When a changed file is missing `gateway.mode`, OpenClaw restores the `.bak` copy by itself if it is usable. `openclaw doctor --fix` can also restore one when the file has invalid values it cannot repair. The replaced file is saved as `.clobbered.*`.
+
+If the file has a syntax error, `openclaw doctor --fix` can only remove extra text before an otherwise valid config. It does not restore a copy. For any other syntax error, save a copy of the broken file, then fix it or copy `.last-good` or `.bak` over it.
 
 ## Configuration pages
-
-This page is an index. The longer reference sections live on four pages. Open
-the page that matches what you need.
 
 | Page                                                                  | Read it when                                                                            |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -171,9 +101,7 @@ the page that matches what you need.
 
 ## Where each section moved
 
-Every anchor this page used to publish is kept here, so an existing link such
-as `/gateway/configuration#config-hot-reload` still resolves. Each entry points at
-the page that now holds the content.
+<a id="full-reference" />
 
 - <a id="common-tasks" />[Common tasks](/gateway/configuration/common-tasks#common-tasks)
 - <a id="set-up-a-channel-whatsapp-telegram-discord-etc" />[Set up a channel (WhatsApp, Telegram, Discord, etc.)](/gateway/configuration/common-tasks#set-up-a-channel-whatsapp-telegram-discord-etc)
@@ -199,14 +127,6 @@ the page that now holds the content.
 - <a id="shell-env-import-optional" />[Shell env import (optional)](/gateway/configuration/environment-variables#shell-env-import-optional)
 - <a id="env-var-substitution-in-config-values" />[Env var substitution in config values](/gateway/configuration/environment-variables#env-var-substitution-in-config-values)
 - <a id="secret-refs-env-file-exec-store" />[Secret refs (env, file, exec, store)](/gateway/configuration/environment-variables#secret-refs-env-file-exec-store)
-
-## Full reference
-
-For the complete field-by-field reference, see **[Configuration reference](/gateway/configuration-reference)**.
-
----
-
-_Related: [Configuration Examples](/gateway/configuration-examples) · [Configuration reference](/gateway/configuration-reference) · [Doctor](/gateway/doctor)_
 
 ## Related
 

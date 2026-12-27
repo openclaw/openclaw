@@ -52,7 +52,7 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
@@ -414,7 +414,7 @@ export async function prepareAgentRunUserTurn(params: {
             settleWakeReplay &&
             completionTarget?.sessionEntry &&
             !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
-              ? captureQueuedOperatorRecoverySource(params.admittedOperatorAuthority)
+              ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
               : undefined,
           retryCancelled: trackRequesterCompletion,
           storageTarget: params.freshChildStorePath

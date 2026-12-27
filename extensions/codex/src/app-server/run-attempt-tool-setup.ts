@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyEmbeddedToolGrant } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
+  resolveCodexRecordingReader,
   captureFinalCodexCronCreatorToolAllowlist,
   formatMcpCodexApprovalRemedy,
   materializeStaticMcpToolsForHarnessRun,
@@ -34,7 +35,10 @@ import {
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
-import type { NativePendingChild } from "./native-subagent-monitor-types.js";
+import type {
+  NativePendingChild,
+  CaptureNativeWaitDecisions,
+} from "./native-subagent-monitor-types.js";
 import {
   hasCodexNativeToolCatalog,
   loadCodexAttemptNativeToolCatalog,
@@ -43,6 +47,7 @@ import { CodexCompactionPlanState } from "./plan-compaction-state.js";
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { usesCodexDirectToolEndpoint } from "./provider-capabilities.js";
+import { createReadAudioStore } from "./read-audio.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
@@ -109,7 +114,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
-    consumedUserMessages?: AgentMessage[];
+    captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
+    consumedUserMessages: AgentMessage[];
     getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
@@ -117,6 +123,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     persistentWebSearchAllowed?: boolean;
     webSearchAllowed: boolean;
   } = {
+    consumedUserMessages: [],
     yieldDetected: false,
     yieldAcknowledgment: undefined,
     persistentWebSearchAllowed: undefined,
@@ -216,7 +223,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const runtimeYieldCompletionClaim: {
     current?: () => boolean | { pendingChildren: NativePendingChild[] };
   } = {};
+  const takeRecording = resolveCodexRecordingReader(params.hostCapabilities);
+  const localRecordingWorkspace =
+    !connection.appServer.remoteWorkspaceRoot || sandbox?.enabled === true;
+  if (takeRecording) {
+    takeRecording.enabled = localRecordingWorkspace;
+  }
   const commonToolParams = {
+    localRecordingWorkspace,
     nativeExecutionPolicy: runtime.nativeExecutionPolicy,
     nodeExecAvailability: {},
     params: dynamicToolParams,
@@ -619,6 +633,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     }
     const toolBridge = createCodexDynamicToolBridge({
+      readAudio: takeRecording?.enabled ? createReadAudioStore(takeRecording) : undefined,
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,

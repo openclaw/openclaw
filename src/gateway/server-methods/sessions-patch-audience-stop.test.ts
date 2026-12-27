@@ -153,6 +153,7 @@ it.each(["sessions.patch", "sessions.patchMany"] as const)(
       expect(events).toEqual(["committed-row", "stop", "response"]);
       expect(observed[0]).toMatchObject({
         session: {
+          storePath: db.path,
           agentId: "main",
           sessionKey: key,
           sessionId: "test-session",

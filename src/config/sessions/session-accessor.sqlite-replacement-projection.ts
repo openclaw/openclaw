@@ -33,7 +33,10 @@ import {
   readSessionEntryReplacementState,
   type SessionEntryReplacementState,
 } from "./session-accessor.sqlite-replacement-read.js";
-import { commitSessionEntryReplacementsInDatabase } from "./session-accessor.sqlite-replacement-state.js";
+import {
+  commitSessionEntryReplacementsInDatabase,
+  encodeTranscriptBlocks,
+} from "./session-accessor.sqlite-replacement-state.js";
 import type {
   SqliteSessionEntryReplacement,
   SessionEntryReplacementCommit,
@@ -308,7 +311,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   const scope =
     creation?.scope ??
     admission ??
-    (isMainThread ? await prepareSqliteScope(target) : resolveSqliteScope(target));
+    (isMainThread ? await prepareSqliteScope(target, params.signal) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
@@ -515,7 +518,11 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               consumePendingReset: params.consumePendingReset,
               ownerAssignment: params.ownerAssignment,
               labelClaim: params.labelClaim,
-              preparedTranscript: params.preparedTranscript,
+              preparedTranscript: params.preparedTranscript && {
+                sessionKey: params.preparedTranscript.sessionKey,
+                sessionId: params.preparedTranscript.sessionId,
+                encodedBlocks: encodeTranscriptBlocks(params.preparedTranscript.events),
+              },
               maintenance,
             };
             if (!useWorker) {
@@ -603,8 +610,9 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     },
     "session.entry-replacements",
     params.withCommit,
-    admission ? () => prepareSqliteScope(target) : undefined,
+    admission ? () => prepareSqliteScope(target, params.signal) : undefined,
     params.fieldPatch ? "worker" : "foreground",
+    params.signal,
   );
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
@@ -674,6 +682,7 @@ export async function applySessionEntryExactReplacements<T>(params: {
 
 export async function settleSessionEntryExactReplacements(params: {
   agentId: string;
+  signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   storePath: string;
   sessionKeys: readonly string[];
@@ -690,7 +699,10 @@ export async function settleSessionEntryExactReplacements(params: {
           committed.add(key);
         }
       },
-      update: (entries) => ({ result: undefined, replacements: params.update(entries) }),
+      update: (entries) => {
+        params.signal?.throwIfAborted();
+        return { result: undefined, replacements: params.update(entries) };
+      },
     },
     (replacements) =>
       [...(replacements ?? [])].map(({ entry, sessionKey }) => ({

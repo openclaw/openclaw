@@ -1231,6 +1231,21 @@ describe("session tool surface", () => {
     });
   });
 
+  it("ties the pin to a history limit only while one is set", () => {
+    const policy = (maxActiveTranscriptBytes?: number | string) =>
+      resolveSessionToolPolicyDigest(
+        { agents: { defaults: { compaction: { maxActiveTranscriptBytes } } } },
+        "main",
+      );
+    const shipped = "7a2d5c3f017b26bc99f12b36c39fb00c8502b1b9ea1b192bfe3123354d8a6c0d";
+    expect(resolveSessionToolPolicyDigest({}, "main")).toBe(shipped);
+    expect(policy()).toBe(shipped);
+    expect(policy(0)).toBe(shipped);
+    expect(policy("64kb")).not.toBe(shipped);
+    expect(policy("64kb")).toBe(policy(64 * 1024));
+    expect(policy("64kb")).not.toBe(policy("128kb"));
+  });
+
   it("starts one new pin after an upgrade changes the tool policy digest", async () => {
     const config = { tools: { toolSearch: { mode: "tools" as const } } };
     const preUpgrade = sha256Hex(

@@ -809,12 +809,11 @@ export function registerMcpCli(program: Command) {
       }
       const result = await updateMcpTools({
         name,
-        tools: opts.clear
-          ? null
-          : {
-              include: parseCsvList(opts.include),
-              exclude: parseCsvList(opts.exclude),
-            },
+        replace: opts.clear,
+        tools: {
+          include: parseCsvList(opts.include),
+          exclude: parseCsvList(opts.exclude),
+        },
       });
       if (!result.ok) {
         fail(result.error);
@@ -919,13 +918,18 @@ export function registerMcpCli(program: Command) {
     .command("unset")
     .description("Remove one OpenClaw-managed MCP server")
     .argument("<name>", "MCP server name")
-    .action(async (name: string) => {
+    .option("--json", "Print JSON", false)
+    .action(async (name: string, opts: { json?: boolean }) => {
       const result = await unsetMcpServer({ name });
       if (!result.ok) {
-        fail(result.error);
+        fail(result.error, opts.json);
       }
       if (!result.removed) {
-        failUnknownMcpServer(name, result.path);
+        failUnknownMcpServer(name, result.path, opts);
+      }
+      if (opts.json) {
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path, removed: true });
+        return;
       }
       defaultRuntime.log(terminalText`Removed MCP server "${name}" from ${result.path}.`);
     });

@@ -1,6 +1,7 @@
 import os from "node:os";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { withInstallationTarget } from "../infra/installation-target-context.js";
 import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
 import * as secretStore from "../secrets/store/secret-store.js";
@@ -162,6 +163,19 @@ const runGateway = (params: ExecParams) =>
     ...params,
   });
 
+it("preserves stored Docker config but rejects command overrides before dispatch", async () => {
+  vi.stubEnv("DOCKER_CONFIG", undefined);
+  await writeEntries({ DOCKER_CONFIG: "/operator/docker" });
+  await runGateway({ command: "echo ok" });
+  expect(mocks.spawnInputs[0]?.env?.DOCKER_CONFIG).toBe("/operator/docker");
+  expect(mocks.gatewayParams[0]?.requestedEnv?.DOCKER_CONFIG).toBe("/operator/docker");
+  await expect(
+    runGateway({ command: "echo ok", env: { DOCKER_CONFIG: "/request/docker" } }),
+  ).rejects.toThrow("DOCKER_CONFIG");
+  expect(mocks.gatewayParams).toHaveLength(1);
+  expect(mocks.spawnInputs).toHaveLength(1);
+});
+
 it("strips malformed XML arg-value suffixes from exec command and routing options", async () => {
   const workdir = tempDirs.make("openclaw-exec-xml-");
   const tool = createExecTool({ host: "gateway", security: "full", ask: "off" });
@@ -216,6 +230,7 @@ it("runs exact no-pager requests with empty rather than executable pager values"
 
 it.each([
   [{ PATH: "/explicit/bin" }, /Security Violation: Custom 'PATH' variable is forbidden/],
+  [{ PYTHONPLATLIBDIR: "lib64" }, /Environment variable 'PYTHONPLATLIBDIR' is forbidden/],
   [{ LD_DEBUG: "1" }, /Security Violation: Environment variable 'LD_DEBUG' is forbidden/],
   [
     { HTTPS_PROXY: "http://proxy.example.test:8080", NODE_TLS_REJECT_UNAUTHORIZED: "0" },
@@ -231,6 +246,14 @@ it.each([
     expect(mocks.shellPath).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the saved Gateway startup Python layout without request overrides", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  await runGateway({ command: "echo ready" });
+  expect(mocks.spawnInputs[0]?.env?.PYTHONPLATLIBDIR).toBe("lib64");
+});
 
 it.runIf(process.platform !== "win32")(
   "strips dangerous inherited env vars from host execution",
@@ -250,21 +273,29 @@ it("rejects /approve nested in shell wrappers", async () => {
 });
 
 it("reuses a lazy exec instance's store snapshot and refreshes it for a new run", async () => {
-  await writeEntries({ AWS_REGION: "us-west-2" }, [
+  await writeEntries({ AWS_REGION: "us-west-2", PYTHONPLATLIBDIR: "lib64" }, [
     { name: "INTERNAL_VALUE", value: "not-for-subprocesses" },
   ]);
   const tool = lazyTool();
 
   await execute(tool, "code-mode-first", "echo one");
+  await expect(
+    tool.execute("override-layout", {
+      command: "echo ok",
+      env: { PYTHONPLATLIBDIR: "lib" },
+    }),
+  ).rejects.toThrow(/PYTHONPLATLIBDIR/);
   await writeEntries({ AWS_REGION: "eu-west-1" });
   await execute(tool, "code-mode-nested", "echo two");
 
   expect(mocks.gatewayParams).toHaveLength(2);
   for (const params of mocks.gatewayParams) {
+    expect(params.env.PYTHONPLATLIBDIR).toBe("lib64");
     expect(params.env.AWS_REGION).toBe("us-west-2");
     expect(params.env).not.toHaveProperty("INTERNAL_VALUE");
   }
   await execute(lazyTool(), "code-mode-next-run", "echo three");
+  expect(mocks.gatewayParams.at(-1)?.env.PYTHONPLATLIBDIR).toBe("lib64");
   expect(mocks.gatewayParams.at(-1)?.env.AWS_REGION).toBe("eu-west-1");
 });
 

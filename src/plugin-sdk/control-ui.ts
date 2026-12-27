@@ -218,6 +218,11 @@ export type ControlUiComposerTask = {
 
 export type ControlUiComposerHandle = {
   readonly draft: string;
+  /**
+   * True while the composer holds attachments or is still reading them. Text sent outside the
+   * composer leaves them behind.
+   */
+  readonly hasAttachments: boolean;
   setDraft: (text: string) => void;
   startTask: (options: { title: string; startedAt?: number }) => ControlUiComposerTask;
   propose: (
@@ -229,11 +234,13 @@ export type ControlUiComposerHandle = {
 export type ControlUiAction = {
   id: string;
   label: string;
-  placement: "composer" | "header" | "session" | "memory";
+  placement: "composer" | "header" | "session" | "memory" | "message";
   icon?: string;
   resolve?: (
     context: BoardGetParams & {
       session?: ControlUiSession;
+      /** Persisted assistant entry ID for the message placement only. */
+      messageId?: string;
       draft?: string;
     },
   ) => {
@@ -246,6 +253,8 @@ export type ControlUiAction = {
       session?: ControlUiSession;
       host: ControlUiHost;
       signal: AbortSignal;
+      /** Persisted assistant entry ID for the message placement only. */
+      messageId?: string;
       composer?: ControlUiComposerHandle;
     },
   ) => void | Promise<void>;
@@ -334,6 +343,7 @@ export type ControlUiHost = {
       sessionKey: string;
       agentId: string;
       label: string;
+      focusComposer?: boolean;
       context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
     }) => void;
     close: () => void;

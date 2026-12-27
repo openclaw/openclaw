@@ -37,7 +37,10 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveCompletionsReasoningField,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
 import {
@@ -262,8 +265,8 @@ export async function processCompletionsStream(
     const signature =
       delta.kind !== "thinking"
         ? undefined
-        : directMode && model.provider === "opencode-go" && delta.signature === "reasoning"
-          ? "reasoning_content"
+        : directMode
+          ? resolveCompletionsReasoningField(model.provider, delta.signature)
           : delta.signature;
     if (
       currentBlock?.type !== delta.kind ||
@@ -571,6 +574,9 @@ export async function processCompletionsStream(
         flushGemmaToolCallRecoverer(false);
         sawNativeToolCallDelta = true;
         flushReasoningTagTextPartitioner(false);
+        for (const part of deepSeekTextFilter?.settle() ?? []) {
+          appendVisibleTextDelta(part);
+        }
         for (const toolCall of toolCallDeltas) {
           const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
           let block =
@@ -641,6 +647,9 @@ export async function processCompletionsStream(
   if (!finishReason && (directMode || options?.sawStreamDONE?.() === false)) {
     throw new Error("Stream ended without finish_reason");
   }
+  // Managed streams can end on a clean [DONE] without a finish_reason; settle
+  // there too so a call that only ever carried `null` keeps its typed error.
+  normalizeToolCallDeltas.settle();
   flushGemmaToolCallRecoverer();
   flushReasoningTagTextPartitioner();
   appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);

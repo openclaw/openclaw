@@ -65,10 +65,6 @@ function buildCliLiveSessionKey(context: PreparedCliRunContext): string {
   });
 }
 
-export function hasCliLiveSession(owner: CliLiveSessionOwner): boolean {
-  return getCliLiveSessionGeneration(owner) !== undefined;
-}
-
 export function getCliLiveSessionGeneration(owner: CliLiveSessionOwner): string | undefined {
   return liveSessions.get(buildCliLiveRegistryKey(owner))?.handle.generation;
 }

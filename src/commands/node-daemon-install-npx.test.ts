@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { stageLaunchAgent } from "../daemon/launchd-install.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "../daemon/launchd-plist.js";
 import type { GatewayServiceInstallArgs } from "../daemon/service-types.js";
@@ -108,7 +109,7 @@ it.skipIf(process.platform === "win32")(
         ok: true,
         result: "installed",
         message: expect.stringContaining(
-          "npx -y openclaw@latest --profile npx-test node install --force",
+          `Update this node: env OPENCLAW_HOME=${quoteCliArg(home)} OPENCLAW_STATE_DIR=${quoteCliArg(state)} npx -y openclaw@latest --profile npx-test node install --force`,
         ),
       }),
     );

@@ -738,7 +738,12 @@ export function createModelProviders(
         agentLabel,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(
-            (provider) => provider.loginOptions?.map((option) => option.id) ?? [],
+            (provider) =>
+              provider.loginOptions?.map((option) =>
+                option.kind === "secret" && option.requiresSetup
+                  ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                  : option.id,
+              ) ?? [],
           ) ?? [],
       },
     };

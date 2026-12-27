@@ -20,6 +20,8 @@ import {
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -30,6 +32,8 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -241,6 +245,30 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       }
     },
   );
+
+  it("keeps the selected import runtime and writes measured usage to the transcript", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    const manager = guardSessionManager(SessionManager.inMemory());
+    input.prepared.sessionRuntime.sessionManager = manager;
+    Object.assign(input.preparedStreamRuntime.stream, { subscription: { assistantTexts: [] } });
+    const work = new MemoryScribeWork(["daily-notes"]);
+    input.attempt.completionCheck = { unfinishedPlan: false, memoryScribe: work };
+    input.attempt.agentHarnessRuntimeOverride = "openclaw";
+    const run = vi.spyOn(work, "runSelected").mockResolvedValue({
+      text: "Scribe status: done",
+      usage: { input: 30, output: 5 },
+      transcriptUsage: buildUsageWithNoCost({ input: 30, output: 5 }),
+      modelIterations: 1,
+    });
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ agentHarnessRuntimeOverride: "openclaw" }),
+    );
+    expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+      role: "assistant",
+      usage: { totalTokens: 35 },
+    });
+  });
 
   it("submits an unchanged turn without a registered policy gate", async () => {
     const fixture = createFixture();
@@ -674,6 +702,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(fixture.readState().promptError).toBe(providerError);
     expect(fixture.readState().promptErrorSource).toBe("prompt");
+  });
+
+  it("surfaces a plugin denial even when the transport consumes the error", async () => {
+    const fixture = createFixture();
+    const { runId } = fixture.input.attempt;
+    onTestFinished(() => clearProviderPromptState(runId));
+    const denial = new AgentHarnessModelRequestPolicyError();
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      getProviderPromptState(runId).policyDenial = denial;
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(fixture.readState().promptError).toBe(denial);
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

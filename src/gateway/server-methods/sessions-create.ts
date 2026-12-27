@@ -67,7 +67,8 @@ import {
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
 import {
-  resolveSessionCreationCallerDefaults,
+  isAttendedControlUiSessionCreator,
+  isAttendedSessionCreator,
   isSyntheticGatewayCaller,
 } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
@@ -648,9 +649,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      ...resolveSessionCreationCallerDefaults(client),
+      attendedControlUiProfile: isAttendedControlUiSessionCreator(client),
       applyAgentPermissionDefault:
-        resolveSessionCreationCallerDefaults(client).applyAgentPermissionDefault ||
+        isAttendedSessionCreator(client) ||
         (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&

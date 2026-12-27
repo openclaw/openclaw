@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
@@ -711,13 +712,17 @@ export function resolveSessionListBoundary(
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
+    pluginOwnerId?: string;
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
   prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
 ):
   | ((
       sessionKey: string | undefined,
-      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "access">,
+      entry: Pick<
+        SessionEntry,
+        "createdActor" | "visibility" | "incognito" | "pluginOwnerId" | "access"
+      >,
       isMember?: boolean,
     ) => boolean)
   | undefined {
@@ -739,7 +744,16 @@ export function createSessionListEntryFilter(
       canReadSessionAccess(params.cfg, key, entry, () => false);
   }
   if (boundary === "none") {
-    return () => false;
+    const pluginOwnerId = normalizeOptionalString(params.pluginOwnerId);
+    if (!pluginOwnerId) {
+      return () => false;
+    }
+    return (sessionKey, entry) =>
+      normalizeOptionalString(entry.pluginOwnerId) === pluginOwnerId &&
+      entry.createdActor?.type !== "human" &&
+      entry.incognito !== true &&
+      !isIncognitoSessionKey(sessionKey) &&
+      canReadSessionAccess(params.cfg, sessionKey, entry, () => false);
   }
   return createProfileSessionEntryFilter(
     { ...boundary, cfg: params.cfg, membership: params.membership },

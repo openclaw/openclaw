@@ -414,7 +414,7 @@ export function isSessionCatalogThreadVisibilityCurrent(params: {
       cfg,
       projection,
       fallbackAgentId: params.fallbackAgentId,
-      sessionKeys: [source.sessionKey],
+      selection: selectSessionCatalogEntryKeys(cfg, params.fallbackAgentId, [source.sessionKey]),
     });
     const entry = requestEntries.entryForSession(source.sessionKey);
     if (

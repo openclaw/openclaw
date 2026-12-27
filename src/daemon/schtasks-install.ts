@@ -308,9 +308,10 @@ export async function installScheduledTask(
     const { stdout, definitionTransaction } = args;
     const { scriptPath, taskLaunchPath, taskDescription: description } = staged;
     const registration = restoreTask;
-    const takeoverRuntime = startupRuntime
-      ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
-      : null;
+    const takeoverRuntime =
+      startupRuntime && installedCommand
+        ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+        : startupRuntime;
     const activation = await (async (): Promise<ScheduledTaskActivation | "startup-fallback"> => {
       const taskDescription = description ?? "OpenClaw Gateway";
       const taskName = resolveTaskName(activationEnv);

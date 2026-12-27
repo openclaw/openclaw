@@ -180,6 +180,8 @@ it.each([
     "--no-tls cannot be combined with --tls-fingerprint",
   ],
   [["--tls-fingerprint", "sha256:abc123"], expect.stringContaining("Invalid TLS fingerprint")],
+  [["--pair", ""], "Invalid pairing setup code or URL."],
+  [["--pair-if-needed", ""], "Invalid pairing setup code or URL."],
   [["--pair", expiredCode], "Pairing setup code has expired."],
 ] as const)("rejects invalid connection flags %j before starting the host", async (args, error) => {
   await run("run", ...args);

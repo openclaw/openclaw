@@ -44,13 +44,6 @@ export function isAttendedControlUiSessionCreator(client: GatewayClient | null):
   );
 }
 
-export function resolveSessionCreationCallerDefaults(client: GatewayClient | null) {
-  return {
-    applyAgentPermissionDefault: isAttendedSessionCreator(client),
-    attendedControlUiProfile: isAttendedControlUiSessionCreator(client),
-  };
-}
-
 /** Handshake-attested person identity; callers still own current request and target authority. */
 export function resolveAuthenticatedPersonalGatewayProfileId(
   client: GatewayClient | null,

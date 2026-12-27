@@ -8,30 +8,31 @@ title: "Codex restricted turns"
 sidebarTitle: "Restricted turns"
 ---
 
-Which tool policies push a Codex turn onto the restricted native surface. Part of the [Codex harness](/plugins/codex-harness) guide.
+Which tool policies take away Codex's native tools for a turn, and which don't. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Restricted turns
 
-The Codex harness evaluates the effective tool policy when each turn starts. It
-marks the turn policy-restricted when any explicit policy would otherwise leave
-a Codex-native capability outside the OpenClaw policy boundary. Changes apply
-when the next turn starts, including in an existing conversation; they do not
-revoke the policy of a turn already in progress.
+OpenClaw checks the tool policy when each turn starts. If the policy has a rule that Codex can't enforce on its own tools, the turn is restricted. Policy changes apply from the next turn, in the same conversation.
 
-Restriction sources include global, provider, agent, group, sender, sandbox,
-subagent, inherited, scheduled/runtime, and per-run tool policies. A finite
-allowlist always restricts the native surface. A deny list restricts it when an
-expanded entry is unknown or absent from the audited safe-deny set; this includes
-wildcards and tool groups containing any unsafe entry. `disableTools` becomes an
-empty per-run allowlist and therefore also restricts the native surface. Default
-tool-profile narrowing is not an explicit restriction and does not activate this
-mode.
+| Policy                                                                                   | Result                                           |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| A finite `tools.allow` list, a per-run allowlist, or `disableTools`                      | Restricted                                       |
+| A deny with a wildcard, an unknown name, or any name not listed below, such as `browser` | Restricted                                       |
+| Denies that contain only [names listed below](#denies-that-keep-native-tools)            | Not restricted; OpenClaw blocks only those tools |
+| Default tool-profile narrowing                                                           | Not an explicit restriction                      |
 
-An unrestricted CLI parent's finite MCP transport catalog is not a child tool
-policy. Its Codex children keep their native MCP servers and apps. Explicit
-runtime grants and inherited tool restrictions still restrict the native surface.
+This applies to every policy source: global, provider, agent, group, sender, sandbox, subagent, inherited, scheduled, and per-run.
 
-The current audited safe-deny names are:
+In a restricted turn:
+
+- Codex has no native shell, file tools, Code Mode, MCP servers, native hooks, or subagents.
+- OpenClaw supplies the tools your policy allows, including configured MCP tools.
+- The workspace `AGENTS.md` still applies.
+- A restriction on the whole conversation keeps the same thread. A temporary one uses a temporary thread, and the conversation resumes its normal thread afterward.
+
+To check access before a turn, see [Verify tool access](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+
+### Denies that keep native tools
 
 ```text
 agents_list, ask_user, automations, canvas, code_execution, computer, create_goal, dashboard,
@@ -46,95 +47,30 @@ sessions_spawn, sessions_yield, subagents, conversations_list, conversations_sen
 conversations_turn
 ```
 
-A policy containing only those denies stays on the normal Codex native surface;
-the harness applies the named OpenClaw denial directly. Any other deny uses
-the restricted surface. For example, `tools.deny: ["browser"]`
-restricts the native surface because `browser` is not in the audited set.
+A tool that belongs to a plugin counts only while that plugin's manifest lists it.
 
-Denying `computer` removes Codex Computer Use and keeps the turn unrestricted.
-OpenClaw does not set up Computer Use for that turn and disables every installed
-Computer Use plugin (the configured plugin and the legacy and unified plugins,
-including installs from the remote plugin catalog) for the thread. Shell,
-`view_image`, and browser plugins such as chrome-internal, which shares the
-`node_repl` MCP server name, stay available. A change to the deny applies from
-the next turn: the harness resumes the existing thread with the new plugin
-settings. When legacy managed config pins one of those plugins on, the turn fails
-before inference instead of re-enabling it. An MCP server that you add under your
-own name is yours and is not affected.
+Some of these denies also turn off the matching Codex feature:
 
-Plugin-owned names must also be present in the current plugin manifest metadata.
-For example, denying Memory Core `intent` blocks that tool without disabling
-hosted apps such as GitHub. The same applies to the audited LanceDB and Memory
-Wiki tools above; they operate on OpenClaw-owned memory stores, not Codex native
-memory. Plugin ownership alone does not make a denial safe: unknown names and
-unaudited plugin tools still use the restricted surface.
+| Deny                                     | Codex setting that is forced off                                                                                       |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `plugins`                                | `tool_suggest`, `recommended_plugins`                                                                                  |
+| `get_goal`, `create_goal`, `update_goal` | `goals`                                                                                                                |
+| `ask_user`                               | `tools.experimental_request_user_input.enabled`, `features.default_mode_request_user_input`                            |
+| `web_search`                             | `web_search="disabled"`, `features.standalone_web_search`, `features.web_search_cached`, `features.web_search_request` |
+| `computer`                               | Computer Use plugins; see below                                                                                        |
 
-OpenClaw admin, credential, UI, status, session, conversation, and delegation-tool
-denies alone do not remove native Codex tools. `screen` controls the OpenClaw
-operator UI layout. `nodes` and `mobile_ui` reach OpenClaw paired devices, and
-`presence` reads Gateway presence; Codex has no native counterpart for them.
-Browser (`browser`) tools remain outside the audited
-set. Denying `plugins` denies OpenClaw's plugin-management tool and enforces
-that Codex's plugin-discovery features (`tool_suggest`, `recommended_plugins`)
-stay disabled without disabling unrelated hosted apps or MCP servers. Denying
-goal tools (`get_goal`, `create_goal`, `update_goal`) enforces that Codex native
-`goals` stays disabled. Denying `ask_user` disables Codex native user-input
-questions (`tools.experimental_request_user_input.enabled=false` and
-`features.default_mode_request_user_input=false`) and suppresses native
-question guidance. Denying `web_search` sets `web_search="disabled"` and turns
-off `features.standalone_web_search`, `features.web_search_cached`, and
-`features.web_search_request`, rotating an existing search-enabled thread onto a
-disabled configuration. When a goal, plugin-management, `ask_user`, or
-`web_search` deny applies, managed Codex requirements (including
-`allowedWebSearchModes` excluding `"disabled"`) or legacy managed config that
-pin the corresponding Codex feature or setting on make the turn fail before
-inference instead of re-enabling it.
+If managed Codex requirements or legacy managed config force such a feature on, the turn fails before the model runs. For `web_search`, this includes `allowedWebSearchModes` without `"disabled"`.
 
-Denying `sessions_spawn` or `subagents` blocks those OpenClaw tools, not Codex's
-native `spawn_agent` or cross-thread tools.
+Denying `sessions_spawn` or `subagents` doesn't block Codex's own `spawn_agent`. See [Choosing subagent tools](/plugins/codex-harness#choosing-subagent-tools).
 
-A hidden spawned subagent loses native delegation when its depth reaches
-`agents.defaults.subagents.maxSpawnDepth` (default: 5). The harness resolves its
-stored spawn depth against the current configuration, not its role at creation.
-At that boundary, OpenClaw sets `agents.enabled=false`, `features.multi_agent=false`,
-and `features.multi_agent_v2=false`. Native shell and file tools remain available.
-Managed requirements or legacy managed config that pin `multi_agent`,
-`multi_agent_v2`, or the `collab` alias on make a leaf turn fail before inference.
+### Deny Computer Use
 
-This depth restriction persists across turns without making them transient.
-Leaf children keep and reuse their Codex thread binding. Hidden children below
-the cap keep native delegation. Visible spawned sessions do not get this depth
-restriction or the built-in hidden-subagent denies, though other policies can
-still restrict their native tools.
+`tools.deny: ["computer"]` turns off every installed Computer Use plugin from the next turn and doesn't restrict the turn. Shell, `view_image`, and browser plugins stay. An MCP server you added under your own name isn't affected.
 
-Turns with an explicit native-tool deny, finite allowlist, or other unsafe
-restriction also lose native collaboration. Unrestricted turns keep Codex's own
-multi-agent default. See [Choosing subagent tools](/plugins/codex-harness#choosing-subagent-tools)
-to select native delegation, OpenClaw delegation, or both.
+### Subagent depth
 
-Policy-restricted turns have no Codex environment selection or native Code Mode.
-OpenClaw disables inherited and configured MCP servers, attests that they remain
-disabled, disables native hook relays, and applies the effective policy to its
-dynamic tools. Compatible conversation-wide restrictions keep one native Codex
-thread. A temporary restriction uses a transient thread and preserves any
-existing conversation binding for later resume. Run-owned additive plugin grants
-also use a transient thread even when native tools remain enabled. Scheduled
-requests without an effective policy change keep the ordinary conversation. See
-[Restricted turns and ring zero](/plugins/codex-harness/configuration#restricted-turns-and-ring-zero)
-for policy changes and replacement behavior.
+A hidden subagent at `agents.defaults.subagents.maxSpawnDepth` (default 5) can't start Codex subagents, but it keeps the native shell and file tools. The turn fails if managed config forces `multi_agent`, `multi_agent_v2`, or `collab` on. Visible sessions don't have this limit.
 
-Ring zero is not a configurable policy profile. It is the host-scoped system
-agent path used by OpenClaw setup and repair flows. The host must activate the
-system-agent authority and provide the exact single-tool allowlist
-`["openclaw"]`. Ring zero applies the restricted tool surface plus host-authored
-base instructions and zero project-document budget. It also suppresses
-OpenClaw's `AGENTS.md` developer-instruction carrier, so ambient workspace
-instructions cannot enter the setup/repair turn.
+### Ring zero
 
-Message-only source replies also use the restricted tool surface. Lightweight
-bootstrap turns and tool-disabled internal turns additionally set the project-
-document budget to zero. These modes are separate inputs even when their final
-thread configuration overlaps.
-
-For supported checks before inference, see
-[Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+Ring zero is OpenClaw's own setup and repair agent. It has only the `openclaw` tool and ignores workspace instructions. You can't configure a chat to use it. Lightweight bootstrap turns and turns without tools also ignore project instructions, and message-only replies use the restricted tools.

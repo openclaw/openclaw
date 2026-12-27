@@ -117,8 +117,15 @@ suite.define(() => {
   );
 
   it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
-    const { page, gateway } = await openChat();
+    const context = await suite.newBrowserContext({
+      viewport: { height: 800, width: 1200 },
+      hasTouch: false,
+    });
+    const page = await context.newPage();
     await page.clock.install();
+    const gateway = await installMockGateway(page);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, activeSessionKey));
+    await gateway.waitForRequest("sessions.list");
     await pauseVirtualClock(page);
     const now = await page.evaluate(() => Date.now());
     const first = approval("first", "Preview first report", 1_000);
@@ -193,7 +200,13 @@ suite.define(() => {
 
     await approvalInboxButton(page).waitFor();
     expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
-    expect(await page.getByText("echo other", { exact: true }).count()).toBe(0);
+    const command = page.getByText("echo other", { exact: true });
+    const preview = page.locator(
+      'openclaw-app-sidebar [data-session-key="agent:main:other"] .sidebar-session-attention-tooltip__preview',
+    );
+    await expect.poll(() => command.and(preview).count()).toBe(1);
+    expect(await command.count()).toBe(1);
+    expect(await command.isVisible()).toBe(false);
 
     await approvalInboxButton(page).click();
     const inboxPanel = approvalInboxPanel(page);

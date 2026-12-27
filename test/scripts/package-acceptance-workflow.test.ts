@@ -8239,8 +8239,21 @@ NODE
       "uses: ./.release-harness/.github/actions/setup-pnpm-store-cache",
       "package-manager-file: .release-harness/package.json",
       "working-directory: .release-harness",
-      "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
     ]);
+    const harness = parse(setupReleaseHarnessAction) as { runs: { steps: WorkflowStep[] } };
+    const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
+    const script = `pnpm() { echo "$@"; }\n${install.run}`;
+    const firstHop = "update-first-hop-compat-2026.11.7";
+    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+      const args = execFileSync("bash", ["-eu", "-c", script], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
+      });
+      expect(args.trim()).toBe(
+        "install --frozen-lockfile --prefer-offline --ignore-scripts" +
+          (lanes === firstHop ? " --filter openclaw..." : ""),
+      );
+    }
 
     const setupNodeAction = readFileSync(".github/actions/setup-node-env/action.yml", "utf8");
     expect(setupNodeAction).toContain("Normalize container toolcache");
@@ -8635,6 +8648,27 @@ test "$package_manager" = "pnpm@12.1.0"
       runtime: { npm: "12.0.2" },
     });
     expect(existsSync(report + ".partial")).toBe(false);
+  });
+
+  it.each([
+    "Check packaged 1Password SecretRef resolver in managed layout",
+    "Check Bonjour native entry in installed package",
+    "Check headless cron script background child",
+  ])("runs after a failed budget only when npm 12 installed: %s", (name) => {
+    const step = workflowStep(packageAcceptance.job("npm_12_install_sh"), name);
+    const runs = (outcome: "success" | "failure", cancelled = false) =>
+      evaluateWorkflowExpression(step.if ?? "${{ success() }}", {
+        eventName: "workflow_dispatch",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        failed: true,
+        cancelled,
+        steps: { npm12_install: { outputs: {}, outcome } },
+      });
+    expect(runs("success")).toBe(true);
+    expect(runs("failure")).toBe(false);
+    expect(runs("success", true)).toBe(false);
+    expect(step["continue-on-error"]).toBeUndefined();
   });
 
   it("uploads only a complete npm 12 inventory after an unchanged failing budget gate", () => {
@@ -10488,7 +10522,6 @@ describe("package artifact reuse", () => {
       ref: "${{ github.sha }}",
       "persist-credentials": false,
     });
-    expect(stateVerifier.with?.["sparse-checkout"]).toBeUndefined();
     expect(discovery.outputs?.state).toBe("${{ steps.discover.outputs.state }}");
     expect(workflowStep(discovery, "Discover trusted release candidate").run).toContain(
       "full-release-candidate-reuse.mjs discover",
@@ -13194,6 +13227,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(qaTransports.job("run_mock_parity").if).toBe(
       `(inputs.expected_sha == '' || inputs.run_mock_parity) && ${manualScenarioGuard}`,
     );
+    expect(
+      workflowStep(qaTransports.job("run_live_matrix"), "Build private QA runtime").env,
+    ).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(qaTransports.job("run_live_matrix").if).toBe(
       "(inputs.expected_sha == '' || inputs.run_matrix) && (github.event_name != 'workflow_dispatch' || inputs.scenario == '')",
     );
@@ -13309,6 +13347,9 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(workflowStep(buzzJob, "Validate required Buzz QA credential env").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );
+    expect(workflowStep(buzzJob, "Build private QA runtime").env).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(workflowStep(buzzJob, "Build private QA runtime").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );
@@ -14176,6 +14217,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "${{ steps.plugin_compatibility.outputs.required }}",
     );
     expect(pluginCompatibilityJob.needs).toEqual(["resolve_target"]);
+    expect(workflowStep(pluginCompatibilityJob, "Checkout target source").with).toEqual({
+      ref: "${{ needs.resolve_target.outputs.sha }}",
+      "fetch-depth": 1,
+      "persist-credentials": false,
+      submodules: false,
+    });
     expect(pluginCompatibilityJob.if).toBe("inputs.rerun_group != 'build-only'");
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",

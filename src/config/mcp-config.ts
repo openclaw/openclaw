@@ -308,6 +308,7 @@ async function updateConfiguredMcpServerTools(
   params: McpConfigWriteAuthority & {
     name: string;
     tools: McpServerToolFilterConfig | null;
+    replace?: boolean;
     skipLifecycleLease?: boolean;
   },
   onCommitted?: McpConfigMutationHook,
@@ -328,7 +329,7 @@ async function updateConfiguredMcpServerTools(
           const exclude = normalizeToolSelectionList(params.tools.exclude);
           if (include || exclude) {
             server.toolFilter = {
-              ...(isRecord(server.toolFilter) ? server.toolFilter : {}),
+              ...(!params.replace && isRecord(server.toolFilter) ? server.toolFilter : {}),
               ...(include ? { include } : {}),
               ...(exclude ? { exclude } : {}),
             };

@@ -1,6 +1,5 @@
 import { For, Show, createMemo } from "solid-js";
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
-import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
@@ -33,7 +32,7 @@ registerEnglishCatalog(registerSidebarAttentionEnglish);
 type SidebarIssueItemHandlers = {
   basePath: string;
   onDismiss?: () => void;
-  onNavigate: (routeId: NavigationRouteId, options?: { search: string }) => void;
+  onNavigate: ApplicationContext["navigate"];
   onOpen: (item: SidebarAttentionItem) => void;
 };
 
@@ -176,10 +175,6 @@ export function renderSidebarUpdateSurface(params: {
   const snapshot = () => params.context.overlays.snapshot;
   const gateway = () => params.context.gateway.snapshot;
   const canCheck = () => canCallGatewayMethod(gateway(), "update.status", "operator.admin");
-  const statusBanner = () => {
-    const banner = snapshot().updateStatusCheckBanner;
-    return banner ? { ...banner, source: "read" as const } : snapshot().updateStatusBanner;
-  };
   const prepareRetry = async () => {
     const canRetry = () => {
       const liveGateway = context.gateway.snapshot;
@@ -221,7 +216,7 @@ export function renderSidebarUpdateSurface(params: {
         canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin")
       }
       onCheckStatus={canCheck() ? () => context.overlays.refreshUpdateStatus() : undefined}
-      statusBanner={statusBanner()}
+      statusBanner={snapshot().updateStatusBanner}
       watchUpdateProgress={params.watchUpdateProgress}
       canUpdate={canCheck() && canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
       canNativeUpdate={canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
@@ -396,12 +391,12 @@ export function SidebarIssueItem(props: {
             <a
               ref={sidebarAttentionFocusRef("row")}
               class="sidebar-issues-panel__navigation-link"
-              href={`${pathForRoute(action().routeId, props.handlers.basePath)}${action().search ?? ""}`}
+              href={`${pathForRoute(action().routeId, props.handlers.basePath)}${action().search ?? ""}${action().hash ?? ""}`}
               data-issue-row-focus
               onClick={(event) =>
                 handleNavigationClick(event, () => {
-                  const search = action().search;
-                  props.handlers.onNavigate(action().routeId, search ? { search } : undefined);
+                  const { routeId, search, hash } = action();
+                  props.handlers.onNavigate(routeId, search || hash ? { search, hash } : undefined);
                 })
               }
             >

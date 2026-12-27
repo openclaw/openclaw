@@ -117,6 +117,10 @@ suite.define(() => {
         const waitingGroups = page.locator(".chat-group.user", {
           has: page.locator('.chat-bubble[aria-busy="true"]'),
         });
+        expect(await waitingGroups.locator(".chat-steer-now").allTextContents()).toEqual([
+          "Steering…",
+          "Steering…",
+        ]);
         expect(await waitingGroups.locator('.chat-group-footer [role="status"]').count()).toBe(0);
         expect(await waitingGroups.locator(".chat-pending-description.sr-only").count()).toBe(2);
       }

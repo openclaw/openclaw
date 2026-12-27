@@ -37,6 +37,7 @@ import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts"
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
+import { openSplitPane } from "./side-chat-split.ts";
 
 type RenderedPane = ChatPaneElement & ChatPaneProps;
 
@@ -777,7 +778,7 @@ describe("chat page retained sessions", () => {
     expect(parent.presented).toBe(true);
     expect(
       parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
-        splitRight: { draft: "" },
+        splitRight: openSplitPane(""),
       }),
     ).toBe(false);
     expect(loadSettings().chatSplitLayout).toEqual(selected);
@@ -810,7 +811,9 @@ describe("chat page retained sessions", () => {
       } else if (entry === "side-chat") {
         const pane = paneIn(page);
         expect(
-          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, { splitRight: { draft: "" } }),
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, {
+            splitRight: openSplitPane(""),
+          }),
         ).toBe(true);
       } else if (entry === "command") {
         command({

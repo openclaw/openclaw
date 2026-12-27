@@ -15,8 +15,12 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
+import { isNetworkOffline } from "../../../infra/net/network-offline.js";
+import type { Model } from "../../../llm/types.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
@@ -52,12 +56,20 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   sleepWithAbort: vi.fn(async () => {}),
 }));
 
+// mock-isolation: the machine running the tests cannot be taken offline.
+vi.mock("../../../infra/net/network-offline.js", () => ({
+  isNetworkOffline: vi.fn(async () => false),
+}));
+
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
   new PreparedModelRuntimePublicationSupersededError().code;
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
-afterEach(() => tempDirs.cleanup());
+afterEach(() => {
+  deleteSession("background-command");
+  tempDirs.cleanup();
+});
 
 it.each(["ECONNREFUSED"])(
   "fails fast on %s for setup while normal runs retain connection retries",
@@ -220,7 +232,14 @@ function terminalRecoveryInput(
   attempt: ReturnType<typeof makeEmbeddedRunnerAttempt>,
   assistant: ReturnType<typeof buildEmbeddedRunnerAssistant>,
 ) {
+  const runtime = {
+    attemptedThinking: new Set(["off"]),
+    thinkLevel: "off",
+    agentHarness: { id: "codex" },
+    outerContextTokenMeta: {},
+  };
   return {
+    runtime,
     runInput: {
       runParams: { sessionId: `session:${id}`, runId: `run:${id}` },
       resolvedSessionKey: `agent:main:${id}`,
@@ -231,11 +250,7 @@ function terminalRecoveryInput(
       modelId: "synthetic-model",
       model: { id: "synthetic-model" },
       genericCompactionRecoveryAllowed: false,
-      snapshot: () => ({
-        thinkLevel: "off",
-        agentHarness: { id: "codex" },
-        outerContextTokenMeta: {},
-      }),
+      snapshot: () => runtime,
     },
     normalizedAttempt: {
       attempt,
@@ -286,6 +301,13 @@ function expectNoProfileFailure(fixture: Awaited<ReturnType<typeof recoverAfterT
 function expectNoContinuation(fixture: Awaited<ReturnType<typeof recoverAfterTransportDrop>>) {
   expect(fixture.recovery).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+}
+
+function backgroundCommand(startedByRunId: string) {
+  const command = createProcessSessionFixture({ id: "background-command", backgrounded: true });
+  command.startedByRunId = startedByRunId;
+  addSession(command);
+  return command;
 }
 
 function failedBatch(toolName = "exec"): TransportDropScenario {
@@ -809,6 +831,81 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
+    it.each([
+      ["a finished command", {}, false],
+      ["a command that still runs", { asyncStarted: true }, true],
+      ["a command in a run without a model chain", { isFinalFallbackAttempt: undefined }, true],
+      [
+        "an HTTP 408 answer",
+        { isFinalFallbackAttempt: undefined, errorMessage: "408 Request Timeout" },
+        false,
+      ],
+    ])("decides whether to wait for the network after %s", async (_, scenario, waits) => {
+      vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+      const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
+      const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel,
+        ...scenario,
+      });
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(recovery.action).toBe("retry");
+      const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
+      expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+    });
+
+    it.each([
+      ["after a command", {}],
+      ["before any work", { noTools: true, replaySafe: true }],
+    ])("does not check the network after a certificate error %s", async (_, scenario) => {
+      vi.mocked(isNetworkOffline).mockClear().mockResolvedValueOnce(true);
+      const { onAgentEvent } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel: { baseUrl: "https://models.example.test/v1" } as Model,
+        errorCode: "CERT_HAS_EXPIRED",
+        ...scenario,
+      });
+      const checks = vi.mocked(isNetworkOffline).mock.calls.length;
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(checks).toBe(0);
+      expect(onAgentEvent.mock.calls.map(([event]) => event.data.reason)).not.toContain("offline");
+    });
+
+    it("leaves an offline turn to the first model when the fallback's window is too small", async () => {
+      const run = {
+        errorMessage:
+          "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 8098",
+        diagnostics: [],
+        compactionEnabled: true,
+        assertRecoveryActive: () => {},
+      } satisfies TransportDropScenario;
+      const online = await recoverAfterTransportDrop(run);
+      expect(online.recovery.action).toBe("complete");
+      Object.assign(getAgentRunContext(runId) ?? {}, {
+        transcriptContinuation: { unsettledTail: true },
+      });
+      const modelWorkState = { hasModelWork: true, offline: Promise.resolve(true) };
+      await expect(recoverAfterTransportDrop({ ...run, modelWorkState })).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "context_overflow",
+      });
+    });
+
+    it.each([true, false])("lets the last model hand back if offline: %s", async (offline) => {
+      const { recovery } = await recoverAfterTransportDrop({
+        ...overCap,
+        errorMessage: "402 insufficient credits",
+        isFinalFallbackAttempt: true,
+        modelWorkState: { hasModelWork: true, offline: Promise.resolve(offline) },
+      });
+      expect(recovery).toEqual({
+        action: "proceed",
+        ...(offline ? { settledToolContinuation: "model_fallback" } : {}),
+      });
+    });
+
     it("continues after a billing rejection following settled tools", async () => {
       const fixture = await recoverAfterTransportDrop({
         ...overCap,
@@ -839,6 +936,12 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     );
 
+    it("hands off a recorded background launch while its command is running", async () => {
+      backgroundCommand(runId);
+      const fixture = await recoverAfterTransportDrop(overCap);
+      expect(fixture.recovery).toHaveProperty("settledToolContinuation", "model_fallback");
+    });
+
     it.each<[string, TransportDropScenario]>([
       ...unsettledBatches.filter(([, scenario]) => !scenario.asyncStarted),
       ["background work has no recorded result", { asyncStarted: true, missingToolResult: true }],
@@ -848,6 +951,199 @@ describe("recoverEmbeddedRunAttempt", () => {
       ["the run omits history", { promptMode: "none" }],
     ])("keeps the existing surfaced error when %s", async (_name, scenario) => {
       const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
+  describe("silent model after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const silent = {
+      terminal: {
+        kind: "timeout",
+        phase: "prompt",
+        source: "idle",
+        aborted: true,
+        failure: {
+          source: "prompt",
+          error: Object.assign(new Error("LLM idle timeout (2s): no response from model"), {
+            name: "AbortError",
+          }),
+        },
+      },
+      content: [],
+      diagnostics: [],
+      fallbackConfigured: true,
+      isFinalFallbackAttempt: false,
+    } satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it("retries once, then hands the settled transcript to the next model", async () => {
+      const fixture = await recoverAfterTransportDrop(silent);
+      expect(fixture.recovery.action).toBe("retry");
+      fixture.recovery = await fixture.recover();
+      expect(fixture.recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+      expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: true });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "timeout",
+      });
+    });
+
+    it("skips the retry when it would use the time reserved for the next model", async () => {
+      const { recovery } = await recoverAfterTransportDrop({ ...silent, runTimeoutMs: 1_000 });
+      expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
+    });
+
+    it("waits for an ordinary background command but not for a started service", async () => {
+      const scenario = { ...silent, providerRetryMaxRetries: 0 };
+      const command = backgroundCommand(runId);
+      const fixture = await recoverAfterTransportDrop(scenario);
+      expectNoContinuation(fixture);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect((await recoverAfterTransportDrop(scenario)).recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+    });
+
+    it.each<[string, Partial<TransportDropScenario>, number]>([
+      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
+      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
+      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
+    ])("bounds requests with %s", async (_name, scenario, requests) => {
+      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      [
+        "a tool timed out",
+        { terminal: { kind: "timeout", phase: "tool_execution", source: "idle", aborted: true } },
+      ],
+      [
+        "the run budget is spent",
+        { terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true } },
+      ],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+    ])("does not hand off when %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...silent, ...scenario });
+      expectNoContinuation(fixture);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
+  describe("provider refusal after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const refusalOf = (category: string, provider = "anthropic") =>
+      ({
+        errorMessage: `Anthropic refusal (category: ${category}).`,
+        diagnostics: [{ type: "provider_refusal", timestamp: 1, details: { provider, category } }],
+        content: [],
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+      }) satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it.each<[string, TransportDropScenario]>([
+      ["finished tools", {}],
+      ["finished read-only tools and progress", { replaySafe: true, preToolText: "Checking." }],
+      ["an OpenAI cyber refusal", { ...refusalOf("cyber", "openai"), replaySafe: true }],
+      ["streamed progress text", { preToolText: "Checking now." }],
+      ...settledEffectsOwingReply.map(([name, priorEffects]): [string, TransportDropScenario] => [
+        name,
+        { priorEffects },
+      ]),
+    ])("hands the transcript to the next model after %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed", providerRefusalHandoff: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { evidence: "only the refused text", handsOff: true },
+      { evidence: "an earlier final answer", handsOff: false },
+    ])("decides from $evidence when partial text is refused", async ({ handsOff }) => {
+      const text = "The note was sa";
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        content: [{ type: "text", text }],
+        assistantTexts: [text],
+        resolveReplyDelivery: async (_minimum, refused) =>
+          handsOff && refused === 2 ? "missing" : "delivered",
+      });
+      expect(fixture.recovery).toEqual(
+        handsOff ? { action: "proceed", providerRefusalHandoff: true } : { action: "proceed" },
+      );
+    });
+
+    it.each(
+      settledEffectsCoveringReply.filter(
+        ([, { priorEffects }]) => priorEffects?.didDeliverSourceReplyViaMessageTool,
+      ),
+    )("does not answer again when partial text is refused after %s", async (_name, scenario) => {
+      const text = "Anything el";
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        ...scenario,
+        content: [{ type: "text", text }],
+        assistantTexts: [text],
+      });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+
+    it("keeps an earlier recorded answer when a later response is refused", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        postToolAnswer: "The note was saved.",
+        content: [{ type: "text", text: "Anything" }],
+        assistantTexts: ["The note was saved.", "Anything"],
+      });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+
+    it("waits for this run's background command, and only while it runs", async () => {
+      const recover = async () => (await recoverAfterTransportDrop(refusalOf("bio"))).recovery;
+      const command = backgroundCommand("another-run");
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+      command.startedByRunId = runId;
+      clearAgentRunContext(runId);
+      registerAgentRunContext(runId, {});
+      expect(await recover()).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      command.independentService = true;
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+      delete command.independentService;
+      clearAgentRunContext(runId);
+      registerAgentRunContext(runId, {});
+      expect(await recover()).toEqual({ action: "proceed" });
+      markExited(command, 0, null, "completed");
+      expect(await recover()).toHaveProperty("providerRefusalHandoff", true);
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ...settledEffectsCoveringReply,
+      ["the category ends the turn", refusalOf("reasoning_extraction")],
+      ["Code Mode work is paused", { codeModeSuspended: true }],
+      [
+        "Code Mode work paused before the latest tools",
+        { codeModeSuspended: "before_latest_batch" },
+      ],
+      ["no finished tools", { noTools: true }],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+    ])("ends the turn with %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...refusalOf("bio"), ...scenario });
       expect(fixture.recovery).toEqual({ action: "proceed" });
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
     });
@@ -1249,8 +1545,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
     });
     const input = terminalRecoveryInput("compaction-failure", attempt, assistant);
+    const runtime = {
+      ...input.runtime,
+      lastProfileId: "profile-1",
+      pluginHarnessOwnsTransport: false,
+    };
     const recovery = await recoverEmbeddedRunAttempt({
       ...input,
+      runtime,
       runInput: {
         ...input.runInput,
         runParams: { ...input.runInput.runParams, config: {}, agentId: "main" },
@@ -1258,11 +1560,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       preparedRuntime: {
         ...input.preparedRuntime,
         maybeRefreshRuntimeAuthForAuthError: promptFailover,
-        snapshot: () => ({
-          ...input.preparedRuntime.snapshot(),
-          lastProfileId: "profile-1",
-          pluginHarnessOwnsTransport: false,
-        }),
+        snapshot: () => runtime,
       },
       failoverRetryController,
       compactionRuntime: disabledCompactionRuntime,

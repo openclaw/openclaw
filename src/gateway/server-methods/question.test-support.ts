@@ -24,7 +24,12 @@ import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretStoreWriteService } from "./secrets.js";
-import type { GatewayClient, GatewayRequestOptions, RespondFn } from "./types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestOptions,
+  RespondFn,
+} from "./types.js";
 
 export let manager: QuestionManager;
 let scheduler: ReturnType<typeof createTestGatewayScheduler>;
@@ -90,6 +95,7 @@ export async function callQuestionRpc(
   params: Record<string, unknown>,
   options?: {
     client?: GatewayClient;
+    context?: Partial<GatewayRequestContext>;
     clients?: readonly GatewayClient[];
     cfg?: OpenClawConfig;
     registered?: true;
@@ -117,6 +123,7 @@ export async function callQuestionRpc(
         ),
       validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
       getRuntimeConfig: () => cfg,
+      ...options?.context,
     }),
   };
   if (options?.projection) {

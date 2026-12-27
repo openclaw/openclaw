@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-repair.js";
@@ -336,13 +337,20 @@ export async function upgradeStateDirectory(params: {
       if (convergenceNeeded || heartbeatMigration) {
         try {
           dataMigrations = await measureStateUpgradeStep("automation-plan", async () => {
-            const [{ withArtifactPreservingStateReads }, { planDoctorStartupMigrations }] =
-              await Promise.all([
-                import("./artifact-preserving-state-reads.js"),
-                import("../commands/doctor-startup-migrations.js"),
-              ]);
-            return withArtifactPreservingStateReads(() =>
-              planDoctorStartupMigrations({ cfg: config, env }),
+            const [
+              { withArtifactPreservingStateReads },
+              { withSqliteSnapshotReuse },
+              { planDoctorStartupMigrations },
+            ] = await Promise.all([
+              import("./artifact-preserving-state-reads.js"),
+              import("../infra/sqlite-snapshot-reuse.js"),
+              import("../commands/doctor-startup-migrations.js"),
+            ]);
+            // A WAL database on a cross-VM mount is copied to be read; planning shares one copy.
+            return withSqliteSnapshotReuse(() =>
+              withArtifactPreservingStateReads(() =>
+                planDoctorStartupMigrations({ cfg: config, env }),
+              ),
             );
           });
         } catch (error) {
@@ -421,6 +429,21 @@ export async function upgradeStateDirectory(params: {
                 (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
               ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(heartbeatMigration && !restore?.existing
+                ? [
+                    ...new Set(
+                      listAgentIds(config).map((agentId) =>
+                        path.join(resolveAgentWorkspaceDir(config, agentId, env), "HEARTBEAT.md"),
+                      ),
+                    ),
+                  ]
+                    .filter(
+                      (file) =>
+                        fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+                        isUpgradeRestorePath(stateDir, file),
+                    )
+                    .map((file) => ({ path: file, engine: "file" as const }))
+                : []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
@@ -447,7 +470,9 @@ export async function upgradeStateDirectory(params: {
             new Set([
               ...inventory.targets.map((target) => target.path),
               snapshot.path,
-              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+              ...(restore?.existing?.files
+                .map((file) => file.live)
+                .filter((file) => path.basename(file) !== "HEARTBEAT.md") ?? []),
             ]),
             {
               config,
@@ -507,7 +532,7 @@ export async function upgradeStateDirectory(params: {
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
             for (const file of restore?.existing?.files ?? []) {
-              if (file.preimage !== null) {
+              if (file.preimage !== null && fs.existsSync(file.live)) {
                 recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
               }
             }
@@ -521,6 +546,7 @@ export async function upgradeStateDirectory(params: {
               const paths = credentialMigrations.map((target) => target.path);
               const backup = await backupDoctorMigrationDatabases({
                 env,
+                onPostgresCleanupWarning: (warning) => log.warn(warning),
                 databasePaths: paths,
                 pendingDatabasePaths: paths,
                 pendingMigrations: credentialMigrations.map((target) => ({

@@ -21,9 +21,11 @@ import {
   type ModelAliasIndex,
   resolveModelAliasFromPair,
   resolveReasoningDefault,
-  resolveThinkingDefault,
 } from "../../agents/model-selection.js";
-import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
+import {
+  prepareModelThinkingPolicy,
+  resolveConfiguredThinkingDefault,
+} from "../../agents/model-thinking-default.js";
 import {
   createModelVisibilityPolicy,
   needsSelectionCatalog,
@@ -641,12 +643,12 @@ export async function createModelSelectionState(params: {
     ]);
     const level =
       defaultThinkingLevels.get(cacheKey) ??
-      resolveThinkingDefault({
+      prepareModelThinkingPolicy({
         ...thinkingParams,
         catalog,
         ...(row && profileDefaultLevel !== undefined ? { catalogResolver: () => row } : {}),
         preparedModelProfile,
-      });
+      }).select().requestedLevel;
     defaultThinkingLevels.set(cacheKey, level);
     return {
       level,

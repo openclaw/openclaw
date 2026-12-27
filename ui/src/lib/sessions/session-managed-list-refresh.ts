@@ -11,6 +11,7 @@ import {
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
   coalesceSessionRefresh,
@@ -93,7 +94,7 @@ export function publishManagedList(
     if (!isCurrent() || entry.snapshot !== snapshot) {
       return;
     }
-    listener(snapshot);
+    deliverToSessionListener(() => listener(snapshot));
   }
 }
 
@@ -512,8 +513,12 @@ export function createSessionManagedListRefresh(
       return;
     }
     const client = host.snapshot().client;
+    // Sends wait for a settings change to reconcile, so it cannot wait for the pane to be ready.
     const foreground =
-      next.bootstrap && client && pendingReconnectReply(client) ? requestedRoster : next.foreground;
+      next.completions.some((waiter) => waiter.reconcile) ||
+      (next.bootstrap && client && pendingReconnectReply(client)
+        ? requestedRoster
+        : next.foreground);
     if (next.intent !== "explicit" && !foreground) {
       void host.background(next, () => admitPrimary());
     } else {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
@@ -20,6 +21,7 @@ import {
   runWithCronCreatorAuthorityCapabilityResolver,
 } from "../../agents/cron-creator-authority-context.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { onTrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import type {
@@ -29,6 +31,10 @@ import type {
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-registry.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import {
+  recordReplyOperationAgentTurn,
+  resolveReplyOperationRunState,
+} from "../../auto-reply/reply/reply-operation-run-state.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -47,6 +53,13 @@ import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/se
 import { resolveSessionTranscriptActiveLeafEntryId } from "../../config/sessions/transcript-tree.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  emitAgentEvent,
+  onAgentRuntimeEvent,
+  captureAgentRunLifecycleGeneration,
+  withAgentRunLifecycleGeneration,
+} from "../../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
@@ -63,6 +76,10 @@ import {
   getSessionControllerWorkCount,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
+import {
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
@@ -2390,7 +2407,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
     const sourceReply = createMainSourceReply({
       idempotencyKey: mirrorKey,
-      text: "Artifacts ready\n⚠️ report.7z: Delivery failed. Try sending this file again.",
+      text: "Artifacts ready\n⚠️ report.7z: Delivery failed. Try again.",
       mediaUrls: [mediaUrl],
     });
     setReplyPayloadMetadata(sourceReply.payload, {
@@ -2920,6 +2937,32 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const supplement = messages.at(-1);
       expect(supplement?.content).toEqual([expect.objectContaining({ type: "image" })]);
       expect(JSON.stringify(supplement)).not.toContain(text);
+    });
+  });
+
+  it("keeps the text of a speech-only reply when its summary was blocked", async () => {
+    await createTranscriptFixture("openclaw-chat-blocked-speech-");
+    const text = "The full spoken reply.";
+    setAgentRunReplies([
+      {
+        kind: "final",
+        payload: setReplyPayloadMetadata(
+          { text },
+          { assistantMessageIndex: 1, ttsTextFallback: true },
+        ),
+      },
+    ]);
+    await createChatRequestFixture().send({
+      idempotencyKey: "blocked-speech",
+      expectBroadcast: false,
+      waitFor: "dedupe",
+    });
+    expect(await readActiveAssistantTranscriptMessages()).toMatchObject([
+      { content: [{ type: "text", text }] },
+    ]);
+    expect((await readRawActiveAssistantTranscriptMessages())[0]?.content).not.toContainEqual({
+      type: "text",
+      text,
     });
   });
 
@@ -5093,6 +5136,122 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       storePath: mockState.storePath,
     });
   });
+
+  it.each(["dispatch", "observed", "late", "silent", "unrelated"] as const)(
+    "publishes a pre-model cancellation once (%s)",
+    async (native) => {
+      await createSqliteTranscriptFixture("openclaw-chat-send-native-cancellation-");
+      const runId = "pre-model-cancellation-" + native;
+      const admissions: boolean[] = [];
+      const starts: unknown[] = [];
+      const unsubscribe = onAgentRuntimeEvent((event) => {
+        if (event.runId !== runId || event.stream !== "lifecycle" || event.data.phase !== "end") {
+          return;
+        }
+        const admitted = event.admitLifecyclePublication?.() === true;
+        admissions.push(admitted);
+        starts.push(event.data.executionStarted);
+        if (admitted) {
+          markChatAbortTerminalOutcome(rpcSourceTesting.get(runId));
+        }
+      });
+      if (native === "silent") {
+        unsubscribe();
+      }
+      const publish = () =>
+        emitAgentEvent({
+          runId,
+          stream: "lifecycle",
+          data: { phase: "end", aborted: true, stopReason: "aborted", endedAt: Date.now() },
+        });
+      let late: (() => void) | undefined;
+      dispatchInboundMessageMock.mockImplementationOnce(async (params: TestDispatchParams) => {
+        const source = expectDefined(rpcSourceTesting.get(runId), "active chat source");
+        if (native === "observed") {
+          publish();
+        }
+        if (native === "late" || native === "silent" || native === "unrelated") {
+          if (native === "late") {
+            late = withAgentRunLifecycleGeneration(
+              captureAgentRunLifecycleGeneration(runId),
+              () => {
+                registerAgentRunContext(runId, {
+                  sessionKey: "agent:main:main",
+                  sessionId: mockState.sessionId,
+                });
+                emitAgentEvent({
+                  runId,
+                  stream: "lifecycle",
+                  data: { phase: "start", startedAt: Date.now() },
+                });
+                return AsyncLocalStorage.bind(publish);
+              },
+            );
+          }
+          const claim = await claimSessionControllerTask(source.input, () => {}, "visible");
+          const operation = createReplyOperation({
+            sessionKey: "agent:main:main",
+            sessionId: mockState.sessionId,
+            resetTriggered: false,
+            mailboxClaim: claim,
+          });
+          try {
+            operation.setPhase("running");
+            operation.attachBackend({
+              kind: "embedded",
+              runId: native === "unrelated" ? "other-backend" : runId,
+              cancel: vi.fn(),
+            });
+            const state = expectDefined(
+              resolveReplyOperationRunState(params.replyOptions),
+              "dispatch state",
+            );
+            operation.abort(createAgentRunDirectAbortError("reset"));
+            recordReplyOperationAgentTurn([state], operation);
+          } finally {
+            operation.complete();
+            releaseSessionControllerClaim(claim);
+          }
+        }
+        params.dispatcher.markComplete();
+        await params.dispatcher.waitForIdle();
+        return recordAgentRunTerminalOutcome(
+          { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } },
+          "aborted",
+        );
+      });
+      try {
+        const { context } = await sendNewChatRequest({
+          idempotencyKey: runId,
+          message: "Keep working",
+          waitFor: "dedupe",
+        });
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+          runId,
+          status: "timeout",
+          stopReason: "aborted",
+        });
+        const terminals = context.broadcast.mock.calls
+          .filter(([event]) => event === "chat")
+          .map(([, payload]) => payload);
+        if (native === "late" || native === "observed") {
+          expect(admissions).toEqual([true]);
+          expect(terminals).toEqual([]);
+          if (native === "late") {
+            expect(starts).toEqual([false]);
+            expectDefined(late, "retained terminal producer")();
+            expect(admissions).toEqual([true, false]);
+          }
+        } else {
+          expect(admissions).toEqual([]);
+          expect(terminals).toEqual([expect.objectContaining({ runId, state: "aborted" })]);
+        }
+      } finally {
+        unsubscribe();
+        clearAgentRunContext(runId);
+      }
+    },
+  );
 
   it("replays a delegated dispatch rejection after the runtime terminal", async () => {
     await createSqliteTranscriptFixture("openclaw-chat-send-terminal-rejection-");

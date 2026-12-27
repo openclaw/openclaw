@@ -1,4 +1,5 @@
 import { EXEC_WAIT_RECIPE } from "./bash-tools.exec-output.js";
+import { PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 
 export const EXEC_AUTO_REVIEW_GUIDANCE =
   "An automatic reviewer may deny a command and explain why; if denied, choose a materially safer alternative or ask the user, never work around the denial.";
@@ -39,9 +40,9 @@ export function describeExecTool(params?: {
 
 export function describeProcessTool(params?: { hasCronTool?: boolean }): string {
   return [
-    "Control existing exec: list, poll, log, write, send-keys, submit, paste, kill.",
+    `Control existing exec: ${PROCESS_TOOL_ACTIONS.join(", ")}.`,
     "poll/log: status, output, quiet success, completion without auto-wake, input hints. Others: input/intervention.",
-    "kill requests termination or returns the retained terminal result for an already-finished session. After a termination request, poll until a terminal result confirms exit and cleanup before saying stopped. A running poll is still pending. remove hides the record and cannot confirm cleanup.",
+    "kill requests termination or returns the retained terminal result for an already-finished session. After a termination request, poll until a terminal result confirms exit and cleanup before saying stopped. A running poll is still pending.",
     "Later process results supersede turn-start snapshots. Control sessions by sessionId; a displayed host PID is not a portable sandbox PID.",
     params?.hasCronTool
       ? "No polling as timer/reminder; scheduled follow-up uses automations. On a requested monitoring stop, also stop any ordinary exec sessions you created for that request; stopping a saved automation does not stop them. Preserve unrelated work."

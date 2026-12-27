@@ -7,7 +7,10 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
-import { startWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import {
+  recordWorkspaceProbeWorker,
+  startWorktreePreparationPhase,
+} from "../../agents/worktrees/preparation-timing.js";
 import {
   captureWorktreeRunEndContext,
   retainWorktreeRunEndFailure,
@@ -18,7 +21,7 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { isAgentRunStaleLifecycleError } from "../../infra/agent-lifecycle-error.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { GitCommandTimeoutError } from "../../infra/git-exec.js";
-import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { prewarmWorkspaceGitWorker, runGitWorkerOperation } from "../../infra/git-worker.js";
 import { hasSqliteWorkerErrorCode } from "../../infra/sqlite-worker-error.js";
 import {
   observeSqliteWorkerCommittedFacts,
@@ -157,6 +160,7 @@ export type LocalWorkspaceStore = {
     row: LocalWorkspaceProjection,
     action: LocalWorkspaceManifestAction,
     assertOperationCurrent?: () => void,
+    nextProbe?: () => LocalWorkspaceManifestAction,
   ) => Promise<LocalWorkspaceManifestValue>;
   create: (
     row: Omit<LocalWorkspaceProjection, "revision" | "rejectedResult">,
@@ -506,11 +510,17 @@ export function withLocalWorkspaceStore<T>(
                     wireMutation = undefined;
                   }
                 };
+                const manifestOwner = JSON.stringify([
+                  context.admission.coordinationKey,
+                  params.worktreeId,
+                ]);
                 const readManifest: LocalWorkspaceStore["manifest"] = async (
                   previous,
                   action,
                   assertOperationCurrent,
+                  nextProbe,
                 ) => {
+                  let firstRead = true;
                   const assertReadCurrent = () => {
                     assertCurrent();
                     assertOperationCurrent?.();
@@ -523,16 +533,19 @@ export function withLocalWorkspaceStore<T>(
                     {
                       type: "workspace.manifest.local",
                       input: {
-                        owner: JSON.stringify([
-                          context.admission.coordinationKey,
-                          params.worktreeId,
-                        ]),
+                        pairProbes: Boolean(nextProbe),
+                        owner: manifestOwner,
                       },
                     },
                     {
                       signal: lease.signal,
                       assertCurrent: assertReadCurrent,
-                      readWorkspaceManifest: async (knownTreeRoot, { signal }) => {
+                      readWorkspaceManifest: async (knownTreeRoot, { signal, workerId }) => {
+                        const requested = !firstRead && nextProbe ? nextProbe() : action;
+                        firstRead = false;
+                        if (requested.kind === "probe") {
+                          recordWorkspaceProbeWorker(requested.target, workerId);
+                        }
                         const result = await executeExistingOpenClawStateRead(
                           { path: context.admission.databasePath, env: context.environment },
                           {
@@ -540,7 +553,7 @@ export function withLocalWorkspaceStore<T>(
                             input: {
                               id: params.worktreeId,
                               revision: previous.revision,
-                              action,
+                              action: requested,
                               knownTreeRoot,
                             },
                           },
@@ -621,6 +634,9 @@ export function withLocalWorkspaceStore<T>(
                   },
                   create: async (value, guard) => {
                     await mutate({ kind: "create", row: value }, guard);
+                    if (!value.baseline_ref) {
+                      prewarmWorkspaceGitWorker(manifestOwner);
+                    }
                     return row!;
                   },
                   update: async (previous, patch, guard, manifest, publicationPack) => {

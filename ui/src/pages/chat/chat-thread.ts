@@ -166,6 +166,7 @@ const CHAT_ITEM_FIELDS = {
     "timestamp",
     "systemEvent",
     "repeatCount",
+    "fallbackRunError",
   ],
   compaction: [
     "phase",

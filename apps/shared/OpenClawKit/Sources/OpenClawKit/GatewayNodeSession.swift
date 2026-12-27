@@ -499,10 +499,6 @@ public actor GatewayNodeSession {
         return "\(host):\(port)"
     }
 
-    public func resolveGatewayHTTPURL(_ raw: String) -> URL? {
-        GatewayPluginSurfaceURL.resolveHTTPURL(raw: raw, against: self.activeURL)
-    }
-
     public func resolveGatewayHTTPURL(
         _ raw: String,
         relativeToGatewayContextOf route: GatewayNodeSessionRoute) -> URL?

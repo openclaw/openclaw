@@ -29,9 +29,9 @@ OpenClaw connects to Discord as a bot over the official Discord gateway. DMs and
 - [Follow users in Discord voice](/channels/discord/voice-follow) — make the bot join, move, and leave voice channels with selected users.
 - [Discord troubleshooting](/channels/troubleshooting#discord) — blocked messages, intent errors, gateway timeouts, bot loops, and STT drops.
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/discord#voice-channels` still resolves. Each entry points at the page that now holds the content.
+## Section index
 
 - <a id="quick-setup" />[Quick setup](/channels/discord/setup#quick-setup)
 - <a id="recommended%3A-set-up-a-guild-workspace" />[Recommended: Set up a guild workspace](/channels/discord/setup#recommended%3A-set-up-a-guild-workspace)
@@ -120,7 +120,7 @@ Primary reference: [Configuration reference - Discord](/gateway/config-channels#
 - gateway: `proxy`
 - reply/history: `replyToMode`, `historyLimit`, `dmHistoryLimit`, `dms.*.historyLimit`
 - delivery: `textChunkLimit` (default `2000`), `maxLinesPerMessage` (default `17`)
-- streaming: `streaming.mode`, `streaming.chunkMode`, `streaming.preview.*`, `streaming.progress.*`, `streaming.block.*` (legacy flat `streamMode`, `draftChunk`, `blockStreaming`, `blockStreamingCoalesce`, `chunkMode` keys are migrated into `streaming.*` by `openclaw doctor --fix`)
+- streaming: `streaming.mode`, `streaming.chunkMode`, `streaming.preview.*`, `streaming.progress.*`, `streaming.block.*` (`openclaw doctor --fix` migrates legacy flat keys such as `streamMode`)
 - media: `mediaMaxMb` (caps outbound Discord uploads, default `100`)
 - actions: `actions.*`
 - presence: `activity`, `status`, `activityType`, `activityUrl`, `autoPresence.*`
@@ -130,7 +130,7 @@ Primary reference: [Configuration reference - Discord](/gateway/config-channels#
 
 ### Discord Activities
 
-Set `channels.discord.activities` to let the core `show_widget` tool post self-contained HTML widgets that open inside Discord. The block is opt-in. Discord registers the Activity plumbing statically, but the current-channel presenter stays unavailable and `/discord/activity` remains externally hidden behind the normal 404 until an enabled account has an available bot token, resolved client secret, and application ID. See [Discord Activities](/channels/discord-activities) for the Developer Portal, tunnel, security, and troubleshooting setup.
+Set `channels.discord.activities` to let the `show_widget` tool post HTML widgets that open inside Discord. It is off by default. See [Discord Activities](/channels/discord-activities) for setup.
 
 - `activities.clientSecret`: OAuth2 client secret for the Discord application; falls back to `DISCORD_CLIENT_SECRET`
 - `activities.applicationId`: optional Activity application ID; defaults to the bot application ID learned at gateway startup
@@ -138,23 +138,19 @@ Set `channels.discord.activities` to let the core `show_widget` tool post self-c
 ## Safety and operations
 
 - Treat bot tokens as secrets (`DISCORD_BOT_TOKEN` preferred in supervised environments).
-- `DISCORD_API_URL` overrides the process-wide, versioned Discord REST base (for example,
-  `https://discord.example.com/api/v10`). OpenClaw also uses that origin for Gateway discovery,
-  WebSocket connections, media, webhooks, OAuth, and command registration; requests do not fall
-  back to public Discord while the override is set. Plain HTTP/WS is accepted only on loopback,
-  and Discord voice transport is unavailable with the override. Set it in the Gateway process
-  environment or global runtime dotenv, not a workspace `.env`.
+- `DISCORD_API_URL` replaces the versioned Discord REST base (for example,
+  `https://discord.example.com/api/v10`) for all Discord traffic, with no fallback to
+  public Discord. Plain HTTP/WS works only on loopback, and Discord voice is
+  unavailable with the override. Set it in the Gateway process environment or global
+  runtime dotenv, not a workspace `.env`.
 - Grant least-privilege Discord permissions.
-- If command deploy/state is stale, restart the gateway and re-check with `openclaw channels status --probe`.
-- Startup command cleanup continues when Discord reports that an obsolete command is already gone (`404`, code `10063`); other deletion errors still fail deployment.
+- If slash commands look out of date, restart the gateway and re-check with `openclaw channels status --probe`.
 
-Discord model-picker preferences and thread bindings use SQLite. Their old
-`discord/model-picker-preferences.json` and `discord/thread-bindings.json` files
-predate the July 2026 upgrade support window. Doctor preserves these files and
-reports recovery guidance instead of importing them. Keep a pre-update backup,
-[upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions),
-and run `openclaw doctor --fix` before installing the latest version.
-July SQLite state and the July command-deployment cache remain supported.
+When upgrading from a version before July 2026 that still has
+`discord/model-picker-preferences.json` or `discord/thread-bindings.json`, keep a
+backup, [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions),
+and run `openclaw doctor --fix` before installing the latest version. The latest
+Doctor does not import these files.
 
 ## Related
 

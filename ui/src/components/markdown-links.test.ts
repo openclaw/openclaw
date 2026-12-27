@@ -89,6 +89,32 @@ describe("toSanitizedMarkdownHtml links", () => {
 
   describe("explicit protocol links", () => {
     it.each([
+      ["https://github.com/openclaw", "了解更多"],
+      [repoUrl, "了解更多."],
+      [repoUrl, "３分で読む"],
+      [repoUrl, "ー詳細はこちら"],
+      ["https://www.github.com/openclaw/openclaw", "了解更多"],
+      ["http://github.com:80/openclaw/openclaw", "詳細はこちら"],
+      ["https://github.com:443/openclaw/openclaw/pull/3434", "了解更多"],
+      [`${repoUrl}/issues/3434`, "詳細はこちら"],
+      [`${repoUrl}/issues/3434/`, "詳細はこちら"],
+      [pullUrl, "了解更多"],
+      [`${repoUrl}/commit/abcdef1234567`, "詳細はこちら"],
+      [`${repoUrl}/commit/abcdef1234567/`, "詳細はこちら"],
+    ])("keeps CJK prose outside GitHub navigation targets: %s", (href, suffix) => {
+      for (const renderer of [render, renderStreaming]) {
+        for (const linkFavicons of [false, true]) {
+          for (const emphasis of ["", "**"]) {
+            const fragment = renderer(`${emphasis}${href}${suffix}${emphasis}`, { linkFavicons });
+            const anchor = fragment.querySelector("a");
+            expect(anchor?.getAttribute("href")).toBe(href);
+            expect(anchor?.nextSibling?.textContent).toBe(suffix);
+          }
+        }
+      }
+    });
+
+    it.each([
       [
         "Visit http://github.com/openclaw",
         'Visit <a href="http://github.com/openclaw" class="markdown-bare-url markdown-github-link" title="http://github.com/openclaw"',
@@ -140,6 +166,25 @@ describe("toSanitizedMarkdownHtml links", () => {
   });
 
   describe("link favicon placeholders", () => {
+    it.each([
+      [
+        repoUrl + "/blob/main/README.md#section中文",
+        true,
+        repoUrl + "/blob/main/README.md#section%E4%B8%AD%E6%96%87",
+      ],
+      ["https://example.test/report中文", true, "https://example.test/report%E4%B8%AD%E6%96%87"],
+      ["https://example.test/report中文", false, "https://example.test/report"],
+      [repoUrl + "/日本語.md", true, repoUrl + "/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"],
+    ] as const)(
+      "keeps existing destinations for %s with favicons %s",
+      (input, linkFavicons, href) => {
+        for (const renderer of [render, renderStreaming]) {
+          const fragment = renderer(input, { linkFavicons });
+          expect(fragment.querySelector("a")?.getAttribute("href")).toBe(href);
+        }
+      },
+    );
+
     it("emits an inert hostname-only placeholder for enabled web links", () => {
       const fragment = render("[Docs](https://docs.example.com/a?secret=1#fragment)", {
         linkFavicons: true,
