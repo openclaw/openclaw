@@ -1754,6 +1754,7 @@ test("stopping a yielded wait clears its card without reporting a failure", asyn
   const wait = await startYieldedWait("stopped", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "wait ended"]);
   expect(wait.draft.retire).toHaveBeenCalledOnce();
   expect(wait.draft.fail).not.toHaveBeenCalled();
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);

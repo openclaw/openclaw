@@ -27,10 +27,13 @@ const UNCONFIRMED_RESULT_TEXT =
 
 const liveDrafts = new Set<LiveDraft>();
 
-function projectCommand(session: ProcessSession): Parameters<ProgressContinuationDraft["push"]>[0] {
+function projectCommand(
+  session: ProcessSession,
+  openStatus: "running" | "wait ended" = "running",
+): Parameters<ProgressContinuationDraft["push"]>[0] {
   const title = truncateUtf16Safe(session.title?.trim() || "Background command", 120);
   const status = !session.exited
-    ? "running"
+    ? openStatus
     : session.terminalStatus === "completed"
       ? "completed"
       : "failed";
@@ -39,7 +42,7 @@ function projectCommand(session: ProcessSession): Parameters<ProgressContinuatio
     kind: "subagent",
     title,
     summary: `${title}: ${status}`,
-    phase: session.exited ? "end" : "update",
+    phase: status === "running" ? "update" : "end",
     status,
   };
 }
@@ -71,7 +74,11 @@ function track(live: LiveDraft, runId: string): boolean {
     live.draft.push(projectCommand(session));
     onYieldWaitReleased(session, (adopted) => {
       live.members.delete(session);
-      live.unanswered ||= !adopted && !endedQuietly(session);
+      if (endedQuietly(session)) {
+        live.draft.push(projectCommand(session, "wait ended"));
+      } else {
+        live.unanswered ||= !adopted;
+      }
       settle(live);
     });
   }
