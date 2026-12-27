@@ -94,7 +94,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
         };
         const content = JSON.stringify(report);
         if (body.stream) {
-          writeReply(api, res, { text: content }, calls, { model: String(body.model) });
+          writeReply(api, res, { text: content }, calls, { model: body.model });
         } else {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
