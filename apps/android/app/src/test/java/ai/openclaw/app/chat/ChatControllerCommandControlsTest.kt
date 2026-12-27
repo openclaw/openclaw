@@ -958,6 +958,41 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun choosingAnAgentClearsOnlyAnEarlierReminder() =
+    runTest {
+      val reminder = """{"key":"main","agentId":"main","unread":true,"markedUnreadAt":100}"""
+      for ((known, cleared) in listOf(reminder to 1, """{"key":"main"}""" to 0)) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.list", """{"sessions":[$known]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+        controller.prepareAndSelectMainSessionKey("main")
+        controller.setChatVisible(true)
+        controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","session":$reminder}""")
+        advanceUntilIdle()
+        assertEquals(cleared, requests.count { it.first == "sessions.patch" })
+      }
+    }
+
+  @Test
+  fun reminderStaysWhenTheAppLeavesAChatPickedBeforeItsRowArrived() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list", """{"sessions":[{"key":"agent:beta:main","agentId":"beta","unread":true,"markedUnreadAt":100}]}""")
+        }
+      controller.setChatVisible(true)
+      controller.switchSession("main")
+      controller.applyMainSessionKey("agent:beta:main")
+      advanceUntilIdle()
+      val row = controller.sessions.value.single { it.key == controller.sessionKey.value }
+      assertEquals(100L, row.markedUnreadAt)
+      assertEquals(0, requests.count { it.first == "sessions.patch" })
+    }
+
+  @Test
   fun answerDuringASessionListReadStaysUnread() =
     runTest {
       val listSent = CompletableDeferred<Unit>()
