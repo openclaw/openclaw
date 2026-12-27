@@ -1776,7 +1776,14 @@ extension OpenClawChatViewModel {
     private func keepReleasedPlace(of messageID: UUID) {
         let queue = self.messageQueue
         guard queue.released.contains(messageID) || queue.holds(messageID) else { return }
-        let placed = ChatMessageQueue(released: [messageID]).transcript(self.messages)
+        // The ones still waiting follow it: counted as said, they would hold it ahead of the reply. One that
+        // history already carries keeps the place history gave it.
+        let waiting = queue.held.filter { message in
+            message.id != messageID && message.idempotencyKey.map(self.canonicalOutboxMessageKeys.contains) != true
+        }
+        let waitingIDs = Set(waiting.map(\.id))
+        let said = self.messages.filter { !waitingIDs.contains($0.id) }
+        let placed = ChatMessageQueue(released: [messageID]).transcript(said) + waiting
         if placed.map(\.id) != self.messages.map(\.id) { self.replaceMessages(placed) }
     }
 
