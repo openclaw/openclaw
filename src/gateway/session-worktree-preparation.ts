@@ -28,6 +28,7 @@ import {
 import {
   InvalidWorktreeBaseRefError,
   namesRemoteDefault,
+  prepareLocalDefault,
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
 import {
@@ -128,9 +129,22 @@ export async function resolveSessionWorktreeBase(
   baseRef: string,
   signal?: AbortSignal,
   commitGuard?: () => void,
+  markEffects?: () => void,
 ): Promise<Result<string, ErrorShape>> {
   try {
-    return ok((await resolveWorktreeBase(workspace, baseRef, signal, commitGuard)).commit);
+    const base = await resolveWorktreeBase(
+      workspace,
+      baseRef,
+      signal,
+      commitGuard,
+      "preserve",
+      undefined,
+      () => {
+        markEffects?.();
+        return prepareLocalDefault(workspace, signal, commitGuard, "preserve");
+      },
+    );
+    return ok(base.commit);
   } catch (error) {
     commitGuard?.();
     return err(
@@ -469,6 +483,7 @@ export async function prepareSessionWorktree(params: {
       };
   signal?: AbortSignal;
   commitGuard?: () => void;
+  markEffects?: () => void;
   withSource?: WorktreeSourceStage;
   waitBudget?: WorktreeWaitBudget;
   acceptedSource?: AcceptedWorktreeSource;
@@ -659,6 +674,7 @@ export async function prepareSessionWorktree(params: {
           }
         : {}),
     };
+    params.markEffects?.();
     const {
       record: worktree,
       materialized,
@@ -818,6 +834,7 @@ export async function prepareSessionWorktreeCreation(params: {
   onSetupWarning?: (warning: string) => void;
   signal?: AbortSignal;
   commitGuard: () => void;
+  markEffects?: () => void;
   onTitleError: (error: unknown) => void;
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
@@ -898,6 +915,7 @@ export async function prepareSessionWorktreeCreation(params: {
           branchPrefix: cfg.repositoryBranchPrefix,
           runSetupScript,
           assertCurrent,
+          markEffects: params.markEffects,
         },
       )(lifecycleTarget);
     }
@@ -917,6 +935,7 @@ export async function prepareSessionWorktreeCreation(params: {
         ),
       );
     }
+    params.markEffects?.();
     const workspace = repository.diskAuthority
       ? await params.repositoryMutations!.fork({
           ...options,
@@ -998,12 +1017,24 @@ export async function prepareSessionWorktreeCreation(params: {
     !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
-            resolveSessionWorktreeBase(workspace, baseRef, signal, () => {
-              commitGuard();
-              current.assertCurrent();
-            }),
+            resolveSessionWorktreeBase(
+              workspace,
+              baseRef,
+              signal,
+              () => {
+                commitGuard();
+                current.assertCurrent();
+              },
+              params.markEffects,
+            ),
           )
-        : await resolveSessionWorktreeBase(workspace, baseRef, signal, commitGuard)
+        : await resolveSessionWorktreeBase(
+            workspace,
+            baseRef,
+            signal,
+            commitGuard,
+            params.markEffects,
+          )
       : undefined;
   if (resolvedBase && !resolvedBase.ok) {
     return resolvedBase;
@@ -1039,8 +1070,12 @@ export async function prepareSessionWorktreeCreation(params: {
       },
     };
   }
+  const needsTitle = !name && !params.label && lifecycleTarget.titleModelSelection !== null;
+  if (needsTitle && lifecycleTarget.entry) {
+    params.markEffects?.();
+  }
   const title =
-    !name && !params.label && lifecycleTarget.entry && lifecycleTarget.titleModelSelection !== null
+    needsTitle && lifecycleTarget.entry
       ? await generateWorktreeSessionTitle({
           cfg,
           agentId: lifecycleTarget.agentId,
@@ -1081,6 +1116,7 @@ export async function prepareSessionWorktreeCreation(params: {
         : false,
     signal,
     commitGuard,
+    markEffects: params.markEffects,
     withSource,
     waitBudget,
     withRollback: inheritedSource?.withRollback,

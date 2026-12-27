@@ -241,7 +241,11 @@ export async function registerChannelsCli(
     .command("capabilities")
     .description("Show provider capabilities (intents/scopes + supported features)")
     .option("--agent <id>", "Agent owner for channel discovery")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])})`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])})`,
+      parseChannelSelector,
+    )
     .option("--account <id>", "Account id (only with --channel)", parseAccountSelector)
     .option("--target <dest>", "Channel target for permission audit (Discord channel:<id>)")
     .option("--timeout <ms>", "Timeout in ms", String(resolveTimeoutMs("cli.channels-cli", 10000)))
