@@ -1058,18 +1058,6 @@ for line in sys.stdin:
       await stop(gateway, true);
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
-      const preparationWindows = contention
-        ? [{ startedAtMs: first.startedAtMs, settledAtMs: preparationFinishedAtMs }]
-        : [first, ...warm].filter((chat) => chat.preparationOutcome === "foreground-ended");
-      const engineFailures = getSandboxBenchmarkEngineFailures(
-        allCommands,
-        preparationWindows,
-        contention,
-      );
-      if (!contention && engineFailures.length) {
-        const [{ operation, code }] = engineFailures;
-        throw new Error(`Sandbox engine ${operation} exited with code ${code} during preparation`);
-      }
       if (!contention && backend === "docker") {
         assert.equal(
           dockerOrphanChecks(allCommands),
@@ -1099,7 +1087,11 @@ for line in sys.stdin:
         ...(contention && {
           idleChatOverlaps: getSandboxIdleChatOverlaps(allCommands, idleSettled, [first, ...warm]),
           idlePreparationOutcomes,
-          idleEngineFailures: engineFailures,
+          idleEngineFailures: getSandboxBenchmarkEngineFailures(
+            allCommands,
+            [{ startedAtMs: first.startedAtMs, settledAtMs: preparationFinishedAtMs }],
+            true,
+          ),
         }),
         readyMs,
         measurementReadyMs,
@@ -1283,10 +1275,16 @@ for line in sys.stdin:
     await fs.writeFile(path.join(proof, "measure"), "");
     const { readyMs } = await start("after", "shared-upgrade-after");
     await connect();
-    const startedAtMs = Date.now();
+    const startedAtMs = performance.timeOrigin + performance.now();
     const began = performance.now();
     const opened = await rpc("sessions.files.list", { sessionKey: sharedKey });
-    const firstFiles = { startedAtMs, finishedAtMs: Date.now(), ms: performance.now() - began };
+    const finishedAtMs = performance.timeOrigin + performance.now();
+    const firstFiles = {
+      startedAtMs,
+      finishedAtMs,
+      settledAtMs: finishedAtMs,
+      ms: performance.now() - began,
+    };
     const nextRoot = path.join(legacyRoot, "shared-a4d26868");
     assert.equal(opened.root, nextRoot);
     assert(!JSON.stringify(opened).includes("shared-upgrade-marker.txt"));

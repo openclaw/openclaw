@@ -229,6 +229,14 @@ function chatOverlapMs(command, chat) {
 }
 
 export function withSandboxChatEngineActivity(chat, commands) {
+  if (chat.preparationOutcome === "foreground-ended") {
+    const [failure] = getSandboxBenchmarkEngineFailures(commands, [chat]);
+    if (failure) {
+      throw new Error(
+        `Sandbox engine ${failure.operation} exited with code ${failure.code} during preparation`,
+      );
+    }
+  }
   const counts = {};
   const requestCounts = chat.settledAtMs === undefined ? undefined : {};
   let engineMs = 0;

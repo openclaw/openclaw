@@ -167,6 +167,12 @@ it("reports engine failures hidden by foreground completion", () => {
     failure,
     failure,
   ]);
+  expect(() => withSandboxChatEngineActivity(windows[0], commands)).toThrow(
+    /Sandbox engine inspect exited with code 1 during preparation/u,
+  );
+  expect(withSandboxChatEngineActivity(windows[1], commands).requestCounts).toEqual({
+    inspect: 1,
+  });
 });
 
 it("retries transient startup probes and reports a terminal child exit", async () => {
