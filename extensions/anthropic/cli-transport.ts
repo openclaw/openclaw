@@ -12,8 +12,8 @@ import {
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import { PROMPT_CONTEXT_HOOK_IDS } from "./cli-runtime-prompt-context.js";
 
-// Match the host's per-record JSONL budget, including large image/tool records.
-const MAX_LINE_CHARS = 8 * 1024 * 1024;
+// Bound the wire record before the host discounts echoed image bytes.
+const MAX_LINE_CHARS = 72 * 1024 * 1024;
 // Leave room for process exit and Windows taskkill completion inside the host's 5s close budget.
 const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;

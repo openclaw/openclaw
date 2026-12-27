@@ -994,6 +994,13 @@ describe("Claude native stdio boundary", () => {
     expect(resultDetail(records).turn).toBe(1);
   });
 
+  it("keeps the turn when one tool result echoes a large image batch", async () => {
+    const records = await collect(await createContext("large-image-tool-result"));
+    const echo = records.find((record) => record.type === "user");
+    expect(JSON.stringify(echo).length).toBeGreaterThan(12_000_000);
+    expect(records.at(-1)).toMatchObject({ type: "result", result: "inspected" });
+  });
+
   it.each([
     {
       scenario: "background-bash-queued-error",
