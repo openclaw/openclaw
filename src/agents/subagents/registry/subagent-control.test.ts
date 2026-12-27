@@ -52,6 +52,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -2468,6 +2469,35 @@ describe("killSubagentRunAdmin", () => {
         expect.stringContaining("left out results of 1 finished sub-agent."),
       ]),
     );
+  });
+
+  it("force-kill leaves a replaced subagent session's turn alone", async () => {
+    const owner = runOwner("agent:main:force-kill-replaced-parent");
+    const run = await addRun(runFixture("force-kill-replaced-child", owner));
+    const replacement = createReplyOperation({
+      sessionKey: run.childSessionKey,
+      sessionId: "replacement-session",
+      resetTriggered: false,
+      target: captureSessionTarget({
+        storeScope: "/synthetic/force-kill-replaced",
+        sessionKey: run.childSessionKey,
+        incarnation: "replacement-session",
+        agentId: "main",
+      }),
+    });
+    onTestFinished(async () => {
+      replacement.complete();
+      await replacement.ownerSettlement;
+    });
+
+    const { cleanup } = forceKillSession({
+      cfg: cfgWithSessionStore(),
+      sessionKey: owner.controllerSessionKey,
+      agentId: "main",
+    });
+    await cleanup;
+
+    expect(replacement.abortSignal.aborted).toBe(false);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

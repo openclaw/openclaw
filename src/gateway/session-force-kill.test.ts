@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished } from "vitest";
 import { createExecRequestOwner, withExecRequestTurn } from "../infra/exec-request-context.js";
-import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
@@ -68,20 +67,44 @@ it("leaves commands of a later turn alone during background cleanup", async () =
   expect(laterOwner.signal.aborted).toBe(false);
 });
 
-it("stops only the current store's turn when the key is active in two stores", async () => {
-  const current = stuckSession("force-kill-two-stores", "/stores/current");
-  const other = stuckSession("force-kill-two-stores", "/stores/other");
-  publishSystemEventStoreResolver(() => "/stores/current/sessions.sqlite");
-  onTestFinished(() => publishSystemEventStoreResolver(undefined));
+it("leaves a key active in two stores to Stop", async () => {
+  const first = stuckSession("force-kill-two-stores", "/stores/first");
+  const second = stuckSession("force-kill-two-stores", "/stores/second");
 
   const { receipt, cleanup } = forceKillSession({
     cfg: {},
-    sessionKey: current.sessionKey,
+    sessionKey: first.sessionKey,
     agentId: "main",
   });
   await cleanup;
 
-  expect(receipt).toMatchObject({ found: true, turnsSignalled: 1 });
-  expect(current.operation.abortSignal.aborted).toBe(true);
-  expect(other.operation.abortSignal.aborted).toBe(false);
+  expect(receipt).toMatchObject({ found: true, turnsSignalled: 0 });
+  expect(receipt.found && receipt.failures).toEqual([
+    expect.stringContaining("is running in more than one session store"),
+  ]);
+  expect(first.operation.abortSignal.aborted).toBe(false);
+  expect(second.operation.abortSignal.aborted).toBe(false);
+});
+
+it("leaves commands of a key active in two stores to Stop", async () => {
+  const sessionKey = "agent:main:force-kill-two-store-commands";
+  const owners = ["/stores/first/sessions.json", "/stores/second/sessions.json"].map(
+    (storePath, index) => {
+      const identity = { sessionKey, agentId: "main", runId: `store-run-${index}`, storePath };
+      const owner = createExecRequestOwner(identity);
+      const release = createDeferredCore();
+      const turn = withExecRequestTurn({ identity, owners: [owner] }, () => release.promise);
+      onTestFinished(async () => {
+        release.resolve();
+        await turn;
+      });
+      return owner;
+    },
+  );
+
+  const { receipt, cleanup } = forceKillSession({ cfg: {}, sessionKey, agentId: "main" });
+  await cleanup;
+
+  expect(receipt).toMatchObject({ found: true });
+  expect(owners.map((owner) => owner.signal.aborted)).toEqual([false, false]);
 });

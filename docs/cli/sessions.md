@@ -462,8 +462,10 @@ Stop, the cleanup tells the agent on its next turn how many subagents were stopp
 
 Force-kill requires `operator.admin`. The command exits non-zero when the session isn't
 running on that Gateway. The session takes new messages once its turns let go. A turn
-that is already finishing can't be stopped and is counted in `turnsFinishing`. If the
-session stays stuck, restart the Gateway.
+that is already finishing can't be stopped and is counted in `turnsFinishing`; one that
+was already told to stop but still holds the session is counted in `turnsReleasing`.
+Subagents it couldn't reach directly are counted in `subagentsPending` and left to the
+background cleanup. If the session stays stuck, restart the Gateway.
 
 Force-kill doesn't cover everything Stop does. Use Stop, or restart the Gateway, for:
 
@@ -473,7 +475,7 @@ Force-kill doesn't cover everything Stop does. Use Stop, or restart the Gateway,
 - a turn that is waiting to resume after a Gateway restart;
 - inference running on a worker environment;
 - a session key that is running in more than one session store. Force-kill then
-  leaves that session's own turns alone and says so.
+  leaves that session's own turns and commands alone and says so.
 
 ### Force-kill without the CLI
 
@@ -495,8 +497,10 @@ Both return:
   "found": true,
   "sessionKey": "agent:main:main",
   "subagentsSignalled": 200,
-  "turnsSignalled": 202,
+  "subagentsPending": 0,
+  "turnsSignalled": 1,
   "turnsFinishing": 0,
+  "turnsReleasing": 0,
   "queuedCancelled": 0,
   "resultsPending": 181,
   "failures": []

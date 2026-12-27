@@ -66,7 +66,15 @@ export async function sessionsForceKillCommand(
     [
       `Force-killed session ${sanitizeTerminalText(result.sessionKey)}.`,
       `Turns told to stop: ${result.turnsSignalled}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
+      ...(result.subagentsPending > 0
+        ? [
+            `Subagents left to the background cleanup: ${result.subagentsPending}. Use Stop if they keep running.`,
+          ]
+        : []),
       `Finished subagent results not yet in the chat: ${result.resultsPending}. Cleanup tries to drop them in the background.`,
+      ...(result.turnsReleasing > 0
+        ? [`Turns already told to stop that still hold the session: ${result.turnsReleasing}.`]
+        : []),
       ...(result.turnsFinishing > 0
         ? [`Turns already finishing that could not be stopped: ${result.turnsFinishing}.`]
         : []),

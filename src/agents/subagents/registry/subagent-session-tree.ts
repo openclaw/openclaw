@@ -32,10 +32,17 @@ export function isOwnedBySession(entry: OwnedRun, session: SubagentOwnerSession)
 export function collectSessionSubagentTree(session: SubagentOwnerSession) {
   const keys = new Set([session.key]);
   const runs = new Set<SubagentRunRecord>();
+  const spawnedInTree = (entry: SubagentRunRecord) => {
+    const spawner = entry.requesterTurnRunId
+      ? subagentRuns.get(entry.requesterTurnRunId)
+      : undefined;
+    return spawner === undefined || runs.has(spawner);
+  };
   const belongs = (entry: SubagentRunRecord) =>
     isOwnedBySession(entry, session) ||
     (resolveControllerSessionKey(entry) !== session.key &&
-      keys.has(resolveControllerSessionKey(entry)));
+      keys.has(resolveControllerSessionKey(entry)) &&
+      spawnedInTree(entry));
   for (let grew = true; grew;) {
     grew = false;
     for (const entry of subagentRuns.values()) {
@@ -50,7 +57,6 @@ export function collectSessionSubagentTree(session: SubagentOwnerSession) {
   return {
     runs,
     live,
-    liveKeys: new Set([session.key, ...live.map((entry) => entry.childSessionKey)]),
     roots: [...runs].filter((entry) => resolveControllerSessionKey(entry) === session.key),
   };
 }
