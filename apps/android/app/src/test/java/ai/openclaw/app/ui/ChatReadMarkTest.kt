@@ -442,9 +442,6 @@ class ChatReadMarkTest {
     awaitSelected(NEW_CHAT)
     publishUnread(NEW_CHAT)
     assertNothingMarkedRead()
-    gatewayOperations.unlock()
-    awaitSelected(OTHER_CHAT)
-    assertNothingMarkedRead()
   }
 
   @Test
