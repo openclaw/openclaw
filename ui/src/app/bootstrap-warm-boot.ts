@@ -118,13 +118,13 @@ export function subscribeWarmBootConnection(
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
       if (previousScope) {
         const previous = { recoveryScope: previousScope };
-        if (scopeMismatch) {
-          retiringOwner = previous;
-          void clearWarmBootState(scope, previous);
-        } else {
+        if (!scopeMismatch) {
           retirePendingBootRecord(scope, previous);
           void clearWarmBootSnapshots(scope, previousScope);
+          return;
         }
+        retiringOwner = previous;
+        void clearWarmBootState(scope, previous);
       }
       if (admittedOwner && !admittedOwner.recoveryScope) {
         retiringOwner = admittedOwner;

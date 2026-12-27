@@ -422,36 +422,48 @@ describe("warm boot profile validation", () => {
     },
   );
 
-  it("keeps the live client and a peer’s new profile when the recovery scope stays the same", () => {
-    window.history.replaceState({}, "", "/chat");
-    const record = seedBootRecord({ recoveryScope: "shared-scope", profileId: "profile-a" });
-    const { scope } = record;
-    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    const client = createRecoveryTestClient();
-    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
-    let profile = "profile-a";
-    const publish = captureGatewayConnection(() => ({
-      client,
-      hello: {
-        type: "hello-ok",
-        protocol: 1,
-        auth: { method: "token", recoveryScope: "shared-scope" },
-      },
-      selfUser: { id: profile },
-    }));
-    bootstrapApplication();
-    publish("connected");
-    publish("reconnecting");
-    profile = "profile-b";
-    const peer = JSON.stringify({ ...record, profileId: profile });
-    localStorage.setItem(BOOT_RECORD_PREFIX + scope, peer);
-    publish("connected");
-    publish("connected");
-    expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBe(peer);
-    expect(clearSnapshots).toHaveBeenCalledTimes(1);
-    expect(clearSnapshots).toHaveBeenCalledWith(
-      `scope:${JSON.stringify([scope, "shared-scope"])}\u0000`,
-    );
-    expect(retireClient).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    "keeps same-account tabs signed in on profile refresh (legacy: %s)",
+    (legacy) => {
+      window.history.replaceState({}, "", "/chat");
+      const record = seedBootRecord({
+        recoveryScope: legacy ? undefined : "shared-scope",
+        profileId: "profile-a",
+      });
+      const { scope } = record;
+      const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+      const client = createRecoveryTestClient();
+      const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
+      let profile = "profile-a";
+      const publish = captureGatewayConnection(() => ({
+        client,
+        hello: {
+          type: "hello-ok",
+          protocol: 1,
+          auth: { method: "token", recoveryScope: "shared-scope" },
+        },
+        selfUser: { id: profile },
+      }));
+      bootstrapApplication();
+      publish("connected");
+      publish("reconnecting");
+      profile = "profile-b";
+      const key = BOOT_RECORD_PREFIX + scope;
+      const peer = JSON.stringify(legacy ? record : { ...record, profileId: profile });
+      if (!legacy) {
+        localStorage.setItem(key, peer);
+      }
+      publish("connected");
+      publish("connected");
+      expect(localStorage.getItem(key)).toBe(peer);
+      expect(clearSnapshots).toHaveBeenCalledTimes(1);
+      expect(clearSnapshots).toHaveBeenCalledWith(
+        `scope:${JSON.stringify([scope, "shared-scope"])}\u0000`,
+      );
+      expect(retireClient).not.toHaveBeenCalled();
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: peer, newValue: null }));
+      expect(retireClient).toHaveBeenCalledOnce();
+    },
+  );
 });
