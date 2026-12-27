@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import {
@@ -52,6 +54,7 @@ import {
   createUserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { getResidentUserProfileDisplay } from "../../state/user-profile-list.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
@@ -252,9 +255,12 @@ async function prepareOwnerSteer(
   operation: ReplyOperation,
   target: NonNullable<ReturnType<typeof captureReplyMessageInjectionTarget>>,
   caller: ReplyToolAuthorityOverlay,
+  inboundContext: { text: string },
   assertCurrent: () => void,
   collaborative: boolean,
-): Promise<{ options: Partial<ReplyMessageInjectionOptions>; release: () => void } | undefined> {
+): Promise<
+  { options: Partial<ReplyMessageInjectionOptions>; release: () => void } | "queue" | undefined
+> {
   const peerOwned =
     target.runId !== undefined &&
     getAgentRunContext(target.runId)?.replyOwnedByPeerSession === true;
@@ -294,11 +300,13 @@ async function prepareOwnerSteer(
       },
     });
     const prepared = joined.kind === "prepared" ? joined : undefined;
+    if (joined.kind === "deferred") {
+      return "queue";
+    }
     if (
       !prepared &&
-      (joined.kind !== "unsupported" ||
-        (!collaborative &&
-          operation.requesterPrincipalKey !== resolveRequesterPrincipalKey(caller)))
+      !collaborative &&
+      operation.requesterPrincipalKey !== resolveRequesterPrincipalKey(caller)
     ) {
       return undefined;
     }
@@ -319,20 +327,20 @@ async function prepareOwnerSteer(
             },
           }),
         ),
-        ...(prepared && !peerOwned
-          ? {
-              toolAuthorityFingerprint: prepared.fingerprint,
-              allowPendingUserInputAnswer: prepared.allowPendingUserInputAnswer,
+        ...(peerOwned || (!prepared && !collaborative)
+          ? {}
+          : {
               isInboundUserMessage: true,
-              personalToolParticipant: caller,
-            }
-          : !prepared && collaborative
-            ? {
-                isInboundUserMessage: true,
-                toolAuthorityOverlay: caller,
-                allowCollaborativeSteering: true,
-              }
-            : {}),
+              allowPendingUserInputAnswer: false,
+              steeringTiming: "after-tool" as const,
+              currentInboundContext: inboundContext,
+              ...(prepared
+                ? {
+                    toolAuthorityFingerprint: prepared.fingerprint,
+                    personalToolParticipant: caller,
+                  }
+                : { toolAuthorityOverlay: caller, allowCollaborativeSteering: true }),
+            }),
       },
       release: () => {
         prepared?.release();
@@ -417,7 +425,7 @@ export async function trySessionsSendActiveRunDelivery(
       if (operatorAuthority) {
         bindRequesterProfile(ownerContext, {
           id: operatorAuthority.profileId,
-          displayName: null,
+          displayName: getResidentUserProfileDisplay(operatorAuthority.profileId).displayName,
           isCurrent: () => {
             try {
               assertInputCurrent();
@@ -437,7 +445,8 @@ export async function trySessionsSendActiveRunDelivery(
             disableTools: false,
           })
         : undefined;
-      const queuePolicy = params.cfg.messages?.queue;
+      const ownerConfig = context?.getCommittedRuntimeConfig?.() ?? params.cfg;
+      const queuePolicy = ownerConfig.messages?.queue;
       const otherPerson =
         ownerInput &&
         activeOperation.requesterPrincipalKey !== undefined &&
@@ -455,13 +464,23 @@ export async function trySessionsSendActiveRunDelivery(
         ownerInput &&
         target &&
         (await prepareOwnerSteer(
-          params,
+          { ...params, cfg: ownerConfig },
           activeOperation,
           target,
           ownerInput,
+          {
+            text: buildInboundUserContext(
+              ownerContext,
+              resolveEnvelopeFormatOptions(ownerConfig),
+              params.targetSessionEntry,
+            ).text,
+          },
           assertInputCurrent,
           collaborative,
         ));
+      if (ownerSteer === "queue") {
+        return {};
+      }
       if (ownerInput && !ownerSteer) {
         if (
           otherPerson &&
