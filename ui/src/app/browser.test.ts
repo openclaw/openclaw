@@ -1,17 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-contract.js";
-import {
-  bindNavDrawerHistory,
-  clearNavDrawerHistory,
-  closeNavDrawerHistory,
-  createBrowserHistory,
-  openNavDrawerHistory,
-  resolveControlUiPaths,
-} from "./browser.ts";
+import { bindNavDrawerHistory, createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 
 afterEach(() => {
-  clearNavDrawerHistory();
   setNativeControlHost(false);
   document.documentElement.removeAttribute(CONTROL_UI_BASE_PATH_ATTRIBUTE);
   document.documentElement.classList.remove(
@@ -65,13 +57,17 @@ describe("Mobile drawer browser history", () => {
   function setupDrawerHistory() {
     stubMobileLayout(true);
     let open = false;
-    const history = createBrowserHistory();
+    const dismissCalls: boolean[] = [];
     const seenLocations: string[] = [];
+    const initialUrl = window.location.href;
+    onTestFinished(() => window.history.replaceState(null, "", initialUrl));
+    window.history.replaceState({}, "", "/sessions");
+    const history = createBrowserHistory();
     const unbind = bindNavDrawerHistory({
       isOpen: () => open,
-      dismiss: () => {
+      dismiss: (restoreFocus) => {
+        dismissCalls.push(restoreFocus);
         open = false;
-        closeNavDrawerHistory("pop");
       },
     });
     const unlisten = history.listen((location) => {
@@ -81,217 +77,288 @@ describe("Mobile drawer browser history", () => {
       unlisten();
       unbind();
     });
-    const initialUrl = window.location.href;
-    onTestFinished(() => window.history.replaceState(null, "", initialUrl));
-    window.history.replaceState({}, "", "/sessions");
     history.push({ pathname: "/chat/main/a", search: "", hash: "" });
     return {
       history,
+      dismissCalls,
       seenLocations,
       get open() {
         return open;
       },
-      openDrawer() {
-        open = true;
-        openNavDrawerHistory();
-      },
-      closeDrawer(mode: "pop" | "replace" = "pop") {
-        open = false;
-        closeNavDrawerHistory(mode);
+      setOpen(value: boolean) {
+        open = value;
       },
     };
   }
 
-  function waitForPopState(): Promise<void> {
+  function waitForPopState(count = 1): Promise<void> {
     return new Promise((resolve) => {
-      window.addEventListener("popstate", () => resolve(), { once: true });
+      let remaining = count;
+      const onPop = () => {
+        remaining -= 1;
+        if (remaining === 0) {
+          window.removeEventListener("popstate", onPop, true);
+          resolve();
+        }
+      };
+      window.addEventListener("popstate", onPop, true);
     });
   }
 
-  it("closes the drawer on first Back without notifying the router, then leaves on second Back", async () => {
+  it("closes the drawer and steps back to the current entry on first Back, then leaves on second Back", async () => {
     const controller = setupDrawerHistory();
-    const depthBefore = window.history.length;
+    const go = vi.spyOn(window.history, "go");
+    const pushState = vi.spyOn(window.history, "pushState");
+    const replaceState = vi.spyOn(window.history, "replaceState");
 
-    controller.openDrawer();
-    expect(window.history.length).toBe(depthBefore + 1);
-    expect(window.history.state).toMatchObject({ openclawNavDrawer: expect.any(String) });
+    controller.setOpen(true);
+    expect(pushState).not.toHaveBeenCalled();
+    expect(replaceState).not.toHaveBeenCalled();
 
-    const firstPop = waitForPopState();
+    const bounced = waitForPopState(2);
     window.history.back();
-    await firstPop;
+    await bounced;
+    expect(go).toHaveBeenCalledExactlyOnceWith(1);
     expect(controller.open).toBe(false);
+    expect(controller.dismissCalls).toEqual([true]);
     expect(window.location.pathname).toBe("/chat/main/a");
     expect(controller.seenLocations).toEqual([]);
 
-    const secondPop = waitForPopState();
+    const left = waitForPopState();
     window.history.back();
-    await secondPop;
+    await left;
     expect(window.location.pathname).toBe("/sessions");
     expect(controller.seenLocations).toEqual(["/sessions"]);
   });
 
-  it("pops the drawer entry on explicit close and ignores a subsequent Forward to the stale marker", async () => {
+  it("steps back by the real distance when history jumps back multiple entries", async () => {
     const controller = setupDrawerHistory();
-    controller.openDrawer();
-
-    const closePop = waitForPopState();
-    controller.closeDrawer("pop");
-    await closePop;
-    expect(controller.seenLocations).toEqual([]);
-    expect(window.location.pathname).toBe("/chat/main/a");
-
-    const forwardPop = waitForPopState();
-    window.history.forward();
-    await forwardPop;
-    expect(controller.open).toBe(false);
-    expect(controller.seenLocations).toEqual(["/chat/main/a"]);
-
-    const backFromForward = waitForPopState();
-    window.history.back();
-    await backFromForward;
-    expect(window.location.pathname).toBe("/chat/main/a");
-  });
-
-  it("replaces the drawer entry when navigating away and re-pushes when the drawer stays open", async () => {
-    const controller = setupDrawerHistory();
-    controller.openDrawer();
-    const depthWithDrawer = window.history.length;
-
-    controller.closeDrawer("replace");
+    const go = vi.spyOn(window.history, "go");
     controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
-    expect(window.history.length).toBe(depthWithDrawer);
-    expect(window.location.pathname).toBe("/chat/main/b");
-    expect(window.history.state).not.toHaveProperty("openclawNavDrawer");
+    controller.setOpen(true);
 
-    controller.openDrawer();
-    const openToken = window.history.state.openclawNavDrawer as string;
-    controller.history.push({ pathname: "/usage", search: "", hash: "" });
-    expect(controller.open).toBe(true);
-    expect(window.location.pathname).toBe("/usage");
-    expect(window.history.state.openclawNavDrawer).not.toBe(openToken);
-    expect(typeof window.history.state.openclawNavDrawer).toBe("string");
-
-    const dismissPop = waitForPopState();
-    window.history.back();
-    await dismissPop;
+    const bounced = waitForPopState(2);
+    window.history.go(-2);
+    await bounced;
+    expect(go).toHaveBeenLastCalledWith(2);
     expect(controller.open).toBe(false);
-    expect(window.location.pathname).toBe("/usage");
-
-    const leavePop = waitForPopState();
-    window.history.back();
-    await leavePop;
     expect(window.location.pathname).toBe("/chat/main/b");
+    expect(controller.seenLocations).toEqual([]);
   });
 
-  it("pops the drawer entry when closing via navigation to the same route", async () => {
+  it("preserves the Forward branch when the drawer opens and closes by Back or by hand", async () => {
     const controller = setupDrawerHistory();
-    controller.openDrawer();
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    const backToA = waitForPopState();
+    window.history.back();
+    await backToA;
+    controller.seenLocations.length = 0;
 
-    const pop = waitForPopState();
-    controller.closeDrawer("replace");
-    controller.history.replace({ pathname: "/chat/main/a", search: "", hash: "" });
-    await pop;
+    controller.setOpen(true);
+    controller.setOpen(false);
+    expect(window.location.pathname).toBe("/chat/main/a");
+
+    controller.setOpen(true);
+    const bounced = waitForPopState(2);
+    window.history.back();
+    await bounced;
+    expect(controller.open).toBe(false);
+    expect(window.location.pathname).toBe("/chat/main/a");
     expect(controller.seenLocations).toEqual([]);
 
-    const leavePop = waitForPopState();
-    window.history.back();
-    await leavePop;
-    expect(window.location.pathname).toBe("/sessions");
+    const forwardToB = waitForPopState();
+    window.history.forward();
+    await forwardToB;
+    expect(window.location.pathname).toBe("/chat/main/b");
+    expect(controller.seenLocations).toEqual(["/chat/main/b"]);
   });
 
-  it("preserves the drawer entry and existing state fields on in-place replace", async () => {
+  it("preserves a live replacement query and resets history state like main when Back closes the drawer", async () => {
     const controller = setupDrawerHistory();
-    window.history.replaceState({ openclawDashboardReturn: "dash-1" }, "", "/chat/main/a");
-    controller.openDrawer();
-    const token = window.history.state.openclawNavDrawer;
+    window.history.replaceState(
+      { ...window.history.state, openclawDashboardReturn: "dash-1" },
+      "",
+      "/chat/main/a",
+    );
+    controller.setOpen(true);
 
     controller.history.replace({ pathname: "/chat/main/a", search: "?panel=files", hash: "" });
-    expect(window.history.state).toEqual({
-      openclawDashboardReturn: "dash-1",
-      openclawNavDrawer: token,
-    });
+    expect(window.history.state).not.toHaveProperty("openclawDashboardReturn");
     expect(window.location.search).toBe("?panel=files");
 
-    const dismissPop = waitForPopState();
+    const bounced = waitForPopState(2);
     window.history.back();
-    await dismissPop;
+    await bounced;
     expect(controller.open).toBe(false);
     expect(window.location.pathname).toBe("/chat/main/a");
-    expect(window.location.search).toBe("");
-    expect(controller.seenLocations).toEqual(["/chat/main/a"]);
+    expect(window.location.search).toBe("?panel=files");
+    expect(window.history.state).not.toHaveProperty("openclawDashboardReturn");
+    expect(controller.seenLocations).toEqual([]);
   });
 
-  it("treats a pre-existing marked entry as an ordinary page after reload", async () => {
+  it("keeps location reads and queued replace/push from hitting the wrong entry during the Back gap", async () => {
     const controller = setupDrawerHistory();
-    window.history.replaceState({ openclawNavDrawer: "previous-load:1" }, "", "/chat/main/a");
-
-    controller.openDrawer();
-    expect(window.history.state.openclawNavDrawer).not.toBe("previous-load:1");
-
-    const dismissPop = waitForPopState();
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    const backToA = waitForPopState();
     window.history.back();
-    await dismissPop;
-    expect(controller.open).toBe(false);
-    expect(window.location.pathname).toBe("/chat/main/a");
+    await backToA;
+    controller.seenLocations.length = 0;
+
+    controller.setOpen(true);
+    const firstPop = waitForPopState(1);
+    const returnPop = waitForPopState(2);
+    window.history.back();
+    await firstPop;
+    expect(window.location.pathname).toBe("/sessions");
+    expect(controller.history.location().pathname).toBe("/chat/main/a");
+
+    controller.history.replace({
+      pathname: "/chat/main/a-renamed",
+      search: "?panel=files",
+      hash: "",
+    });
+    expect(window.location.pathname).toBe("/sessions");
+    expect(controller.history.location()).toEqual({
+      pathname: "/chat/main/a-renamed",
+      search: "?panel=files",
+      hash: "",
+    });
+
+    await returnPop;
+    expect(window.location.pathname).toBe("/chat/main/a-renamed");
+    expect(window.location.search).toBe("?panel=files");
     expect(controller.seenLocations).toEqual([]);
 
-    const leavePop = waitForPopState();
+    const forwardToB = waitForPopState();
+    window.history.forward();
+    await forwardToB;
+    expect(window.location.pathname).toBe("/chat/main/b");
+  });
+
+  it("applies a queued push onto the restored entry instead of the earlier page", async () => {
+    const controller = setupDrawerHistory();
+    controller.setOpen(true);
+    const firstPop = waitForPopState(1);
+    const returnPop = waitForPopState(2);
     window.history.back();
-    await leavePop;
-    expect(window.location.pathname).toBe("/sessions");
+    await firstPop;
+
+    controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    expect(controller.history.location().pathname).toBe("/usage");
+    await returnPop;
+
+    expect(window.location.pathname).toBe("/usage");
+    const backToA = waitForPopState();
+    window.history.back();
+    await backToA;
+    expect(window.location.pathname).toBe("/chat/main/a");
   });
 
-  it("clears the marker without navigating on resetShellState", () => {
+  it("allows Forward while the drawer is open and closes it without restoring focus", async () => {
     const controller = setupDrawerHistory();
-    const back = vi.spyOn(window.history, "back");
-    controller.openDrawer();
-    const depth = window.history.length;
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    const backToA = waitForPopState();
+    window.history.back();
+    await backToA;
+    controller.seenLocations.length = 0;
 
-    clearNavDrawerHistory();
-    expect(back).not.toHaveBeenCalled();
-    expect(window.history.length).toBe(depth);
-    expect(window.history.state).not.toHaveProperty("openclawNavDrawer");
-  });
+    controller.setOpen(true);
+    const forward = waitForPopState();
+    window.history.forward();
+    await forward;
 
-  it("closes the drawer and forwards navigation when history jumps past the entry", async () => {
-    const controller = setupDrawerHistory();
-    controller.openDrawer();
-
-    const pop = waitForPopState();
-    window.history.go(-2);
-    await pop;
     expect(controller.open).toBe(false);
-    expect(window.location.pathname).toBe("/sessions");
-    expect(controller.seenLocations).toEqual(["/sessions"]);
+    expect(controller.dismissCalls).toEqual([false]);
+    expect(window.location.pathname).toBe("/chat/main/b");
+    expect(controller.seenLocations).toEqual(["/chat/main/b"]);
   });
 
-  it("skips drawer history entries on desktop, native embed, native web chrome, and native mobile hosts", () => {
-    const depthStart = window.history.length;
-    stubMobileLayout(false);
-    openNavDrawerHistory();
-    expect(window.history.length).toBe(depthStart);
+  it("uses Navigation API entry indices without writing fallback keys into history.state", async () => {
+    let currentIndex = 1;
+    const originalNavigation = window.navigation;
+    Object.defineProperty(window, "navigation", {
+      configurable: true,
+      value: {
+        get currentEntry() {
+          return { index: currentIndex };
+        },
+      },
+    });
+    onTestFinished(() => {
+      Object.defineProperty(window, "navigation", {
+        configurable: true,
+        value: originalNavigation,
+      });
+    });
 
     stubMobileLayout(true);
-    document.documentElement.classList.add("openclaw-native-desktop");
-    openNavDrawerHistory();
-    expect(window.history.length).toBe(depthStart);
-    document.documentElement.classList.remove("openclaw-native-desktop");
-
-    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
-    openNavDrawerHistory();
-    expect(window.history.length).toBe(depthStart);
-    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
-
-    Object.assign(window, {
-      __OPENCLAW_NATIVE_EMBED__: { platform: "android", formFactor: "phone" },
+    let open = false;
+    const dismissCalls: boolean[] = [];
+    const seenLocations: string[] = [];
+    const initialUrl = window.location.href;
+    onTestFinished(() => window.history.replaceState(null, "", initialUrl));
+    window.history.replaceState({}, "", "/sessions");
+    const history = createBrowserHistory();
+    const unbind = bindNavDrawerHistory({
+      isOpen: () => open,
+      dismiss: (restoreFocus) => {
+        dismissCalls.push(restoreFocus);
+        open = false;
+      },
     });
-    openNavDrawerHistory();
-    expect(window.history.length).toBe(depthStart);
-    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+    const unlisten = history.listen((location) => {
+      seenLocations.push(`${location.pathname}${location.search}${location.hash}`);
+    });
+    onTestFinished(() => {
+      unlisten();
+      unbind();
+    });
 
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 Android Mobile");
-    setNativeControlHost(true);
-    openNavDrawerHistory();
-    expect(window.history.length).toBe(depthStart);
+    currentIndex = 2;
+    history.push({ pathname: "/chat/main/a", search: "", hash: "" });
+    expect(window.history.state).not.toHaveProperty("openclawHistoryIndex");
+    history.replace({ pathname: "/chat/main/a", search: "?panel=files", hash: "" });
+    expect(window.history.state).not.toHaveProperty("openclawHistoryIndex");
+
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => {});
+    open = true;
+    currentIndex = 0;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(open).toBe(false);
+    expect(dismissCalls).toEqual([true]);
+    expect(go).toHaveBeenCalledExactlyOnceWith(2);
+    expect(seenLocations).toEqual([]);
+  });
+
+  it("leaves desktop, native embed, native web chrome, and native mobile Back untouched", async () => {
+    for (const disable of [
+      () => stubMobileLayout(false),
+      () => document.documentElement.classList.add("openclaw-native-desktop"),
+      () => Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true }),
+      () =>
+        Object.assign(window, {
+          __OPENCLAW_NATIVE_EMBED__: { platform: "android", formFactor: "phone" },
+        }),
+      () => {
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 Android Mobile");
+        setNativeControlHost(true);
+      },
+    ]) {
+      const controller = setupDrawerHistory();
+      disable();
+      controller.setOpen(true);
+      const back = waitForPopState();
+      window.history.back();
+      await back;
+      expect(controller.open).toBe(true);
+      expect(controller.dismissCalls).toEqual([]);
+      expect(window.location.pathname).toBe("/sessions");
+      expect(controller.seenLocations).toEqual(["/sessions"]);
+      document.documentElement.classList.remove("openclaw-native-desktop");
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+      setNativeControlHost(false);
+      vi.restoreAllMocks();
+    }
   });
 });

@@ -5,7 +5,6 @@ import {
   inferBasePathFromPathname,
   normalizeBasePath,
   pluginSlugCandidate,
-  sameRouteLocation,
 } from "../app-route-paths.ts";
 import { uiDevGatewayResourceBasePath } from "../dev-gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -16,13 +15,29 @@ type WindowWithControlUiBasePath = Window &
   typeof globalThis & {
     [key: string]: unknown;
   };
-type NavDrawerHistoryOwner = { isOpen: () => boolean; dismiss: () => void };
-type DrawerEntry = { token: string; location: RouteLocation; closing?: "pop" | "replace" };
 
-const NAV_DRAWER_HISTORY_KEY = "openclawNavDrawer";
-let navDrawerSequence = 0;
+type NavDrawerHistoryOwner = {
+  isOpen: () => boolean;
+  dismiss: (restoreFocus: boolean) => void;
+};
+
+type QueuedHistoryAction = {
+  mode: "push" | "replace";
+  location: RouteLocation;
+};
+
+const HISTORY_INDEX_KEY = "openclawHistoryIndex";
+const NATIVE_EMBED_DEPTH_KEY = "openclawNativeEmbedDepth";
 let navDrawerOwner: NavDrawerHistoryOwner | undefined;
-let drawerEntry: DrawerEntry | null = null;
+
+export function bindNavDrawerHistory(owner: NavDrawerHistoryOwner): () => void {
+  navDrawerOwner = owner;
+  return () => {
+    if (navDrawerOwner === owner) {
+      navDrawerOwner = undefined;
+    }
+  };
+}
 
 export function resolveControlUiPaths(pathname: string) {
   const windowValue =
@@ -54,147 +69,109 @@ function readLocation(): RouteLocation {
 function writeLocation(location: RouteLocation) {
   return `${location.pathname}${location.search}${location.hash}`;
 }
-const usesDrawerHistory = () => usesBrowserDrawer(isMobileNavLayout()) && !isNativeMobileHost();
-const drawerToken = (state: unknown) =>
-  isRecord(state) && typeof state[NAV_DRAWER_HISTORY_KEY] === "string"
-    ? state[NAV_DRAWER_HISTORY_KEY]
-    : null;
-const currentDrawerEntry = () =>
-  drawerEntry && drawerToken(window.history.state) === drawerEntry.token ? drawerEntry : null;
 
-function pushDrawerEntry(baseState: unknown = window.history.state): void {
-  const token = `${globalThis.performance?.timeOrigin ?? Date.now()}:${++navDrawerSequence}`;
-  const location = readLocation();
-  const state = isRecord(baseState) ? baseState : {};
-  window.history.pushState(
-    { ...state, [NAV_DRAWER_HISTORY_KEY]: token },
-    "",
-    writeLocation(location),
-  );
-  drawerEntry = { token, location };
-}
-
-export function bindNavDrawerHistory(owner: NavDrawerHistoryOwner): () => void {
-  navDrawerOwner = owner;
-  return () => {
-    if (navDrawerOwner === owner) {
-      navDrawerOwner = undefined;
-    }
-  };
-}
-
-export function openNavDrawerHistory(): void {
-  if (!usesDrawerHistory()) {
-    return;
-  }
-  const entry = currentDrawerEntry();
-  if (entry) {
-    delete entry.closing;
-  } else {
-    pushDrawerEntry();
-  }
-}
-
-export function closeNavDrawerHistory(mode: "pop" | "replace" = "pop"): void {
-  const entry = currentDrawerEntry();
-  if (!entry) {
-    drawerEntry = null;
-    return;
-  }
-  if (mode === "replace") {
-    entry.closing = "replace";
-  } else if (entry.closing !== "pop") {
-    entry.closing = "pop";
-    window.history.back();
-  }
-}
-
-export function clearNavDrawerHistory(): void {
-  const entry = currentDrawerEntry();
-  drawerEntry = null;
-  if (entry && isRecord(window.history.state)) {
-    const { [NAV_DRAWER_HISTORY_KEY]: _removed, ...rest } = window.history.state;
-    window.history.replaceState(rest, "", window.location.href);
-  }
-}
-
-function nativeEmbedHistoryDepth(): number {
+function readHistoryNumber(key: string): number {
   const state: unknown = window.history.state;
-  if (state && typeof state === "object" && "openclawNativeEmbedDepth" in state) {
-    const depth = state.openclawNativeEmbedDepth;
-    if (typeof depth === "number" && Number.isSafeInteger(depth) && depth >= 0) {
-      return depth;
+  if (isRecord(state)) {
+    const value = state[key];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+      return value;
     }
   }
   return 0;
 }
 
+function navigationEntryIndex(): number | null {
+  const entry = window.navigation?.currentEntry;
+  return entry && typeof entry.index === "number" && entry.index >= 0 ? entry.index : null;
+}
+
+function currentHistoryIndex(): number {
+  return navigationEntryIndex() ?? readHistoryNumber(HISTORY_INDEX_KEY);
+}
+
+function usesDrawerHistory(): boolean {
+  return usesBrowserDrawer(isMobileNavLayout()) && !isNativeMobileHost();
+}
+
 export function canGoBackInNativeEmbed(): boolean {
-  return nativeEmbedHistoryDepth() > 0;
+  return readHistoryNumber(NATIVE_EMBED_DEPTH_KEY) > 0;
 }
 
 export function createBrowserHistory(): RouterHistory {
   const embedded = isNativeEmbedHost();
   const listeners = new Set<(location: RouteLocation) => void>();
   let stopPopState: (() => void) | undefined;
-  const baseState = (depth: number) => (embedded ? { openclawNativeEmbedDepth: depth } : {});
+  let lastIndex = currentHistoryIndex();
+  let lastLocation = readLocation();
+  let pendingReturn: { index: number; location: RouteLocation } | null = null;
+  let pendingAction: QueuedHistoryAction | null = null;
+
+  const commitWrite = (mode: "push" | "replace", location: RouteLocation) => {
+    const step = mode === "push" ? 1 : 0;
+    const state = embedded
+      ? { [NATIVE_EMBED_DEPTH_KEY]: readHistoryNumber(NATIVE_EMBED_DEPTH_KEY) + step }
+      : navigationEntryIndex() !== null
+        ? {}
+        : { [HISTORY_INDEX_KEY]: currentHistoryIndex() + step };
+    window.history[mode === "push" ? "pushState" : "replaceState"](
+      state,
+      "",
+      writeLocation(location),
+    );
+    lastIndex = currentHistoryIndex();
+    lastLocation = { ...location };
+  };
+
+  const write = (mode: "push" | "replace", location: RouteLocation) => {
+    if (pendingReturn) {
+      pendingAction = {
+        mode: pendingAction?.mode === "push" ? "push" : mode,
+        location: { ...location },
+      };
+      return;
+    }
+    commitWrite(mode, location);
+  };
 
   return {
-    location: readLocation,
-    push: (location) => {
-      const state = baseState(nativeEmbedHistoryDepth() + 1);
-      const entry = currentDrawerEntry();
-      drawerEntry = null;
-      if (!entry) {
-        window.history.pushState(state, "", writeLocation(location));
-        return;
-      }
-      window.history.replaceState(state, "", writeLocation(location));
-      if (!entry.closing && navDrawerOwner?.isOpen() && usesDrawerHistory()) {
-        pushDrawerEntry(state);
-      }
-    },
-    replace: (location) => {
-      const state = baseState(nativeEmbedHistoryDepth());
-      const entry = currentDrawerEntry();
-      if (!entry) {
-        drawerEntry = null;
-        window.history.replaceState(state, "", writeLocation(location));
-        return;
-      }
-      if (entry.closing === "replace") {
-        if (sameRouteLocation(location, entry.location)) {
-          entry.closing = "pop";
-          window.history.back();
-        } else {
-          drawerEntry = null;
-          window.history.replaceState(state, "", writeLocation(location));
-        }
-        return;
-      }
-      const existing = isRecord(window.history.state) ? window.history.state : {};
-      window.history.replaceState(
-        { ...existing, [NAV_DRAWER_HISTORY_KEY]: entry.token },
-        "",
-        writeLocation(location),
-      );
-      entry.location = { ...location };
-    },
+    location: () => ({ ...(pendingAction?.location ?? pendingReturn?.location ?? readLocation()) }),
+    push: (location) => write("push", location),
+    replace: (location) => write("replace", location),
     listen: (listener) => {
       listeners.add(listener);
       if (!stopPopState) {
-        stopPopState = listen(window, "popstate", () => {
+        stopPopState = listen(window, "popstate", (event) => {
           const location = readLocation();
-          if (drawerEntry && drawerToken(window.history.state) !== drawerEntry.token) {
-            const entry = drawerEntry;
-            drawerEntry = null;
-            if (entry.closing !== "pop") {
-              navDrawerOwner?.dismiss();
-            }
-            if (sameRouteLocation(location, entry.location)) {
+          const index = currentHistoryIndex();
+          if (pendingReturn) {
+            if (index === pendingReturn.index) {
+              event.stopImmediatePropagation();
+              const action = pendingAction;
+              pendingReturn = null;
+              pendingAction = null;
+              lastIndex = index;
+              lastLocation = location;
+              if (action) {
+                commitWrite(action.mode, action.location);
+              }
               return;
             }
+            pendingReturn = null;
+            pendingAction = null;
+          } else if (navDrawerOwner?.isOpen() && usesDrawerHistory()) {
+            const delta = lastIndex - index;
+            if (delta > 0) {
+              event.stopImmediatePropagation();
+              pendingReturn = { index: lastIndex, location: lastLocation };
+              navDrawerOwner.dismiss(true);
+              window.history.go(delta);
+              return;
+            }
+            navDrawerOwner.dismiss(false);
           }
+          lastIndex = index;
+          lastLocation = location;
           listeners.forEach((subscriber) => subscriber(location));
         });
       }
@@ -203,6 +180,8 @@ export function createBrowserHistory(): RouterHistory {
         if (listeners.size === 0) {
           stopPopState?.();
           stopPopState = undefined;
+          pendingReturn = null;
+          pendingAction = null;
         }
       };
     },
