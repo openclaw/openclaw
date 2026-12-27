@@ -32,7 +32,7 @@ type MemoryProviderReference = {
 };
 type SearchResult = Omit<MemorySearchResponse["results"][number], "score" | "source"> & {
   score?: number;
-  source?: MemorySearchResponse["results"][number]["source"];
+  source?: string;
   providerReference?: MemoryProviderReference;
 };
 type SearchResponseData = {
@@ -46,7 +46,7 @@ type SearchResponseData = {
 };
 type SearchResultPage = SearchResponseData & { query: string };
 type DetailPage = {
-  status: "ok" | "not_found" | "stale" | "unsupported";
+  status: "ok" | "not_found" | "stale" | "unsupported" | "error";
   text?: string;
   truncated?: boolean;
   nextFrom?: number;
@@ -133,7 +133,7 @@ function normalizeSearchResponse(raw: unknown, agentId: string): SearchResponseD
       continue;
     }
     const score = hitRecord.score;
-    const rawSource = hitRecord.source;
+    const rawSource = readStringField(hitRecord, "source");
     const lineRange = readFragmentLineRange(reference.fragment);
     results.push({
       path: reference.id,
@@ -141,7 +141,7 @@ function normalizeSearchResponse(raw: unknown, agentId: string): SearchResponseD
       endLine: lineRange?.endLine ?? 0,
       ...(typeof score === "number" && Number.isFinite(score) ? { score } : {}),
       snippet: readStringField(hitRecord, "excerpt") ?? "",
-      ...(rawSource === "memory" || rawSource === "sessions" ? { source: rawSource } : {}),
+      ...(rawSource ? { source: rawSource } : {}),
       providerReference: reference,
     });
   }
@@ -284,6 +284,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   let searchRequest: object | null = null;
   let providerSearch = false;
   const detailRequests = new Map<string, DetailEntry>();
+  const canRequest = () => props.snapshot.connected && Boolean(props.snapshot.agentId);
 
   onSettled(() => () => {
     searchRequest = null;
@@ -418,11 +419,26 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           setDetailRevision((revision) => revision + 1);
           return stalePage;
         }
+        if (result.providerReference) {
+          const failedPage: DetailPage = { status: "error" };
+          detailRequests.set(detailKey, failedPage);
+          setDetailRevision((revision) => revision + 1);
+          return failedPage;
+        }
         detailRequests.delete(detailKey);
         throw error;
       });
     detailRequests.set(detailKey, request);
     void request.catch(() => undefined);
+  }
+
+  function retryDetail(result: SearchResult) {
+    if (!canRequest() || !methodAdvertised() || props.context.signal.aborted) {
+      return;
+    }
+    detailRequests.delete(detailCacheKey(result));
+    setDetailRevision((revision) => revision + 1);
+    loadDetail(result);
   }
 
   function loadMoreDetail(result: SearchResult) {
@@ -491,6 +507,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             <button
               type="button"
               class="btn btn--sm"
+              disabled={!canRequest()}
               onClick={() => search(searchRead()?.query ?? "")}
             >
               {t("memoryPage.memories.searchAgain")}
@@ -505,9 +522,25 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             <button
               type="button"
               class="btn btn--sm"
+              disabled={!canRequest()}
               onClick={() => search(searchRead()?.query ?? "")}
             >
               {t("memoryPage.memories.searchAgain")}
+            </button>
+          </div>
+        </Match>
+        <Match when={detailBodyProps.state.status === "error"}>
+          <div class="memory-memories__detail-missing">
+            <p class="memory-memories__detail-error" role="alert">
+              {t("memoryPage.memories.recordOpenFailed")}
+            </p>
+            <button
+              type="button"
+              class="btn btn--sm"
+              disabled={!canRequest()}
+              onClick={() => retryDetail(detailBodyProps.result)}
+            >
+              {t("memoryPage.memories.retry")}
             </button>
           </div>
         </Match>
@@ -529,7 +562,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                   <button
                     type="button"
                     class="btn btn--sm"
-                    disabled={detailBodyProps.state.loadingMore === true}
+                    disabled={!canRequest() || detailBodyProps.state.loadingMore === true}
                     onClick={() => loadMoreDetail(detailBodyProps.result)}
                   >
                     {t("memoryPage.memories.recordLoadMore")}
@@ -612,12 +645,13 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         );
       }
       if (rowProps.result.source) {
+        const source = rowProps.result.source;
         parts.push(
-          t(
-            rowProps.result.source === "sessions"
-              ? "memoryPage.memories.sourceSessions"
-              : "memoryPage.memories.sourceMemory",
-          ),
+          source === "sessions"
+            ? t("memoryPage.memories.sourceSessions")
+            : source === "memory"
+              ? t("memoryPage.memories.sourceMemory")
+              : source,
         );
       }
       if (typeof rowProps.result.score === "number") {

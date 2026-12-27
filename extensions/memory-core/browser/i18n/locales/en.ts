@@ -33,6 +33,7 @@ const en = {
       fileTooLarge: "This memory file is too large to preview.",
       fileUnsupported: "This memory file can’t be shown as text.",
       recordLoading: "Loading the memory record…",
+      recordOpenFailed: "Couldn’t open this memory record.",
       recordNotFound: "This memory record is no longer available.",
       recordChanged: "This memory record changed. Search again to load the current version.",
       recordMoreAvailable: "More of this record is available.",

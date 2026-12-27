@@ -207,26 +207,35 @@ it("keeps file-backed searches, recovery guidance, and previews on the legacy ro
   ]);
 });
 
-it("omits mode, source, and score labels that provider hits do not supply", async () => {
+it("omits missing provider metadata and keeps provider-supplied source labels", async () => {
   providerSearchMock(
     [
       {
         reference: { providerId: "knowledge", id: "notes/ada" },
         excerpt: "Unscored sourceless hit",
       },
+      {
+        reference: { providerId: "knowledge", id: "notes/ada-2" },
+        excerpt: "Vault source hit",
+        source: "vault",
+      },
     ],
     () => ({ version: 2, status: "ok", text: "Record body", truncated: false }),
   );
   search("Ada");
-  await waitText("Unscored sourceless hit");
+  await waitText("Vault source hit");
   const summary = element.querySelector(".memory-memories__summary")?.textContent ?? "";
-  const meta = element.querySelector(".memory-memories__meta")?.textContent ?? "";
-  expect(summary).toContain("1 result");
+  const metas = [...element.querySelectorAll(".memory-memories__meta")].map(
+    (node) => node.textContent ?? "",
+  );
+  expect(summary).toContain("2 results");
   expect(summary).not.toContain("search");
-  expect(meta).toContain("notes/ada");
-  expect(meta).not.toContain("score");
-  expect(meta).not.toContain("memory");
-  expect(meta).not.toContain("chat history");
+  expect(metas[0]).toContain("notes/ada");
+  expect(metas[0]).not.toContain("score");
+  expect(metas[0]).not.toContain("memory");
+  expect(metas[0]).not.toContain("chat history");
+  expect(metas[1]).toContain("vault");
+  expect(metas[1]).not.toContain("score");
 });
 
 it("keys provider details by the full reference tuple", async () => {
@@ -436,6 +445,69 @@ it("retains the first provider detail page when a continuation fails and retries
   expect(element.textContent).not.toContain("Couldn’t load more of this record.");
   expect(continuations).toBe(2);
 });
+
+it("gives a failed provider record open its own error and retry", async () => {
+  const reference = { providerId: "knowledge", id: "record-open-retry" };
+  let opens = 0;
+  providerSearchMock([{ reference, excerpt: "Retry open hit" }], () => {
+    opens += 1;
+    if (opens === 1) {
+      throw Object.assign(new Error("temporary provider read failure"), { code: "UNAVAILABLE" });
+    }
+    return { version: 2, status: "ok", text: "Recovered provider record", truncated: false };
+  });
+  search("Ada");
+  await openResult();
+  await waitText("Couldn’t open this memory record.");
+  expect(element.textContent).not.toContain("Couldn’t open this memory file.");
+  findButton(element, /^Retry$/)?.click();
+  await waitText("Recovered provider record");
+  expect(opens).toBe(2);
+  expect(element.textContent).not.toContain("Couldn’t open this memory record.");
+});
+
+it.each(["load-more", "search-again"] as const)(
+  "disables provider %s during a same-identity reconnect and restores it",
+  async (kind) => {
+    const reference = { providerId: "knowledge", id: `record-${kind}` };
+    const pages = () => request.mock.calls.filter(([method]) => method === "memory.get");
+    const searches = () => request.mock.calls.filter(([method]) => method === "memory.search");
+    providerSearchMock([{ reference, excerpt: `Reconnect ${kind} hit` }], (params) =>
+      kind === "search-again"
+        ? { version: 2, status: "not_found" }
+        : params.from === undefined
+          ? { version: 2, status: "ok", text: "first page", truncated: true, nextFrom: 2 }
+          : { version: 2, status: "ok", text: "second page", truncated: false },
+    );
+    search("Ada");
+    await openResult();
+    const retained =
+      kind === "load-more" ? "first page" : "This memory record is no longer available.";
+    await waitText(retained);
+    const action = () =>
+      findButton(element, kind === "load-more" ? /^Load more$/ : /^Search again$/);
+    update({ connected: false, connectionEpoch: 2 });
+    expect(action()?.disabled).toBe(true);
+    const pageCalls = pages().length;
+    const searchCalls = searches().length;
+    action()?.click();
+    flush();
+    expect(pages()).toHaveLength(pageCalls);
+    expect(searches()).toHaveLength(searchCalls);
+    expect(element.textContent).toContain(retained);
+    update({ connected: true, connectionEpoch: 3 });
+    expect(action()?.disabled).toBe(false);
+    expect(element.textContent).toContain(retained);
+    action()?.click();
+    if (kind === "load-more") {
+      await waitText("first page\nsecond page");
+      expect(pages()).toHaveLength(pageCalls + 1);
+    } else {
+      await waitForSolid(() => expect(searches()).toHaveLength(searchCalls + 1));
+      await waitText(`Reconnect ${kind} hit`);
+    }
+  },
+);
 
 it.each(["search", "detail", "resolve", "reject"])(
   "ignores retired/replaced %s completions",
