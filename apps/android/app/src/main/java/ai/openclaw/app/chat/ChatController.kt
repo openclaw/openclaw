@@ -8529,7 +8529,7 @@ class ChatController internal constructor(
         if (finalReply != null && finalReply.notes.isNotEmpty()) {
           withTimeoutOrNull(pendingRunTimeoutMs) {
             _messages.first { rows ->
-              historyLoadGeneration.get() != generation || finalReply.notes.all { note -> rows.any { it.id == note.message.id } }
+              currentChatComposerRoutingOwner() != finalReply.run.owner || finalReply.notes.all { note -> rows.any { it.id == note.message.id } }
             }
           }
         }
@@ -10241,30 +10241,38 @@ internal fun withStreamingNotes(
   if (notes.isEmpty()) return messages
   val pending = notes.distinctBy { it.message.id }.sortedBy { it.order }.toMutableList()
   val result = messages.toMutableList()
-  messages.forEachIndexed { index, message ->
-    message.content.forEach { block ->
-      val call = block.toolActivity?.toolCallId ?: return@forEach
-      val match = pending.firstOrNull { it.toolCallId == call && (message.runId == null || message.runId == it.message.runId) } ?: return@forEach
-      val note = match.message
-      val sourceIndex = if (message.content.any { !it.text.isNullOrBlank() }) index else index - 1
-      val source = messages.getOrNull(sourceIndex)
-      if (source?.role != "assistant" || (source.runId != null && source.runId != note.runId)) return@forEach
-      val full =
-        note.content
-          .single()
-          .text
-          .orEmpty()
-      val matches =
+  messages.forEachIndexed { index, source ->
+    if (source.role != "assistant" || source.content.none { !it.text.isNullOrBlank() }) return@forEachIndexed
+    // Native history can put the call in a separate row. The local transcript can omit it entirely.
+    val next = messages.getOrNull(index + 1)?.takeIf { it.role == "assistant" && it.content.none { part -> !part.text.isNullOrBlank() } }
+    val toolRow = if (source.content.any { it.toolActivity != null }) source else next
+    val calls = toolRow?.content.orEmpty().mapNotNull { it.toolActivity?.toolCallId }
+    val match =
+      pending.firstOrNull { note ->
+        val run = note.message.runId ?: return@firstOrNull false
+        if (source.runId != null && source.runId != run) return@firstOrNull false
+        val key = source.idempotencyKey
+        val belongs =
+          when {
+            calls.isNotEmpty() -> note.toolCallId in calls && (toolRow?.runId == null || toolRow.runId == run)
+            source.phase == "final_answer" -> false
+            key != null -> key.startsWith("cli-assistant:$run:interim:") || key.startsWith("cli-assistant:$run:narration:")
+            else -> source.runId == run
+          }
+        if (!belongs) return@firstOrNull false
+        val full =
+          note.message.content
+            .single()
+            .text
+            .orEmpty()
         source.content.any { content ->
           val text = content.text?.trim() ?: return@any false
           val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
           text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
         }
-      if (matches) {
-        pending.remove(match)
-        result[sourceIndex] = source.copy(id = note.id)
-      }
-    }
+      } ?: return@forEachIndexed
+    pending.remove(match)
+    result[index] = source.copy(id = match.message.id)
   }
   if (!includePending) return result
   for ((afterId, note) in pending.asReversed()) {

@@ -365,6 +365,10 @@ class ChatControllerStreamReplayTest {
         val live = checkNotNull(controller.streamingAssistant.value)
         val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
         assertEquals(listOf("first", "Starting.", "followup"), rows.map { it.content.first().text })
+        val note = rows[1]
+        val saved = note.copy(id = "saved", runId = null, idempotencyKey = "cli-assistant:first:narration:0")
+        val other = saved.copy(id = "other", idempotencyKey = "cli-assistant:other:narration:0")
+        assertEquals(listOf("other", note.id), withStreamingNotes(listOf(other, saved), live.visibleNotes).map { it.id })
         assertEquals("", live.text)
       }
     }
@@ -411,18 +415,23 @@ class ChatControllerStreamReplayTest {
               .getValue("two")
               .message.id
           val gate = CompletableDeferred<Unit>()
-          var firstRead = provider == "anthropic"
+          var missingReads = if (provider == "anthropic") 2 else 0
           gateway.respond("chat.history") {
-            if (firstRead) {
-              firstRead = false
-              return@respond historyResponse("session-concurrent", emptyList())
+            if (missingReads-- > 0) {
+              return@respond """{"sessionId":"session-concurrent","messages":[{"role":"user","content":"refresh-$missingReads"}]}"""
             }
             gate.await()
+            if (provider == "anthropic") {
+              return@respond """{"sessionId":"session-concurrent","messages":[{"role":"assistant","idempotencyKey":"cli-assistant:b:interim:session:reply","content":"Other."}]}"""
+            }
             """{"sessionId":"session-concurrent","messages":[{"role":"assistant","runId":"b","content":[{"type":"text","text":"Other."},{"type":"toolCall","id":"two","name":"edit","arguments":{}}]}]}"""
           }
           if (provider == "anthropic") {
             terminal("b", "lifecycle-end")
             runCurrent()
+            controller.refresh()
+            runCurrent()
+            assertEquals(0, missingReads)
             assertEquals(
               id,
               controller.refreshingReplies.value
@@ -444,6 +453,7 @@ class ChatControllerStreamReplayTest {
           )
           gate.complete(Unit)
           runCurrent()
+          assertTrue(controller.refreshingReplies.value.isEmpty())
           assertEquals(
             id,
             controller.messages.value
