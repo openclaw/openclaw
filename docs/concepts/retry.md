@@ -181,6 +181,15 @@ so a slow account does not block every healthy account. Attempts within each
 group remain sequential, including startup and reconnect recovery. Recovery
 shares the existing replay pacing and leaves normal foreground sends independent.
 
+Delivery normally stops after five attempts. When every failure so far proves that
+nothing was sent, as in a platform outage, OpenClaw makes extra attempts about every 10 minutes
+until the message is 3 hours old. After that, a message that has used its five attempts is
+dropped and the Gateway logs `expired unsent`. One with attempts left, such as after a long
+Gateway shutdown, can still be sent.
+
+During the extra attempts, newer messages to the same chat no longer wait, so the delayed
+message can arrive after them. If part of a message arrived, it gets no extra attempts.
+
 The durable outbound queue has a separate delivery-attempt budget. When a
 delivery uses a producer claim, reservation checks the exact owner and its lease
 before charging an attempt. An expired or replaced claim does not spend the
