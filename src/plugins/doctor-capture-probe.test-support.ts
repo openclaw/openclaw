@@ -2,6 +2,10 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { workerData } from "node:worker_threads";
+import {
+  isCompactPluginSourceBuildPath,
+  PLUGIN_SOURCE_CAPTURE_PREFIX,
+} from "./plugin-source-capture-path.js";
 
 export type DoctorCaptureProbe = {
   signal: Int32Array;
@@ -182,7 +186,8 @@ if (workerData?.doctorDependencyLinkFailure) {
   const symlink = fs.symlinkSync;
   fs.symlinkSync = (destination, filename, type) => {
     if (
-      String(filename).includes("openclaw-plugin-build-") &&
+      (String(filename).includes(PLUGIN_SOURCE_CAPTURE_PREFIX) ||
+        isCompactPluginSourceBuildPath(String(filename))) &&
       path.basename(String(filename)).startsWith("broken-dependency")
     ) {
       throw Object.assign(new Error("fixture dependency link permission denied"), {

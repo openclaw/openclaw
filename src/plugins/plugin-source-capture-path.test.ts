@@ -39,7 +39,19 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     "arm64",
     "wxc-exec.exe",
   ];
-  const previous = path.win32.join(
+  const stateBefore = path.win32.join(
+    state,
+    "tmp",
+    "plugin-captures",
+    uuid,
+    "captures",
+    "plugin-preparation-gHi789",
+    PLUGIN_SOURCE_CAPTURE_PREFIX + "jKl012",
+    "package-0",
+    ...suffix,
+  );
+  expect(stateBefore).toHaveLength(318);
+  const temporaryQualification = path.win32.join(
     temp,
     "ocpc-" + "f".repeat(32) + "-dEf456",
     "captures",
@@ -48,7 +60,7 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     "package-0",
     ...suffix,
   );
-  expect(previous).toHaveLength(260);
+  expect(temporaryQualification).toHaveLength(260);
   const compact = path.win32.join(
     state,
     "tmp",
