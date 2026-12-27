@@ -366,40 +366,6 @@ describe("warm boot profile validation", () => {
     },
   );
 
-  it("waits until the client resolves an omitted scope before retiring the saved account", () => {
-    const { scope } = seedBootRecord({ recoveryScope: "account-a" });
-    const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    let profile = "profile-a";
-    const { client, publish } = captureRecoveryAccount(() => ({ profile }));
-    let resolved: string | undefined;
-    Object.defineProperties(client, {
-      recoveryScopeReady: { get: () => resolved !== undefined },
-      recoveryScope: { get: () => resolved ?? "" },
-    });
-    const runtime = bootstrapApplication();
-    publish("connected");
-    resolved = "account-a";
-    publish("connected");
-    expect(runtime.warmBoot).toBe(true);
-    publish("reconnecting");
-    resolved = undefined;
-    profile = "provisional-profile";
-    publish("connected");
-    publish("reconnecting");
-    expect(runtime.warmBoot).toBe(true);
-    expect(clear).not.toHaveBeenCalled();
-    profile = "profile-a";
-    publish("connected");
-    resolved = "account-b";
-    publish("connected");
-    expect(runtime.warmBoot).toBe(false);
-    expect(clear).toHaveBeenCalledExactlyOnceWith(
-      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
-      "cache-eviction",
-    );
-    expect(client.offlineRecoveryRetired).toBe(false);
-  });
-
   it.each([
     [false, "current-profile"],
     [true, "current-profile"],

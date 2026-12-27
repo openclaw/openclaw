@@ -6,6 +6,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import * as errors from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   clearBootRecords,
@@ -456,6 +457,32 @@ describe("Control UI boot record", () => {
       expect(error).toHaveBeenCalledOnce();
     },
   );
+  it("rejects an unverified legacy profile on terminal profile timeout, not a retry", async () => {
+    const { gateway, current, scope, key, rejected } = createConnection();
+    const saved = makeBootRecord(scope);
+    localStorage.setItem(key, JSON.stringify(saved));
+    disposers.push(subscribeWarmBootConnection(gateway, saved, rejected));
+    gateway.connect();
+    const client = current();
+    client.request
+      .mockRejectedValueOnce(errors.retryableGatewayError())
+      .mockRejectedValueOnce(errors.gatewayRequestError("CLIENT_TIMEOUT", "Profile timeout"));
+    client.testOptions.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-b" },
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).toEqual(["users.self", "users.self"]);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(gateway.snapshot.phase).toBe("connected");
+    expect(client.offlineRecoveryRetired).toBe(false);
+  });
   it.each(["unreplaced", "local replacement", "peer replacement"])(
     "tracks captured legacy admission after hello until %s",
     (publication) => {
