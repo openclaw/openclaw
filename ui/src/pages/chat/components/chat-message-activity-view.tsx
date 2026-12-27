@@ -286,6 +286,7 @@ function prepareActivityGroup(
     },
     groupSummaryLabel,
     visibleActivity,
+    summaryActivity,
     reviewOutcome,
     approvalReviews,
     activityDisclosureId,
@@ -357,12 +358,19 @@ function ActivityGroupBody(props: {
           }
           onPointerEnter={syncOverflow}
           onFocus={syncOverflow}
-          onClick={() =>
+          onClick={() => {
+            if (!state().activityExpanded) {
+              for (const item of state().summaryActivity) {
+                if (item.name) {
+                  props.options.pluginToolIcons?.get(item.name);
+                }
+              }
+            }
             props.options.onToggleToolMessageExpanded?.(
               state().activityDisclosureId,
               state().activityExpanded,
-            )
-          }
+            );
+          }}
         >
           <ChatActivityHeadline
             bubbleMode={liveBubble() && !state().activityExpanded}

@@ -1,6 +1,7 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
-import { merge } from "solid-js";
+import { createMemo, createSignal, lazyModule, merge, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
@@ -21,7 +22,7 @@ import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
 import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
+import type { PluginToolIcons } from "./chat-tool-icon-controller.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -51,6 +52,8 @@ import {
   type SidebarLayout,
   type SidebarSlotId,
 } from "./sidebar-layout.ts";
+
+const loadToolIcons = lazyModule(() => import("./chat-tool-icon-controller.ts"));
 
 type ChatPaneLayoutRenderParams = {
   state: ChatPageHost;
@@ -93,13 +96,60 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
 
   mountToolIcons(readGateway: () => unknown): void {
     const isPresented = () => this.presented && this.presentation.documentVisible;
-    this.toolIcons = createChatToolIcons(() => {
+    const readSource = () => {
       readGateway();
       return {
         context: this.context,
         session: this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
       };
-    }, isPresented);
+    };
+    const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
+    const icons = createMemo(() => source()?.createChatToolIcons(readSource, isPresented));
+    let retired = false;
+    onSettled(() => () => {
+      retired = true;
+    });
+    this.toolIcons = {
+      get: (name, mode) => {
+        if (retired || !isPresented()) {
+          return undefined;
+        }
+        const current = icons();
+        if (mode || current) {
+          return current?.get(name, mode);
+        }
+        const { context, session } = readSource();
+        const { gateway } = context;
+        const { hello } = gateway.snapshot;
+        if (session && hello && gateway.snapshot.phase === "connected") {
+          const scope = gatewayPresentationScope(gateway);
+          void loadToolIcons()
+            .then((module) => {
+              if (retired) {
+                return;
+              }
+              setSource(module);
+              queueMicrotask(() => {
+                if (retired || !isPresented()) {
+                  return;
+                }
+                const target = readSource();
+                if (
+                  target.context.gateway === gateway &&
+                  gateway.snapshot.hello === hello &&
+                  gatewayPresentationScope(gateway) === scope &&
+                  target.session?.sessionKey === session.sessionKey &&
+                  target.session.agentId === session.agentId
+                ) {
+                  icons()?.get(name);
+                }
+              });
+            })
+            .catch(() => {});
+        }
+        return undefined;
+      },
+    };
   }
   desktopFocus: {
     key: string;

@@ -70,7 +70,10 @@ function setup(isPresented?: () => boolean) {
     phase: "connected",
     assistantAgentId: "main",
     sessionKey: "agent:main:main",
-    hello: gatewayHelloForMethods(["plugins.list", "tools.effective"]),
+    hello: {
+      ...gatewayHelloForMethods(["plugins.list", "tools.effective"]),
+      server: { bootId: "stable-boot" },
+    },
   });
   const context = {
     resourceBasePath: "",
@@ -118,7 +121,7 @@ function setup(isPresented?: () => boolean) {
           : { ...catalog, groups: [{ ...group, tools }] },
       );
     },
-    icon: (name: string) => untrack(() => icons.get(name)),
+    icon: (name: string, mode?: "cached") => untrack(() => icons.get(name, mode)),
     update,
     dispose,
     context,
@@ -157,14 +160,17 @@ describe("chat tool icon ownership", () => {
     icon("meeting_status");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     const snapshot = context.gateway.snapshot;
+    visible = false;
     snapshot.phase = "reconnecting";
     update();
+    expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
     image.reject(new Error("offline"));
     await vi.dynamicImportSettled();
     snapshot.phase = "connected";
-    snapshot.pluginCapabilities = { ok: true, descriptors: [] };
     snapshot.hello = { ...snapshot.hello! };
     update();
+    expect(icon("meeting_status")).toBeUndefined();
+    visible = true;
     expect(icon("read")).toBeUndefined();
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -183,6 +189,22 @@ describe("chat tool icon ownership", () => {
     expect(owners).toEqual(["meetings", "meetings", "calendar"]);
   });
 
+  it("retires unverifiable artwork without looking up unknown names until opened", async () => {
+    const { icon, request, context, update, revoke, setInventory, fetch } = setup();
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    setInventory([{ ...namedTool("meeting_status"), pluginId: "unused" }]);
+    const snapshot = context.gateway.snapshot;
+    snapshot.hello = { ...snapshot.hello! };
+    update();
+    expect(icon("meeting_status", "cached")).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
+    expect(icon("new_tool", "cached")).toBeUndefined();
+    await vi.dynamicImportSettled();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(fetch.mock.calls.map(([params]) => params.pluginId)).toEqual(["meetings", "unused"]);
+  });
+
   it("discards discovery that arrives from the old socket after reconnect", async () => {
     const { icon, request, context, update, fetch } = setup();
     const previous = createDeferred<ToolsEffectiveResult>();
@@ -192,7 +214,9 @@ describe("chat tool icon ownership", () => {
     context.gateway.snapshot.hello = { ...context.gateway.snapshot.hello! };
     update();
     previous.resolve(catalog);
+    expect(icon("meeting_status", "cached")).toBeUndefined();
     await vi.dynamicImportSettled();
+    expect(request).toHaveBeenCalledTimes(2);
     expect(icon("meeting_status")).toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());

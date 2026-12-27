@@ -358,7 +358,12 @@ export function ToolCardRow(props: ToolCardProps) {
   };
   const linkedRow = () => (workspaceFilePath() ? "file" : canOpenSubagent() ? "subagent" : null);
   const Row = dynamic(() => (linkedRow() ? "div" : "button"));
-  const toggle = () => props.options.onToggleExpanded(card().id);
+  const toggle = () => {
+    if (!props.options.expanded) {
+      props.options.pluginToolIcons?.get(display().name);
+    }
+    props.options.onToggleExpanded(card().id);
+  };
   const rowContent = () => (
     <>
       <Show when={!hasSubagentAvatar()}>
@@ -520,12 +525,17 @@ function ToolMessageSummary(props: {
       aria-expanded={props.state.toolMessageExpanded ? "true" : "false"}
       onPointerEnter={syncOverflow}
       onFocus={syncOverflow}
-      onClick={() =>
+      onClick={() => {
+        if (!props.state.toolMessageExpanded) {
+          for (const tool of props.state.toolCards) {
+            props.options.pluginToolIcons?.get(unwrapToolCallForDisplay(tool).name);
+          }
+        }
         props.options.onToggleToolMessageExpanded?.(
           props.state.toolMessageDisclosureId,
           props.state.toolMessageExpanded,
-        )
-      }
+        );
+      }}
     >
       <span class="chat-tool-msg-summary__icon">
         <Show when={summary().singleToolDisplay} fallback={<Icon name="zap" />}>

@@ -27,7 +27,7 @@ export function ToolIcon(props: {
   name: string;
   tool?: { toolName: string; pluginToolIcons?: PluginToolIcons };
 }) {
-  const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName);
+  const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName, "cached");
   const fallbackIcon = () => {
     // SAFETY: Own icon-data keys are the IconName union; unknown names use its puzzle entry.
     return (Object.hasOwn(iconData, props.name) ? props.name : "puzzle") as IconName;
