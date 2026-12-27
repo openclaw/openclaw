@@ -513,6 +513,9 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   ) {
     return unknown;
   }
+  if (candidates.every((run) => run.status === "completed" && run.conclusion === "skipped")) {
+    return {};
+  }
   if (!latest.pull_requests?.length && !uniqueSource) {
     return { ...unknown, needsSourceCheck: true };
   }

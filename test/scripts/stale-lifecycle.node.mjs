@@ -609,6 +609,32 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("distinguishes verified, unpaired and unknown removed PR statuses", async () => {
+    const seed = handOff(snapshot(), WAITING);
+    seed.pr.labels = ["stale"];
+    seed.timeline.push(statusEvent(WAITING, RECENT, "unlabeled"));
+    const h = harness(seed);
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    const marker = h.state.comments.at(-1);
+    const original = marker.body;
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    marker.body = original.replace(
+      "handoff=waiting_on_maintainer hold=blocked",
+      "hold=review_failed",
+    );
+    assert.equal((await scan()).action, "close");
+    marker.body = original.replaceAll(HEAD, "b".repeat(40));
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+    marker.body = original.replace(
+      "handoff=waiting_on_maintainer",
+      "handoff=needs_maintainer_proof_decision",
+    );
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+    h.state.comments.pop();
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+    assert.deepEqual(h.writes, []);
+  });
+
   function requestedChanges(at = RECENT) {
     const seed = handOff(snapshot(), DECISION);
     seed.reviews.push({
@@ -733,6 +759,10 @@ describe("Barnacle maintainer handoffs", () => {
       statusEvent(DECISION, "2026-09-13T00:00:00Z"),
       statusEvent(DECISION, "2026-09-15T00:00:00Z", "unlabeled"),
     );
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    const renewed = handOff(snapshot(), DECISION, "2026-09-13T00:00:00Z");
+    marker.body = renewed.comments.at(-1).body;
+    marker.updated_at = "2026-09-13T00:00:00Z";
     assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
   });
 
@@ -754,8 +784,9 @@ describe("Barnacle maintainer handoffs", () => {
       "<details>",
       "<summary>Review history (2 earlier review cycles)</summary>",
       "",
-      "<!-- clawsweeper-review-history v=1 total=2 -->",
+      "<!-- clawsweeper-review-history v=1 total=3 -->",
       `- reviewed 2026-09-01T00:00:00Z sha ${"b".repeat(40)} :: passed. :: none`,
+      `- reviewed 2026-09-02T00:00:00Z sha ${HEAD} :: blocked before merge. :: none`,
       `- reviewed ${first} sha ${HEAD} :: passed. :: none`,
       "",
       "</details>",
@@ -1036,6 +1067,11 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     h.run.conclusion = "action_required";
     assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.conclusion = "skipped";
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.state.workflowRuns.pop();
+    assert.equal((await scan()).action, "close");
+    h.state.workflowRuns.push(pending);
     h.run.pull_requests = [{ number: 12 }];
     pending.pull_requests = [{ number: 10 }];
     assert.equal((await scan()).task, "authorize CI");
@@ -1058,6 +1094,14 @@ describe("Barnacle maintainer handoffs", () => {
     const original = review.body;
     review.body = review.body.replace("state:ready", "state:needs-changes").replace(start, RECENT);
     review.updated_at = RECENT;
+    assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, []);
+    review.body = [
+      "<details>",
+      "<!-- clawsweeper-review-history v=1 total=1 -->",
+      `- reviewed ${start} sha ${HEAD} :: passed. :: none`,
+      "</details>",
+      review.body,
+    ].join("\n");
     assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, result.maintainerQueue);
     h.state.pr.labels = [];
     const end = statusEvent(READY, RECENT, "unlabeled");

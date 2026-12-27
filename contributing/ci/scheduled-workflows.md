@@ -997,13 +997,16 @@ an earlier warning can still be visible while the item is protected.
   after a verified handback or confirming it in a refreshed review does not
   restart the clock. When a status survives a push, reminders use the first
   verified review on the new head, including when the review history is the
-  only record of the head change, not the older label date. Incomplete evidence preserves the item without claiming
-  that a maintainer action has been verified.
+  only record of the head change, not the older label date. Generic blocked
+  history does not prove a prior wait. A removed status needs matching review
+  evidence before it can restart inactivity. A known unpaired label is ignored;
+  ambiguous history preserves the PR without asserting a handback.
 - **CI:** Only an explicit `action_required` on the latest matching pull-request
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
   repository and branch, and PR number when GitHub supplies it. Without a PR
-  number, the source must uniquely identify the PR. Ambiguous runs do not
-  establish an approval or a release. Failed, queued,
+  number, the source must uniquely identify the PR unless all matching runs
+  were explicitly skipped. Ambiguous runs do not establish an approval or a
+  release. Failed, queued,
   waiting and skipped runs do not establish an approval block. A completed,
   deliberately skipped run needs no execution proof. GitHub can update
   a fork run in place or start a new attempt after approval. Barnacle reads
