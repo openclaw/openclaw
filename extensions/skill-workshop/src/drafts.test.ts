@@ -72,6 +72,10 @@ it("records one undoable change when two clients apply the same draft", async ()
 });
 
 it("applies a multi-file draft as one change that a single undo reverts", async () => {
+  const instructions = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
+  if (process.platform !== "win32") {
+    await fs.chmod(instructions, 0o444);
+  }
   const draftDir = path.join(resolveWorkshopDraftsDir({}, "main"), "deploy-proposal-1");
   await fs.mkdir(path.join(draftDir, "references"), { recursive: true });
   await fs.writeFile(path.join(draftDir, "SKILL.md"), skillFile("deploy", "Run make ship."));
@@ -83,10 +87,12 @@ it("applies a multi-file draft as one change that a single undo reverts", async 
   expect((await applyWorkshopDraft(ctx, "deploy-proposal-1")).map((c) => c.action)).toEqual([
     "write_file",
   ]);
-  expect((await viewWorkshopSkill({}, "main", "deploy")).files).toEqual([
-    "SKILL.md",
-    "references/rollback.md",
-  ]);
+  const applied = await viewWorkshopSkill({}, "main", "deploy");
+  expect(applied.content).toContain("make ship");
+  if (process.platform !== "win32") {
+    expect((await fs.stat(instructions)).mode & 0o777).toBe(0o444);
+  }
+  expect(applied.files).toEqual(["SKILL.md", "references/rollback.md"]);
 
   await restoreWorkshopSkill(ctx, { name: "deploy" });
   const restored = await viewWorkshopSkill({}, "main", "deploy");

@@ -427,6 +427,14 @@ it("restores an executable script and its manifest without installed dependencie
   if (process.platform !== "win32") {
     expect((await fs.stat(script)).mode & 0o777).toBe(0o750);
     expect((await fs.stat(path.join(scripts, "package.json"))).mode & 0o111).toBe(0);
+    await fs.chmod(script, 0o640);
+    await archive();
+    const selected = await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+    const redo = await lib.archiveWorkshopSkill(ctx, {
+      name: liveSkillName,
+      undoRestoreChangeId: selected.id,
+    });
+    expect(redo.versionId).toBe(versionId);
   }
 });
 
