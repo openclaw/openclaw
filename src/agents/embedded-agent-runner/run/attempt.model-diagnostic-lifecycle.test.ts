@@ -550,6 +550,15 @@ describe("model diagnostic lifecycle", () => {
       expected: "go go",
       bound: 60,
     },
+    {
+      buffered: false,
+      transform: "growing capture",
+      rewrite: { from: /^([^\n]*).*$/s, to: "$1" },
+      first: "go",
+      middle: " ",
+      last: "home",
+      expected: "go home",
+    },
     { buffered: false, transform: "opencode", expected: "firstlast" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",

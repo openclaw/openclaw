@@ -56,9 +56,12 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     if (
       to.includes("$'") ||
       !projected ||
-      !match.indices?.every(
-        (span, i) => span?.[0] === projected[i]?.[0] && span?.[1] === projected[i]?.[1],
-      )
+      !match.indices?.every((span, i) => {
+        const localSpan = projected[i];
+        return span
+          ? localSpan?.[0] === span[0] && localSpan[1] === Math.min(span[1], length)
+          : localSpan === undefined;
+      })
     ) {
       return untouched;
     }
