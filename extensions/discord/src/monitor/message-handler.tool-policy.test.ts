@@ -4,13 +4,18 @@ import type {
   DiscordGuildEntry,
   OpenClawConfig,
 } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
-import { createInternalTestClient } from "../internal/test-builders.test-support.js";
+import {
+  attachRestMock,
+  createInternalTestClient,
+} from "../internal/test-builders.test-support.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { resolveDiscordChannelInfo } from "./message-channel-info.js";
 import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
@@ -201,6 +206,60 @@ it.each([
     ).toEqual({ deny: [row.denied] });
   });
 });
+
+it.each([
+  { subject: "a channel", event: "rename", lookup: "later", channelId: "2465" },
+  { subject: "a channel", event: "reconnect", lookup: "pending", channelId: "2466" },
+  { subject: "a thread's parent", event: "rename", lookup: "pending", channelId: "2467" },
+  { subject: "a thread's parent", event: "reconnect", lookup: "later", channelId: "2468" },
+])(
+  "keeps the new name of $subject after a $event with a $lookup channel lookup",
+  async ({ subject, event, lookup, channelId }) => {
+    const isParent = subject !== "a channel";
+    const original = { id: channelId, type: ChannelType.GuildText, name: "general" };
+    const renamed = { ...original, name: "renamed" };
+    const client = createInternalTestClient();
+    const response = createDeferred<typeof original>();
+    const get = vi.fn(() => response.promise);
+    attachRestMock(client, { get });
+    const channels = {
+      general: { tools: { allow: ["exec"] } },
+      renamed: { tools: { deny: ["exec"] } },
+    };
+    const policy = () =>
+      resolveDiscordGroupToolPolicy({
+        cfg: { channels: { discord: { guilds: { "145": { channels } } } } },
+        groupSpace: "145",
+        groupId: isParent ? "358" : channelId,
+        groupParentId: isParent ? channelId : undefined,
+        groupChannel: isParent ? "#title" : "#general",
+      });
+
+    const first = resolveDiscordChannelInfo(client, channelId);
+    if (lookup === "later") {
+      response.resolve(original);
+      await first;
+      expect(policy()).toEqual({ allow: ["exec"] });
+    }
+    await client.dispatchGatewayEvent(
+      event === "reconnect"
+        ? GatewayDispatchEvents.GuildCreate
+        : GatewayDispatchEvents.ChannelUpdate,
+      event === "reconnect" ? { id: "145", channels: [renamed] } : renamed,
+    );
+    if (lookup === "later") {
+      clearDiscordChannelInfoCacheForTest();
+      get.mockResolvedValue(renamed);
+      await expect(resolveDiscordChannelInfo(client, channelId)).resolves.toMatchObject({
+        name: "renamed",
+      });
+    } else {
+      response.resolve(original);
+      await first;
+    }
+    expect(policy()).toEqual({ deny: ["exec"] });
+  },
+);
 
 type ThreadOpenerCase = {
   name: string;

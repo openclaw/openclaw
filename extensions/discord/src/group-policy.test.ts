@@ -108,7 +108,7 @@ describe("discord group policy", () => {
     const context = {
       cfg: createCfg({ guilds, accounts: { work: { guilds } } }),
       groupSpace: "guild",
-      groupId: "999",
+      groupId: "2470",
       groupChannel: "#ops",
     };
 
@@ -128,6 +128,19 @@ describe("discord group policy", () => {
     expectPolicy({ ...thread, groupParentId: "555" }, denied.tools, true);
     recordDiscordChannelName("555", "ops");
     expectPolicy({ ...thread, groupParentId: "555", groupChannel: "#title" }, allowed.tools, false);
+  });
+
+  it("matches a channel by its current name, not the name a turn started with", () => {
+    const channel = {
+      cfg: guildConfig({ ...allowed, channels: { ops: denied } }),
+      groupSpace: "guild",
+      groupId: "2471",
+    };
+    expectPolicy({ ...channel, groupChannel: "#ops" }, denied.tools, true);
+    recordDiscordChannelName("2471", "ops");
+    expectPolicy({ ...channel, groupChannel: "#general" }, denied.tools, true);
+    recordDiscordChannelName("2471", "general");
+    expectPolicy({ ...channel, groupChannel: "#ops" }, allowed.tools, false);
   });
 
   it("prefers an id entry over a matching name entry", () => {

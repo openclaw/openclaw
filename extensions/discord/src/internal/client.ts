@@ -320,10 +320,10 @@ export class Client {
 
   private invalidateEntityCacheForGatewayEvent(type: string, data: unknown): void {
     if (type === GUILD_CREATE_EVENT) {
-      // A fresh identify replays no missed renames; the guild snapshot carries the current names.
       const { channels } = asRecord(data);
       for (const channel of Array.isArray(channels) ? channels.map(asRecord) : []) {
         if (typeof channel.id === "string" && typeof channel.name === "string") {
+          this.entityEntries.delete(`channel:${channel.id}`);
           recordDiscordChannelName(channel.id, channel.name);
         }
       }
@@ -345,7 +345,6 @@ export class Client {
       const id = kind === "guild-emojis" ? raw.guild_id : raw.id;
       if (typeof id === "string") {
         this.entityEntries.delete(`${kind}:${id}`);
-        // A rename applies to tool policy at once: a background completion may follow no new message.
         if (type === CHANNEL_UPDATE_EVENT && typeof raw.name === "string") {
           recordDiscordChannelName(id, raw.name);
         }

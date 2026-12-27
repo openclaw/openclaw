@@ -88,11 +88,9 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
   let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
   if (channelKey === undefined) {
-    // Members choose a thread's title, so it never selects a name key; its parent's name does,
-    // as on ingress.
     const channelName = params.groupParentId
       ? getDiscordChannelName(params.groupParentId)
-      : params.groupChannel;
+      : (getDiscordChannelName(params.groupId) ?? params.groupChannel);
     const nameKey = resolveDiscordChannelNameKey(channels, channelName);
     channelKey =
       nameKey !== undefined &&
