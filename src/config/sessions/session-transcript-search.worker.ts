@@ -190,8 +190,8 @@ function* readSessionTranscriptSearch(
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
   const recentWindow = params.recentWindow === true && params.order !== "recent";
-  const metadataSessionKeys: string[] | undefined =
-    recentWindow && params.sessionKeys && !filtered ? [] : undefined;
+  const metadataSessionKeys =
+    recentWindow && params.sessionKeys && !filtered ? new Set<string>() : undefined;
   let archivedTranscriptsExcluded = 0;
   if (filtered || metadataSessionKeys) {
     const flush = function* (
@@ -217,7 +217,7 @@ function* readSessionTranscriptSearch(
       .groupBy("window.session_key");
     if (metadataSessionKeys) {
       for (const row of executeSqliteQuerySync(database.db, groupedCold).rows) {
-        metadataSessionKeys.push(row.session_key);
+        metadataSessionKeys.add(row.session_key);
         archivedTranscriptsExcluded += Number(row.count);
       }
     } else if (postgres) {
@@ -625,14 +625,21 @@ function* readSessionTranscriptSearch(
     } else {
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const windowedCandidates = candidates.$if(scanWindowed, (builder) => {
-        const newestIds = (terms: Expression<SqlBool>[], count: number) =>
-          executeSqliteQuerySync(
+        const newestIds = (terms: Expression<SqlBool>[], count: number) => {
+          const rows = executeSqliteQuerySync(
             database.db,
             eligibleRows(expression.and(terms), terms.length > 0)
-              .select("mapped.id")
+              .select(["mapped.id", "window.session_key"])
               .orderBy(terms.length ? fullText.identity(textIndex) : "mapped.id", "desc")
               .limit(count),
-          ).rows.map((row) => row.id);
+          ).rows;
+          if (metadataSessionKeys && (scanTruncated || rows.length > SESSION_SEARCH_SCAN_WINDOW)) {
+            for (const row of rows) {
+              metadataSessionKeys.add(row.session_key);
+            }
+          }
+          return rows.map((row) => row.id);
+        };
         const windowIds = newestIds(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1);
         const firstOlderId =
           windowIds.length > SESSION_SEARCH_SCAN_WINDOW ? windowIds.pop() : undefined;
@@ -764,7 +771,7 @@ function* readSessionTranscriptSearch(
   if (metadataSessionKeys && hits.length > limit) {
     for (const hit of hits) {
       if (!pageHits.includes(hit)) {
-        metadataSessionKeys.push(hit.sessionKey);
+        metadataSessionKeys.add(hit.sessionKey);
       }
     }
   }
@@ -773,7 +780,7 @@ function* readSessionTranscriptSearch(
     found: true,
     hits: pageHits,
     truncated: hits.length > limit || scanTruncated,
-    ...(metadataSessionKeys && !scanTruncated && { metadataSessionKeys }),
+    ...(metadataSessionKeys && { metadataSessionKeys: [...metadataSessionKeys] }),
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
 }
