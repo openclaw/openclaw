@@ -178,12 +178,16 @@ function renderProviderNoticeRow(text: string, detail?: string) {
   );
 }
 
-function providerIdentities(card: ModelProviderCard) {
+function actionableProviderIds(card: ModelProviderCard) {
   return [
     ...card.credentialProviderIds,
     ...Object.values(card.profileProviderIds),
     ...(card.catalogProviderIds ?? []),
   ];
+}
+
+function searchableProviderIds(card: ModelProviderCard) {
+  return [...card.configKeys, ...actionableProviderIds(card)];
 }
 
 export function ModelProviders(props: ModelProvidersViewProps) {
@@ -194,7 +198,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       if (!isProviderUsable(card)) {
         continue;
       }
-      for (const id of new Set(providerIdentities(card))) {
+      for (const id of new Set(actionableProviderIds(card))) {
         if (!providerSignInRejected(card, id)) {
           ids.set(normalizeProviderId(id), card.id);
         }
@@ -209,7 +213,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       return fallback;
     }
     return props.cards.some((card) =>
-      providerIdentities(card).some((id) => normalizeProviderId(id) === provider),
+      searchableProviderIds(card).some((id) => normalizeProviderId(id) === provider),
     )
       ? provider
       : fallback;
@@ -418,7 +422,7 @@ function ProviderAccess(
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
   const matchingCards = createMemo(() =>
     props.cards.filter((card) =>
-      [card.id, card.displayName, ...providerIdentities(card)].some((value) =>
+      [card.id, card.displayName, ...searchableProviderIds(card)].some((value) =>
         value.toLocaleLowerCase().normalize("NFC").includes(query()),
       ),
     ),

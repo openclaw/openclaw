@@ -341,25 +341,22 @@ it.each([false, true])(
     expect(pull.isConnected).toBe(true);
     expect(catalog.compareDocumentPosition(pull) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    mount(
+    for (const regional of [
       {
-        ...loaded,
-        cards: [
-          {
-            ...shared,
-            credentialProviderIds: ["minimax", "minimax-cn"],
-            rejectedKeyProviders: ["minimax-cn"],
-          },
-        ],
+        credentialProviderIds: ["minimax", "minimax-cn"],
+        rejectedKeyProviders: ["minimax-cn"],
       },
-      container,
-    );
-    expect(accounts.value).toBe(edited ? "mini" : "minimax-cn");
-    expect(catalog.value).toBe(edited ? "mini" : "minimax-cn");
-    expect(container.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(
-      edited ? 2 : 1,
-    );
-    expect(regionalAction()).toBe("Connect");
+      { configKeys: ["minimax-cn"] },
+    ]) {
+      mount({ ...loaded, cards: [{ ...shared, ...regional }] }, container);
+      expect(accounts.value).toBe(edited ? "mini" : "minimax-cn");
+      expect(catalog.value).toBe(edited ? "mini" : "minimax-cn");
+      expect(container.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(
+        edited ? 2 : 1,
+      );
+      expect(container.querySelector('[data-provider-id="minimax"]')).not.toBeNull();
+      expect(regionalAction()).toBe("Connect");
+    }
   },
 );
 
