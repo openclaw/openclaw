@@ -4,7 +4,7 @@ import { isErrno } from "../infra/errno.js";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
 import { normalizeWindowsTaskIdentity } from "./constants.js";
 import { assertTaskInspectionDeadline, readTaskFileBytes } from "./schtasks-inspection-deadline.js";
-import { readInventoriedScheduledTaskCommand } from "./schtasks-layout.js";
+import { readInventoriedScheduledTaskCommand, resolveTaskName } from "./schtasks-layout.js";
 import { listScheduledTasks, type ScheduledTaskSnapshot } from "./schtasks-state-probe.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
@@ -48,15 +48,16 @@ export function observeScheduledTaskInventory(
     return bytes;
   };
   return {
-    readCommand(
-      env: GatewayServiceEnv,
-      task: ScheduledTaskSnapshot,
-      onContent: (content: string) => void,
-    ) {
+    readCommand(env: GatewayServiceEnv, onContent: (content: string) => void) {
       readRegistration = true;
+      const taskPath = resolveTaskName(env);
+      const actions = definitions?.get(normalizeWindowsTaskIdentity(taskPath));
+      if (!actions) {
+        throw new Error("Scheduled Task actions were not observed in this inventory.");
+      }
       return readInventoriedScheduledTaskCommand(
         env,
-        task,
+        { taskPath, actions, state: null },
         deadline,
         async (file) => decodeWindowsLauncherScript({ buffer: await readBytes(file) }),
         onContent,

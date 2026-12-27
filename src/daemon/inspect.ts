@@ -598,7 +598,7 @@ async function scanGatewayServices(
             recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
           };
           const command = registrations
-            ? await registrations.readCommand(taskEnv, task, onLauncherContent)
+            ? await registrations.readCommand(taskEnv, onLauncherContent)
             : await readScheduledTaskCommand(taskEnv, {
                 requireEffective: true,
                 requireLoaded: true,
