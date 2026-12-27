@@ -280,6 +280,7 @@ export function preparePluginToolExecutionCapabilities(params: {
               }
               await spec.prepareCurrent?.();
               for (const assertInstallation of checks) {
+                assertCurrent();
                 await assertInstallation(spec);
               }
               assertCurrent();
