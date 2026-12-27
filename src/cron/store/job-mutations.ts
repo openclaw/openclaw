@@ -66,7 +66,7 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number; requireScriptRoom?: (sessionKey: string) => void };
+> & { nowMs: number; requireScriptRoom?: (jobId: string, sessionKey: string) => void };
 
 export function cronCreatorChannelRequiredError() {
   return new TypeError(
@@ -546,15 +546,10 @@ export function planCronJobMutation(
           explicitlyMutatesToolsAllow ||
           !isDeepStrictEqual(required, resolveCronCreatorReauthorization(previousJob)))
       ) {
-        if (required === true) {
+        if (required === true || !snapshot.requireScriptRoom) {
           throw cronCreatorChannelRequiredError();
         }
-        if (options.scriptRoomSessionKey !== required.scriptRoomSessionKey) {
-          if (!snapshot.requireScriptRoom) {
-            throw cronCreatorChannelRequiredError();
-          }
-          snapshot.requireScriptRoom(required.scriptRoomSessionKey);
-        }
+        snapshot.requireScriptRoom(nextJob.id, required.scriptRoomSessionKey);
       }
       if (
         previousJob?.ownerTransferPending &&

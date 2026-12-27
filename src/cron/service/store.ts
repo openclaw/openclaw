@@ -421,6 +421,21 @@ export async function readCronScriptRooms(
   );
 }
 
+export async function confirmCronScriptRooms(
+  state: CronServiceState,
+  candidates: ReadonlyMap<string, string>,
+  source?: ReturnType<typeof captureCronJobMutationSource>,
+) {
+  const rooms = await readCronScriptRooms(state, candidates.values(), source);
+  const confirmed = new Map<string, string>();
+  for (const [id, key] of candidates) {
+    if (rooms.has(key)) {
+      confirmed.set(id, key);
+    }
+  }
+  return confirmed;
+}
+
 export async function prepareCronJobMutation(
   state: CronServiceState,
   source: ReturnType<typeof captureCronJobMutationSource>,
@@ -430,27 +445,26 @@ export async function prepareCronJobMutation(
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
   source.assertCurrent();
-  let scriptRoomSessionKey: string | undefined;
+  const roomCandidates = new Map<string, string>();
   const plan = planCronJobMutation(
     state.store!,
     mutation,
     {
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
-      requireScriptRoom: (key) => {
-        scriptRoomSessionKey = key;
+      requireScriptRoom: (id, key) => {
+        roomCandidates.set(id, key);
       },
     },
     prepareDelivery,
   );
-  if (scriptRoomSessionKey && (mutation.kind === "update" || mutation.kind === "add")) {
-    // The commit worker replays this plan synchronously against the current job.
-    // Carry only the checked owner key. Execution rereads the room and its policy.
-    const rooms = await readCronScriptRooms(state, [scriptRoomSessionKey], source);
-    if (!rooms.has(scriptRoomSessionKey)) {
+  if (roomCandidates.size) {
+    // Only a bulk restore can skip an individual missing room. Its worker
+    // rechecks each reviewed revision before consuming that job's owner key.
+    snapshot.scriptRooms = await confirmCronScriptRooms(state, roomCandidates, source);
+    if (mutation.kind !== "reauthorize-openclaw-id" && !snapshot.scriptRooms.size) {
       throw cronCreatorChannelRequiredError();
     }
-    mutation.options.scriptRoomSessionKey = scriptRoomSessionKey;
   }
   const schedule =
     mutation.kind === "add"

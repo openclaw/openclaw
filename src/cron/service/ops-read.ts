@@ -28,7 +28,7 @@ import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
-import { captureCronJobMutationSource, ensureLoaded, readCronScriptRooms } from "./store.js";
+import { captureCronJobMutationSource, confirmCronScriptRooms, ensureLoaded } from "./store.js";
 
 async function readSnapshot(
   state: CronServiceState,
@@ -72,27 +72,13 @@ async function readSnapshot(
   });
 }
 
-async function confirmedScriptJobs(
-  state: CronServiceState,
-  candidates: ReadonlyMap<string, string>,
-) {
-  const rooms = await readCronScriptRooms(state, candidates.values());
-  const ids = new Set<string>();
-  for (const [id, key] of candidates) {
-    if (rooms.has(key)) {
-      ids.add(id);
-    }
-  }
-  return ids;
-}
-
 export async function status(state: CronServiceState) {
   return await locked(state, async () => {
     const { status: summary, roomCandidates } = await readSnapshot(state);
     if (!roomCandidates.size) {
       return summary;
     }
-    const confirmed = await confirmedScriptJobs(state, roomCandidates);
+    const confirmed = await confirmCronScriptRooms(state, roomCandidates);
     return Object.freeze({
       ...summary,
       reauthorizationRequired: summary.reauthorizationRequired - confirmed.size,
@@ -330,10 +316,10 @@ export async function listPage(
         // pages to the same room decisions, including off-page rows.
         const { jobs: sortedJobs, roomCandidates } = snapshot;
         const confirmed = roomCandidates.size
-          ? await confirmedScriptJobs(state, roomCandidates)
+          ? await confirmCronScriptRooms(state, roomCandidates)
           : undefined;
         const snapshotRevision = confirmed?.size
-          ? sha256StableValue([snapshot.snapshotRevision, ...confirmed]).digest
+          ? sha256StableValue([snapshot.snapshotRevision, ...confirmed.keys()]).digest
           : snapshot.snapshotRevision;
         const total = sortedJobs.length;
         const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));

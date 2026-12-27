@@ -37,7 +37,7 @@ import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
-import { planCronJobMutation } from "./job-mutations.js";
+import { cronCreatorChannelRequiredError, planCronJobMutation } from "./job-mutations.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { revokeCronJobStandingGrants, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
@@ -294,7 +294,15 @@ export function mutateCronJobsInWorker(
   const scheduler = input.snapshot.scheduler
     ? installCronSchedulerSnapshot(input.storeKey, input.snapshot.scheduler, database.path)
     : getCronSchedulerSnapshot(input.storeKey, database.path);
-  const mutationSnapshot = { ...scheduler?.config, nowMs: input.snapshot.nowMs };
+  const mutationSnapshot = {
+    ...scheduler?.config,
+    nowMs: input.snapshot.nowMs,
+    requireScriptRoom(jobId: string, sessionKey: string) {
+      if (input.snapshot.scriptRooms?.get(jobId) !== sessionKey) {
+        throw cronCreatorChannelRequiredError();
+      }
+    },
+  };
   const preconditionJob = input.preconditionJob
     ? {
         ...input.preconditionJob,

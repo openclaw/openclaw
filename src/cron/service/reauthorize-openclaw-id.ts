@@ -1,4 +1,5 @@
 import type {
+  CronJobMutation,
   CronReauthorization,
   CronReauthorizationResult,
 } from "../store/job-mutations.types.js";
@@ -10,6 +11,7 @@ import {
   captureCronJobMutationSource,
   ensureLoadedForOperation,
   persistCronJobMutation,
+  prepareCronJobMutation,
 } from "./store.js";
 
 export async function reauthorizeOpenClawIdJobs(
@@ -41,16 +43,19 @@ export async function reauthorizeOpenClawIdJobs(
     if (accepted.length === 0) {
       return result;
     }
+    const jobMutation: CronJobMutation = { kind: "reauthorize-openclaw-id", jobs: accepted };
+    const jobMutationSnapshot = {
+      nowMs: state.deps.nowMs(),
+      scheduler: await captureCronSchedulerSnapshot(state, undefined, source),
+    };
+    await prepareCronJobMutation(state, source, jobMutation, jobMutationSnapshot);
     await persistCronJobMutation({
       state,
       source,
       method: "cron.update",
       assertCurrent: check,
-      jobMutation: { kind: "reauthorize-openclaw-id", jobs: accepted },
-      jobMutationSnapshot: {
-        nowMs: state.deps.nowMs(),
-        scheduler: await captureCronSchedulerSnapshot(state, undefined, source),
-      },
+      jobMutation,
+      jobMutationSnapshot,
       afterPublish(outcome) {
         if (!outcome) {
           throw new Error("Missing automation reauthorization result.");

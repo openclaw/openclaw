@@ -20,6 +20,8 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
@@ -1473,6 +1475,89 @@ it("restores paused and enabled main events with their reviewed delivery after r
         expect(saved.state.lastRunAtMs).toBeUndefined();
       }
       expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    },
+    0,
+    current,
+  );
+});
+
+it("restores only reviewed scripts with an available creator room after reset", async () => {
+  const { previous, current, retired } = resetOwnerFixture();
+  await withSharedOwner(
+    async ({ cron, admin, context, source, readJobs }) => {
+      const add = (sessionKey: string, enabled = true) =>
+        cron.add(
+          {
+            ...jobInput,
+            enabled,
+            owner: { agentId: "main", sessionKey, accountId: "work" },
+            payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+          },
+          {
+            createdActor: profileActor("gateway-owner"),
+            operatorSource: {
+              ...source,
+              snapshot: { ...source.snapshot, openclawIdPrincipal: retired },
+            },
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "work",
+            }),
+          },
+        );
+      const sessionKey = "agent:main:fork:recorded";
+      replaceSessionEntrySync(
+        {
+          sessionKey,
+          agentId: "main",
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        },
+        {
+          sessionId: "fork-session",
+          updatedAt: Date.now(),
+          forkSource: {
+            sessionKey: "agent:main:telegram:group:dev",
+            sessionId: "source-session",
+            conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+          },
+        },
+      );
+      const ready = await add(sessionKey);
+      const missing = await add("agent:main:fork:missing");
+      const paused = await add("agent:main:fork:paused", false);
+      const changed = await add(sessionKey);
+      await cron.suspendOpenClawIdJobs(previous, () => {});
+      const before = (await readJobs()).jobs;
+      const jobs = before.map((job) => ({
+        id: job.id,
+        revision: job.id === changed.id ? "stale" : resolveCronJobConfigRevision(job),
+      }));
+      const result = await dispatchGatewayRequestInProcess(
+        "cron.reauthorize",
+        { jobs },
+        { client: admin, context, hasCurrentClientAuthority: () => true },
+      );
+      expect(result).toEqual({
+        restored: [
+          { id: ready.id, enabled: true },
+          { id: paused.id, enabled: false },
+        ],
+        skipped: expect.arrayContaining([
+          { id: missing.id, reason: "approval-required" },
+          { id: changed.id, reason: "changed" },
+        ]),
+      });
+      cron.stop();
+      const after = (await readJobs()).jobs;
+      for (const { id, enabled, scheduledToolPolicy } of [ready, paused]) {
+        const saved = after.find((job) => job.id === id);
+        expect(saved).toMatchObject({ enabled, scheduledToolPolicy });
+        expect(saved?.openClawIdSuspension).toBeUndefined();
+        expect(saved?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(current);
+      }
+      for (const { id } of [missing, changed]) {
+        expect(after.find((job) => job.id === id)).toEqual(before.find((job) => job.id === id));
+      }
     },
     0,
     current,

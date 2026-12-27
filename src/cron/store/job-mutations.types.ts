@@ -35,7 +35,6 @@ type CronJobMutationOptions = Pick<
   operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
-  scriptRoomSessionKey?: string;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };
@@ -73,6 +72,7 @@ export type CronJobMutation =
 export type CronJobMutationSnapshot = {
   nowMs: number;
   scheduler?: CronSchedulerSnapshot;
+  scriptRooms?: ReadonlyMap<string, string>;
 };
 
 export type CronJobMutationPlan = {
