@@ -267,10 +267,10 @@ export class ChatComposerPersistence {
         if (after && after !== live) {
           await after.restoring;
         }
-        if (!owned()) {
-          return;
-        }
-        if (persistCapturedChatComposerStateResult(state, captured, cleared) !== "persisted") {
+        if (
+          !owned() ||
+          persistCapturedChatComposerStateResult(state, captured, cleared) !== "persisted"
+        ) {
           return;
         }
         const pane = resolveReplacement();
@@ -409,14 +409,14 @@ export class ChatComposerPersistence {
     this.#pending = null;
     const stored = this.#adoptStoredBaseline(state);
     const draft = chatDraftForPersistence(state);
+    const hasFiles = Boolean(state.chatAttachments?.length);
     const stagedFiles =
-      state.client?.recoveryScopeReady === true &&
-      stagedRevision !== undefined &&
+      hasFiles &&
       stagedRevision === this.#committedDraftRevision &&
-      Boolean(stored?.attachmentVersion) &&
-      (state.chatAttachments?.length ?? 0) > 0;
+      state.client?.recoveryScopeReady === true &&
+      Boolean(stored?.attachmentVersion);
     this.#durableRestoreProtected =
-      (!stagedFiles && (state.chatAttachments?.length ?? 0) > 0) ||
+      (hasFiles && !stagedFiles) ||
       (stored?.draft ?? "") !== draft.chatMessage ||
       !matchesStoredMetadata(
         stored,

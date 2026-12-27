@@ -27,12 +27,14 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { selectFile } from "./chat-attachment-picker.test-support.ts";
 import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-support.ts";
 import {
   createDeliveryAttachmentBatch,
@@ -78,6 +80,7 @@ import {
 } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
+const PickerBlob = window.Blob;
 useChatSendBrowserFixture();
 
 function admissionFixture(
@@ -1684,7 +1687,10 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
       expectDefined(
         [...page.querySelectorAll("openclaw-chat-pane")].find(
           (candidate) =>
-            candidate.presented && candidate.sessionKey === sessionKey && candidate.composerReady,
+            candidate.active &&
+            candidate.presented &&
+            candidate.sessionKey === sessionKey &&
+            candidate.composerReady,
         ),
         "visible composer",
       ),
@@ -1693,12 +1699,22 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
     const state = expectDefined(
       states.mock.results
         .flatMap((result) => (result.type === "return" ? [result.value] : []))
-        .findLast((host) => host.sessionKey === sessionKey),
+        .findLast((host) => host.sessionKey === sessionKey && host.isSubmitPanePresented?.()),
       "chat state",
     );
     return { pane, state };
   };
   return { original, elsewhere, send, context, mountPage, visit };
+}
+
+function typeComposerDraft(editor: HTMLTextAreaElement, value: string) {
+  editor.select();
+  const input = { bubbles: true, inputType: "insertText", data: value };
+  expect(editor.dispatchEvent(new InputEvent("beforeinput", { ...input, cancelable: true }))).toBe(
+    true,
+  );
+  editor.value = value;
+  editor.dispatchEvent(new InputEvent("input", input));
 }
 
 it.each([
@@ -1721,6 +1737,7 @@ it.each([
 ] as const)(
   "settles only the captured composer after a parked upload finishes offscreen: %s",
   async (outcome) => {
+    vi.stubGlobal("localStorage", createStorageMock());
     const returnedEarly = outcome.startsWith("returned before admission");
     const recalled = outcome.endsWith("keyboard recall");
     const evicted = returnedEarly || outcome.startsWith("evicted ");
@@ -1807,9 +1824,12 @@ it.each([
     const revised = "Unsent revision";
     const newBytes = "data:application/pdf;base64,bmV3";
     if (outcome === "new caption" || outcome === "evicted newer" || outcome === "retyped caption") {
-      state.handleChatDraftChange(revised);
+      const editor = expectDefined(pane.composerElement, "original composer");
+      typeComposerDraft(editor, revised);
+      expect(state.chatMessage).toBe(revised);
       if (outcome === "retyped caption") {
-        state.handleChatDraftChange(caption);
+        typeComposerDraft(editor, caption);
+        expect(state.chatMessage).toBe(caption);
       }
     } else if (outcome === "new file") {
       const replacement = registerChatAttachmentPayload({
@@ -1840,8 +1860,16 @@ it.each([
     }
     const otherFile = createStagedAttachment("other-conversation");
     other.state.chatAttachments = [otherFile];
-    other.state.handleChatDraftChange(caption);
+    typeComposerDraft(expectDefined(other.pane.composerElement, "other composer"), caption);
     other.state.composerDraftChanged?.();
+    const verifyOtherComposer = () => {
+      const editor = expectDefined(other.pane.composerElement, "other composer");
+      expect(other.pane.contains(editor)).toBe(true);
+      expect(editor.value).toBe(caption);
+      expect(other.state.chatMessage).toBe(caption);
+      expect(other.state.chatAttachments).toEqual([otherFile]);
+    };
+    await vi.waitFor(verifyOtherComposer);
     const switched =
       outcome === "account changed"
         ? vi
@@ -1885,21 +1913,40 @@ it.each([
       });
       if (outcome === "returned before admission with retyped caption") {
         for (const next of [revised, caption]) {
-          editor.value = next;
-          editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+          typeComposerDraft(editor, next);
           expect(early.state.chatMessage).toBe(next);
         }
       } else if (outcome === "returned before admission with replacement file") {
         within(early.pane).getByRole("button", { name: "Remove brief.pdf" }).click();
-        const picker = expectDefined(
-          early.pane.querySelector<HTMLInputElement>("input.agent-chat__file-input"),
-          "file picker",
-        );
-        Object.defineProperty(picker, "files", {
-          configurable: true,
-          value: [new File(["%PDF-2.0\n"], "brief.pdf", { type: file.mimeType })],
+        const picker = await vi.waitFor(() => {
+          expect(early.pane.presented && early.pane.active).toBe(true);
+          expect(early.state.chatAttachments).toHaveLength(0);
+          expect(early.pane.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
+          const input = expectDefined(
+            early.pane.querySelector<HTMLInputElement>("input.agent-chat__file-input"),
+            "file picker",
+          );
+          expect(input.disabled).toBe(false);
+          return input;
         });
-        picker.dispatchEvent(new Event("change", { bubbles: true }));
+        const replacement = new File(["%PDF-2.0\n"], "brief.pdf", { type: file.mimeType });
+        const readable = new PickerBlob([await replacement.arrayBuffer()], {
+          type: replacement.type,
+        });
+        const readerBlob = vi.fn((selected: Blob) =>
+          selected === replacement ? readable : selected,
+        );
+        vi.stubGlobal(
+          "FileReader",
+          class extends FileReader {
+            override readAsDataURL(selected: Blob) {
+              super.readAsDataURL(readerBlob(selected));
+            }
+          },
+        );
+        picker.click();
+        selectFile(picker, replacement);
+        expect(readerBlob).toHaveBeenCalledWith(replacement);
         await vi.waitFor(() => {
           expect(early.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
             "data:application/pdf;base64,JVBERi0yLjAK",
@@ -1914,7 +1961,7 @@ it.each([
       if (early) {
         expect(other.state.chatMessage).toBe(caption);
       } else {
-        await vi.waitFor(() => expect(other.pane.composerElement?.value).toBe(caption));
+        await vi.waitFor(verifyOtherComposer);
       }
       expect(other.state.chatAttachments).toEqual([otherFile]);
       expect(send).not.toHaveBeenCalled();
