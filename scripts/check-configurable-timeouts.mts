@@ -1092,6 +1092,27 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       : -1;
   }
   function collectRequestObjects(node: ts.Node, breaks?: State[]): boolean {
+    if (breaks && ts.isTryStatement(node) && node.finallyBlock) {
+      const pending: State[] = [];
+      const entered = state;
+      state = new Map(entered);
+      const normal = collectRequestObjects(node.tryBlock, pending);
+      const afterTry = state;
+      if (node.catchClause) {
+        state = new Map(entered);
+      }
+      const recovered = node.catchClause && collectRequestObjects(node.catchClause.block, pending);
+      const fallthrough =
+        normal && recovered ? joinWrites(entered, afterTry, state) : normal ? afterTry : state;
+      for (const exit of pending) {
+        state = exit;
+        if (collectRequestObjects(node.finallyBlock, breaks)) {
+          breaks.push(state);
+        }
+      }
+      state = fallthrough;
+      return collectRequestObjects(node.finallyBlock, breaks) && Boolean(normal || recovered);
+    }
     if (breaks && ts.isBreakStatement(node) && !node.label) {
       breaks.push(new Map(state));
       return false;

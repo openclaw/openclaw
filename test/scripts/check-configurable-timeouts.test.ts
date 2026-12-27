@@ -28,6 +28,24 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "cleanup-override",
+      "const opts={};while(true){try{opts.timeout=5000;break;}finally{opts.timeout=cfg.timeout;}}axios.get(url,opts);",
+      null,
+    ],
+    [
+      "ts",
+      "cleanup-fixed",
+      "const opts={};while(true){try{opts.timeout=cfg.timeout;break;}finally{opts.timeout=5000;}}axios.get(url,opts);",
+      true,
+    ],
+    [
+      "ts",
+      "cleanup-read",
+      "const opts={};while(true){try{opts.timeout=5000;break;}finally{close();}}axios.get(url,opts);",
+      true,
+    ],
+    [
+      "ts",
       "try-break",
       "async function run(){while(true){try{await connect();break;}catch(error){log(error);}}axios.get(url,{timeout:5000});}",
       true,
