@@ -123,6 +123,7 @@ export abstract class NewSessionModelSelection {
   contextWindow = "";
   thinkingLevel = "";
   private withheldThinkingLevel = "";
+  private catalogWithheld = false;
   fastMode: FastMode | undefined;
   cyberAccessProgram: CyberAccessProgram | undefined;
 
@@ -340,7 +341,21 @@ export abstract class NewSessionModelSelection {
     const target = model
       ? resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)
       : resolveDraftDefaultModelTarget(options);
-    if (!remembered || !isDraftCatalogAnswered(options.metadata, target)) {
+    const restricted = options.modelSelectionPolicy?.restricted;
+    if (!remembered) {
+      return;
+    }
+    if (
+      !isDraftCatalogAnswered(
+        options.metadata,
+        target,
+        model || restricted ? undefined : options.agent,
+        model || restricted ? undefined : options.defaults,
+      )
+    ) {
+      if (this.catalogWithheld && this.withheldThinkingLevel) {
+        this.thinkingLevel = this.withheldThinkingLevel;
+      }
       return;
     }
     const { thinkingLevel } = reconcileDraftModelSelection({
@@ -352,6 +367,7 @@ export abstract class NewSessionModelSelection {
     });
     this.thinkingLevel = thinkingLevel;
     this.withheldThinkingLevel = thinkingLevel ? "" : remembered;
+    this.catalogWithheld = !thinkingLevel;
   }
 
   protected selectModelIntent(
@@ -415,9 +431,7 @@ export abstract class NewSessionModelSelection {
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      ...(this.thinkingLevel || !this.withheldThinkingLevel
-        ? { thinkingLevel: this.thinkingLevel }
-        : {}),
+      ...(this.withheldThinkingLevel ? {} : { thinkingLevel: this.thinkingLevel }),
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}

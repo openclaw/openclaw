@@ -860,6 +860,54 @@ it.each([
   expect(stored()).toBe("high");
 });
 
+it.each([
+  { pendingProviders: ["openai"], models: effortModels },
+  { refreshFailed: true, models: [] },
+])("sends a withheld effort again when a later answer is partial %#", async (partial) => {
+  const { control, load, request, publish, emitCatalogChanged, stored, save, offered } =
+    setupRemembered({ ...rememberedAgent, thinkingLevels: levels(["low", "high"]) });
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+  save({ thinkingLevel: "medium" });
+
+  request.mockResolvedValue(partial);
+  emitCatalogChanged();
+
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  offered().onFastModeSelect?.("on", "new-session:main");
+  expect(stored()).toBe("medium");
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+});
+
+it.each([{ pendingProviders: ["openai"] }, { refreshFailed: true }])(
+  "treats a partial answer without the inherited runtime row as unanswered %#",
+  async (partial) => {
+    const { control, load, request, stored, save, offered } = setupRemembered({
+      ...rememberedAgent,
+      agentRuntime: { id: "alternative", source: "agent" },
+      thinkingLevels: levels(["low", "high"]),
+    });
+    request.mockResolvedValue({ models: rememberedCatalog(["low", "medium"]), ...partial });
+    save({ thinkingLevel: "high" });
+
+    load();
+
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    await waitForFast(() => expect(request).toHaveBeenCalled());
+    flush();
+    expect(control.thinkingLevel).toBe("high");
+    expect(offered().thinkingDefaults?.thinkingLevels?.map((level) => level.id)).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(stored()).toBe("high");
+  },
+);
+
 it("does not move an effort to the default model when a restricted model is revoked", async () => {
   const { control, load, request, emitCatalogChanged, choose } = setupRemembered();
   const restricted = (models: ModelCatalogEntry[]) => ({

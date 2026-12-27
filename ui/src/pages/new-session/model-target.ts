@@ -27,6 +27,7 @@ import {
   type ChatThinkingTarget,
 } from "../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
+import { resolveModelRuntimeEntry } from "../../lib/model-runtime-choice.ts";
 import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
 
 registerNewSessionSetupEnglish();
@@ -55,9 +56,44 @@ type DraftModelControlSelection = {
   fastMode?: FastMode;
 };
 
+function resolveDraftInheritedRuntime(
+  target: DraftModelTarget | null,
+  agent?: GatewayAgentRow,
+  defaults?: SessionsListResult["defaults"],
+) {
+  const model = target?.model ?? agent?.model?.primary;
+  const matchingDefaults =
+    defaults?.model === model && defaults?.modelProvider === (target?.provider ?? undefined)
+      ? defaults
+      : undefined;
+  return {
+    matchingDefaults,
+    agentRuntime:
+      agent?.agentRuntime ?? matchingDefaults?.agentRuntime ?? target?.entry?.agentRuntime,
+  };
+}
+
+function hasDraftRuntimeRow(
+  entry: ModelCatalogEntry | undefined,
+  runtime: string | undefined,
+): boolean {
+  if (!entry) {
+    return false;
+  }
+  if (!runtime || runtime === "auto" || runtime === "default") {
+    return true;
+  }
+  return (
+    (!entry.agentRuntime?.id && !entry.runtimeChoices?.length) ||
+    resolveModelRuntimeEntry(entry, runtime) !== undefined
+  );
+}
+
 export function isDraftCatalogAnswered(
   metadata: NewSessionModelMetadata,
   target: DraftModelTarget | null,
+  agent?: GatewayAgentRow,
+  defaults?: SessionsListResult["defaults"],
 ): boolean {
   const pending = metadata.pendingProviders ?? [];
   if (!metadata.hasSnapshot || metadata.displayOnly) {
@@ -66,7 +102,8 @@ export function isDraftCatalogAnswered(
   if (!metadata.catalog.length && (metadata.refreshFailed || pending.length)) {
     return false;
   }
-  if (!target || target.entry) {
+  const runtime = resolveDraftInheritedRuntime(target, agent, defaults).agentRuntime?.id;
+  if (!target || hasDraftRuntimeRow(target.entry, runtime)) {
     return true;
   }
   return (
@@ -141,7 +178,12 @@ export function resolveDraftModelControls(params: {
   const inherited = resolveDraftInheritedThinking(
     defaultTarget,
     metadata.catalog,
-    isDraftCatalogAnswered(metadata, defaultTarget),
+    isDraftCatalogAnswered(
+      metadata,
+      defaultTarget,
+      policy?.restricted ? undefined : agent,
+      policy?.restricted ? undefined : defaults,
+    ),
     policy?.restricted ? undefined : agent,
     policy?.restricted ? undefined : defaults,
   );
@@ -220,12 +262,7 @@ function resolveDraftInheritedThinking(
   if (!catalogAnswered) {
     return { session: roster, defaults };
   }
-  const matchingDefaults =
-    defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
-      ? defaults
-      : undefined;
-  const agentRuntime =
-    agent?.agentRuntime ?? matchingDefaults?.agentRuntime ?? target?.entry?.agentRuntime;
+  const { matchingDefaults, agentRuntime } = resolveDraftInheritedRuntime(target, agent, defaults);
   const row = resolveThinkingProfileForSession(
     {
       model: roster.model,
