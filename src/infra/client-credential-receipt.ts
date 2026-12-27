@@ -160,7 +160,11 @@ function rebaseCanonicalReceipt(
   if (!shared || receipt.source?.kind === "independent") {
     return receipt;
   }
-  const relative = !path.isAbsolute(shared.path);
+  const sourcePaths =
+    !storing && rootPath && !path.isAbsolute(rootPath) && path.win32.isAbsolute(rootPath)
+      ? path.win32
+      : path;
+  const relative = !sourcePaths.isAbsolute(shared.path);
   if (
     relative &&
     (!rootPath ||
@@ -175,9 +179,9 @@ function rebaseCanonicalReceipt(
   if (!rootPath) {
     return receipt;
   }
-  const root = resolvePathViaExistingAncestorSync(rootPath);
-  const absolute = path.resolve(root, shared.path);
-  const descendant = path.relative(root, absolute);
+  const root = sourcePaths === path ? resolvePathViaExistingAncestorSync(rootPath) : rootPath;
+  const absolute = sourcePaths.resolve(root, shared.path);
+  const descendant = storing ? path.relative(root, absolute) : "";
   const portable =
     descendant &&
     !path.isAbsolute(descendant) &&
