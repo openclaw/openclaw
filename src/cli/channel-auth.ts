@@ -293,6 +293,7 @@ export async function runChannelLogout(
     );
     result = null;
   }
+  const fromGateway = result !== null;
   if (!result) {
     const account = await resolveChannelAccount({ plugin, cfg, accountId });
     result = await logoutAccount({
@@ -304,8 +305,11 @@ export async function runChannelLogout(
   }
   const scope = sanitizeForLog(`${plugin.id}/${accountId}`);
   if (result.unknownAccount === true) {
+    const accounts = fromGateway
+      ? `openclaw channels status --channel ${channelId} --json`
+      : "openclaw channels list --json";
     throw new Error(
-      `No ${sanitizeForLog(channelId)} account "${sanitizeForLog(accountId)}" is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels list --json")}\` to see account IDs.`,
+      `No ${sanitizeForLog(channelId)} account "${sanitizeForLog(accountId)}" is configured, so no saved auth was cleared. Run \`${formatCliCommand(accounts)}\` to see account IDs.`,
     );
   }
   runtime.log(
