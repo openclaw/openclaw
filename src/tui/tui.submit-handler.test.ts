@@ -174,6 +174,25 @@ describe("createEditorSubmitHandler", () => {
     },
   );
 
+  it.each([
+    ["!?? Really?", false],
+    ["!!!", false],
+    ["!!", false],
+    ["![diagram](image.png)", false],
+    ["![diagram][ref]", false],
+    ["!! false", true],
+    ["!echo hi", true],
+    ["![ -f notes.txt ]", true],
+  ])("routes %j to the local shell: %s", (input, shell) => {
+    const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
+      createRealEditorSubmitHarness(vi.fn(() => ({ status: "allowed" as const })));
+    editor.setText(input);
+    editor.handleInput("\r");
+    const [used, unused] = shell ? [handleBangLine, sendMessage] : [sendMessage, handleBangLine];
+    expect(used).toHaveBeenCalledExactlyOnceWith(input);
+    expectUnused(handleCommand, unused, onSubmitError);
+  });
+
   it("continues to route slash commands while chat is busy", () => {
     const { editor, handleCommand, sendMessage, onBlockedMessageSubmit, onSubmit } =
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });

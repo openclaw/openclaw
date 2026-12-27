@@ -115,6 +115,7 @@ import { clearPendingSubmit, type TuiChatSubmitSnapshot } from "./tui-submit-sta
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
+  isLocalShellInput,
   shouldEnableWindowsGitBashPasteFallback,
   type TuiSubmitAction,
 } from "./tui-submit.js";
@@ -2205,7 +2206,7 @@ async function runConfiguredTui(
     if (!trimmed || value.includes("\n")) {
       return true;
     }
-    if (value.startsWith("!") && value.trimEnd() !== "!") {
+    if (isLocalShellInput(value)) {
       return false;
     }
     return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
