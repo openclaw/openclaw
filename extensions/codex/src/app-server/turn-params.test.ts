@@ -11,6 +11,12 @@ import {
 import { buildThreadResumeParams } from "./thread-requests.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 
+const messageToolHintsMock = vi.hoisted(() => vi.fn((): string[] => []));
+vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
+  resolveChannelMessageToolHints: messageToolHintsMock,
+}));
+
 type TurnParams = Parameters<typeof buildTurnStartParams>[0];
 type TurnOptions = Parameters<typeof buildTurnStartParams>[1];
 const paramsForTurn = (config?: TurnParams["config"], overrides: Partial<TurnParams> = {}) =>
@@ -33,10 +39,13 @@ const deliveryValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =
   turn.additionalContext?.openclaw_source_delivery?.value;
 const temporalValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =>
   turn.additionalContext?.openclaw_temporal_context?.value;
+const noMessageToolHints =
+  "No channel message-tool guidance applies to this turn; ignore any earlier channel message-tool guidance.";
 
 afterEach(() => {
   resetThreadLifecycleTestFixtures();
   vi.restoreAllMocks();
+  messageToolHintsMock.mockReturnValue([]);
 });
 
 it("keeps required-root native environments disabled on warm native turns", async () => {
@@ -123,6 +132,7 @@ it("uses the configured user timezone on every turn without changing cron input"
   expect(firstTurn.input).toEqual(textInput("run exactly"));
   expect(firstTurn.additionalContext).toEqual({
     openclaw_active_computer: activeComputer,
+    openclaw_message_tool_hints: application(noMessageToolHints),
     openclaw_source_delivery: sourceDelivery,
     openclaw_temporal_context: application(
       "## Temporal Context\nCurrent date: 2026-09-01\nTime zone: America/Los_Angeles\nFor the exact current time, use `session_status`.",
@@ -275,6 +285,45 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
   expect(deliveryValue(operatorTurn)).not.toContain("final=false");
   expect(operatorTurn.input).toEqual(textInput(paramsForTurn().prompt));
 });
+
+it.each([
+  { messageChannel: "line", messageProvider: undefined },
+  { messageChannel: undefined, messageProvider: "line" },
+])(
+  "sends current-account message-tool hints via %j and clears them when unavailable",
+  async (channelParams) => {
+    const params = paramsForTurn(undefined, { ...channelParams, agentAccountId: "work" });
+    messageToolHintsMock.mockReturnValue(["Prefer quick replies for short choices."]);
+    const options = turnOptions({
+      messageToolAvailable: true,
+      preserveNativeTurnSettings: true,
+    });
+    const hinted = await buildTurnStartParams(params, options);
+    expect(messageToolHintsMock).toHaveBeenCalledWith({
+      cfg: params.config,
+      channel: "line",
+      accountId: "work",
+    });
+    expect(hinted.additionalContext?.openclaw_message_tool_hints).toEqual(
+      application(
+        "Channel message-tool guidance for this turn (replaces earlier channel message-tool guidance):\nPrefer quick replies for short choices.",
+      ),
+    );
+    expect(hinted.input).toEqual(textInput(params.prompt));
+    const unavailable = await buildTurnStartParams(
+      params,
+      turnOptions({ messageToolAvailable: false, preserveNativeTurnSettings: true }),
+    );
+    expect(unavailable.additionalContext?.openclaw_message_tool_hints).toEqual(
+      application(noMessageToolHints),
+    );
+    messageToolHintsMock.mockReturnValue([]);
+    const empty = await buildTurnStartParams(params, options);
+    expect(empty.additionalContext?.openclaw_message_tool_hints).toEqual(
+      application(noMessageToolHints),
+    );
+  },
+);
 
 it.each([
   [undefined, undefined],

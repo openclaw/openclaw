@@ -1,0 +1,4 @@
+49
+# Regression coverage for native Codex channel message-tool hints (#233717):
+# current-account hint delivery, messageProvider fallback, and clear semantics
+# when the message tool is unavailable or the channel has no hints.
