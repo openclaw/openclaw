@@ -646,8 +646,13 @@ struct ChatSessionsCodingTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(
             raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
-        #expect(ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false) ==
-            Array(raw.dropLast()))
+        let unanswered = ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false)
+        guard unanswered.count == 2, case let .completedWork(log)? = unanswered.last else {
+            Issue.record("Expected the unanswered turn to keep one activity group")
+            return
+        }
+        #expect(unanswered.first == raw.first && log.isActivityRun)
+        #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
     }
 
     @Test(arguments: [

@@ -533,7 +533,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertTrue(work.isActivityRun)
         XCTAssertEqual(
             transcript.toolItems(in: work.messages, live: []).map(\.id),
-            ["stop", "wait", "view", "send", "card"])
+            ["stop", "wait", "view", "send"])
     }
 
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
