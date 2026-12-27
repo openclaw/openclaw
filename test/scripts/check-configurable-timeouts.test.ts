@@ -75,6 +75,16 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/local-options.ts",
     "function send() { const options = { timeoutMs: 1300 }; return request(options); }",
   );
+  write(
+    "src/frozen.ts",
+    [
+      "const defaults = Object.freeze({ timeoutMs: 1000 });",
+      "request({ timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
+      "const options = Object.freeze({ timeoutMs: 1600 });",
+      "request(options);",
+      "request(Object.freeze({ timeoutMs: 1700 }));",
+    ].join("\n"),
+  );
   write("apps/ios/Client.swift", "request.timeoutInterval = 42");
   write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
   write("apps/linux/worker.py", "request(url, timeout=3)");
@@ -98,6 +108,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
+    "src/frozen.ts:3 fixed timeoutMs: 1600",
+    "src/frozen.ts:5 fixed timeoutMs: 1700",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
     "src/spread.ts:1 fixed timeoutMs: 5000",
   ]);

@@ -63,6 +63,16 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
   return cancels(callback) || Boolean(visit(callback));
 }
 
+function isObjectFreeze(callee: ts.Expression) {
+  const node = unwrapExpression(callee);
+  return (
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "Object" &&
+    node.name.text === "freeze"
+  );
+}
+
 function fixedTimeouts(source: ts.SourceFile) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
@@ -110,6 +120,8 @@ function fixedTimeouts(source: ts.SourceFile) {
       if (initializer) {
         collectOptions(initializer, keys, seen);
       }
+    } else if (ts.isCallExpression(node) && isObjectFreeze(node.expression) && node.arguments[0]) {
+      collectOptions(node.arguments[0], keys, seen);
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen);
     } else if (ts.isConditionalExpression(node)) {
@@ -137,7 +149,10 @@ function fixedTimeouts(source: ts.SourceFile) {
     }
   }
   function collectRequestObjects(node: ts.Node): void {
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+    if (
+      (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
+      ts.isNewExpression(node)
+    ) {
       for (const argument of node.arguments ?? []) {
         collectOptions(argument, new Set(), new Set());
       }
