@@ -310,12 +310,13 @@ export async function runRecallSubagent(params: {
       abortErr.name = "AbortError";
       throw abortErr;
     }
-    const rawReply = (result.payloads ?? [])
+    const payloadText = (result.payloads ?? [])
       .filter((payload) => payload.isError !== true)
       .map((payload) => payload.text?.trim() ?? "")
       .filter(Boolean)
       .join("\n")
       .trim();
+    const rawReply = payloadText && (result.meta.finalAssistantVisibleText?.trim() || payloadText);
     if (artifactSessionFile) {
       await persistActiveMemoryTranscriptArtifact({
         sources: transcriptSources,

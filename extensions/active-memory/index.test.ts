@@ -783,6 +783,29 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("reads only the helper's final message, not its narration between searches", async () => {
+    registerPluginConfig({ logging: true });
+    const sessionKey = seedRecallSession("narrated-recall");
+    const narration = "The first search found only flight notes. I'll retry.";
+    const mockNarratedReply = (finalText: string) =>
+      mockRun(async ({ sessionFile }) => {
+        await writeUsableMemoryTranscript(sessionFile, "The user likes aisle seats.");
+        return {
+          payloads: [{ text: `${narration}\n\n${finalText}` }],
+          meta: { finalAssistantVisibleText: finalText },
+        };
+      });
+
+    mockNarratedReply("NONE");
+    expect((await runRecall(sessionKey))?.prependContext).toBeUndefined();
+    expectLinesToContain(getActiveMemoryLines(sessionKey), "status=no_relevant_memory");
+
+    mockNarratedReply("User prefers aisle seats.");
+    const context = (await runRecall(seedRecallSession("narrated-summary")))?.prependContext;
+    expect(context).toContain("User prefers aisle seats.");
+    expect(context).not.toContain(narration);
+  });
+
   it("propagates the parent turn's sender identity into the recall run", async () => {
     await runRecall({
       sessionKey: "agent:main:telegram:direct:12345",
