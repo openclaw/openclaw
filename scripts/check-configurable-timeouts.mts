@@ -1135,7 +1135,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
   }
-  const imports = new Map<string, { binding: ts.Node; module: string; method?: string }>();
+  type ImportBinding = { binding: ts.Node; module: string; method?: string };
+  const imports = new Map<string, ImportBinding>();
+  const timerImports = new Map<string, ImportBinding>();
   for (const [name, value] of constants) {
     const init = unwrapExpression(value);
     if (
@@ -1155,33 +1157,38 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
     const module = statement.moduleSpecifier.text;
     const clause = statement.importClause;
+    if (!clause || clause.phaseModifier === ts.SyntaxKind.TypeKeyword) {
+      continue;
+    }
+    const bindings = [
+      "bun",
+      "axios",
+      "child_process",
+      "node:child_process",
+      "node:http",
+      "node:https",
+      "http",
+      "https",
+    ].includes(module)
+      ? imports
+      : timerImports;
     if (
-      !clause ||
-      clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
-      ![
-        "bun",
-        "axios",
-        "child_process",
-        "node:child_process",
-        "node:http",
-        "node:https",
-        "http",
-        "https",
-      ].includes(module)
+      bindings === timerImports &&
+      !/^(?:node:)?(?:net|tls|http2|timers\/promises)$/u.test(module)
     ) {
       continue;
     }
     if (clause.name) {
-      imports.set(clause.name.text, { binding: clause, module });
+      bindings.set(clause.name.text, { binding: clause, module });
     }
     const named = clause.namedBindings;
     if (named && ts.isNamespaceImport(named)) {
-      imports.set(named.name.text, { binding: named, module });
+      bindings.set(named.name.text, { binding: named, module });
     } else if (named) {
       for (const binding of named.elements) {
         const method = (binding.propertyName ?? binding.name).text;
         if (!binding.isTypeOnly) {
-          imports.set(binding.name.text, {
+          bindings.set(binding.name.text, {
             binding,
             module,
             method: method === "default" ? undefined : method,
@@ -1190,14 +1197,38 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
   }
-  function imported(node: ts.Expression) {
-    const item = ts.isIdentifier(node) ? imports.get(node.text) : undefined;
+  function imported(node: ts.Expression, bindings = imports) {
+    const item = ts.isIdentifier(node) ? bindings.get(node.text) : undefined;
     return item &&
       checker
         .getSymbolAtLocation(node)
         ?.declarations?.some((decl) => decl.resolve() === item.binding)
       ? item
       : undefined;
+  }
+  function timerMember(node: ts.Expression) {
+    const receiver = ts.isPropertyAccessExpression(node) ? node.expression : node;
+    const origin = imported(receiver) ?? imported(receiver, timerImports);
+    if (!origin) {
+      return undefined;
+    }
+    const member = ts.isPropertyAccessExpression(node)
+      ? !origin.method && node.name.text
+      : origin.method;
+    return member ? origin.module.replace(/^node:/u, "") + "." + member : undefined;
+  }
+  function isDeadlineReceiver(receiver: ts.Identifier) {
+    const value = resolveObjectInitializer(receiver);
+    if (!value || (!ts.isCallExpression(value) && !ts.isNewExpression(value))) {
+      return false;
+    }
+    const member = timerMember(value.expression);
+    return ts.isNewExpression(value)
+      ? member === "net.Socket" || member === "tls.TLSSocket" || member === "http.ClientRequest"
+      : member !== undefined &&
+          /^(?:net\.(?:connect|createConnection)|(?:tls|http2)\.connect|https?\.(?:request|get|createServer))$/u.test(
+            member,
+          );
   }
   function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
@@ -1352,7 +1383,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
-      if (callee === "AbortSignal.timeout") {
+      if (
+        ts.isIdentifier(node.expression) &&
+        (timerImports.has(node.expression.text) || constants.has(node.expression.text)) &&
+        timerMember(
+          unwrapExpression(constantAt(node.expression, constants, checker) ?? node.expression),
+        ) === "timers/promises.setTimeout"
+      ) {
+        check(callee, node.arguments[0], true);
+      } else if (callee === "AbortSignal.timeout") {
         check(callee, node.arguments[0]);
       } else if (
         [
@@ -1365,10 +1404,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ) {
         check(callee, node.arguments[1]);
       } else if (
-        /^[a-zA-Z_$][a-zA-Z0-9_$]*\.setTimeout$/u.test(callee) &&
-        !["window.setTimeout", "globalThis.setTimeout"].includes(callee)
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.name.text === "setTimeout" &&
+        !["window", "globalThis"].includes(node.expression.expression.text)
       ) {
-        check(callee, node.arguments[0]);
+        check(callee, node.arguments[0], !isDeadlineReceiver(node.expression.expression));
       } else if (
         /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) &&
         cancelsWork(node.arguments[0])

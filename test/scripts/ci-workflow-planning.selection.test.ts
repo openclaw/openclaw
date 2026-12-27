@@ -5,7 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
-import { detectChangedScope } from "../../scripts/ci-changed-scope.mjs";
+import { detectChangedScope, isCiDocumentationPath } from "../../scripts/ci-changed-scope.mjs";
 import { decodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import { CI_MANIFEST_FIXTURE_TARGETS } from "./ci-workflow-manifest.test-support.js";
@@ -16,6 +16,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -844,6 +845,50 @@ describe("release fast lane", () => {
 
 describe("ci workflow guards", () => {
   describe("conditional check families", () => {
+    it.each([
+      { file: "apps/ios/Sources/SessionKey.swift", ratchets: true },
+      { file: "apps/android/app/src/main/java/ai/openclaw/app/SessionKey.kt", ratchets: true },
+      { file: "apps/ios/Tests/ActiveChatSessionPresentationTests.swift", ratchets: false },
+      { file: "apps/android/app/src/test/java/ai/openclaw/app/SessionKeyTest.kt", ratchets: false },
+      { file: "apps/macos/README.md", ratchets: false },
+      {
+        file: "apps/android/app/src/main/java/ai/openclaw/app/i18n/NativeStringResources.kt",
+        ratchets: false,
+        bot: true,
+      },
+    ])(
+      "routes hosted native baseline ratchets without Node fanout: $file",
+      ({ file, ratchets, bot }) => {
+        const scope = runCiChangedScopeFixture([file], "pull_request");
+        const outputPath = path.join(tempDirs.make("ci-native-ratchets-"), "manifest.out");
+        const result = runWorkflowCommand(testNodeExecPath, ["scripts/ci-build-manifest.mjs"], {
+          env: {
+            ...Object.fromEntries(
+              Object.entries(scope).map(([key, value]) => [
+                `OPENCLAW_CI_${key.toUpperCase()}`,
+                value,
+              ]),
+            ),
+            GITHUB_OUTPUT: outputPath,
+            OPENCLAW_CI_EVENT_NAME: "pull_request",
+            OPENCLAW_CI_REPOSITORY: "openclaw/openclaw",
+            OPENCLAW_CI_HEAD_REPOSITORY: "openclaw/openclaw",
+            OPENCLAW_CI_PR_AUTHOR_TYPE: bot ? "Bot" : "User",
+            OPENCLAW_CI_DOCS_ONLY: String(isCiDocumentationPath(file)),
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(readWorkflowOutputs(outputPath)).toMatchObject({
+          run_baseline_ratchets: String(ratchets),
+          run_node: "false",
+          run_checks_fast_core: "false",
+          run_check: "false",
+          run_checks_node_core_dist: "false",
+          run_checks_node_core_nondist: "false",
+        });
+      },
+    );
+
     it.each([false, true])(
       "keeps narrow global guards required after dependency setup (failure=%s)",
       (failure) => {

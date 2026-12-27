@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withTestTimeout } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 
 const mocks = vi.hoisted(() => ({
@@ -49,7 +49,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import {
   buildDashboardSessionTitleSource,
@@ -630,11 +630,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const transcript = createDeferredCore<null>();
       mocks.readTranscript.mockReturnValueOnce(transcript.promise);
       const naming = pendingLabel();
-      const checkout = createDeferredCore();
+      const waiters: Array<{ waitMs?: number; checkout: Deferred }> = [];
       let busy = stage === "model start";
-      const withSource: WorktreeSourceStage = async (run, { waitMs = 30_000 } = {}) => {
+      const withSource: WorktreeSourceStage = async (run, acquisition) => {
         if (busy) {
-          await withTestTimeout(checkout.promise, waitMs, "Checkout is busy");
+          const checkout = createDeferredCore();
+          waiters.push({ waitMs: acquisition?.waitMs, checkout });
+          await checkout.promise;
         }
         return run({ assertCurrent: vi.fn<() => void>() });
       };
@@ -649,7 +651,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         waitBudget,
         onError: vi.fn(),
       });
-      const dashboard = maybeGenerateDashboardSessionTitle(params);
+      const settled = vi.fn<(result: boolean) => void>();
+      const dashboard = maybeGenerateDashboardSessionTitle(params).then(settled);
       try {
         await vi.advanceTimersByTimeAsync(300);
         transcript.resolve(null);
@@ -660,15 +663,22 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         }
         await vi.advanceTimersByTimeAsync(699);
         expect(sessionTitleRequests.isPending(params)).toBe(true);
+        expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        await expect(Promise.race([dashboard, Promise.resolve("still waiting")])).resolves.toBe(
-          false,
-        );
+        waiters
+          .find(({ waitMs }) => waitMs === 700)
+          ?.checkout.reject(new Error("Checkout is busy"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+        expect(waiters.map(({ waitMs }) => waitMs)).toEqual([700, 3_000]);
         await vi.advanceTimersByTimeAsync(1_500);
       } finally {
         transcript.resolve(null);
         naming.resolve("Release Planning");
-        checkout.resolve();
+        busy = false;
+        for (const { checkout } of waiters) {
+          checkout.resolve();
+        }
         await Promise.all([worktree, dashboard]);
       }
       await expect(worktree).resolves.toBeUndefined();

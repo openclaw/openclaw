@@ -57,6 +57,8 @@ function eligible(file: string) {
   return (
     file !== SCRIPT &&
     !isTestOnlyPath(file) &&
+    file !== "src/gateway/live-agent-probes.ts" &&
+    file !== "src/gateway/gateway-cli-backend.live-probe-helpers.ts" &&
     !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
     !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
       file,

@@ -1,7 +1,29 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
 
 describe("operation timeout catalog", () => {
+  it("publishes the Gateway cron naming operations but not the live agent probe budgets", () => {
+    const files = [
+      "src/gateway/live-agent-probes.ts",
+      "src/gateway/gateway-cli-backend.live-probe-helpers.ts",
+      "src/gateway/server-methods/cron-add.ts",
+    ];
+    const operations = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"),
+      })),
+    )
+      .filter((row) => row.surface === "operation" || row.surface === "env")
+      .map((row) => [row.key, row.fallback]);
+
+    expect(operations).toEqual([
+      ["gateway.cron-add-naming", "runtime-dependent"],
+      ["session-title", 5000],
+    ]);
+  });
+
   it("does not promote a nested runtime config to a top-level setting", () => {
     const rows = buildTimeoutCatalog(
       [

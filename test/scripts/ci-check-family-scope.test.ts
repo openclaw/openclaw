@@ -21,14 +21,31 @@ it.each(
     "docs/.generated/sqlite-session-transcript-schema-baseline.sha256": {
       additionalGroups: ["source-contracts"],
     },
+    "apps/ios/Sources/SessionKey.swift": {
+      mode: "scoped",
+      baselineRatchets: true,
+      checkTasks: ["guards"],
+      fastTasks: ["bundled-protocol"],
+      additionalGroups: [],
+      types: false,
+      ...noTs,
+    },
+    "apps/ios/Tests/ActiveChatSessionPresentationTests.swift": { baselineRatchets: false },
+    "apps/android/app/src/androidTest/java/ai/openclaw/app/SettingsTest.kt": {
+      baselineRatchets: false,
+    },
+    "apps/macos/README.md": { baselineRatchets: false },
     [`${kit}/OpenClawNativeState/OpenClawNativeStateSQLite.swift`]: {
       additionalGroups: ["boundaries"],
+      baselineRatchets: true,
     },
     "apps/macos/Sources/OpenClaw/Storage.swift": {
       additionalGroups: ["runtime-topology-architecture"],
+      baselineRatchets: true,
     },
     "apps/android/app/src/main/java/ai/openclaw/app/protocol/OpenClawProtocolConstants.kt": {
       fastTasks: ["bundled-protocol"],
+      baselineRatchets: true,
     },
     "packages/normalization-core/src/record-coerce.ts": {
       checkTasks: expect.arrayContaining(["npm-lock"]),

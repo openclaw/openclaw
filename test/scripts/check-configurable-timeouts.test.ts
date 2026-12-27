@@ -57,6 +57,54 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       true,
     ],
     ["ts", "opaque-send", "const payload={};payload.timeoutMs=5000;client.send(payload);", false],
+    [
+      "ts",
+      "measurement-pause",
+      'import timers from "node:timers/promises"; await timers.setTimeout(31_000);',
+      false,
+    ],
+    [
+      "ts",
+      "namespace-pause",
+      'import * as socket from "timers/promises"; await socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "imported-pause",
+      'import { setTimeout as pause } from "node:timers/promises"; const withTimeout = pause; await withTimeout(5000, 42);',
+      false,
+    ],
+    [
+      "ts",
+      "aliased-pause",
+      'import timers from "node:timers/promises"; const sleep = timers.setTimeout; await sleep(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "unknown-timer",
+      'import net from "node:net"; const socket = net.connect(443); function run(socket) { socket.setTimeout(5000); }',
+      false,
+    ],
+    [
+      "ts",
+      "socket-deadline",
+      'import net from "node:net"; const wire = net.connect(443); wire.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "request-deadline",
+      'import { request as send } from "node:https"; const req = send(url); req.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "client-deadline",
+      'import * as http2 from "node:http2"; const client = http2.connect(url); client.setTimeout(5000);',
+      true,
+    ],
     ["ts", "callback-http", "http.request(url, {timeout:5000}, onResponse)", true],
     [
       "ts",
@@ -1187,7 +1235,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write(
     "src/extra.ts",
-    "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
+    'import { Socket } from "node:net"; const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); const socket = new Socket(); socket.setTimeout(8000);',
   );
   const warnings: string[] = [];
   const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
