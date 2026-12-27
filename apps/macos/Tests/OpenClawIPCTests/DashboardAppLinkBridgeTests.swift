@@ -51,7 +51,7 @@ struct DashboardAppLinkBridgeTests {
             contentWorld: DashboardAppLinkMessageHandler.world,
             name: DashboardAppLinkMessageHandler.name)
         controller.show(url: server.url(), auth: auth)
-        try await DashboardTestWait.document(controller, "app-link document")
+        try await controller.waitForDocumentLoad()
         #expect(controller.canDeliverNativeCommands)
         let pageHasHandler = try await controller.webView.callAsyncJavaScript(
             "return typeof window.webkit.messageHandlers.openclawAppLink !== 'undefined';",
