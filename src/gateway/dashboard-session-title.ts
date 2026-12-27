@@ -764,15 +764,23 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     return await runWithAsyncWorkResources(
       async () => {
         const runInGenerationContext = AsyncLocalStorage.snapshot();
-        const pending = await withSource((source) => {
-          params.commitGuard?.();
-          source.assertCurrent();
-          const completion = runInGenerationContext(() =>
-            trackAsyncWork(() => generate(getAsyncWorkSignal())),
-          );
-          void completion.catch(() => undefined);
-          return { completion };
-        });
+        const waitMs =
+          deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
+        if (waitMs !== undefined && waitMs <= 0) {
+          return false;
+        }
+        const pending = await withSource(
+          (source) => {
+            params.commitGuard?.();
+            source.assertCurrent();
+            const completion = runInGenerationContext(() =>
+              trackAsyncWork(() => generate(getAsyncWorkSignal())),
+            );
+            void completion.catch(() => undefined);
+            return { completion };
+          },
+          waitMs === undefined ? undefined : { waitMs },
+        );
         return await finish(entry, await pending.completion, fallbackReady);
       },
       { cancelOnError: true },

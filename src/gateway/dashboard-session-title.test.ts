@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withTestTimeout } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 
 const mocks = vi.hoisted(() => ({
@@ -622,6 +622,47 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       expectCalls(1, mocks.generate);
     },
   );
+
+  it("settles joined dashboard naming at the title deadline while checkout custody is busy", async () => {
+    vi.useFakeTimers();
+    const transcript = createDeferredCore<null>();
+    mocks.readTranscript.mockReturnValueOnce(transcript.promise);
+    const checkout = createDeferredCore();
+    const withSource: WorktreeSourceStage = async (run, { waitMs = 30_000 } = {}) => {
+      await withTestTimeout(checkout.promise, waitMs, "Checkout is busy");
+      return run({ assertCurrent: vi.fn<() => void>() });
+    };
+    const params = {
+      ...titleParams(),
+      cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+    };
+    const waitBudget = { remainingMs: 3_000 };
+    const worktree = generateWorktreeSessionTitle({
+      ...params,
+      withSource,
+      waitBudget,
+      onError: vi.fn(),
+    });
+    const dashboard = maybeGenerateDashboardSessionTitle(params);
+    try {
+      await vi.advanceTimersByTimeAsync(300);
+      transcript.resolve(null);
+      await vi.advanceTimersByTimeAsync(699);
+      expect(sessionTitleRequests.isPending(params)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(Promise.race([dashboard, Promise.resolve("still waiting")])).resolves.toBe(
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(1_500);
+    } finally {
+      transcript.resolve(null);
+      checkout.resolve();
+      await Promise.all([worktree, dashboard]);
+    }
+    await expect(worktree).resolves.toBeUndefined();
+    expect(waitBudget.remainingMs).toBe(1_500);
+    expectCalls(0, mocks.generate, mocks.patch);
+  });
 
   it("does not start another model call from a read overtaken by a successful title write", async () => {
     const naming = pendingLabel();

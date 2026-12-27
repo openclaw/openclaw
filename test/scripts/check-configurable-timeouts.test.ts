@@ -44,6 +44,18 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       "const body=JSON.stringify({timeoutMs:5000});const init=JSON.parse(body);client.request(init);",
       true,
     ],
+    [
+      "ts",
+      "http-custom-json",
+      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500, toJSON() { return {}; } })));',
+      false,
+    ],
+    [
+      "ts",
+      "http-plain-json",
+      'import { request } from "node:http"; request(JSON.parse(JSON.stringify({ timeout: 2500 })));',
+      true,
+    ],
     ["ts", "opaque-send", "const payload={};payload.timeoutMs=5000;client.send(payload);", false],
     ["ts", "callback-http", "http.request(url, {timeout:5000}, onResponse)", true],
     [
@@ -699,17 +711,27 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     const file =
       language === "rs" ? `crates/example/src/${name}.rs` : `scripts/${name}.${language}`;
     write(file, source);
-    return { file, blocks };
+    return { prefix: file + ":", blocks };
   });
+  const dockerfile = [
+    ['LABEL org.opencontainers.image.description="Example: curl --max-time=30"', false],
+    ['RUN echo "Example: curl --max-time=30"', false],
+    ["RUN curl --max-time=30 example.test", true],
+    ["RUN true && \\", null],
+    ["  curl --max-time=30 example.test", true],
+    ["HEALTHCHECK CMD wget --read-timeout=30 example.test", true],
+    ['ENTRYPOINT ["curl", "--max-time=30", "example.test"]', true],
+  ] as const;
+  write("Dockerfile", dockerfile.map(([line]) => line).join("\n"));
+  rows.push(...dockerfile.map(([, blocks], i) => ({ prefix: `Dockerfile:${i + 1} `, blocks })));
   const warnings: string[] = [];
   const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
     warnings.push(message),
   );
-  for (const { file, blocks } of rows) {
-    const hits = (messages: string[]) =>
-      messages.filter((message) => message.startsWith(file + ":"));
-    expect.soft(hits(findings), file).toHaveLength(blocks ? 1 : 0);
-    expect.soft(hits(warnings), file).toHaveLength(blocks === false ? 1 : 0);
+  for (const { prefix, blocks } of rows) {
+    const hits = (messages: string[]) => messages.filter((message) => message.startsWith(prefix));
+    expect.soft(hits(findings), prefix).toHaveLength(blocks ? 1 : 0);
+    expect.soft(hits(warnings), prefix).toHaveLength(blocks === false ? 1 : 0);
   }
 });
 

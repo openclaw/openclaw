@@ -267,89 +267,130 @@ async function shellScanner(resources: DisposableStack) {
   const grammar = createRequire(import.meta.url).resolve("tree-sitter-bash/tree-sitter-bash.wasm");
   const parser = new Parser().setLanguage(await Language.load(grammar));
   resources.defer(() => parser.delete());
-  return function argumentsIn(text: string): Set<number> {
+  function* commandsIn(text: string) {
     const tree = parser.parse(text);
     if (!tree) {
       throw new Error("Could not parse shell script for timeout checks");
     }
-    const argumentsAt = new Set<number>();
     try {
       for (const command of tree.rootNode.descendantsOfType("command")) {
         const name = command.childForFieldName("name");
         if (!name) {
           continue;
         }
-        const words = [name, ...command.childrenForFieldName("argument")].map((node) => {
+        yield [name, ...command.childrenForFieldName("argument")].map((node) => {
           const quoted = /^["']/u.test(node.text) && node.text.at(-1) === node.text[0];
           return {
             value: quoted ? node.text.slice(1, -1) : node.text,
             start: node.startIndex + (quoted ? 1 : 0),
           };
         });
-        let wrapper = true;
-        let duration = false;
-        let wrapperOption: RegExp | undefined;
-        let shell = false;
-        let takesValue: RegExp | undefined;
-        let script = false;
-        let operand = false;
-        for (const { value, start } of words) {
-          if (wrapper) {
-            if (operand) {
-              operand = false;
-              continue;
-            }
-            if (/^(?:-|\w+=)/u.test(value)) {
-              operand = wrapperOption?.test(value) ?? false;
-              continue;
-            }
-            if (duration) {
-              duration = false;
-              wrapperOption = undefined;
-              continue;
-            }
-            const executable = value.slice(value.lastIndexOf("/") + 1);
-            if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
-              wrapperOption = commandOptions.get(executable);
-              continue;
-            }
-            if (/^(?:echo|printf)$/u.test(executable)) {
-              break;
-            }
-            if (executable === "timeout") {
-              argumentsAt.add(start + value.length - executable.length);
-              duration = true;
-              wrapperOption = /^(?:-k|--kill-after|-s|--signal)$/u;
-              continue;
-            }
-            takesValue = commandOptions.get(executable);
-            shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
-            wrapper = false;
-          } else if (script) {
-            for (const offset of argumentsIn(value)) {
-              argumentsAt.add(start + offset);
-            }
-            break;
-          } else if (value === "--") {
-            break;
-          } else if (operand) {
-            operand = false;
-          } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
-            script = true;
-          } else {
-            const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
-            if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
-              argumentsAt.add(start);
-            }
-            operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
-          }
-        }
       }
-      return argumentsAt;
     } finally {
       tree.delete();
     }
+  }
+  return function argumentsIn(
+    text: string,
+    argv?: { value: string; start: number }[],
+  ): Set<number> {
+    const argumentsAt = new Set<number>();
+    for (const words of argv ? [argv] : commandsIn(text)) {
+      let wrapper = true;
+      let duration = false;
+      let wrapperOption: RegExp | undefined;
+      let shell = false;
+      let takesValue: RegExp | undefined;
+      let script = false;
+      let operand = false;
+      for (const { value, start } of words) {
+        if (wrapper) {
+          if (operand) {
+            operand = false;
+            continue;
+          }
+          if (/^(?:-|\w+=)/u.test(value)) {
+            operand = wrapperOption?.test(value) ?? false;
+            continue;
+          }
+          if (duration) {
+            duration = false;
+            wrapperOption = undefined;
+            continue;
+          }
+          const executable = value.slice(value.lastIndexOf("/") + 1);
+          if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
+            wrapperOption = commandOptions.get(executable);
+            continue;
+          }
+          if (/^(?:echo|printf)$/u.test(executable)) {
+            break;
+          }
+          if (executable === "timeout") {
+            argumentsAt.add(start + value.length - executable.length);
+            duration = true;
+            wrapperOption = /^(?:-k|--kill-after|-s|--signal)$/u;
+            continue;
+          }
+          takesValue = commandOptions.get(executable);
+          shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
+          wrapper = false;
+        } else if (script) {
+          for (const offset of argumentsIn(value)) {
+            argumentsAt.add(start + offset);
+          }
+          break;
+        } else if (value === "--") {
+          break;
+        } else if (operand) {
+          operand = false;
+        } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
+          script = true;
+        } else {
+          const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
+          if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
+            argumentsAt.add(start);
+          }
+          operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
+        }
+      }
+    }
+    return argumentsAt;
   };
+}
+
+function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shellScanner>>) {
+  const offsets = new Set<number>();
+  const logicalLines = text.replace(/\\[ \t]*\r?\n(?:[ \t]*(?:#[^\n]*)?\r?\n)*/gu, (continuation) =>
+    " ".repeat(continuation.length),
+  );
+  for (const { 0: line, index } of logicalLines.matchAll(/^.+$/gmu)) {
+    if (
+      /^[ \t]*(?:#[ \t]*escape[ \t]*=[ \t]*`|(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s+.*<<)/iu.test(line)
+    ) {
+      break;
+    }
+    const prefix = /^[ \t]*(?:RUN|CMD|ENTRYPOINT|HEALTHCHECK(?:\s+--\S+)*\s+CMD)\s+/iu.exec(line);
+    if (!prefix) {
+      continue;
+    }
+    const start = index + prefix[0].length;
+    const body = text.slice(start, index + line.length);
+    let argv;
+    if (body.startsWith("[")) {
+      if (!/^\[\s*(?:"[^"\\]*"\s*,\s*)*"[^"\\]*"\s*\]\s*$/u.test(body)) {
+        continue;
+      }
+      argv = Array.from(body.matchAll(/"([^"]*)"/gu), (word) => ({
+        value: word[1]!,
+        start: word.index + 1,
+      }));
+    }
+    for (const offset of scan(body, argv)) {
+      offsets.add(start + offset);
+    }
+  }
+  return offsets;
 }
 
 function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>) {
@@ -557,6 +598,20 @@ function inputForm(
     return "json";
   }
   if (form === "json" && transform === "stringify") {
+    const data = node.arguments?.[0] && unwrapExpression(node.arguments[0]);
+    if (
+      !data ||
+      !ts.isObjectLiteralExpression(data) ||
+      !data.properties.every((property) => {
+        if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) {
+          return false;
+        }
+        const name = getPropertyNameText(property.name);
+        return name !== null && name !== "toJSON" && name !== "__proto__";
+      })
+    ) {
+      return undefined;
+    }
     const argument = node.arguments?.[1];
     if (isNullish(argument, checker)) {
       return () => true;
@@ -1292,10 +1347,15 @@ export async function findNewFixedTimeouts(
       continue;
     }
     const prior = previous && before.get(previous);
-    const shell = file.endsWith(".sh") ? (bash ??= await shellScanner(resources)) : undefined;
+    const shell =
+      file.endsWith(".sh") || file === "Dockerfile"
+        ? (bash ??= await shellScanner(resources))
+        : undefined;
     const scan = (source: string): TimeoutHit[] => {
       if (!jsSource.test(file)) {
-        return nativeTimeouts(file, source, shell?.(source));
+        const args =
+          shell && (file === "Dockerfile" ? dockerfileArguments(source, shell) : shell(source));
+        return nativeTimeouts(file, source, args);
       }
       compiler ??= resources.use(
         new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
