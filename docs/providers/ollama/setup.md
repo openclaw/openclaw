@@ -77,7 +77,9 @@ sidebarTitle: "Setup"
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies. If the installed models cannot chat, setup stops instead. Pull a
       chat model or sign in, then retry.
-    - If the model you name is missing, setup downloads it.
+    - If the model you name is missing, setup downloads it. If the download fails,
+      setup uses an installed chat model with at least 4,000 tokens of context,
+      or stops without saving if none is available.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.

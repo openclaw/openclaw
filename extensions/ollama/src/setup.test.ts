@@ -1082,61 +1082,82 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it("does not persist unavailable local models when the model pull ends before success", async () => {
-    const { body, error } = {
-      body: '{"status":"pulling manifest"}\n',
-      error: "Failed to download missing-model: pull stream ended before success",
-    };
+  it.each([{ tags: [] }, { tags: ["small-chat"] }])(
+    "does not persist an unavailable or undersized model after an incomplete pull ($tags)",
+    async ({ tags }) => {
+      const { body, error } = {
+        body: '{"status":"pulling manifest"}\n',
+        error: "Failed to download missing-model: pull stream ended before success",
+      };
 
-    const { configure, runtime, nextConfig } = startNonInteractive({
-      tags: [],
-      pullResponse: new Response(body, { status: 200 }),
-      fallbackCapabilities: true,
-    });
-
-    await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-      [
-        "No Ollama chat models are available at http://127.0.0.1:11434.",
-        "Pull a chat model first, then re-run setup.",
-      ].join("\n"),
-    );
-    expect(runtime.error).toHaveBeenCalledWith(error);
-    expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
-    expect(runtime.exit).not.toHaveBeenCalled();
-    expect(nextConfig).toEqual({});
-  });
-
-  it("handles embedding models before chat when a requested download fails", async () => {
-    const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);
-    const { configure, runtime } = startNonInteractive(
-      {
+      const { configure, runtime, nextConfig } = startNonInteractive({
+        tags,
+        show: { "small-chat": 2_048 },
+        pullResponse: new Response(body, { status: 200 }),
         fallbackCapabilities: true,
-        tags: [...embeddingNames, "qwen2.5-coder:7b"],
-        capabilities: {
-          ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
-          "qwen2.5-coder:7b": ["tools"],
+      });
+
+      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
+        [
+          "No usable Ollama chat models are available at http://127.0.0.1:11434.",
+          "Pull a chat model with at least 4000 tokens of context, then re-run setup.",
+        ].join("\n"),
+      );
+      expect(runtime.error).toHaveBeenCalledWith(error);
+      expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
+      expect(runtime.exit).not.toHaveBeenCalled();
+      expect(nextConfig).toEqual({});
+    },
+  );
+
+  it.each([
+    { contextWindow: 2_048, contextTokens: undefined, primary: "ollama/qwen2.5-coder:7b" },
+    { contextWindow: 4_000, contextTokens: undefined, primary: "ollama/small-chat" },
+    { contextWindow: 32_768, contextTokens: 2_048, primary: "ollama/qwen2.5-coder:7b" },
+  ])(
+    "skips unusable fallback models with context $contextWindow and allocation $contextTokens",
+    async ({ contextWindow, contextTokens, primary }) => {
+      const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);
+      const { configure, runtime } = startNonInteractive(
+        {
+          fallbackCapabilities: true,
+          tags: [...embeddingNames, "small-chat", "qwen2.5-coder:7b"],
+          show: { "small-chat": contextWindow },
+          capabilities: {
+            ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
+            "small-chat": ["completion"],
+            "qwen2.5-coder:7b": ["tools"],
+          },
+          pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
         },
-        pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
-      },
-      {
-        agents: {
-          defaults: {
-            model: {
-              primary: "openai/gpt-5.6-luna",
-              fallbacks: ["anthropic/claude-sonnet-4-6"],
+        {
+          models: {
+            providers: {
+              ollama: {
+                baseUrl: "http://127.0.0.1:11434",
+                models: [{ ...buildOllamaModelDefinition("small-chat", 32_768), contextTokens }],
+              },
+            },
+          },
+          agents: {
+            defaults: {
+              model: {
+                primary: "openai/gpt-5.6-luna",
+                fallbacks: ["anthropic/claude-sonnet-4-6"],
+              },
             },
           },
         },
-      },
-    );
-    const result = await configure({ customModelId: "missing-model" });
-    expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
-    expect(result.agents?.defaults?.model).toEqual({
-      primary: "ollama/qwen2.5-coder:7b",
-      fallbacks: ["anthropic/claude-sonnet-4-6"],
-    });
-    expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
-  });
+      );
+      const result = await configure({ customModelId: "missing-model" });
+      expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
+      expect(result.agents?.defaults?.model).toEqual({
+        primary,
+        fallbacks: ["anthropic/claude-sonnet-4-6"],
+      });
+      expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
+    },
+  );
 
   it("uses the smallest capable discovered model as the non-interactive default", async () => {
     const { fetchMock, configure } = startNonInteractive({
