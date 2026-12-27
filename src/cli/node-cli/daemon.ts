@@ -46,7 +46,10 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
-import type { GatewayServiceCommandSnapshot } from "../../daemon/service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceCommandSnapshot,
+} from "../../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
@@ -160,13 +163,18 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   managed: GatewayServiceCommandSnapshot,
-  effective: Pick<GatewayServiceCommandSnapshot, "programArguments" | "workingDirectory"> | null,
+  effective: Pick<
+    GatewayServiceCommandConfig,
+    "programArguments" | "workingDirectory" | "managedOverrides"
+  > | null,
 ): { message: string; hints: string[] } | undefined {
   const effectiveWorkingDirectory = effective?.workingDirectory;
+  const launchOverride = effective?.managedOverrides?.launcher;
   const launchers = [managed.programArguments, effective?.programArguments].map(
     (args) => classifyNodeRunLauncher(args)?.kind,
   );
   if (
+    launchOverride === "command" ||
     managed.environment?.OPENCLAW_WRAPPER?.trim() ||
     launchers.some((kind) => kind && kind !== "standalone")
   ) {
@@ -177,7 +185,9 @@ function formatNodeServiceConfigMismatch(
   const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
   if (
     relative &&
-    (!managed.workingDirectory || effectiveWorkingDirectory !== managed.workingDirectory)
+    (!managed.workingDirectory ||
+      launchOverride ||
+      effectiveWorkingDirectory !== managed.workingDirectory)
   ) {
     return undefined;
   }
