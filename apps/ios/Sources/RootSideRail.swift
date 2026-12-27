@@ -26,13 +26,9 @@ struct RootSideRail: View {
 
     var body: some View {
         let isPresented = self.presentation.isPresented
-        let pages = Self.pages(
-            pinned: RootTabs.visiblePinnedSidebarPages(
-                from: self.pinnedPagesStorage,
-                isDesktopAvailable: self.appModel.isDesktopObserveAvailable),
-            slots: Self.room(
-                in: self.presentation,
-                offersShare: self.appModel.chatPresentation.viewModel?.gatewayHasMultiplePeople == true).slots)
+        let slots = Self.room(
+            in: self.presentation,
+            offersShare: self.appModel.chatPresentation.viewModel?.gatewayHasMultiplePeople == true).slots
         ZStack(alignment: .bottom) {
             if isPresented {
                 RootSidebarFooter(
@@ -41,8 +37,12 @@ struct RootSideRail: View {
                     selectDestination: self.selectDestination,
                     openSearch: self.openSearch)
                     .transition(.opacity)
-            } else if self.showsPages, !pages.isEmpty {
-                self.pageSwitcher(pages)
+            } else if self.showsPages, slots > 0 {
+                self.pageSwitcher(Self.pages(
+                    pinned: RootTabs.visiblePinnedSidebarPages(
+                        from: self.pinnedPagesStorage,
+                        isDesktopAvailable: self.appModel.isDesktopObserveAvailable),
+                    slots: slots))
                     .transition(.opacity)
             }
         }
@@ -85,9 +85,9 @@ struct RootSideRail: View {
             : (slots(below: self.headerControlsHeight), true)
     }
 
-    /// Search always takes the last slot.
+    /// Search always takes the last slot, even when it is the only one.
     static func pages(pinned: [RootTabs.SidebarDestination], slots: Int) -> [RootTabs.SidebarDestination] {
-        slots >= 2 ? Array(([.chat] + pinned).prefix(slots - 1)) : []
+        Array(([.chat] + pinned).prefix(max(0, slots - 1)))
     }
 
     private func pageSwitcher(_ pages: [RootTabs.SidebarDestination]) -> some View {

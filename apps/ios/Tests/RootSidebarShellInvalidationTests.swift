@@ -123,7 +123,7 @@ struct RootSidebarShellInvalidationTests {
         host.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
         // Beside the iPhone Duo's vertical bar, the covered card keeps a sliver under the bar.
-        #expect(try #require(positions.leading.last) >= 316 - RootSideRail.coveredCardOverlap)
+        #expect(try (316 - RootSideRail.coveredCardOverlap...316).contains(#require(positions.leading.last)))
 
         presentation.isPresented = false
         try await Task.sleep(for: .seconds(1))
