@@ -4,7 +4,7 @@ import type {
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
 } from "../../api/types.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { ModelSetupConnection } from "./first-run-setup.ts";
 import { captureModelSetupResult, type ModelSetupTaskResult } from "./model-setup-task-result.ts";
 import { MODEL_SETUP_DETECT_TIMEOUT_MS, MODEL_SETUP_VERIFY_TIMEOUT_MS } from "./state.ts";
@@ -97,7 +97,7 @@ export function createModelSetupVerifyRequest() {
             "openclaw.setup.verify",
             { ...(agentId ? { agentId } : {}), ...(modelTarget ? { modelTarget } : {}) },
             {
-              timeoutMs: resolveUiTimeoutMs("ui.model-setup.verify", MODEL_SETUP_VERIFY_TIMEOUT_MS),
+              ...resolveUiRequestTimeoutMs("ui.model-setup.verify", MODEL_SETUP_VERIFY_TIMEOUT_MS),
               signal,
             },
           ),

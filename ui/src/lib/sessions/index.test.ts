@@ -218,12 +218,12 @@ it("excludes lifecycle no-ops from batch deletion results", async () => {
   expect(request).toHaveBeenCalledWith(
     "sessions.delete",
     { key: deletedKey, deleteTranscript: true, archivedOnly: true },
-    { timeoutMs: 10 * 60_000 },
+    { timeoutMs: 10 * 60_000, defaultTimeout: true },
   );
   expect(request).toHaveBeenCalledWith(
     "sessions.delete",
     { key: keptKey, deleteTranscript: true, expectedSessionId: "kept-generation" },
-    { timeoutMs: 10 * 60_000 },
+    { timeoutMs: 10 * 60_000, defaultTimeout: true },
   );
   unsubscribe();
 });

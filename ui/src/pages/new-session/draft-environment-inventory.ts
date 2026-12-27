@@ -15,7 +15,6 @@ export class DraftEnvironmentInventory {
     "ui.new-session.environment-retry",
     CLOUD_PROFILE_RETRY_DELAYS_MS,
   );
-  #retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 
   constructor(
     private readonly input: () => {
@@ -45,8 +44,7 @@ export class DraftEnvironmentInventory {
     const request = {};
     this.#request = request;
     this.#refresh = undefined;
-    globalThis.clearTimeout(this.#retryTimer);
-    this.#retryTimer = undefined;
+    this.#retryWindow.cancel();
     this.#status = "pending";
     const result = skip
       ? Promise.resolve([])
@@ -71,13 +69,7 @@ export class DraftEnvironmentInventory {
           return;
         }
         this.#status = "error";
-        const delayMs = this.#retryWindow.nextDelay();
-        if (delayMs !== undefined) {
-          this.#retryTimer = globalThis.setTimeout(() => {
-            this.#retryTimer = undefined;
-            void this.start();
-          }, delayMs);
-        }
+        this.#retryWindow.schedule(() => void this.start());
       })
       .finally(() => {
         if (this.#request === request) {
@@ -113,8 +105,6 @@ export class DraftEnvironmentInventory {
     if (clear) {
       this.environments = null;
     }
-    globalThis.clearTimeout(this.#retryTimer);
-    this.#retryTimer = undefined;
     this.#retryWindow.reset();
   }
 }

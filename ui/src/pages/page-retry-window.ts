@@ -1,32 +1,49 @@
-import { configuredUiTimeoutMs } from "../lib/ui-timeouts.ts";
+import { OperationRetryWindow } from "../lib/operation-retry-window.ts";
 
-export class PageRetryWindow {
+export class PageRetryWindow extends OperationRetryWindow {
   #attempt = 0;
-  #deadline: number | undefined;
+  #timer: ReturnType<typeof globalThis.setTimeout> | undefined;
 
   constructor(
-    private readonly key: `ui.${string}`,
+    key: `ui.${string}`,
     private readonly delays: readonly [number, ...number[]],
     private readonly defaultRetries = delays.length,
-  ) {}
-
-  reset(): void {
-    this.#attempt = 0;
-    this.#deadline = undefined;
+  ) {
+    super(key);
   }
 
-  nextDelay(): number | undefined {
-    const now = performance.now();
-    if (this.#attempt === 0) {
-      const waitMs = configuredUiTimeoutMs(this.key);
-      this.#deadline = waitMs === undefined ? undefined : now + waitMs;
+  get scheduled(): boolean {
+    return this.#timer !== undefined;
+  }
+
+  cancel(): void {
+    globalThis.clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+
+  override reset(): void {
+    this.cancel();
+    this.#attempt = 0;
+    super.reset();
+  }
+
+  schedule(retry: () => void, exhausted?: () => void): void {
+    if (this.scheduled) {
+      return;
     }
-    if (
-      this.#deadline === undefined ? this.#attempt >= this.defaultRetries : now >= this.#deadline
-    ) {
-      return undefined;
+    const delay = this.delays[Math.min(this.#attempt, this.delays.length - 1)]!;
+    if (!this.admits(delay, this.#attempt < this.defaultRetries)) {
+      exhausted?.();
+      return;
     }
-    const delay = this.delays[Math.min(this.#attempt++, this.delays.length - 1)]!;
-    return this.#deadline === undefined ? delay : Math.min(delay, this.#deadline - now);
+    this.#attempt++;
+    this.#timer = globalThis.setTimeout(() => {
+      this.#timer = undefined;
+      if (this.admits(0, true)) {
+        retry();
+      } else {
+        exhausted?.();
+      }
+    }, delay);
   }
 }

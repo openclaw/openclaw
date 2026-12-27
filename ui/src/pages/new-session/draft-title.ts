@@ -4,7 +4,7 @@ import { isThinTitleOpening } from "../../../../src/shared/session-title-opening
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { isTarget, routeKey } from "./catalog-target.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftSubmissionFlow } from "./draft-submission-flow.ts";
@@ -101,6 +101,7 @@ export function createNewSessionTitle(
     pending = false;
     active = true;
     try {
+      const budget = resolveUiRequestTimeoutMs("session-title", 15_000);
       const result = await preparing.client.request<{ title: string | null }>(
         "sessions.title.prepare",
         {
@@ -109,7 +110,8 @@ export function createNewSessionTitle(
           ...(preparing.model ? { model: preparing.model } : {}),
         },
         {
-          timeoutMs: resolveSafeTimeoutDelayMs(resolveUiTimeoutMs("session-title", 15_000) + 5_000),
+          ...budget,
+          timeoutMs: resolveSafeTimeoutDelayMs(budget.timeoutMs + 5_000),
         },
       );
       if (current === preparing) {

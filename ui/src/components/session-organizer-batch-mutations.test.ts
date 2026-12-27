@@ -261,7 +261,7 @@ describe("patchSessionRows", () => {
       [rows.slice(0, 100), rows.slice(100)].map((chunk) => [
         "sessions.patchMany",
         { targets: chunk.map(sessionTarget), patch: { archived: true, unread: false } },
-        { timeoutMs: 10 * 60_000 },
+        { timeoutMs: 10 * 60_000, defaultTimeout: true },
       ]),
     );
     expect(archived).toEqual(rows);

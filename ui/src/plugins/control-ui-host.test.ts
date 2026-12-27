@@ -173,6 +173,7 @@ describe("native UI roster refresh", () => {
     const params = { agentId: "main", displayName: "Board agent", surface: "plugin-dock" } as const;
     await expect(fixture.host.sessions.create(params)).resolves.toBe(key);
     expect(request).toHaveBeenCalledWith("sessions.create", params, {
+      defaultTimeout: true,
       timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
       signal: fixture.host.signal,
       retainSentResultOnAbort: true,

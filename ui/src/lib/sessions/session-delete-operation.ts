@@ -7,7 +7,7 @@ import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
-import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../ui-timeouts.ts";
 import type { Deletion, SessionDeletionOperationsHost } from "./session-deletions.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
 import type {
@@ -80,9 +80,7 @@ function performSessionDelete(
           ...(target.expectedSessionId ? { expectedSessionId: target.expectedSessionId } : {}),
           ...(target.archivedOnly === true ? { archivedOnly: true } : {}),
         },
-        {
-          timeoutMs: resolveUiTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
-        },
+        resolveUiRequestTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
       );
       if (!host.owns(deletion)) {
         return { deleted: false };

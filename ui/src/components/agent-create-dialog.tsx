@@ -20,7 +20,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import { fileToAvatarDataUrl, type AvatarDataUrlResult } from "../pages/agents/avatar-image.ts";
 import {
   AvatarPicker,
@@ -92,7 +92,7 @@ export function AgentCreateDialog(props: {
     return await client.request<AgentsAvatarGenerateResult>(
       "agents.avatar.generate",
       { agentId, prompt },
-      { timeoutMs: resolveUiTimeoutMs("ui.agent.avatar-generation", 100_000) },
+      resolveUiRequestTimeoutMs("ui.agent.avatar-generation", 100_000),
     );
   }
 

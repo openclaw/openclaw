@@ -348,7 +348,7 @@ it("leaves the avatar route before its admitted generation settles", async () =>
     expect(request).toHaveBeenCalledWith(
       "agents.avatar.generate",
       { agentId: "main", prompt: "A patient gardener" },
-      { timeoutMs: 100_000 },
+      { timeoutMs: 100_000, defaultTimeout: true },
     );
     await route.leave();
     expect(mounted.queryByRole("textbox")).toBeNull();

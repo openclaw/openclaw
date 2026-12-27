@@ -3,7 +3,7 @@ import type { UpdateReportResult } from "../api/types.ts";
 import { showConfirmDialog } from "../components/confirm-dialog.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
-import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 
 registerUpdateActionsEnglish();
 
@@ -19,7 +19,7 @@ export async function reportUpdateFailure(params: {
   const preview = await params.client.request<Extract<UpdateReportResult, { status: "ready" }>>(
     "update.report",
     { action: "preview", attemptId: params.attemptId },
-    { timeoutMs: resolveUiTimeoutMs("ui.update.report", UPDATE_REPORT_REQUEST_TIMEOUT_MS) },
+    resolveUiRequestTimeoutMs("ui.update.report", UPDATE_REPORT_REQUEST_TIMEOUT_MS),
   );
   if (preview.status !== "ready" || preview.attemptId !== params.attemptId || !params.isCurrent()) {
     return null;
@@ -41,6 +41,6 @@ export async function reportUpdateFailure(params: {
       attemptId: params.attemptId,
       previewDigest: preview.previewDigest,
     },
-    { timeoutMs: resolveUiTimeoutMs("ui.update.report", UPDATE_REPORT_REQUEST_TIMEOUT_MS) },
+    resolveUiRequestTimeoutMs("ui.update.report", UPDATE_REPORT_REQUEST_TIMEOUT_MS),
   );
 }

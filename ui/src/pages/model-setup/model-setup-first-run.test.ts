@@ -462,7 +462,11 @@ describe("ModelSetupPage first-run application recovery", () => {
     expect(relaunched.request).toHaveBeenCalledWith(
       "openclaw.setup.verify",
       { agentId: "main" },
-      { timeoutMs: MODEL_SETUP_VERIFY_TIMEOUT_MS, signal: expect.any(AbortSignal) },
+      {
+        timeoutMs: MODEL_SETUP_VERIFY_TIMEOUT_MS,
+        defaultTimeout: true,
+        signal: expect.any(AbortSignal),
+      },
     );
   });
 

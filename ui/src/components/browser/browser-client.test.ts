@@ -147,7 +147,7 @@ describe("session browser requests", () => {
           : { body: action === "resume" ? { resume: true } : {} }),
         timeoutMs: 120_000,
       },
-      { timeoutMs: 150_000 },
+      { timeoutMs: 150_000, defaultTimeout: true },
     );
   });
 });
@@ -191,7 +191,7 @@ describe("downloadBrowserDocument", () => {
           },
           timeoutMs: outer,
         },
-        { signal, timeoutMs: outer },
+        { signal, timeoutMs: outer, ...(configured === undefined && { defaultTimeout: true }) },
       );
     },
   );

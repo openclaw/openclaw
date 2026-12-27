@@ -10,7 +10,7 @@ import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { browserInspectScript } from "./browser-inspect-script.ts";
 import { browserRouteParams, browserSessionTabScope } from "./browser-session-tab-list.ts";
 import {
@@ -43,7 +43,8 @@ export async function requestBrowserDashboard(
   params: BrowserDashboardTarget,
   action: "open" | "resume" | "stop" | "inspect" = "open",
 ) {
-  const timeoutMs = resolveUiTimeoutMs("ui.browser.dashboard", 120_000);
+  const budget = resolveUiRequestTimeoutMs("ui.browser.dashboard", 120_000);
+  const { timeoutMs } = budget;
   const result = asRecord(
     await client.request(
       params.sessionScoped ? "browser.dashboard.request" : "browser.request",
@@ -67,7 +68,7 @@ export async function requestBrowserDashboard(
             }),
         timeoutMs,
       },
-      { timeoutMs: resolveSafeTimeoutDelayMs(timeoutMs + 30_000) },
+      { ...budget, timeoutMs: resolveSafeTimeoutDelayMs(timeoutMs + 30_000) },
     ),
   );
   const browserTab = readBrowserTabTarget(result?.browserTab);
@@ -371,7 +372,8 @@ export async function downloadBrowserDocument(
   expectedUrl: string,
   signal: AbortSignal,
 ): Promise<{ path: string; filename: string }> {
-  const timeoutMs = resolveUiTimeoutMs("ui.browser.document-download", 120_000);
+  const budget = resolveUiRequestTimeoutMs("ui.browser.document-download", 120_000);
+  const { timeoutMs } = budget;
   const transportTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs + 30_000);
   const result = asRecord(
     await client.request(
@@ -382,7 +384,7 @@ export async function downloadBrowserDocument(
         body: { targetId, currentDocument: true, expectedUrl, timeoutMs },
         timeoutMs: transportTimeoutMs,
       },
-      { signal, timeoutMs: transportTimeoutMs },
+      { ...budget, signal, timeoutMs: transportTimeoutMs },
     ),
   );
   const download = asRecord(result?.download);

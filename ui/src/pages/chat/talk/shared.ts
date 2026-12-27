@@ -20,7 +20,7 @@ import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { RealtimeTalkInputOwner } from "./capture.ts";
 
 export type RealtimeTalkStatus = "idle" | "connecting" | "listening" | "thinking" | "error";
@@ -197,6 +197,7 @@ export function waitForChatResult(params: {
   sessionKey: string;
   agentId?: string;
   timeoutMs: number;
+  defaultTimeout?: true;
   timeoutMessage?: string;
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
@@ -251,7 +252,11 @@ export function waitForChatResult(params: {
             runId: params.runId,
             timeoutMs,
           },
-          { signal: settledSignal.signal, timeoutMs },
+          {
+            signal: settledSignal.signal,
+            timeoutMs,
+            ...(params.defaultTimeout && { defaultTimeout: true }),
+          },
         )
         .then((result) => {
           if (settled) {
@@ -489,7 +494,7 @@ export async function submitRealtimeTalkConsult(params: {
       runId: run.runId,
       sessionKey: run.agentSessionKey,
       agentId: run.agentId,
-      timeoutMs: resolveUiTimeoutMs("ui.talk.chat-reply", 120_000),
+      ...resolveUiRequestTimeoutMs("ui.talk.chat-reply", 120_000),
       signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     });
     if (params.detachSignal?.aborted) {

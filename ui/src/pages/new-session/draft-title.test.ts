@@ -16,6 +16,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(1_000);
     expect(request).toHaveBeenCalledWith("sessions.title.prepare", expect.any(Object), {
       timeoutMs: expected,
+      ...(configured === undefined && { defaultTimeout: true }),
     });
   } finally {
     unbind();

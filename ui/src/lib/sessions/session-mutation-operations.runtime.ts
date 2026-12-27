@@ -8,7 +8,7 @@ import { t } from "../../i18n/index.ts";
 import { registerSessionRecoveryEnglish } from "../../i18n/locales/en-session-recovery.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
-import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../ui-timeouts.ts";
 import {
   requestSessionCreate,
   type SessionCreateParams,
@@ -557,9 +557,11 @@ export function requestSessionPatchMany(
   params: SessionsPatchManyParams,
 ): Promise<SessionsPatchManyResult> {
   return params.patch.archived === true
-    ? client.request<SessionsPatchManyResult>("sessions.patchMany", params, {
-        timeoutMs: resolveUiTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
-      })
+    ? client.request<SessionsPatchManyResult>(
+        "sessions.patchMany",
+        params,
+        resolveUiRequestTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
+      )
     : client.request<SessionsPatchManyResult>("sessions.patchMany", params);
 }
 

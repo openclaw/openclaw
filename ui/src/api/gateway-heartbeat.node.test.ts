@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { requestSessionPatch } from "../lib/sessions/session-requests.ts";
 import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import {
   gatewayErrorFrame,
@@ -586,6 +587,31 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
     await pending;
   });
+
+  it.each([undefined, 90_000])(
+    "uses the first-reply watchdog for a built-in archive budget but honors an explicit %s ms budget",
+    async (configured) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.sessions.archive" ? configured : undefined)),
+      );
+      const client = createClient();
+      const ws = await connect(client);
+      const pending = requestSessionPatch(client, "agent:main:demo", { archived: true }).catch(
+        () => undefined,
+      );
+      expect(JSON.parse(ws.sent.at(-1)!)).toMatchObject({ method: "sessions.patch" });
+      const deadline = configured ?? 60_000;
+      for (let elapsed = 10_000; elapsed < deadline; elapsed += 10_000) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+      }
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await pending;
+    },
+  );
 
   it.each(["sessions.title.prepare", "session.discussion.open"])(
     "lets %s finish a long title without postponing a later request’s shorter watchdog",

@@ -363,7 +363,7 @@ describe("RealtimeTalkSession consult handoff", () => {
     expect(request).toHaveBeenCalledWith(
       "agent.wait",
       { runId: "run-1", timeoutMs: 120_000 },
-      { signal: expect.any(AbortSignal), timeoutMs: 120_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 120_000, defaultTimeout: true },
     );
     expect(submit).toHaveBeenCalledWith("call-1", { result });
   });
