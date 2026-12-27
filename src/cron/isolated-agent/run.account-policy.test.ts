@@ -65,7 +65,7 @@ type AccountCase = [
   options?: {
     manual?: boolean;
     channel?: string;
-    local?: "routed" | "unrouted";
+    local?: "routed" | "unrouted" | "ambiguous" | "remembered";
     controlUi?: "direct" | "group";
     privateTopic?: "at" | "every";
   },
@@ -85,6 +85,14 @@ it.each<AccountCase>([
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
   ["local DM account without a chat route", "work", ["read"], true, { local: "unrouted" }],
   ["local DM account with a chat route", "work", ["read"], false, { local: "routed" }],
+  ["local DM account with ambiguous last channel", "work", ["read"], true, { local: "ambiguous" }],
+  [
+    "local DM account with remembered last channel",
+    "work",
+    ["read"],
+    false,
+    { local: "remembered" },
+  ],
   ["Control UI named DM account", "work", ["read"], true, { controlUi: "direct" }],
   ["Control UI default DM account", "default", ["read"], false, { controlUi: "direct" }],
   ["Control UI named group account", "work", ["read"], false, { controlUi: "group" }],
@@ -159,7 +167,21 @@ it.each<AccountCase>([
             }
           : undefined,
     };
-    if (options.local === "routed") {
+    const routeError =
+      "Channel is required when multiple channels are configured. Set delivery.channel explicitly.";
+    if (options.local === "ambiguous" || options.local === "remembered") {
+      job.delivery = { mode: "announce", channel: "last" };
+      resolveCronDeliveryPlanMock.mockReturnValue({
+        ...job.delivery,
+        requested: true,
+        source: "delivery",
+      });
+      resolveDeliveryTargetMock.mockResolvedValue(
+        options.local === "ambiguous"
+          ? { ok: false, mode: "implicit", error: new Error(routeError) }
+          : { ok: true, mode: "implicit", channel: "whatsapp", to: "sender", accountId },
+      );
+    } else if (options.local === "routed") {
       const route = { channel: "whatsapp", to: "sender", accountId };
       job.delivery = { mode: "none", ...route };
       resolveCronDeliveryPlanMock.mockReturnValue({
@@ -228,7 +250,12 @@ it.each<AccountCase>([
       ]);
       if (fails) {
         const reason = persisted?.state.lastError;
-        expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);
+        if (options.local === "ambiguous") {
+          expect(reason).toBe(routeError);
+          expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
+        } else {
+          expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);
+        }
         expect(history.entries[0]?.error).toBe(reason);
         expect(history.entries[0]?.diagnostics?.summary).toContain(reason);
         expect(persisted?.state.lastDiagnosticSummary).toContain(reason);

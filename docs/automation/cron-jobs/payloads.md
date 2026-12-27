@@ -94,7 +94,7 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 Channel jobs follow linked senders' current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
 
-`openclaw automations status` counts jobs under `reauthorizationRequired` when it can't resolve a named account's channel.
+`openclaw automations status` counts missing creator channels under `reauthorizationRequired`. For ambiguous `last` routes, set `delivery.channel`.
 
 In the creator's original chat, save the same `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
 

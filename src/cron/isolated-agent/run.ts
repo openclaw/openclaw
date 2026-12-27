@@ -50,6 +50,7 @@ import { getCurrentSessionControllerOwner } from "../../sessions/session-control
 import { finishReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
+import { shouldResolveCronChatTarget } from "../delivery-target-validation.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { cronCreatorChannelRefusal, CronOperatorSourceError } from "../operator-source-error.js";
@@ -61,6 +62,10 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
+import {
+  MissingCronCreatorChannelError,
+  normalizeCronScheduledToolCallerOrigin,
+} from "../scheduled-tool-policy.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -585,7 +590,22 @@ async function runCronIsolatedAgentTurnInTrace(
               return finalized.status !== "ok" || delayMs === undefined
                 ? finalized
                 : { ...finalized, nextCheck: { delayMs } };
-            } catch (err) {
+            } catch (cause) {
+              // A local turn can use its resolved chat channel. If routing failed,
+              // renewing the same creator grant cannot select a destination.
+              const { deliveryPlan, resolvedDelivery } = prepared.context;
+              const routeFailure =
+                !executionStarted &&
+                cause instanceof MissingCronCreatorChannelError &&
+                !resolvedDelivery.ok &&
+                !resolvedDelivery.channel &&
+                shouldResolveCronChatTarget(deliveryPlan) &&
+                normalizeCronScheduledToolCallerOrigin(
+                  params.job.toolsAllowProvenance?.callerOrigin,
+                ).kind === "local"
+                  ? resolvedDelivery.error
+                  : undefined;
+              const err = routeFailure ?? cause;
               terminalOutcome ??= resolveCronAgentTerminalOutcome({
                 phase: "error",
                 error: err,
@@ -667,7 +687,9 @@ async function runCronIsolatedAgentTurnInTrace(
               return prepared.context.withRunSession({
                 status: "error",
                 error,
-                ...(missingCreatorChannel ? { delivered: false, deliveryAttempted: false } : {}),
+                ...(missingCreatorChannel || routeFailure
+                  ? { delivered: false, deliveryAttempted: false }
+                  : {}),
                 failureNotificationDetail: interruptedByRestart
                   ? undefined
                   : (missingCreatorChannel ??

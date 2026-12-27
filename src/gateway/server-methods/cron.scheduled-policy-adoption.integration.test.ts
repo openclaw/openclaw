@@ -193,22 +193,25 @@ function createFixture() {
   return { storePath, service, context, makeJob };
 }
 
+const otherRoom = "agent:main:discord:group:other";
+const unboundSession = "agent:main:other";
 it.each([
-  "owner",
-  "known tool",
-  "other session",
-  "other account",
-  "borrowed capture",
-  "no capture",
-  "native owner",
-] as const)("captures owner authority and preserves manager cap edits: %s", async (caller) => {
+  ["owner", sessionKey],
+  ["known tool", sessionKey],
+  ["other session", otherRoom],
+  ["other session", unboundSession],
+  ["other account", sessionKey],
+  ["borrowed capture", otherRoom],
+  ["borrowed capture", unboundSession],
+  ["no capture", sessionKey],
+  ["native owner", sessionKey],
+] as const)("owner authority and manager edits: %s (%s)", async (caller, ownerSessionKey) => {
   const { storePath, service, context, makeJob } = createFixture();
   const native = caller === "native owner";
   const toolsAllow = native ? ["read", "dispatch_action"] : ["calendar_search"];
   const owner = {
     agentId: "main",
-    sessionKey:
-      caller === "other session" || caller === "borrowed capture" ? "agent:main:other" : sessionKey,
+    sessionKey: ownerSessionKey,
     accountId: caller === "other account" ? "personal" : accountId,
   };
   const runtimeAuthority = {
@@ -283,14 +286,18 @@ it.each([
       });
       if (caller === "no capture") {
         await expect(update).rejects.toThrow(/calendar_search.*[Rr]ecreate/);
+      } else if (ownerSessionKey === unboundSession) {
+        await expect(update).rejects.toThrow("This automation needs its creator channel");
       } else {
-        await expect(update).resolves.toMatchObject({ details: { id: created.id } });
+        await expect(update).resolves.toMatchObject({
+          details: { id: created.id, reauthorizationRequired: false },
+        });
       }
     },
     { origin: { kind: "local" } },
   );
   const stored = (await loadCronStore(storePath)).jobs;
-  if (caller === "no capture") {
+  if (caller === "no capture" || ownerSessionKey === unboundSession) {
     expect(stored).toEqual(before);
   } else if (native) {
     expect(stored[0]).toMatchObject({
