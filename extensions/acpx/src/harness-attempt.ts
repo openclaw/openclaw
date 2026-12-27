@@ -137,6 +137,9 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
+const AGY_EXECUTOR = "agent executor error: generating and executing: ";
+const AGY_GENERATION = AGY_EXECUTOR + "A response attempt was discarded due to a generation error";
+const AGY_TRANSPORT_PREFIX = AGY_EXECUTOR + "transport error (";
 const AGY_NOTICE =
   /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n([^\n⚠]*)|[^\n]*?)\s*$/;
 const AGY_TRANSPORT =
@@ -639,6 +642,13 @@ export async function runAcpHarnessAttempt(params: {
     rawText.trimStart().startsWith("<") &&
     (!stripReasoningTagsFromText(rawText).trim() ||
       prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "silent");
+  const mayCompleteExhaustion = (suffix: string) => {
+    if ("Output retries exhausted after ".startsWith(suffix)) {
+      return true;
+    }
+    const tail = /^Output retries exhausted after \d+(.*)$/u.exec(suffix)?.[1];
+    return tail !== undefined && " attempts".startsWith(tail);
+  };
   const continuesExecutor = (next: string) => {
     if (!antigravity || next.trimStart().startsWith("⚠") || isSilentReplyText(next)) {
       return false;
@@ -647,7 +657,11 @@ export async function runAcpHarnessAttempt(params: {
       (executor || executorFailure) &&
       segmentMayBeSilent &&
       !isSilentReplyText(segmentText) &&
-      (isSilentEnvelope(segmentText + next) || mayBecomeAcpSilentText(segmentText + next))
+      (isSilentEnvelope(segmentText + next) ||
+        mayBecomeAcpSilentText(segmentText + next) ||
+        /^\s*<(?:(?:antml:|mm:)?(?:think(?:ing)?|thought)|antthinking|final)\s+(?:[^>"']|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)$/iu.test(
+          segmentText,
+        ))
     ) {
       return true;
     }
@@ -656,7 +670,12 @@ export async function runAcpHarnessAttempt(params: {
       return false;
     }
     const body = notice[1] ?? "";
-    return "agent executor error:".startsWith(body) || body.startsWith("agent executor error:");
+    return (
+      AGY_GENERATION.startsWith(body) ||
+      (notice[2] !== undefined && mayCompleteExhaustion(notice[2])) ||
+      AGY_TRANSPORT_PREFIX.startsWith(body) ||
+      body.startsWith(AGY_TRANSPORT_PREFIX)
+    );
   };
   const visibleText = () => {
     if (!antigravity) {
@@ -668,11 +687,8 @@ export async function runAcpHarnessAttempt(params: {
       return joined;
     }
     const suffix = notice[2];
-    if (suffix && !"Output retries exhausted after ".startsWith(suffix)) {
-      const tail = /^Output retries exhausted after \d+(.*)$/u.exec(suffix)?.[1];
-      if (tail === undefined || !" attempts".startsWith(tail)) {
-        return joined;
-      }
+    if (suffix && !mayCompleteExhaustion(suffix)) {
+      return joined;
     }
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
@@ -1931,6 +1947,15 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = undefined;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
+            if (antigravity && event.text.includes("⚠")) {
+              const start = segmentText.lastIndexOf("\n⚠");
+              if (start >= 0) {
+                const priorNotice = AGY_NOTICE.exec(segmentText.slice(0, start));
+                if (priorNotice && parseExecutorNotice(priorNotice)) {
+                  segmentText = segmentText.slice(0, priorNotice.index) + segmentText.slice(start);
+                }
+              }
+            }
             if (segmentMayBeSilent) {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||

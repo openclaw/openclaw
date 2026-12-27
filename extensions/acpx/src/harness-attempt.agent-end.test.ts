@@ -3621,7 +3621,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   const wrappedUnavailable =
     executor + "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.";
 
-  async function runNotice(chunks: string[], retry?: string[], agy = true) {
+  type NoticeParts = (string | string[])[];
+  async function runNotice(chunks: NoticeParts, retry?: NoticeParts, agy = true) {
     const onPartialReply = vi.fn();
     const runtime = toolsRuntime();
     vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(agy);
@@ -3633,7 +3634,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             if (index) {
               await params.onEvent?.(usageUpdate(100));
             }
-            for (const text of part.split(/(?=\s)/)) {
+            for (const text of typeof part === "string" ? part.split(/(?=\s)/) : part) {
               await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
             }
           }
@@ -3681,6 +3682,34 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     const { result } = await runNotice([text]);
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual([text]);
+  });
+
+  it("hides a completed wrapper before a fresh coded failure in the same chunk", async () => {
+    const { result, onPartialReply } = await runNotice([
+      invalid.slice(0, -5),
+      ["ment.\n⚠ PERMISSION_DENIED (code 403): Denied."],
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { status: 403, code: "PERMISSION_DENIED" },
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  it("preserves the usage boundary after an ordinary executor example", async () => {
+    const example = "⚠ agent executor error: this is an example.";
+    const { result } = await runNotice([example, "Done."]);
+    expect(result.assistantTexts).toEqual([example + "\n\nDone."]);
+  });
+
+  it("keeps a 503 when usage splits a quoted attribute in a silent continuation", async () => {
+    const { result, onPartialReply } = await runNotice(
+      [wrappedUnavailable],
+      ['<antml:thought role="a>', ["b", 'c"/><final>NO_REPLY</final>']],
+    );
+    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
+    expect(onPartialReply).not.toHaveBeenCalled();
   });
 
   it("does not interpret another agent's executor text", async () => {
