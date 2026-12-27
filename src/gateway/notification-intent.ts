@@ -57,9 +57,11 @@ export type NotificationIntent = {
   sessionKeys: readonly string[];
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
+  visibilityFromDevice?: true;
   recipient?: NotificationRecipient;
   questionPending?: () => boolean;
   sessionScoped?: true;
+  ordinaryQuestion?: true;
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
@@ -149,7 +151,10 @@ export function resolveEventNotificationIntent(
     return null;
   }
   const agentId = normalizeOptionalString(opts?.agentId ?? value.agentId);
-  const sessionKeys = opts?.sessionKeys ?? [];
+  const sessionKey = normalizeOptionalString(value.sessionKey);
+  const questionKeys =
+    !opts?.sessionKeys && opts?.ordinaryQuestionNotice && sessionKey ? [sessionKey] : undefined;
+  const sessionKeys = opts?.sessionKeys ?? questionKeys ?? [];
   const routing = {
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -163,7 +168,6 @@ export function resolveEventNotificationIntent(
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
     const questionText = questions.join("\n").trim();
-    const sessionKey = normalizeOptionalString(value.sessionKey);
     return {
       category: "agent-question",
       title: "Agent question",
@@ -173,9 +177,11 @@ export function resolveEventNotificationIntent(
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
+      ...(questionKeys ? { visibilityScopes: [ADMIN_SCOPE], visibilityFromDevice: true } : {}),
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.ordinaryQuestionNotice ? { ordinaryQuestion: true } : {}),
       ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(sessionKey &&
       questionText &&
@@ -199,7 +205,6 @@ export function resolveEventNotificationIntent(
       opts?.notificationRun?.replied === true) &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
-    const sessionKey = normalizeOptionalString(value.sessionKey);
     const run = opts?.notificationRun;
     if (!run || run.automation) {
       return null;

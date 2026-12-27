@@ -151,6 +151,7 @@ export function createWebPushNotificationDestination(
                 ...authority,
                 requiredScopes: intent.requiredScopes,
                 ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
+                ...(intent.visibilityFromDevice ? { visibilityFromDevice: true } : {}),
               });
               const agentIcon = currentWebPushAgentIcon(cfg, preparedIcon);
               const agentName = readNotificationAgentName(intent, cfg);

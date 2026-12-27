@@ -61,6 +61,7 @@ export function currentPushDevice(
   params: Pick<WebPushAuthority, "cfg" | "profile" | "devicePeer" | "principal"> & {
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
+    visibilityFromDevice?: boolean;
   },
   binding: {
     deviceId: string;
@@ -141,7 +142,7 @@ export function currentPushDevice(
     return undefined;
   }
   const visibilityScopes =
-    rolePolicy || principal?.kind === "owner"
+    rolePolicy || principal?.kind === "owner" || (params.visibilityFromDevice && tokenScopes)
       ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
       : [];
   return {
@@ -156,6 +157,7 @@ export function listCurrentWebPushTargets(
   params: WebPushAuthority & {
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
+    visibilityFromDevice?: boolean;
   },
 ): CurrentWebPushTarget[] {
   const pairedByDeviceId = new Map(params.pairedDevices.map((device) => [device.deviceId, device]));
