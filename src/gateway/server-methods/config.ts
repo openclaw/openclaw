@@ -38,6 +38,7 @@ import {
   findSshMachineWithMovedCredential,
   movedSshCredentialMessage,
   sameSshDestination,
+  type SshDestination,
 } from "../../config/ssh-machine-credentials.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -56,6 +57,10 @@ import {
   isRuntimeSshMachineSecretOwner,
   runtimeSshMachineSecretOwnerId,
 } from "../../secrets/runtime-ssh-machine-secret-owner.js";
+import {
+  getActiveSecretsRuntimeSnapshotRevisionState,
+  rememberVerifiedSshWrite,
+} from "../../secrets/runtime-state.js";
 import { prepareSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
@@ -501,6 +506,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
     let degradation: ReturnType<typeof preparedSecretDegradationPayload> | undefined;
     let disconnect = false;
     let pendingChecks: ExecMachine[] | undefined;
+    let verifiedSshDestinations: Map<string, SshDestination> | undefined;
     const needsVerification = new Error("SSH verification pending");
     const prepareSecrets = async <T extends PreparedConfigSecrets>(
       candidate: OpenClawConfig,
@@ -524,6 +530,9 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
           throw new InvalidConfigCandidate(movedSshCredentialMessage(name));
         }
       }
+      const revision = verifiedSshDestinations
+        ? getActiveSecretsRuntimeSnapshotRevisionState()
+        : undefined;
       let secrets: T;
       try {
         secrets = await prepare();
@@ -553,6 +562,9 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
       } else if (checks.length) {
         pendingChecks = checks;
         throw needsVerification;
+      }
+      if (verifiedSshDestinations && revision !== undefined) {
+        rememberVerifiedSshWrite(verifiedSshDestinations, secrets, revision);
       }
       degradation = preparedSecretDegradationPayload(secrets);
       if (params.checkSharedAuth) {
@@ -600,16 +612,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
             ...writeOptions.runtimeRefresh,
             assertPreflightCurrent: writer.assertCurrent,
             ...(managed ? { prepareSecrets } : {}),
-            ...(pendingChecks
-              ? {
-                  verifiedSshDestinations: new Map(
-                    pendingChecks.map(({ name, settings: { host, user, port } }) => [
-                      name,
-                      { host, user, port },
-                    ]),
-                  ),
-                }
-              : {}),
+            ...(verifiedSshDestinations ? { verifiedSshDestinations } : {}),
           },
           preCommitRuntimePreflight: async (candidate) => {
             if (managed && !degradation) {
@@ -628,6 +631,12 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         throw error;
       }
       await verifySshMachines(pendingChecks, writer);
+      verifiedSshDestinations = new Map(
+        pendingChecks.map(({ name, settings: { host, user, port } }) => [
+          name,
+          { host, user, port },
+        ]),
+      );
       writer.assertCurrent();
       return commit();
     });

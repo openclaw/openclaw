@@ -46,6 +46,7 @@ export type GatewayConfigReloaderOptions = {
   initialCompareConfig?: OpenClawConfig;
   initialSnapshotRawHash: string | null;
   initialAuthoredConfig: unknown;
+  initialSshSource?: import("../config/types.gateway.js").GatewayNodesConfig["ssh"];
   initialIncludedPaths?: readonly string[];
   initialSnapshotValid: boolean;
   initialSnapshotIssues: ConfigFileSnapshot["issues"];

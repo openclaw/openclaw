@@ -92,7 +92,8 @@ vi.mock("../../secrets/runtime.js", () => ({
   prepareSecretsRuntimeSnapshot: prepareSecretsRuntimeSnapshotMock,
 }));
 
-vi.mock("../../secrets/runtime-state.js", () => ({
+vi.mock("../../secrets/runtime-state.js", async (orig) => ({
+  ...(await orig<typeof import("../../secrets/runtime-state.js")>()),
   getActiveSecretsRuntimeSnapshotState: () => null,
 }));
 

@@ -9,7 +9,7 @@ import {
   upsertConfigSnapshotAuditRecordAsync,
 } from "../config/config-journal-snapshot.js";
 import { capConfigAuditIssues, capConfigAuditPaths } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
+import { coerceConfig, hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
@@ -106,6 +106,38 @@ export function startGatewayConfigReloader(
   let currentConfig = opts.initialConfig;
   let currentCompareConfig = initialSourceConfig;
   let currentSourceConfig = initialSourceConfig;
+  let currentSshSource =
+    opts.initialSshSource ?? coerceConfig(opts.initialAuthoredConfig).gateway?.nodes?.ssh;
+  const acceptedSshSource = (): OpenClawConfig => {
+    const machines = currentSourceConfig.gateway?.nodes?.ssh;
+    if (!machines || !currentSshSource) {
+      return currentSourceConfig;
+    }
+    const ssh = Object.fromEntries(
+      Object.entries(machines).map(([name, settings]) => {
+        const authored = currentSshSource?.[name];
+        return [
+          name,
+          authored
+            ? {
+                ...settings,
+                ...authored,
+                host: settings.host,
+                port: settings.port,
+                user: settings.user,
+              }
+            : settings,
+        ];
+      }),
+    );
+    return {
+      ...currentSourceConfig,
+      gateway: {
+        ...currentSourceConfig.gateway,
+        nodes: { ...currentSourceConfig.gateway?.nodes, ssh },
+      },
+    };
+  };
   let currentRawHash = opts.initialSnapshotRawHash;
   let lastObservedRawHash = opts.initialSnapshotRawHash;
   let currentFingerprintedAuthoredConfig: unknown;
@@ -271,10 +303,17 @@ export function startGatewayConfigReloader(
       assertInvokerOwned?: () => void;
     },
   ) => {
+    const authoredSource = sourceSnapshot.authoredConfig ?? coerceConfig(sourceSnapshot.parsed);
     if (currentSourceConfig.gateway?.nodes?.ssh) {
       const moved = findSshMachineWithMovedCredential({
-        snapshot: { config: currentSourceConfig, sourceConfig: currentSourceConfig },
-        submitted: sourceSnapshot.authoredConfig ?? sourceSnapshot.sourceConfig,
+        snapshot: {
+          config: currentSourceConfig,
+          sourceConfig: currentSourceConfig,
+          authoredConfig: acceptedSshSource(),
+        },
+        submitted: authoredSource.gateway?.nodes?.ssh
+          ? authoredSource
+          : sourceSnapshot.sourceConfig,
         effective: sourceSnapshot.sourceConfig,
         external: true,
         verified:
@@ -288,6 +327,9 @@ export function startGatewayConfigReloader(
     }
     const { hash: persistedHash } = sourceSnapshot;
     const { afterWrite, runtimeRefresh, application } = candidate ?? {};
+    const acceptedRefresh = runtimeRefresh?.verifiedSshDestinations
+      ? { ...runtimeRefresh, verifiedSshDestinations: undefined }
+      : runtimeRefresh;
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
       settleCandidateApplications(
@@ -402,7 +444,7 @@ export function startGatewayConfigReloader(
       currentCompareConfig = nextCompareConfig;
       currentRuntimeEnvSourceConfig = nextSourceConfig;
       currentReapplyRuntimeOverlays = ownership.reapplyRuntimeOverlays;
-      currentRuntimeRefresh = ownership.runtimeRefresh;
+      currentRuntimeRefresh = acceptedRefresh;
       currentPluginInstallRecords = nextPluginInstallRecords;
       settings = next;
     };
@@ -438,6 +480,7 @@ export function startGatewayConfigReloader(
         acceptedSourceSnapshot = undefined;
         if (!independent) {
           currentSourceConfig = nextSourceConfig;
+          currentSshSource = authoredSource.gateway?.nodes?.ssh;
         }
         publishRuntimeBaseline(runtimeConfig);
         appliedRevision.defer(plan, nextConfigRevisionHash);
@@ -511,6 +554,7 @@ export function startGatewayConfigReloader(
         await updateAcceptedSnapshot(hashConfigRaw(sourceSnapshot.raw), sourceSnapshot.parsed);
         await checkpoint();
         currentSourceConfig = nextSourceConfig;
+        currentSshSource = authoredSource.gateway?.nodes?.ssh;
         acceptedSourceSnapshot = sourceSnapshot;
         if (!runtimeApplied) {
           lastSourceOnly = {
@@ -518,7 +562,7 @@ export function startGatewayConfigReloader(
             config: nextConfig,
             sourceConfig: nextSourceConfig,
             reapplyRuntimeOverlays: ownership.reapplyRuntimeOverlays,
-            runtimeRefresh: ownership.runtimeRefresh,
+            runtimeRefresh: acceptedRefresh,
           };
           await notifyCommitted();
           return;
@@ -547,6 +591,7 @@ export function startGatewayConfigReloader(
         followUp.mode === "auto" &&
         !runtimeRefresh?.includeAuthStoreRefs &&
         !runtimeRefresh?.requireImmediateApplication &&
+        !runtimeRefresh?.verifiedSshDestinations &&
         !candidateApplications(candidate).some(
           (claim) => claim.prepare || claim.requireImmediateApplication,
         )
@@ -1187,7 +1232,7 @@ export function startGatewayConfigReloader(
     includedPaths: opts.initialIncludedPaths,
     readSnapshot: () => opts.readSnapshot(currentRuntimeEnvSourceConfig),
     subscribeToWrites: opts.subscribeToWrites
-      ? (listener) => opts.subscribeToWrites!(listener, () => currentSourceConfig)
+      ? (listener) => opts.subscribeToWrites!(listener, acceptedSshSource)
       : undefined,
     log: opts.log,
     onReady: (isCurrent) => {

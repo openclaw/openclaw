@@ -526,6 +526,7 @@ export async function finishGatewayStartup(params: {
     initialCompareConfig: configSnapshot.sourceConfig,
     initialSnapshotRawHash: configSnapshot.exists ? hashConfigRaw(configSnapshot.raw) : null,
     initialAuthoredConfig: configSnapshot.parsed,
+    initialSshSource: configSnapshot.authoredConfig?.gateway?.nodes?.ssh,
     initialIncludedPaths: configSnapshot.includedPaths ?? [],
     initialSnapshotValid: configSnapshot.valid,
     initialSnapshotIssues: configSnapshot.issues,

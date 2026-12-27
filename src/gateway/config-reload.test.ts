@@ -2209,6 +2209,37 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
+    const cfg = (host: string, password: string): OpenClawConfig => ({
+      gateway: {
+        reload: { mode: "hot" },
+        nodes: { ssh: { Lab: { host, port: 22, user: "dev", password } } },
+      },
+    });
+    const template = "${LAB_VALUE:-fallback-placeholder}";
+    const initialConfig = cfg("lab.example", "old-placeholder");
+    const next = (password: string, authored: string) => ({
+      ...snapshotOf(cfg("other.example", password), "changed-" + password.length),
+      authoredConfig: cfg("other.example", authored),
+    });
+    let disk = next("next-placeholder", template);
+    const harness = createReloaderHarness(async () => disk, {
+      initialConfig,
+      initialAuthoredConfig: cfg("lab.example", template),
+    });
+    try {
+      await harness.reloader.ready;
+      await flushWatcherChange(harness);
+      expect(harness.onHotReload).not.toHaveBeenCalled();
+      expect(harness.log.error).toHaveBeenCalledWith(expect.stringContaining("replace or remove"));
+      disk = next("other-placeholder", "${OTHER_VALUE:-fixture}");
+      await flushWatcherChange(harness);
+      expect(harness.onHotReload).toHaveBeenCalledOnce();
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
   it.each(["password", "identityData"] as const)(
     "rejects an external SSH move retaining %s and accepts a replacement",
     async (field) => {
