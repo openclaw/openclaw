@@ -79,7 +79,7 @@ function setup(member = false, params: AccessParams = {}) {
         expiresAtMs,
         pending: {
           code: "ABCD-2345",
-          request: { target: { role: "member", accountId: "acct-b", label: "Firefox" } },
+          request: { target: { role: "member", accountId: "acct-b", label: "Web browser" } },
         },
       },
       {
@@ -109,14 +109,17 @@ function setup(member = false, params: AccessParams = {}) {
   const list = vi.fn(async () => structuredClone(inventory));
   request.mockImplementation(async (method: string, change?: { action?: string }) => {
     if (method === "openclawId.status") {
-      return summary;
+      return { ...summary };
+    }
+    if (method === "openclawId.people") {
+      return { link: linked().link };
     }
     if (method !== "openclawId.membership") {
       throw new Error("Unexpected request");
     }
     return change?.action === "list" ? list() : mutate(change);
   });
-  return { ...harness, ...mountRouted(host, params), inventory, mutate, list };
+  return { ...harness, ...mountRouted(host, params), inventory, mutate, list, summary };
 }
 
 it("approves the displayed member, code and revision without re-reading or signing as a legacy owner", async () => {
@@ -528,4 +531,64 @@ it("shows what is running before a person or their device is removed", async () 
   await waitForSolid(() => expect(container.textContent).toContain("Running now2 tasks"));
   await open("First browser");
   await waitForSolid(() => expect(container.textContent).toContain("Running nowTrip ideas"));
+});
+
+it.each([false, true])(
+  "shows button names in bold in the steps for a new device, member=%s",
+  async (member) => {
+    const { container } = setup(member, { view: "add" });
+    await waitForSolid(() => expect(container.querySelector(".access-steps")).not.toBeNull());
+    const step = container.querySelectorAll(".access-steps li")[1]!;
+    expect([...step.querySelectorAll("strong")].map((name) => name.textContent)).toEqual([
+      "Approve with a code instead",
+      ...(member ? ["Use another of my devices"] : []),
+    ]);
+    expect(step.textContent).toContain("sign in with the same OpenClaw ID");
+  },
+);
+
+it("shows only the new page while a claw that was just upgraded loads its list", async () => {
+  const view = setup();
+  const { container, summary, list } = view;
+  const upgraded = structuredClone(summary);
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+  Object.assign(summary, linked());
+  view.emit();
+  await waitForSolid(() => expect(container.querySelector(".ocid-access__group")).not.toBeNull());
+  list.mockRejectedValueOnce(new Error("unavailable"));
+  Object.assign(summary, upgraded);
+  view.emit();
+  await waitForSolid(() => expect(button(container, "Retry")).toBeDefined());
+  expect(container.querySelector(".ocid-access__group")).toBeNull();
+  button(container, "Retry")!.click();
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+});
+
+it("replaces the page when remote access is turned off while it is open", async () => {
+  const view = setup();
+  const { container, summary } = view;
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+  Object.assign(summary, { link: { linked: false } });
+  view.emit();
+  await waitForSolid(() => expect(container.textContent).toContain("Turn on remote access before"));
+  expect(container.querySelector(".access-page")).toBeNull();
+  expect(container.querySelector('[aria-label="Loading remote access"]')).toBeNull();
+});
+
+it("shows whether the claw can be reached now when loading is tried again", async () => {
+  const { container, summary, list } = setup();
+  list.mockRejectedValueOnce(new Error("unavailable"));
+  await waitForSolid(() => expect(button(container, "Retry")).toBeDefined());
+  expect(container.querySelector(".access-status")!.textContent).toContain("On");
+  Object.assign(summary, {
+    channel: "local_operator",
+    status: { state: "on", tunnel: { state: "connected", relayOnline: false } },
+  });
+  list.mockRejectedValueOnce(new Error("unavailable"));
+  button(container, "Retry")!.click();
+  await waitForSolid(() =>
+    expect(container.querySelector(".access-status")!.textContent).toContain(
+      "Can’t be reached right now",
+    ),
+  );
 });

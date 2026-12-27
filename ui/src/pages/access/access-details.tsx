@@ -17,6 +17,7 @@ import {
 import { DeviceRows, ShareAddress } from "./access-list.tsx";
 import { memberTarget, type AccessModel } from "./access-model.ts";
 import {
+  ChoiceText,
   AccessRow,
   ConfirmAction,
   Facts,
@@ -586,7 +587,15 @@ export function AddDevice(props: { page: AccessModel }) {
                 {address()}
               </strong>
             </li>
-            <li>{roleText(props.page.owner() ? "addStepSignIn" : "addStepSignInMember")}</li>
+            <li>
+              <ChoiceText
+                text={props.page.owner() ? "addStepSignIn" : "addStepSignInMember"}
+                choices={{
+                  approve: roleText("choiceApprove"),
+                  another: roleText("choiceAnother"),
+                }}
+              />
+            </li>
             <li>{roleText("addStepApprove")}</li>
           </ol>
           <div class="access-action__buttons">
@@ -631,7 +640,11 @@ export function MemberKitActions(props: { page: AccessModel }) {
         when={!props.page.nativeDashboard}
         fallback={
           <p class="access-note">
-            {roleText("kitBrowserHandoff", { hostname: props.page.inventory().hostname })}
+            <ChoiceText
+              text="kitBrowserHandoff"
+              params={{ hostname: props.page.inventory().hostname }}
+              choices={{ place: `${roleText("title")} → ${roleText("recoveryKit")}` }}
+            />
           </p>
         }
       >
@@ -683,7 +696,9 @@ export function KitDetail(props: { page: AccessModel }) {
           </>
         }
       >
-        <p class="access-note">{roleText("kitOwnerBody")}</p>
+        <p class="access-note">
+          <ChoiceText text="kitOwnerBody" choices={{ kit: roleText("choiceKit") }} />
+        </p>
       </Show>
       <Show when={props.page.owner() || props.page.self()?.recoveryKit}>
         <ul class="settings-group access-list">

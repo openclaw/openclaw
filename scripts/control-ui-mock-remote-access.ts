@@ -48,22 +48,22 @@ export function installRemoteAccessMock(): void {
   const riverDevices = [
     {
       peerKey: "river-laptop",
-      label: "Firefox on Windows",
+      label: "Web browser",
       enrolledAtMs: now - 40 * day,
       lastSeenAt: now - 2 * hour,
       approval: "owner" as const,
-      runs: member ? [] : [{ runId: "run-1", sessionKey: "agent:main:main" }],
+      runs: member ? [] : [{ runId: "run-1", sessionKey: "agent:main:tax-research" }],
     },
     {
       peerKey: "river-phone",
-      label: "Safari on iPhone",
+      label: "Device",
       enrolledAtMs: now - 12 * day,
       lastSeenAt: now - day,
       approvedByPeerKey: "river-laptop",
     },
     {
       peerKey: "river-tablet",
-      label: "Safari on iPad",
+      label: "Device",
       enrolledAtMs: now - 6 * day,
       lastSeenAt: now - 5 * day,
       approvedByPeerKey: "river-phone",
@@ -85,7 +85,7 @@ export function installRemoteAccessMock(): void {
       : [
           {
             peerKey: "owner-mac",
-            label: "Chrome on Mac",
+            label: "Device · 93743e9f",
             enrolledAtMs: now - 60 * day,
             lastSeenAt: now,
             connections: mode === "local" ? 0 : 1,
@@ -93,14 +93,14 @@ export function installRemoteAccessMock(): void {
           },
           {
             peerKey: "owner-phone",
-            label: "Safari on iPhone",
+            label: "Device · acb7cb14",
             enrolledAtMs: now - 30 * day,
             lastSeenAt: now - hour,
             approvedByPeerKey: "owner-mac",
           },
           {
             peerKey: "owner-old",
-            label: "Edge on Windows",
+            label: "Device · 5d21f06e",
             enrolledAtMs: now - 50 * day,
             lastSeenAt: now - 21 * day,
             approvedByPeerKey: "owner-phone",
@@ -167,7 +167,7 @@ export function installRemoteAccessMock(): void {
               devices: [
                 {
                   peerKey: "ash-laptop",
-                  label: "Chrome on Linux",
+                  label: "Web browser",
                   enrolledAtMs: now - 9 * day,
                   lastSeenAt: now - 3 * day,
                   approval: "owner" as const,
@@ -211,7 +211,7 @@ export function installRemoteAccessMock(): void {
                 requestedAtMs: today,
                 request: {
                   peerKey: "wren-phone",
-                  target: { role: "member", accountId: "account-wren", label: "Chrome on Android" },
+                  target: { role: "member", accountId: "account-wren", label: "Web browser" },
                 },
               },
             },
@@ -231,7 +231,7 @@ export function installRemoteAccessMock(): void {
               seq: 1,
               accountId: "account-river",
               memberName: "River Vale",
-              deviceLabel: "Safari on iPad",
+              deviceLabel: "Device",
               peerKey: "river-tablet",
               peerFp: "mock",
               usedAt: Math.floor((now - 6 * day) / 1000),
@@ -301,7 +301,7 @@ export function installRemoteAccessMock(): void {
           }
         : mode === "local" || mode === "problems"
           ? { kind: "local" }
-          : { kind: "owner", ownerAccountId: "account-owner", deviceLabel: "Chrome on Mac" },
+          : { kind: "owner", ownerAccountId: "account-owner", deviceLabel: null },
       link: { linked: true, version: 2, clawId: state.clawId, hostname: state.hostname },
       remoteAccessSetup: null,
       accountSignIn: null,
@@ -422,7 +422,7 @@ export function installRemoteAccessMock(): void {
     if (!(params as { deny?: boolean }).deny) {
       own().push({
         peerKey: id("new-device"),
-        label: "Chrome on Android",
+        label: member ? "Device" : "Device · 70be18c4",
         enrolledAtMs: Date.now(),
         approvedByPeerKey: state.currentPeerKey,
       });

@@ -57,7 +57,7 @@ function inventory(member: boolean) {
               role: "viewer",
               grantId: "grant-ash",
               hasKit: true,
-              devices: [{ peerKey: "studio", label: "Studio MacBook", enrolledAtMs: now - 1000 }],
+              devices: [{ peerKey: "studio", label: "Web browser", enrolledAtMs: now - 1000 }],
             },
           ]),
     ],
@@ -90,7 +90,7 @@ function inventory(member: boolean) {
               requestedAtMs: now - 20000,
               request: {
                 peerKey: "friend",
-                target: { role: "member", accountId: "account-friend", label: "Firefox" },
+                target: { role: "member", accountId: "account-friend", label: "Web browser" },
               },
             },
           },

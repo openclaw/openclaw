@@ -30,7 +30,7 @@ const enAccess = {
     kitClear: "Turn off recovery kit",
     kitClearConfirm: "Turn off",
     kitBrowserHandoff:
-      "To save or replace your recovery kit, open {hostname} in a browser approved for your account. Go to Remote access → Recovery kit.",
+      "To save or replace your recovery kit, open {hostname} in a browser approved for your account. Go to {place}.",
     deviceRequestFailed: "The code check didn’t open. Try again, or reload the page.",
     kitFailed: "The kit could not be registered. Check your account and start again.",
     kitPopup: "Allow pop-ups for this claw to save your recovery kit.",
@@ -231,9 +231,12 @@ const enAccess = {
     roleBadName: "Can’t be used because of its name",
     addPhone: "A phone or computer you use",
     addStepOpen: "Open this address on the new device.",
-    addStepSignIn: "Choose Approve with a code instead, and sign in with the same OpenClaw ID.",
+    addStepSignIn: "Choose {approve}, and sign in with the same OpenClaw ID.",
     addStepSignInMember:
-      "Choose Approve with a code instead, sign in with the same OpenClaw ID, then choose Use another of my devices.",
+      "Choose {approve}, sign in with the same OpenClaw ID, then choose {another}.",
+    choiceApprove: "Approve with a code instead",
+    choiceAnother: "Use another of my devices",
+    choiceKit: "Use your recovery kit",
     addStepApprove: "Approve it here when it asks.",
     addressQr: "QR code for {address}",
     checkForDevice: "Check for a device",
@@ -248,7 +251,7 @@ const enAccess = {
       "It disconnects and stops running tools. It needs a new invite to return.",
     stopTools: "Stop running tools",
     kitOwnerBody:
-      "Open your claw’s address on a new device and choose Use your recovery kit. You saved the kit when you set up remote access, and it can’t be shown again.",
+      "Open your claw’s address on a new device and choose {kit}. You saved the kit when you set up remote access, and it can’t be shown again.",
     kitMemberBody:
       "Add a device without waiting for approval. Getting a new kit stops the old one from working.",
     kitProblem: "I lost it, or someone else has it",
@@ -272,7 +275,7 @@ const enAccess = {
     stepResetBody:
       "The kit works until you do this. It signs everyone out, including you, and stops automations that depend on remote access. Your conversations stay.",
     stepResetElsewhere:
-      "On the computer that runs this claw, open the account menu and choose Reset remote access.",
+      "On the computer that runs this claw, open the account menu and choose {reset}.",
     stepResetNew: "Save your new kit",
     stepResetNewBody:
       "You’ll be asked to sign in on another device. Save the new kit there, then approve the reset.",

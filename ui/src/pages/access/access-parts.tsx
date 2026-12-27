@@ -126,6 +126,28 @@ export function Facts(props: { rows: readonly (readonly [string, JSX.Element] | 
   );
 }
 
+const CHOICE = "\u0000";
+
+/** Bolds the names of buttons inside a sentence, wherever a translation puts them. */
+export function ChoiceText(props: {
+  text: string;
+  choices: Record<string, string>;
+  params?: Record<string, string>;
+}) {
+  const parts = () => {
+    const marked = Object.entries(props.choices).map(([name, label]) => [
+      name,
+      `${CHOICE}${label}${CHOICE}`,
+    ]);
+    return roleText(props.text, { ...props.params, ...Object.fromEntries(marked) }).split(CHOICE);
+  };
+  return (
+    <For each={parts()}>
+      {(part, index) => (index() % 2 ? <strong>{part}</strong> : <>{part}</>)}
+    </For>
+  );
+}
+
 export function ConfirmAction(props: {
   page: AccessModel;
   id: string;

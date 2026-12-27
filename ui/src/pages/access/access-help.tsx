@@ -4,7 +4,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { DetailHeader, MemberKitActions } from "./access-details.tsx";
 import { DeviceRows } from "./access-list.tsx";
 import type { AccessModel } from "./access-model.ts";
-import { AccessRow, Glyph, PageLink } from "./access-parts.tsx";
+import { AccessRow, ChoiceText, Glyph, PageLink } from "./access-parts.tsx";
 import { roleText } from "./access-text.ts";
 
 function Step(props: { title: string; body?: string; children?: JSX.Element }) {
@@ -121,7 +121,14 @@ export function StolenKit(props: { page: AccessModel }) {
           <Step title={roleText("stepReset")} body={roleText("stepResetBody")}>
             <Show
               when={props.page.local()}
-              fallback={<p class="access-note">{roleText("stepResetElsewhere")}</p>}
+              fallback={
+                <p class="access-note">
+                  <ChoiceText
+                    text="stepResetElsewhere"
+                    choices={{ reset: t("openclawId.resetRemoteAccess") }}
+                  />
+                </p>
+              }
             >
               <button
                 type="button"

@@ -160,6 +160,15 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     home: () => page,
   });
 
+  const stopV2 = () => {
+    setV2Status(null);
+    setPendingDevice(null);
+    setPendingFailed(false);
+    // Answers still on their way belong to what was here before.
+    pendingShown = pendingLookups;
+    checksDevices = false;
+  };
+
   const retry = () => {
     setReadError(null);
     page?.focus({ preventScroll: true });
@@ -181,9 +190,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "member" ||
           summary.connection?.kind === "owner")
       ) {
+        setV2Status(summary);
+        if (!state()?.inventory) {
+          setState(null);
+        }
         if (!checksDevices) {
           checksDevices = true;
-          setV2Status(summary);
           void checkPendingDevice();
         }
         const inventory = await readMembership(
@@ -196,6 +208,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           setReadError(null);
         }
         return;
+      }
+      if (checksDevices) {
+        stopV2();
+        setState(null);
       }
       const next =
         summary.owner && summary.link.linked && !usesMembership(summary.link)
@@ -247,12 +263,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   onSettled(() => {
     observer = observePeople(host(), read, () => {
       setState(null);
-      setPendingDevice(null);
-      // Answers from the old connection must not reach the new one.
-      pendingShown = pendingLookups;
-      setPendingFailed(false);
-      setV2Status(null);
-      checksDevices = false;
+      stopV2();
       setError(null);
       setNotice(null);
       setReadError(null);

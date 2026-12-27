@@ -32,7 +32,7 @@ suite.define(() => {
           };
           let pending: typeof device | null = null;
           let reads = 0;
-          const row = { peerKey: "current", label: "Chrome on Linux", enrolledAtMs: now - 9000 };
+          const row = { peerKey: "current", label: "Device · 93743e9f", enrolledAtMs: now - 9000 };
           const inventory = {
             clawId: "synthetic-v2",
             hostname: "fixture.example.test",
@@ -111,7 +111,7 @@ suite.define(() => {
           );
           await page.goto(new URL("access", suite.server.baseUrl).href);
           const surface = page.locator(".ocid-access");
-          const ownDevice = surface.getByRole("link", { name: /^Chrome on Linux/ });
+          const ownDevice = surface.getByRole("link", { name: /^Device · 93743e9f/ });
           await ownDevice.waitFor();
           const section = surface.getByRole("heading", { name: "Waiting for you" });
           expect(await section.count()).toBe(0);
