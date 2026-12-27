@@ -1088,6 +1088,7 @@ void it("runs a service ordinarily where a durable unit cannot keep its contract
       const proxy: SecretEgressProxyHandle = {
         caCertPath: "unused",
         proxyOrigin: "http://127.0.0.1:19090",
+        restrictsTraffic: false,
         getCertificateStatus: () => assert.fail("unused"),
         registerProcess: () => assert.fail("unused"),
         stop: async () => {},
