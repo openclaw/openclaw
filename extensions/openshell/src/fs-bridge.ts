@@ -21,6 +21,7 @@ import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend
 import {
   containsMirrorHostOnlyPath,
   isMirrorHostOnlyChild,
+  isMirrorHostOnlyNamePath,
   isMirrorHostOnlyPath,
   MIRROR_ALIAS_LOOKUP_INCONCLUSIVE,
 } from "./mirror.js";
@@ -63,6 +64,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
     const hostPath = target.hostPath;
+    this.assertNotMirrorHostOnlyName(target, "read files");
     try {
       await assertLocalPathSafety({
         target,
@@ -96,6 +98,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
+    this.assertNotMirrorHostOnlyName(target, "list directories");
     try {
       await assertLocalPathSafety({
         target,
@@ -142,6 +145,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const hostPath = target.hostPath;
     const action = method === "create" ? "create files" : "write files";
     this.ensureWritable(target, action);
+    this.assertNotMirrorHostOnlyName(target, action);
     try {
       await assertLocalPathSafety({
         target,
@@ -176,6 +180,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async mkdirp(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<void> {
     const target = this.resolveTarget(params);
     this.ensureWritable(target, "create directories");
+    this.assertNotMirrorHostOnlyName(target, "create directories");
     try {
       await assertLocalPathSafety({
         target,
@@ -195,6 +200,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
     const target = this.resolveTarget(params);
     this.ensureWritable(target, "remove files", params.recursive);
+    this.assertNotMirrorHostOnlyName(target, "remove files");
     try {
       await assertLocalPathSafety({
         target,
@@ -218,6 +224,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async rename(params: Parameters<SandboxFsBridge["rename"]>[0]): Promise<void> {
     const { from, to } = this.resolveRenameTargets(params);
+    this.assertNotMirrorHostOnlyName(from, "rename files");
+    this.assertNotMirrorHostOnlyName(to, "rename files");
     try {
       await assertLocalPathSafety({
         target: from,
@@ -251,6 +259,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveTarget(params);
     const hostPath = target.hostPath;
+    this.assertNotMirrorHostOnlyName(target, "inspect files");
     try {
       await assertLocalPathSafety({
         target,
@@ -277,6 +286,13 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private mirrorHostRelativeParts(target: ResolvedMountPath): string[] {
     const relative = path.relative(target.mountHostRoot, target.hostPath);
     return relative ? relative.split(path.sep) : [];
+  }
+
+  private assertNotMirrorHostOnlyName(target: ResolvedMountPath, action: string): void {
+    const parts = this.mirrorHostRelativeParts(target);
+    if (isMirrorHostOnlyNamePath(parts, target.mirrorDepthOffset)) {
+      throw new Error(`${MIRROR_HOST_ONLY_PREFIX}${action}: ${target.containerPath}`);
+    }
   }
 
   private async assertNotMirrorExcluded(

@@ -369,6 +369,23 @@ it.each(hostOnlyPaths)(
   },
 );
 
+it("returns host-only refusals for protected paths through non-directory parents", async () => {
+  await seedLocal("hooks", "host-file");
+  const operations = [
+    () => bridge.readFile({ filePath: "hooks/child.txt" }),
+    () => bridge.stat({ filePath: "hooks/child.txt" }),
+    () => bridge.readDirectory({ filePath: "hooks" }),
+    () => write("hooks/child.txt", "x"),
+    () => bridge.mkdirp({ filePath: "hooks/child" }),
+    () => bridge.remove({ filePath: "hooks/child.txt", force: true }),
+    () => rename("hooks/child.txt", "moved.txt"),
+    () => rename("source.txt", "hooks/child.txt"),
+  ];
+  for (const operation of operations) {
+    await expect(operation()).rejects.toThrow(/host-only/);
+  }
+});
+
 it("does not create host-only paths or upload them", async () => {
   await expect(write(".git/config", "evil", true)).rejects.toThrow(/host-only/);
   await expect(write("hooks/pre-commit", "evil", true)).rejects.toThrow(/host-only/);
