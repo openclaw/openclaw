@@ -311,7 +311,9 @@ Recorded file symlinks are resolved from the sealed inventory. The existing
 capture format does not retain external parent-directory alias mappings;
 inspection refuses those bindings rather than guessing from today's filesystem.
 Protected files remain byte-exact. Unchanged missing resources and classified history gaps
-produce `preserved-with-warnings`; changed or unreadable evidence exits nonzero.
+produce `preserved-with-warnings`. If the `vec0` module is unavailable, the report
+lists unchecked vector indexes and still compares their backing tables. Other
+unreadable or changed evidence exits nonzero.
 
 This is an explicit cold inspection, with at most 4096 resources and 512 tables
 per database. It streams all retained rows and may take time on large captures.
