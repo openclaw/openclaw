@@ -492,10 +492,34 @@ describe("model diagnostic lifecycle", () => {
       middle: "g>la",
       expected: "firstlast",
     },
+    {
+      buffered: false,
+      transform: "dollar",
+      rewrite: { from: "USD ", to: "$$" },
+      first: "Price: ",
+      middle: "USD ",
+      last: "5",
+      expected: "Price: $5",
+    },
+    {
+      buffered: false,
+      transform: "capture",
+      rewrite: { from: /(la)st/, to: "$1" },
+      expected: "firstla",
+    },
     { buffered: false, transform: "opencode", expected: "firstlast" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
-    async ({ buffered, transform, rewrite, first = "first", middle = "la", expected, bound }) => {
+    async ({
+      buffered,
+      transform,
+      rewrite,
+      first = "first",
+      middle = "la",
+      last = "st",
+      expected,
+      bound,
+    }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
@@ -529,7 +553,7 @@ describe("model diagnostic lifecycle", () => {
         producer.push({
           type: "text_delta",
           contentIndex: 0,
-          delta: "st",
+          delta: last,
           ...(!buffered && transform !== "remove" ? { buffered: true } : {}),
         });
         now += 10;

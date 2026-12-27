@@ -32,6 +32,13 @@ export function mergePluginTextTransforms(
   };
 }
 
+function firstReplacementIndex(text: string, from: string | RegExp) {
+  if (typeof from === "string") {
+    return text.indexOf(from);
+  }
+  return from.sticky && !from.global ? from.lastIndex : text.search(from);
+}
+
 export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
@@ -43,9 +50,15 @@ export function applyPluginTextReplacements(
   let next = text;
   for (const { from, to } of replacements) {
     if (!dataRanges?.length || to.includes("$")) {
+      const prefix = dataRanges?.[0]?.retainPrefix ? dataRanges[0] : undefined;
+      const untouched = prefix ? firstReplacementIndex(next, from) : 0;
       const rewritten = next.replace(from, to);
       if (dataRanges?.length && rewritten !== next) {
-        dataRanges.length = 0;
+        if (prefix && untouched > prefix.start) {
+          prefix.end = Math.min(prefix.end, untouched);
+        } else {
+          dataRanges.length = 0;
+        }
       }
       next = rewritten;
       continue;
