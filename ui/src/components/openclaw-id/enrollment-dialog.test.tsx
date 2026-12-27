@@ -173,15 +173,16 @@ it("retires a request that expires while it is open", async () => {
   expect(button("Approve device")).toBeUndefined();
 });
 
-it("can approve a live request when this device's clock is ahead", async () => {
+it("asks to check the clock when a live request already looks expired here", async () => {
   const pending = { ...device(), expiresAtMs: Date.now() - 60_000 };
   const { request } = open(pending);
-  await shows(pending.code);
-  checkbox()?.click();
-  flush();
-  request.mockResolvedValueOnce({ ok: true });
-  click("Approve device");
-  await shows("Device approved");
+  await shows("Check that its date and time are right");
+  expect(document.body.textContent).not.toContain(pending.code);
+  expect(button("Approve device")).toBeUndefined();
+  const live = device();
+  request.mockResolvedValueOnce({ pending: live });
+  click("Refresh");
+  await shows(live.code);
 });
 
 it("never shows another request in place of the one that was chosen", async () => {

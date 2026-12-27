@@ -28,6 +28,7 @@ type EnrollmentView =
   | "common.loading"
   | "openclawId.enrollmentEmpty"
   | "openclawId.enrollmentChanged"
+  | "openclawId.enrollmentClock"
   | "openclawId.enrollmentApproved"
   | "openclawId.enrollmentDenied"
   | "openclawId.enrollmentReadError"
@@ -46,8 +47,6 @@ export function EnrollmentReview(props: {
   operationId?: string;
 }) {
   let disposed = false;
-  /** The Gateway sent this request as live although this device's clock is past its deadline. */
-  let clockAhead: string | undefined;
   let changed = false;
   const [view, setView] = createSignal<EnrollmentView>("common.loading");
   const [confirmed, setConfirmed] = createSignal(false);
@@ -80,7 +79,7 @@ export function EnrollmentReview(props: {
     if (!previous) {
       expiry.cancel();
     }
-    if (device && device.operationId !== clockAhead && device.expiresAtMs <= Date.now()) {
+    if (device && device.expiresAtMs <= Date.now()) {
       expire();
       return;
     }
@@ -130,7 +129,7 @@ export function EnrollmentReview(props: {
         previous.role === next.role &&
         previous.accountId === next.accountId &&
         previous.expiresAtMs === next.expiresAtMs &&
-        (next.expiresAtMs > Date.now() || next.operationId === clockAhead)
+        next.expiresAtMs > Date.now()
       ) {
         return;
       }
@@ -149,10 +148,12 @@ export function EnrollmentReview(props: {
         setView("openclawId.enrollmentReadError");
       } else {
         const left = next.expiresAtMs - Date.now();
-        clockAhead = left > 0 ? undefined : next.operationId;
-        setView(next);
         if (left > 0) {
+          setView(next);
           expiry.schedule(left);
+        } else {
+          // The Gateway sent it as live, but signing an approval also checks this device's clock.
+          setView("openclawId.enrollmentClock");
         }
       }
     } catch (error) {
