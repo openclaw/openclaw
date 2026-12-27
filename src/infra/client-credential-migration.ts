@@ -16,6 +16,7 @@ import {
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
 import {
   readClientCredentialReceipt,
+  readStoredClientCredentialReceipt,
   writeClientCredentialReceipt,
 } from "./client-credential-readiness.js";
 import {
@@ -410,7 +411,7 @@ export function recoverClientCredentialStore(
     );
   }
   try {
-    const stored = readClientCredentialReceipt(target.database);
+    const stored = readStoredClientCredentialReceipt(target.database, undefined, true);
     if (!stored) {
       throw new Error("Local credential receipt is missing; restore its matching backup.");
     }
@@ -448,7 +449,13 @@ export function recoverClientCredentialStore(
         provenance.identity = identity;
       }
     }
-    if (stored.phase === "complete" && sameFile && !sameNativeBootstrap && provenance) {
+    if (
+      stored.phase === "complete" &&
+      sameFile &&
+      !sameNativeBootstrap &&
+      !stored.repaired &&
+      provenance
+    ) {
       return;
     }
     // A bootstrap interrupted after source commit still has the original file fence.
