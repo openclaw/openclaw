@@ -1,19 +1,3 @@
-/**
- * Registry authority retention beneath subagent sessionFacts.followRegistration.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-registration-retention.ts \
- *   --mode retention --output .local/registration/candidate.json [--expect-released]
- * Repeat fresh processes with --mode cpu and --mode allocation --iterations 3000.
- * --source-dir <sparse-baseline-root> replaces the registry owner with saved source;
- * unchanged dependencies continue to resolve from this checkout. Alternate base
- * and candidate launches. Setup, forced GC, and assertions are outside CPU timing;
- * allocation sampling is a separate pass and includes objects collected by GC.
- *
- * Acceptance: ordinary Gateway callbacks release their unrelated caller context while the
- * lazy read handle still retains its required context. Registration following and
- * refusal of skipped receipts must remain identical. Neutral CPU/allocation is
- * acceptable for this capture-only repair. This measures the real registry owner
- * with a synthetic 10k-session/40-plugin caller context, not Gateway traffic/RSS.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { hash, randomBytes } from "node:crypto";
@@ -149,7 +133,6 @@ function verifyAuthorities() {
 try {
   let measurement: object;
   if (values.mode === "retention") {
-    // A retained read is the positive control: its original scope is still needed.
     capture(true);
     for (let index = 0; index < contextCount; index++) {
       capture();

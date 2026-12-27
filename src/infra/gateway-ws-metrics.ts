@@ -10,7 +10,6 @@ export type GatewayWsMetricsListener = (
   count: number,
   bytes: number,
   wireBytes: number | undefined,
-  /** Exclusive bucket counts, borrowed synchronously until the listener returns. */
   buckets: Readonly<ArrayLike<number>>,
   bucketLabels: readonly string[],
   sessionEvent: Readonly<GatewayWsSessionEventAttribution> | undefined,
@@ -49,8 +48,6 @@ export const publishGatewayWsMetrics: GatewayWsMetricsListener = (
   for (const listener of listeners) {
     try {
       listener(event, count, bytes, wireBytes, buckets, bucketLabels, sessionEvent, presenceMode);
-    } catch {
-      // An exporter cannot interrupt transport counter flushing or other subscribers.
-    }
+    } catch {}
   }
 };

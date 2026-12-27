@@ -1,6 +1,5 @@
 import OpenClawProtocol
 
-/// Reconstruct before bounded subscriber queues can discard intermediate presence updates.
 struct GatewayPresenceProjection {
     private var version: Int?
     private var rows: [String: AnyCodable] = [:]
@@ -10,11 +9,9 @@ struct GatewayPresenceProjection {
         self.rows.removeAll()
     }
 
-    /// A missing baseline uses the channel's existing reconnect/resynchronization path.
     mutating func project(_ event: EventFrame) -> EventFrame? {
         guard event.event == "presence" else { return event }
         guard let payload = event.payload?.dictionaryValue else { return nil }
-        // Released Gateways without delta support still send full rosters.
         if payload["reset"] == nil, payload["base"] == nil, payload["presence"]?.arrayValue != nil {
             self.reset()
             return event

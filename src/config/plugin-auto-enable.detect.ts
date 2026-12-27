@@ -9,14 +9,12 @@ import {
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Detects installed plugins that should become enabled from existing config usage. */
 export function detectPluginAutoEnableCandidates(
   params: Parameters<typeof detectPluginAutoEnableCandidatesWithRegistry>[0],
 ): PluginAutoEnableCandidate[] {
   return detectPluginAutoEnableCandidatesWithRegistry(params).candidates;
 }
 
-/** Keep detection and materialization on one registry within a synchronous apply. */
 export function detectPluginAutoEnableCandidatesWithRegistry(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

@@ -84,7 +84,6 @@ function createScenario(resourceLoader: Awaited<ReturnType<typeof createResource
 }
 
 let scenario: ReturnType<typeof createScenario> | undefined;
-// Do not retain the observed session as the result of an awaited setup promise.
 await createResourceLoader().then((resourceLoader) => {
   scenario = createScenario(resourceLoader);
 });

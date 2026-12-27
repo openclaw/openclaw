@@ -51,7 +51,6 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(endpoint);
     await fs.mkdir(endpointBin);
     if (process.platform === "darwin") {
-      // The remote filesystem contract requires GNU stat, named gstat on macOS.
       await fs.writeFile(path.join(endpointBin, "stat"), '#!/bin/sh\nexec gstat "$@"\n', {
         mode: 0o700,
       });
@@ -70,11 +69,8 @@ it.runIf(process.platform !== "win32")(
         'case "$command" in',
         "  *openclaw-sandbox-upload*)",
         `    if [ -f ${shellEscape(armed)} ]; then`,
-        // Consume the real archive first so the regression reaches close with a signal,
-        // rather than failing earlier from a broken pipe.
         `      cat > ${shellEscape(archive)}`,
         "      ulimit -c 0",
-        // Signal the transport itself, without starting another runtime on the failure path.
         '      kill -ABRT "$$"',
         "    fi",
         "    ;;",

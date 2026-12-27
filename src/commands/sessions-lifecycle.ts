@@ -1,3 +1,4 @@
+import { isStringArray, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type {
   PreservedSessionWorktree,
@@ -36,6 +37,7 @@ type SessionsLifecycleStatus =
   | "archived"
   | "already_archived"
   | "deleted"
+  | "archive_recovered"
   | "would_archive"
   | "would_delete"
   | "not_found"
@@ -58,14 +60,16 @@ type SessionsDescribeResult = {
 
 type SessionsLifecycleRpcOptions = Parameters<typeof callGatewayFromCliWithTransport>[1];
 
-async function resolveLifecycleAgentId(rawAgent: string | undefined): Promise<string | undefined> {
+async function resolveTarget(rawAgent: string | undefined, rpcOptions: { url?: string }) {
   const requested = rawAgent?.trim();
   if (rawAgent !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  return requested
-    ? resolveConfiguredAgentId(await captureRuntimeConfigAsyncReader()(), requested)
-    : undefined;
+  const { isImplicitLocalGatewayTargetFromCli } = await import("../cli/gateway-rpc.js");
+  const local = await isImplicitLocalGatewayTargetFromCli(rpcOptions);
+  return local && requested
+    ? { id: resolveConfiguredAgentId(await captureRuntimeConfigAsyncReader()(), requested), local }
+    : { id: requested, local };
 }
 
 function listHint(agent?: string): string {
@@ -73,12 +77,14 @@ function listHint(agent?: string): string {
   return formatCliCommand(`openclaw sessions list${agentFlag} --json`);
 }
 
-function notFoundResult(key: string, agent?: string): SessionsLifecycleResult {
+function notFoundResult(key: string, local: boolean, agent?: string): SessionsLifecycleResult {
   return {
     key,
     ok: false,
     status: "not_found",
-    error: `Session not found. Run ${listHint(agent)} to choose a valid key.`,
+    error: local
+      ? `Session not found. Run ${listHint(agent)} to choose a valid key.`
+      : "Session not found on the target Gateway.",
   };
 }
 
@@ -94,10 +100,12 @@ async function listRequestedSessions(
   keys: readonly string[],
   agent: string | undefined,
   rpcOptions: SessionsLifecycleRpcOptions,
+  local: boolean,
 ) {
   const targets: Array<{ index: number; session: SessionsListRow }> = [];
+  const missing: number[] = [];
   const results = keys.map((key): SessionsLifecycleResult | undefined =>
-    notFoundResult(key, agent),
+    notFoundResult(key, local, agent),
   );
   for (const [index, key] of keys.entries()) {
     if (!key) {
@@ -116,6 +124,8 @@ async function listRequestedSessions(
       if (response.session) {
         targets.push({ index, session: response.session });
         results[index] = undefined;
+      } else {
+        missing.push(index);
       }
     } catch (error) {
       rethrowExpectedCliError(error);
@@ -123,7 +133,7 @@ async function listRequestedSessions(
     }
   }
 
-  return { targets, results };
+  return { targets, missing, results };
 }
 
 function outputLifecycleResults(
@@ -158,6 +168,12 @@ function outputLifecycleResults(
           break;
         case "already_archived":
           runtime.log(`Session ${key} is already archived.`);
+          break;
+        case "archive_recovered":
+          runtime.log(`Recovered pending transcript archives for session ${key}.`);
+          for (const archived of result.archived ?? []) {
+            runtime.log(`Archived transcript: ${sanitizeTerminalText(archived)}`);
+          }
           break;
         case "deleted": {
           runtime.log(`Deleted session ${key}.`);
@@ -217,11 +233,10 @@ export async function sessionsLifecycleCommand(
   };
   let requested: Awaited<ReturnType<typeof listRequestedSessions>>;
   let agent: string | undefined;
+  let local: boolean;
   try {
-    // The not-found hint points at `sessions list --agent <id>`, which rejects an unconfigured id
-    // locally. Validating here keeps that suggestion runnable instead of handing back a dead end.
-    agent = await resolveLifecycleAgentId(opts.agent);
-    requested = await listRequestedSessions(keys, agent, rpcOptions);
+    ({ id: agent, local } = await resolveTarget(opts.agent, rpcOptions));
+    requested = await listRequestedSessions(keys, agent, rpcOptions, local);
   } catch (error) {
     rethrowExpectedCliError(error);
     const message = formatErrorMessage(error);
@@ -276,6 +291,39 @@ export async function sessionsLifecycleCommand(
     }
   }
 
+  const mutationTarget = (index: number, sessionId: string | null | undefined) => ({
+    key: keys[index]!,
+    ...(agent ? { agentId: agent } : {}),
+    expectedSessionId: sessionId,
+  });
+  if (operation === "delete" && !opts.dryRun && (opts.yes || (!opts.json && process.stdin.isTTY))) {
+    for (const index of requested.missing) {
+      const key = keys[index]!;
+      try {
+        const response = await callGatewayFromCliWithTransport(
+          "sessions.delete",
+          rpcOptions,
+          mutationTarget(index, null),
+          { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
+        );
+        const archived = response?.archived ?? [];
+        if (response?.ok !== true || response.deleted !== false || !isStringArray(archived)) {
+          throw new Error("Gateway did not confirm an archive-only recovery.");
+        }
+        if (archived.length) {
+          results[index] = {
+            key: readStringField(response, "key") ?? key,
+            ok: true,
+            status: "archive_recovered",
+            archived,
+          };
+        }
+      } catch (error) {
+        results[index] = { key, ok: false, status: "failed", error: formatErrorMessage(error) };
+      }
+    }
+  }
+
   for (const { index, session } of validTargets) {
     if (operation === "archive" && session.archived === true) {
       results[index] = { key: session.key, ok: true, status: "already_archived" };
@@ -283,7 +331,6 @@ export async function sessionsLifecycleCommand(
     }
     try {
       if (opts.dryRun) {
-        // Global classification does not encode selected-agent deletion eligibility.
         if (session.isMain === true && session.key !== "global") {
           throw new Error(
             operation === "archive"
@@ -302,9 +349,7 @@ export async function sessionsLifecycleCommand(
         operation === "archive" ? "sessions.patch" : "sessions.delete",
         rpcOptions,
         {
-          key: keys[index],
-          ...(agent ? { agentId: agent } : {}),
-          ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
+          ...mutationTarget(index, session.sessionId),
           ...(operation === "archive"
             ? { archived: true }
             : {
@@ -323,7 +368,7 @@ export async function sessionsLifecycleCommand(
       } else {
         const response = rawResponse as SessionsDeleteResult;
         if (!response.deleted) {
-          results[index] = notFoundResult(session.key, agent);
+          results[index] = notFoundResult(session.key, local, agent);
           continue;
         }
         const result: SessionsLifecycleResult = {
@@ -334,7 +379,6 @@ export async function sessionsLifecycleCommand(
           ...(response.worktreePreserved ? { worktreePreserved: response.worktreePreserved } : {}),
         };
         results[index] = result;
-        // Distinct listed aliases can return the same canonical key after deletion.
         deletedSessions.set(result, session);
       }
     } catch (error) {

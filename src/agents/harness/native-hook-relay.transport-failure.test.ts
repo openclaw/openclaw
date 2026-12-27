@@ -47,6 +47,7 @@ const {
   dispatchNativeHookRelayHttpCallback,
   invokeNativeHookRelay,
   registerNativeHookRelay,
+  registerOwnedNativeHookRelay,
   testing,
 } = await import("./native-hook-relay.js");
 const { handleNativeHookRelayBridgeRequest } = await import("./native-hook-relay-bridge.js");
@@ -146,8 +147,9 @@ async function registerRelayWithHangingBeforeToolCall(params: {
       },
     ]),
   );
-  const relay = registerNativeHookRelay({
+  const relay = registerOwnedNativeHookRelay({
     provider: "codex",
+    nativeToolNames: new Map([["exec_command", "exec"]]),
     relayId: params.relayId,
     agentId: "agent-1",
     sessionId: "session-1",
@@ -338,8 +340,6 @@ describe("native hook relay failure disposition attribution", () => {
     await hookEntered;
     controller.abort();
 
-    // The abort itself keeps the shared relay contract; the transport verdict is
-    // what the bridge names for a still-connected child, not this rejection.
     await expect(invocation).rejects.toThrow(/abort/i);
     expect(onPreToolUseFailure).toHaveBeenCalledWith({
       toolName: "exec",

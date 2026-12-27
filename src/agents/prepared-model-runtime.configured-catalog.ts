@@ -8,6 +8,7 @@ import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import { assignProviderModelOrder } from "./model-catalog-order.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
+import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
@@ -31,7 +32,6 @@ export function prepareConfiguredRuntimeFacts(params: ConfiguredRuntimeFactsInpu
   return prepareRuntimeFacts(params, false);
 }
 
-/** Startup exposes captured rows; full refresh overlays only configured membership. */
 export function prepareCapturedRuntimeFacts(params: ConfiguredRuntimeFactsInput) {
   return prepareRuntimeFacts(params, true);
 }
@@ -39,7 +39,7 @@ export function prepareCapturedRuntimeFacts(params: ConfiguredRuntimeFactsInput)
 function prepareRuntimeFacts(
   params: ConfiguredRuntimeFactsInput,
   includeCapturedRows: boolean,
-): PreparedModelRuntimeCatalogFacts {
+): PreparedModelRuntimeCatalogFacts & { configuredCatalog: ModelCatalogSnapshot } {
   const templateModelRegistry = params.templateModelRegistry;
   const replace = params.agentFacts.input.config.models?.mode === "replace";
   const keyOf = createModelCatalogIdentityKeyResolver();
@@ -92,6 +92,7 @@ function prepareRuntimeFacts(
   const facts = {
     templateModelRegistry,
     modelCatalog,
+    configuredCatalog: modelCatalog,
     configuredRuntimeModels: params.configuredRuntimeModels,
   };
   if (!includeCapturedRows || replace) {
@@ -110,12 +111,10 @@ function prepareRuntimeFacts(
     manifestCatalog.filter((entry) => entry.inference !== undefined),
     keyOf,
   );
-  // Preserve raw identities for configured membership before publishing canonical provider aliases.
   for (const entry of capturedEntries) {
     const provider = normalizeProvider(entry.provider);
     if (provider !== entry.provider) {
       entry.provider = provider;
-      // Both the configured alias and its canonical row may expose these mutable options.
       if (entry.contextWindows) {
         entry.contextWindows = entry.contextWindows.map(copyContextWindowOption);
       }
@@ -125,14 +124,10 @@ function prepareRuntimeFacts(
     [
       ...facts.modelCatalog.entries.map((entry) => {
         const declared = declaredByIdentity.get(keyOf(entry));
-        // Configured membership must retain the exact route's inference contract.
-        // Route changes clear its capabilities without promoting typed rows to chat.
         return declared
           ? { ...entry, inference: overlayCatalogMetadata(declared, entry).inference }
           : entry;
       }),
-      // Typed-only rows have no conversational registry Model. Carry their canonical
-      // manifest facts into the same prepared generation instead of inventing chat defaults.
       ...manifestCatalog.filter((entry) => entry.inference?.chat === false),
       ...capturedEntries,
     ],

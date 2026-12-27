@@ -76,10 +76,8 @@ export function createModelAccountsActions(readState: () => ModelAccountsState) 
         affects(view.links);
         affects(view.flow);
       }
-      // Cancelling an answer releases its presentation before the old RPC returns.
       yield Promise.race([pending, retired]);
       if (isCurrent()) {
-        // The existing owner has already accepted or rejected the Gateway result.
         yield Promise.all([refresh(view.links), refresh(view.flow)]);
       }
     } catch (error) {
@@ -106,7 +104,6 @@ export function createModelAccountsActions(readState: () => ModelAccountsState) 
     }
     const generation = state.generation;
     const retired = state.actionRetired;
-    // Publish synchronous admission and secret erasure before joining the transition.
     await Promise.resolve();
     return present(view, pending, retired, generation, expected);
   }

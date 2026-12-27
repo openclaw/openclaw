@@ -60,7 +60,6 @@ function parseContentType(value: string | undefined): {
   try {
     return { mimeType, charset: new MIMEType(value).params.get("charset") ?? undefined };
   } catch {
-    // Invalid metadata still goes through byte classification and MIME allowlists.
     return { mimeType };
   }
 }
@@ -94,6 +93,7 @@ async function readInputSource(
     throw new Error(`${kind} URL sources are disabled by config`);
   }
   const { response, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "media",
     url: source.url,
     maxRedirects: limits.maxRedirects,
     timeoutMs: limits.timeoutMs,
@@ -131,7 +131,6 @@ async function readInputSource(
   } finally {
     await release();
   }
-  // Successful downloads can finish transport cleanup after their caller canceled.
   signal?.throwIfAborted();
   return result;
 }
@@ -142,10 +141,8 @@ function decodeTextContent(buffer: Buffer, charset: string | undefined, maxChars
   const decode = (label: string) => {
     const decoder = new TextDecoder(label);
     let text = "";
-    // Look past an exact limit: unread bytes may only contain decoder state, not omitted text.
     for (let offset = 0; offset < buffer.length && text.length <= limit; offset += 16_384) {
       const end = Math.min(offset + 16_384, buffer.length);
-      // Preserve charset state across chunks; only actual EOF flushes incomplete bytes.
       text += decoder.decode(buffer.subarray(offset, end), { stream: end < buffer.length });
     }
     const prefix = truncateUtf16Safe(text, limit);
@@ -163,7 +160,6 @@ function decodeTextContent(buffer: Buffer, charset: string | undefined, maxChars
   }
 }
 
-/** Validates image bytes and converts HEIC/HEIF to JPEG, keeping the original Buffer otherwise. */
 export async function normalizeInputImageBuffer(params: {
   buffer: Buffer;
   mimeType?: string;
@@ -193,7 +189,6 @@ export async function normalizeInputImageBuffer(params: {
     return { buffer: params.buffer, mimeType: sourceMime };
   }
 
-  // Normalize HEIC/HEIF to JPEG because downstream model and channel surfaces expect common images.
   const normalizedBuffer = await convertHeicToJpeg(params.buffer);
   if (normalizedBuffer.byteLength > params.limits.maxBytes) {
     throw new Error(
@@ -221,7 +216,6 @@ export async function extractImageContentFromSource(
       : parseContentType(contentType).mimeType;
   const image = await normalizeInputImageBuffer({ buffer, mimeType, limits });
   signal?.throwIfAborted();
-  // Conversions replace the buffer; unchanged bytes already have validated base64.
   const data =
     image.buffer === buffer && canonicalData ? canonicalData : image.buffer.toString("base64");
   return { type: "image", data, mimeType: image.mimeType };
@@ -248,7 +242,6 @@ export async function extractFileContentFromSource(params: {
   return extracted;
 }
 
-/** Extracts text from borrowed bytes or PDFs from owned bytes after shared size and MIME checks. */
 export async function extractFileContentFromBuffer(params: {
   buffer: Buffer;
   filename?: string;
@@ -266,8 +259,6 @@ export async function extractFileContentFromBuffer(params: {
     throw new Error(`File too large: ${buffer.byteLength} bytes (limit: ${limits.maxBytes} bytes)`);
   }
 
-  // Direct input_file callers declare their content type; the filename is
-  // display metadata and must not override an explicitly allowlisted MIME.
   const classification =
     params.classification ??
     (await classifyAttachmentBytes({ buffer, declaredMime: params.mimeType }));
@@ -296,7 +287,6 @@ export async function extractFileContentFromBuffer(params: {
     );
     let extracted: Awaited<ReturnType<typeof extractPdfContent>>;
     try {
-      // Legacy extractors may not cooperate, but the worker receives the same cancellation.
       extracted = await racePromiseWithAbortSignal(
         () =>
           extractPdfContent({

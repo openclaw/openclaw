@@ -11,7 +11,6 @@ export const channelSecrets = createChannelSecretContract({
   hasImplicitDefaultAccount: ({ context }) =>
     hasConfiguredNextcloudAccount(context.sourceConfig.channels?.["nextcloud-talk"], context.env),
   collect(params) {
-    // Runtime collection historically reports botSecret before apiPassword.
     for (const field of ["botSecret", "apiPassword"]) {
       collectSimpleChannelFieldAssignments({
         ...params,

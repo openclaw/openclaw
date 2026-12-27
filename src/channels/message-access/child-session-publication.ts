@@ -6,7 +6,6 @@ import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 const PUBLICATION = Symbol("openclaw.childSessionPublication");
 const runs = new WeakMap<OperationalRunInstanceRef, ChildSessionPublication>();
 
-/** Host-only, single-run intent for fresh immediate children; never serialized into a session. */
 export class ChildSessionPublication {
   #run?: OperationalRunInstanceRef;
   #assertRunCurrent?: () => void;

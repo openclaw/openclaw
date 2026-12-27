@@ -1,4 +1,3 @@
-// Leaf scope: admission and lock primitives read it without importing the worker relay.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -7,7 +6,6 @@ import { wrapSqliteWorkerError } from "./sqlite-worker-error.js";
 type AdmissionWait = {
   readonly deadlineAtMs?: number;
   assertActive?: () => void;
-  /** Outer cancellation and deadlines stop here; the scope brings its own short budget. */
   settlesCancellation?: true;
 };
 type AdmissionWaitScope = { wait: AdmissionWait; parent?: AdmissionWaitScope; active: boolean };
@@ -16,7 +14,6 @@ const admissionWait = resolveGlobalSingleton(
   () => new AsyncLocalStorage<AdmissionWaitScope>(),
 );
 
-/** Callers own the deadline; worker transports carry its remaining absolute budget. */
 export function withSqliteDatabaseAdmissionWait<T>(wait: AdmissionWait, run: () => T): T {
   const scope = { wait, parent: admissionWait.getStore(), active: true };
   const close = () => {
@@ -37,10 +34,8 @@ export function withSqliteDatabaseAdmissionWait<T>(wait: AdmissionWait, run: () 
   }
 }
 
-// Long enough for a live host to answer, short enough not to park a dying worker.
 const SETTLEMENT_GRACE_MS = 10_000;
 
-/** Releasing or retiring cancelled or expired work must finish within its own budget. */
 export function withSqliteDatabaseAdmissionSettlement<T>(run: () => T): T {
   return withSqliteDatabaseAdmissionWait(
     { settlesCancellation: true, deadlineAtMs: Date.now() + SETTLEMENT_GRACE_MS },
@@ -51,7 +46,6 @@ export function withSqliteDatabaseAdmissionSettlement<T>(run: () => T): T {
 export function readSqliteDatabaseAdmissionDeadline(): number | undefined {
   let deadline: number | undefined;
   for (let scope = admissionWait.getStore(); scope; scope = scope.parent) {
-    // Retained worker callbacks keep async ancestry, but never a settled caller's budget.
     if (!scope.active) {
       continue;
     }

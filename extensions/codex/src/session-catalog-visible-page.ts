@@ -17,7 +17,6 @@ type VisiblePageParams = {
   signal?: AbortSignal;
 };
 
-/** Fill exclusions from bounded resident pages. */
 export class CodexCatalogVisiblePage {
   private readonly sessions: CodexSessionCatalogPage["sessions"] = [];
   private cursor: string | undefined;
@@ -112,7 +111,6 @@ export class CodexCatalogVisiblePage {
   }
 }
 
-/** Node and direct callers finish the same bounded outer algorithm inline. */
 export async function listVisiblePage(params: VisiblePageParams): Promise<CodexSessionCatalogPage> {
   const operation = new CodexCatalogVisiblePage(params);
   try {

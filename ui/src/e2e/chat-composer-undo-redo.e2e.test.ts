@@ -1,6 +1,3 @@
-// Composer native undo/redo regression: the controlled `.value` binding must
-// not re-apply the textarea value after native input, which clobbers the
-// browser's undo/redo bookkeeping (#131708).
 import type { Page } from "playwright";
 import { beforeAll, expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -41,7 +38,6 @@ suite.define(() => {
     await page.keyboard.press("ControlOrMeta+z");
     expect(await textarea.inputValue()).toBe(TYPED_TEXT);
 
-    // Redo must re-apply the deletion, exactly like a native textarea.
     await page.keyboard.press("ControlOrMeta+Shift+z");
     expect(await textarea.inputValue()).toBe("");
   });

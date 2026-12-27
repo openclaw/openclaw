@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   loadExactSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { replyDirectiveParams } from "./get-reply-directives.target-session.test-helpers.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-text-slash-directive-");
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_TEST_FAST", "1");
@@ -32,7 +32,7 @@ async function resolveTextSlashDirective(
 ) {
   const { native = false, authorized = true, admin = true } = options;
   const surface = native ? "discord" : "webchat";
-  const storePath = path.join(tempDirs.make("openclaw-text-slash-directive-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   const sessionKey = `agent:main:${surface}:direct:user-1`;
   const ctx = buildTestCtx({
     Body: body,
@@ -135,3 +135,63 @@ it("preserves text exec commands when text routing is disabled on a native surfa
   expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: body } });
   expect(read()?.execHost).toBeUndefined();
 });
+
+it.each([undefined, "off"] as const)(
+  "queries the selected model with the target agent's defaults and saved effort %s",
+  async (thinkingLevel) => {
+    const body = "/model fixture/new -s\n/think";
+    const sessionKey = "agent:ops:webchat:direct:user-1";
+    const ctx = buildTestCtx({
+      Body: body,
+      CommandBody: body,
+      CommandAuthorized: true,
+      SessionKey: sessionKey,
+      Provider: "webchat",
+      Surface: "webchat",
+      GatewayClientScopes: ["operator.admin"],
+    });
+    const sessionEntry = { sessionId: "target", updatedAt: 1, thinkingLevel };
+    const models = {
+      "fixture/old": { params: { thinking: "off" } },
+      "fixture/new": { params: { thinking: "high" } },
+    };
+    const result = await resolveReplyDirectives(
+      replyDirectiveParams({
+        ctx,
+        sessionCtx: ctx,
+        sessionEntry,
+        sessionKey,
+        agentId: "ops",
+        sessionStore: { [sessionKey]: sessionEntry },
+        storePath: undefined,
+        cfg: markCompleteReplyConfig({
+          agents: { entries: { ops: { models } } },
+          plugins: { enabled: false },
+        }),
+        provider: "fixture",
+        defaultProvider: "fixture",
+        model: "old",
+        defaultModel: "old",
+        commandAuthorized: true,
+        triggerBodyNormalized: body,
+        preparedModelCatalog: {
+          routeVariants: [],
+          entries: ["old", "new"].map((id) => ({
+            provider: "fixture",
+            id,
+            name: id,
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "high"], defaultThinkingLevel: "off" },
+          })),
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: {
+        text: expect.stringContaining(`Current thinking level: ${thinkingLevel ?? "high"}.`),
+      },
+    });
+    expect(sessionEntry).toEqual({ sessionId: "target", updatedAt: 1, thinkingLevel });
+  },
+);

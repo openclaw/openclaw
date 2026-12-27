@@ -21,7 +21,6 @@ export function readTrimmedStringAlias(
   return readParsedField(record, keys, normalizeOptionalString);
 }
 
-/** Reads the first parsed field, preserving order and defined falsy values. */
 export function readParsedField<T>(
   record: Readonly<Record<string, unknown>>,
   keys: string | readonly string[],

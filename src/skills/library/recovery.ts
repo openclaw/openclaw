@@ -14,7 +14,6 @@ export type SkillLibraryRecovery = {
   revision: Selectable<DB["skill_library_revisions"]>;
 };
 
-/** Recheck current canonical ownership before offline artifact and database effects. */
 export function assertSkillLibraryRecoveryOwnerInDatabase(
   db: EngineConnection,
   source: SkillLibraryRecovery,
@@ -51,7 +50,6 @@ export function assertSkillLibraryRecoveryOwnerInDatabase(
   return entry;
 }
 
-/** Offline repair restores content, never historical sharing, defaults, identities, or roles. */
 export function restoreSkillLibraryRevisionInDatabase(
   db: EngineConnection,
   source: SkillLibraryRecovery,

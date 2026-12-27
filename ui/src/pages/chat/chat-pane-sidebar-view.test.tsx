@@ -13,13 +13,12 @@ import { SidebarRegionView } from "./chat-pane-sidebar-view.tsx";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { fitSidebarLayout, openSlot, setSidebarOpen } from "./sidebar-layout.ts";
 
-// The lazy region separately owns the successful right outlet's contents.
 afterEach(cleanupSolid);
 
 it("releases each mobile details mount when its host is replaced or removed", () => {
   const host = () => {
     const { pane } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = true;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: true };
     const read = () => pane.render().layout!.region.mobileHost!;
     read().navigate({ area: "details" });
     return read;

@@ -16,7 +16,6 @@ function readBounded(file: string) {
   return readFileSync(file);
 }
 
-// Freeze only inputs known to the wrapper. Native inventory belongs to the reporter.
 export function writeCiTestLaunchInputs(options: {
   directory: string;
   repositoryRoot: string;
@@ -114,7 +113,6 @@ export function writeCiTestLaunchInputs(options: {
   writeFileSync(path.join(options.directory, "launch.json"), json);
 }
 
-// Preserve the exact parent-written bytes through a hash, without exporting arbitrary JSON.
 export function readCiTestLaunchInputs(directory: string) {
   try {
     const json = readBounded(path.join(directory, "launch.json"));

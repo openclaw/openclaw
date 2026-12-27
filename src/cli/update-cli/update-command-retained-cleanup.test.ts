@@ -36,7 +36,6 @@ it.skipIf(process.platform === "win32").each(cases)(
       fs.mkdirSync(dir);
     }
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
-    // Bind a real child for custody, then inject cleanup status after it exits.
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (_argv, options) => {
       const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
         stdio: ["pipe", "ignore", "ignore"],

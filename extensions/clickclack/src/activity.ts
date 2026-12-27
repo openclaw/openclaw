@@ -13,13 +13,10 @@ type ClickClackActivityTarget = {
   conversationId?: string;
 };
 
-/** Item kinds rendered as agent_tool rows; everything else is commentary. */
 const TOOL_ITEM_KINDS = new Set(["tool", "command", "command_output", "patch", "search", "api"]);
 
-/** Item kinds that never become durable rows (ephemeral or plumbing lanes). */
 const SKIPPED_ITEM_KINDS = new Set(["lifecycle"]);
 
-/** Item kinds emitted as cumulative commentary snapshots. */
 const STREAMING_COMMENTARY_ITEM_KINDS = new Set([
   "preamble",
   "commentary",
@@ -44,16 +41,11 @@ type CommentarySegment = {
 type ToolRow = {
   messageId?: string;
   body: string;
-  /** Body last sent to ClickClack; skips redundant PATCHes after late reads. */
   sentBody?: string;
 };
 
 export type ClickClackActivityPublisher = ReturnType<typeof createClickClackActivityPublisher>;
 
-/**
- * Creates a per-turn activity publisher. Publishing is best-effort: transport
- * failures are reported through `onError` and never interrupt the reply turn.
- */
 export function createClickClackActivityPublisher(params: {
   client: Pick<ClickClackClient, "createActivityMessage" | "updateMessageBody">;
   target: ClickClackActivityTarget;
@@ -63,7 +55,6 @@ export function createClickClackActivityPublisher(params: {
   const commentaryByItem = new Map<string, CommentarySegment>();
   const toolRows = new Map<string, ToolRow>();
   let provenance: ClickClackMessageProvenance | undefined;
-  // Single promise chain so POST/PATCH ordering matches frame arrival order.
   let chain: Promise<void> = Promise.resolve();
 
   const enqueue = (work: () => Promise<void>): Promise<void> => {
@@ -173,8 +164,6 @@ export function createClickClackActivityPublisher(params: {
     const kind = TOOL_ITEM_KINDS.has(normalizedItemKind(payload))
       ? ("agent_tool" as const)
       : ("agent_commentary" as const);
-    // Flush streaming prose first so the commentary row lands before the
-    // step row it precedes chronologically.
     void flushAllCommentary();
     const itemKey = toolRowKey(payload);
     const key = `${kind}:${itemKey}`;
@@ -185,8 +174,6 @@ export function createClickClackActivityPublisher(params: {
         toolRows.set(key, row);
       }
       void enqueue(async () => {
-        // Late read is intentional: if the body was upgraded before this POST
-        // ran, post the richer body directly and skip the follow-up PATCH.
         const submittedBody = row.body;
         const posted = await postRow(kind, submittedBody);
         row.messageId = posted.id;
@@ -238,14 +225,11 @@ export function createClickClackActivityPublisher(params: {
         return false;
       }
       handleDiscreteItem(payload);
-      // Activity transport is serialized in the background; queueing is not visibility.
       return false;
     },
-    /** Model/thinking from onModelSelected is stamped onto subsequent activity rows. */
     setProvenance: (next: ClickClackMessageProvenance) => {
       provenance = next;
     },
-    /** Flushes pending commentary and awaits all outstanding POST/PATCH work. */
     finalize: async () => {
       await flushAllCommentary();
       await chain;

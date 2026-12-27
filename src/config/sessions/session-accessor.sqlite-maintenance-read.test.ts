@@ -207,7 +207,6 @@ it.for(["transcript backfill", "usage rollup", "new entry", "protection removal"
         vi.spyOn(globalThis, "setTimeout").mockImplementation((...args) => {
           const timer = setTimer(...args);
           const delay = args[1];
-          // Observe the maintenance retry/deadline, excluding worker deadlines and idle timers.
           if (
             (completedPlans >= 1 || failedPlans > 0) &&
             typeof delay === "number" &&

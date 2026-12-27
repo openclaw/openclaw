@@ -1,4 +1,3 @@
-/** SQLite startup maintenance without the unrelated full-Gateway fixture lifecycle. */
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";

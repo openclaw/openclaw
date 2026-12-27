@@ -59,7 +59,6 @@ describe("file-transfer plugin entry", () => {
   });
 
   it("reports every node command idle between invokes so node auto-update can activate", () => {
-    // The node host counts in-flight invokes itself; a missing or non-false hook defers updates forever.
     const commands = [
       ...(pluginEntry.nodeHostCommands ?? []),
       ...api.registerNodeHostCommand.mock.calls.map(([entry]) => entry),

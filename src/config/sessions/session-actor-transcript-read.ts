@@ -5,7 +5,6 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
-/** Capture the selected memory namespace; borrowed sibling handles never create a backend. */
 export function captureSessionActorTranscriptRead(
   scope: SessionTranscriptReadScope,
   signal?: AbortSignal,

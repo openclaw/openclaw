@@ -13,8 +13,6 @@ const native = vi.hoisted(() => ({
   ownerReads: 0,
 }));
 
-// Only the external systemd transport is synthetic. OpenClaw's queue, deadlines,
-// identity checks, service authority, and every Doctor ledger read remain real.
 vi.mock("@openclaw/proc-safe/systemd", () => ({
   SystemdBus: {
     connectBroker: async () => ({
@@ -33,7 +31,6 @@ vi.mock("@openclaw/proc-safe/systemd", () => ({
         if (!Object.hasOwn(values, member)) {
           throw new Error(`Unexpected method ${member}`);
         }
-        // The last awaited ownership response precedes the next effect's submission.
         if (member === "GetNameOwner" && ++native.ownerReads === 4) {
           native.preparingRestart?.();
         }

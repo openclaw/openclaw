@@ -118,7 +118,6 @@ async function withInstalledStartupEntries(
     assert.equal(admission.startupEntriesInitiallyAbsent, true);
     assert.deepEqual(admission.startupEntryPaths, canonicalPaths);
   }
-  // Admission precedes creation; the workflow removes only these exact owned files.
   admission.startupEntriesInitiallyAbsent = true;
   admission.startupEntryPaths = admittedPaths;
   await fs.writeFile(admissionPath, JSON.stringify(admissions, null, 2));
@@ -139,7 +138,6 @@ async function withInstalledStartupEntries(
     },
     async () => {
       await lifetime.verifyCleanup(async () => {
-        // A live alias fixture must restore and join its Gateway before removing its definition.
         await settleBeforeRemoval?.();
         await settleCleanup(
           [
@@ -321,7 +319,6 @@ export async function inspectInstalledSelectedStartupFallback(
   );
 }
 
-/** The alias must be the only discovered binding capable of naming the peer's live dist. */
 export async function inspectInstalledStartupAliasBuildRefusal(params: {
   toolingEntry: string;
   selected: InstalledTask;
@@ -371,7 +368,6 @@ export async function inspectInstalledStartupAliasBuildRefusal(params: {
         await assertAliasOnly();
         const selectedStatus = installedStatusSchema.parse(await readStatus(selected));
         assert.deepEqual(selectedStatus, params.expectedSelected);
-        // A missing Task and noncanonical alias cannot supply the ordinary service status PID.
         const peerStatus = peerRpcSchema.parse(await readStatus(peer));
         assert.deepEqual(peerStatus, peerRpcSchema.parse(expectedPeer));
         const command = await readStartupEntryCommand(aliasPath);
@@ -384,7 +380,6 @@ export async function inspectInstalledStartupAliasBuildRefusal(params: {
         assertFields(runtime, { status: "running", pid: expectedPeer.service.runtime.pid });
         await assertAliasOnly();
       };
-      // No /End or replacement process: deletion must preserve the already-proven live peer.
       deletionAttempted = true;
       assert.equal((await execSchtasks(["/Delete", "/F", "/TN", peer.taskName])).code, 0);
       await verifyContinuity();
@@ -417,7 +412,6 @@ export async function inspectInstalledStartupAliasBuildRefusal(params: {
             assert.equal(probeScheduledTaskState(peer.taskName).status, "found");
           },
           async () => {
-            // Run the guarded owner in the installed profile, outside Vitest's synthetic account.
             await run(
               [peer.entry, "--profile", peer.profile, "gateway", "stop", "--force", "--json"],
               peer.env,

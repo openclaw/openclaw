@@ -51,7 +51,6 @@ export function createComputerUseRequest(params: {
     await client.request<T>(method, requestParams, {
       timeoutMs: options?.timeoutMs ?? params.timeoutMs,
       signal: options?.signal ?? params.signal,
-      // The readiness probe must release an accepted native subscription after revocation.
       ...(method === "thread/unsubscribe" ? {} : { assertCurrent }),
     });
 }
@@ -182,7 +181,6 @@ async function repairComputerUseMcpRuntime(
   config: ResolvedCodexComputerUseConfig,
 ): Promise<CodexComputerUseRepairStatus> {
   try {
-    // Codex owns MCP process lifetimes; signaling descendants can kill an active sibling.
     await request("config/mcpServer/reload", undefined, { timeoutMs: config.liveTestTimeoutMs });
     return {
       attempted: true,
@@ -205,8 +203,6 @@ async function cleanupComputerUseProbeThread(
   threadId: string,
 ): Promise<void> {
   try {
-    // Ephemeral probes have no stored thread to archive. Release their subscription
-    // with a cleanup deadline that remains live after the caller is cancelled.
     await params.request(
       "thread/unsubscribe",
       { threadId },

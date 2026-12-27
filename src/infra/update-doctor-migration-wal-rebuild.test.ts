@@ -15,7 +15,6 @@ import {
 } from "./update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "./update-doctor-result.js";
 
-// Outside read-only opens rebuild a retained WAL index without committing (#197083).
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
@@ -56,7 +55,6 @@ async function withCapture(
   });
   try {
     await capture.admit();
-    // Finalization, predecessor stop and maintenance each admit the same capture.
     for (const between of admissions) {
       between();
       await capture.admit();
@@ -79,7 +77,6 @@ it.each(["while Doctor reads it", "after admission", "after a same-content commi
   async (timing) => {
     const { pathname, env } = fixture("source.sqlite", "INSERT INTO retained VALUES (7);");
     const read = (database: DatabaseSync) => database.prepare("SELECT value FROM retained").all();
-    // A reader that outlives the last writer keeps its frames and live index.
     const keep = (write: string) => {
       const reader = new DatabaseSync(pathname, { readOnly: true });
       read(reader);
@@ -116,7 +113,6 @@ it.each(["while Doctor reads it", "after admission", "after a same-content commi
       expect(change === 0).toBe(timing !== "while Doctor reads it");
       using database = new DatabaseSync(pathname);
       if (timing === "after a same-content commit") {
-        // Committed content matches admission; only the new frames' checksum differs.
         expect(read(database)).toEqual([{ value: 7 }, { value: 8 }]);
         expect(() => migrate(database, pathname)).toThrow(
           "SQLite migration source changed after update capture:",
@@ -138,7 +134,6 @@ it.each(["while Doctor reads it", "after admission", "after a same-content commi
 it("keeps a rebuilt WAL index attributable across repeated Doctor admissions", async () => {
   const { pathname, env } = fixture("source.sqlite", "INSERT INTO retained VALUES (7);");
   const read = (database: DatabaseSync) => database.prepare("SELECT value FROM retained").all();
-  // A reader that outlives the last writer keeps its frames and live index.
   const reader = new DatabaseSync(pathname, { readOnly: true });
   read(reader);
   const writer = new DatabaseSync(pathname);
@@ -166,7 +161,6 @@ it("keeps a rebuilt WAL index attributable across repeated Doctor admissions", a
 it("waits for a short-lived outside reader to close before taking migration exclusion", async () => {
   const { pathname, env } = fixture("source.sqlite", "INSERT INTO retained VALUES (7);");
   const generations = readUpdateDatabaseGenerations([pathname]);
-  // A monitoring-style reader that is still open when exclusion starts, then closes (#197083, #201085).
   const exclusionStarted = new Int32Array(new SharedArrayBuffer(4));
   const reader = new Worker(
     `

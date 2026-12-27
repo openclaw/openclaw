@@ -15,7 +15,6 @@ vi.mock(import("../../scripts/perf/team-shape-sessions.ts"), async (importOrigin
     seedTeamShapeSessions: async (...args: Parameters<typeof actual.seedTeamShapeSessions>) => {
       const seeded = await actual.seedTeamShapeSessions(...args);
       const { borrowOpenClawAgentDatabase } = await import("../../src/state/openclaw-agent-db.js");
-      // Simulate active agent seeding while the shared-state connection is unused.
       const agent = borrowOpenClawAgentDatabase({ agentId: args[0].agentId ?? "main" });
       try {
         vi.advanceTimersByTime(31 * 60_000);

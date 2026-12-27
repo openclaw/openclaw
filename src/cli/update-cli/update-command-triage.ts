@@ -51,13 +51,10 @@ export async function withUpdateFailureTriage(
   }
 }
 
-/** Capture repair code and operator context before replacing the installation. */
 export async function prepareUpdateCommandFailureTriage(
   opts: UpdateFailureTriageOptions,
   target: UpdateTriageTarget,
 ): Promise<(error: unknown) => Promise<void>> {
-  // CLI and Gateway reports for an admitted run share its identity and state scope.
-  // Standalone calls without an admitted run still own a fresh attempt.
   const updateAttemptId = opts.run?.runId ?? randomUUID();
   const mode = opts.json
     ? "json"
@@ -81,8 +78,6 @@ export async function prepareUpdateCommandFailureTriage(
     if (error instanceof ExitError) {
       throw error;
     }
-    // Recovery can replace files still owned by an uncertain command. Preserve
-    // the original failure and retained executor for its recovery owner.
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
@@ -98,7 +93,6 @@ export async function prepareUpdateCommandFailureTriage(
       return reportUpdateCommandPendingRecovery(pending, opts);
     }
     const reportedFailure = error instanceof UpdateCommandFailure;
-    // A repair agent cannot install Node or Git or free disk; the refusal already says how.
     if (
       reportedFailure &&
       (error.result.reason === "invalid-dev-target" ||
@@ -107,8 +101,6 @@ export async function prepareUpdateCommandFailureTriage(
       return exitCliAfterOutput(defaultRuntime, error.exitCode);
     }
     const rollbackCompleted = reportedFailure && isVerifiedUpdateRollback(error.result);
-    // A healthy restored installation needs only an explicit terminal choice,
-    // never automatic diagnostics or a second managed-helper report.
     if (
       rollbackCompleted &&
       (mode !== "interactive" ||
@@ -117,7 +109,6 @@ export async function prepareUpdateCommandFailureTriage(
     ) {
       return exitCliAfterOutput(defaultRuntime, error.exitCode);
     }
-    // Post-core children return phase data; only their outer updater owns the final failure.
     if (
       (!reportedFailure || classifyUpdateOutcome(error.result) === "failed") &&
       !opts.dryRun &&

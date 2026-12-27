@@ -59,6 +59,7 @@ it.each([false, true])(
       vi.spyOn(doctorPolicy, "shouldManageGatewayService").mockResolvedValue(true);
       const keys = [
         "OPENCLAW_SERVICE_REPAIR_POLICY",
+        "OPENCLAW_SUPERVISOR_MODE",
         "OPENCLAW_UPDATE_IN_PROGRESS",
         "OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR",
         "OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION",

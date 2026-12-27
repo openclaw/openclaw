@@ -1,3 +1,5 @@
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;

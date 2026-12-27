@@ -1,4 +1,7 @@
-import { expect, it } from "vitest";
+import { Buffer } from "node:buffer";
+import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import { expect, it, vi } from "vitest";
 import {
   createChildDiagnosticTraceContext as child,
   createDiagnosticTraceContext as create,
@@ -45,6 +48,29 @@ it("generates valid non-zero ids for fallback contexts", () => {
   expect(isTraceId(context.traceId)).toBe(true);
   expect(isSpanId(context.spanId)).toBe(true);
   expect(format(context)).toBe(`00-${context.traceId}-${context.spanId}-01`);
+});
+
+it.each(["trace", "span"])("redraws a zero %s ID and keeps the other root ID", (zero) => {
+  const trace = Buffer.from(TRACE_ID, "hex");
+  const span = Buffer.from(SPAN_ID, "hex");
+  const entropy = Buffer.concat([
+    zero === "trace" ? Buffer.alloc(trace.length) : trace,
+    zero === "span" ? Buffer.alloc(span.length) : span,
+    zero === "trace" ? trace : span,
+  ]);
+  let offset = 0;
+  const draw = vi.spyOn(crypto, "randomBytes").mockImplementation((size) => {
+    const bytes = entropy.subarray(offset, offset + size);
+    offset += size;
+    return bytes;
+  });
+  try {
+    syncBuiltinESMExports();
+    expect(create()).toEqual(ROOT);
+  } finally {
+    draw.mockRestore();
+    syncBuiltinESMExports();
+  }
 });
 
 it("freezes a defensive trace context copy", () => {

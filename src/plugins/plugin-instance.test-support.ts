@@ -32,7 +32,6 @@ export function selectRegistry(record: PluginRecord, label: string, marker: obje
 export const readRegistryLabel = () =>
   getPluginRuntimeGatewayRequestScope()?.pluginRegistry?.coreGatewayMethodNames[0];
 
-/** Release ordinary fixtures even when an assertion fails; protocol waits stay in their tests. */
 export function createTestInstance(...args: ConstructorParameters<typeof PluginInstance>) {
   const instance = new PluginInstance(...args);
   disposeAfterTest(instance);

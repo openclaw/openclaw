@@ -1,4 +1,3 @@
-// Spend the existing two UI worker slots on desktop + serial, then qualified fixtures.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,7 +95,6 @@ export async function runRealGatewayUiTests(
     if (code > 1) {
       return code;
     }
-    // The desktop bootstrap reports assertion and cleanup failures with the same exit code.
     const receipt: unknown = JSON.parse(
       await readFile(
         path.join(".artifacts/control-ui-e2e/real-gateway/desktop-resize", "receipt.json"),
@@ -118,7 +116,6 @@ export async function runRealGatewayUiTests(
   if (!runDesktop) {
     return vitest();
   }
-  // An explicitly owned cache leaf cannot be split between concurrent writers.
   if (workers !== 2 || env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim()) {
     const desktopCode = await desktop();
     if (desktopCode > 1) {
@@ -140,7 +137,6 @@ export async function runRealGatewayUiTests(
     );
   const serial = selected(["ui-e2e-serial", "ui-e2e-serial-standalone"]);
   const qualified = selected(["ui-e2e-real-gateway", "ui-e2e-real-gateway-standalone"]);
-  // The two Vitest phases borrow one generation; the desktop carrier owns its separate lifecycle.
   if (serial.length && qualified.length) {
     compiledWorkers = createVitestWorkerRun(
       resolveVitestProcessEnv(env),

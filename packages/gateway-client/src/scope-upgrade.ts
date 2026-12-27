@@ -68,7 +68,6 @@ function readUpgradeResult(value: unknown, requestId: string): ScopeUpgradeResul
   return { status: "approved", requestId, deviceToken, scopes };
 }
 
-/** Runs one browser device scope upgrade and owns rotated-token persistence. */
 export class GatewayScopeUpgrade {
   private active?: UpgradeOperation;
 
@@ -135,8 +134,6 @@ export class GatewayScopeUpgrade {
       this.assertCurrent(operation);
       return result;
     }
-    // Approval has already rotated the token. Persist the received receipt even
-    // after local cancellation; only the active operation may reconnect.
     await this.deps.tokenStore.store({
       clientId: options.binding.clientId,
       deviceId: options.binding.deviceId,

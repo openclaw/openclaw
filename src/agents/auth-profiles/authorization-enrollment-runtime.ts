@@ -16,7 +16,6 @@ import type {
 import { fenceAuthProfileAuthorizationWrite } from "./authorization-observation.js";
 import { noteAuthProfileFileWrite } from "./file-state.js";
 
-/** Uses the existing agent executor/shared actor, including native transaction/commit guards. */
 export async function enrollOwnedAuthProfileAuthorization(params: {
   databasePath: string;
   agentId?: string;
@@ -50,7 +49,6 @@ export async function enrollOwnedAuthProfileAuthorization(params: {
           createAdmission(retained) {
             const binding = factory(retained);
             settled = retained.settled.then((outcome) => {
-              // Enrollment preserves credentials; only unknown settlement invalidates old facts.
               settle?.(outcome.kind !== "unknown");
             });
             return binding;
@@ -58,8 +56,6 @@ export async function enrollOwnedAuthProfileAuthorization(params: {
         },
       );
     } else if (params.context.maintenanceScope?.ownsSchemaMaintenance) {
-      // Doctor already owns offline maintenance. It must not enter the Gateway-only executor.
-      // The same credential-preserving CAS and native commit owner retain replacement/refusal semantics.
       receipt = runOpenClawAgentWriteTransaction(
         ({ db }) => {
           assertCurrent();
@@ -126,7 +122,6 @@ export async function enrollOwnedAuthProfileAuthorization(params: {
             { type: "authProfiles.enrollAuthorization", input: params.input },
             assertCurrent,
           );
-          // First-use enrollment creates the agent file; publish it before the next canonical read.
           noteAuthProfileFileWrite(databasePath);
           settle?.(true, receipt.raw);
         } finally {
@@ -138,7 +133,6 @@ export async function enrollOwnedAuthProfileAuthorization(params: {
     }
   } finally {
     await settled;
-    // A result-delivery failure after a commit grant is not a confirmed rollback.
     settle?.(receipt !== undefined, receipt?.raw);
   }
 }

@@ -1,5 +1,3 @@
-// Covers provider-owned target prefixes, generic kind prefixes,
-// and selected-channel prefix validation.
 import { describe, expect, it } from "vitest";
 import { stripOutboundTargetKindPrefix } from "./channel-target-prefix.js";
 

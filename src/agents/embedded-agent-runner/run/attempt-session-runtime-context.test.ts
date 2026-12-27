@@ -9,10 +9,7 @@ import type { AgentSession } from "../../sessions/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
-import {
-  buildRuntimeContextCustomMessage,
-  shouldRetainSteeringRuntimeContext,
-} from "./runtime-context-prompt.js";
+import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 
 registerParityHostLifecycle();
 
@@ -46,7 +43,6 @@ it.each([3, 4] as const)(
     } as unknown as Pick<AgentSession, "agent" | "subscribe">;
     await prepareEmbeddedAttemptSessionBoundary({
       activeSession,
-      appendOnlyRuntimeContext: true,
       attempt: { sessionId: "runtime-context-compat", prompt: "Continue" },
       getUserTranscriptContexts: () => undefined,
       isRawModelRun: false,
@@ -60,7 +56,6 @@ it.each([3, 4] as const)(
       } as unknown as ReturnType<typeof guardSessionManager>,
       setActiveSessionSystemPrompt: vi.fn(),
     });
-    expect(shouldRetainSteeringRuntimeContext(activeSession)).toBe(true);
 
     const converted = await activeSession.agent.convertToLlm([
       { role: "user", content: "Original question", timestamp: 1 },
@@ -79,9 +74,8 @@ it.each([3, 4] as const)(
     expect(converted[1]).toMatchObject({
       role: "user",
       content: [{ type: "text", text: expectedText }],
-      runtimeContext: { retained: true },
+      runtimeContext: {},
       runtimeContextCarrier: true,
-      runtimeContextCarrierRetained: true,
     });
     expect(converted[2]).toBe(signedReply);
     expect(serialized).toContain(JSON.stringify(expectedText).slice(1, -1));

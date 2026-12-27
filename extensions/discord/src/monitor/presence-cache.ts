@@ -1,11 +1,6 @@
 import type { GatewayPresenceUpdate } from "discord-api-types/v10";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 
-/**
- * In-memory cache of Discord user presence data.
- * Populated by GUILD_CREATE snapshots and PRESENCE_UPDATE when GuildPresences is enabled.
- * Per-account maps are capped to prevent unbounded growth (#4948).
- */
 const MAX_PRESENCE_PER_ACCOUNT = 5000;
 const presenceCache = new Map<string, Map<string, GatewayPresenceUpdate>>();
 

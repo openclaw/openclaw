@@ -75,7 +75,6 @@ function readControlElementText(
   return undefined;
 }
 
-/** Read only user-visible text from one Slack block. */
 export function renderSlackBlockFallbackText(
   raw: unknown,
   options: RenderSlackBlockFallbackOptions = {},
@@ -86,8 +85,6 @@ export function renderSlackBlockFallbackText(
   }
   switch (block.type) {
     case "rich_text":
-      // Inbound references must survive for name resolution; literal text stays escaped
-      // so token-shaped text cannot become a native mention. Outbound remains escaped.
       return normalizeOptionalString(
         renderSlackRichText(
           block.elements,
@@ -177,7 +174,6 @@ export function hasSlackNativeDataBlock(blocks?: readonly unknown[]): boolean {
   return blocks?.some(isSlackNativeDataBlock) ?? false;
 }
 
-/** Keep every sibling block while removing Slack's native data blocks. */
 export function stripSlackNativeDataBlocks<T>(blocks?: readonly T[]): T[] {
   return (blocks ?? []).filter((block) => !isSlackNativeDataBlock(block));
 }
@@ -199,7 +195,6 @@ function countComparableOccurrences(value: string, candidate: string): number {
   return count;
 }
 
-/** Consume native fallback occurrences already carried by an explicit outside base. */
 export function createSlackNativeDataBaseTextConsumer(baseText: string): (text: string) => boolean {
   const comparableBase = comparableText(baseText);
   const remainingByText = new Map<string, number>();
@@ -246,7 +241,6 @@ export function renderSlackNativeDataPlainTextBlock(value: unknown): string | un
   return undefined;
 }
 
-/** Build formatting-disabled accessibility text from actual Slack block order. */
 export function buildSlackNativeDataAccessibilityText(
   text: string,
   blocks?: readonly unknown[],
@@ -264,7 +258,6 @@ export function buildSlackNativeDataAccessibilityText(
   );
 }
 
-/** Preserve every native data block's content once when Slack requires a text-only retry. */
 export function appendSlackNativeDataFallbackText(
   text: string,
   blocks?: readonly unknown[],
@@ -274,7 +267,6 @@ export function appendSlackNativeDataFallbackText(
   );
 }
 
-/** Build a bounded plain-text retry without activating control tokens. */
 export function appendSlackNativeDataPlainTextFallback(
   text: string,
   blocks?: readonly unknown[],

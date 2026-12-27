@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
+import { describe, expect, it, vi } from "vitest";
 
 const extensionDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,6 +20,35 @@ describe("simplified Chrome extension package", () => {
     ]);
     expect(manifest).not.toHaveProperty("commands");
     expect(manifest.options_ui).toEqual({ page: "options.html", open_in_tab: true });
+  });
+
+  it("routes a relay error through Settings to the manual pairing control", async () => {
+    const hint = "Use a new pairing string and select Pair manually.";
+    const openOptionsPage = vi.fn();
+    const status = { paired: true, state: "error", hint };
+    vi.stubGlobal("chrome", {
+      runtime: { sendMessage: async () => status, openOptionsPage },
+      tabs: { query: async () => [] },
+    });
+    async function openPage(page: "popup" | "options") {
+      const html = fs.readFileSync(path.join(extensionDir, `${page}.html`), "utf8");
+      const { document } = new JSDOM(html).window;
+      vi.stubGlobal("document", document);
+      const script = `./${page}.js`;
+      await import(script);
+      return document;
+    }
+    try {
+      const popup = await openPage("popup");
+      expect(popup.getElementById("status")?.textContent).toContain("Settings");
+      popup.getElementById("settings")?.click();
+      expect(openOptionsPage).toHaveBeenCalledOnce();
+      const options = await openPage("options");
+      expect(options.getElementById("connectionStatus")?.textContent).toBe(hint);
+      expect(options.querySelector("button#pair:enabled")?.textContent).toBe("Pair manually");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("ships redacted retired-custody recovery guidance", () => {

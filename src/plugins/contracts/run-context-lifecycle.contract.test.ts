@@ -1,4 +1,3 @@
-// Run context lifecycle contract tests cover plugin run context setup and cleanup.
 import path from "node:path";
 import {
   createPluginRegistryFixture,
@@ -231,7 +230,6 @@ describe("plugin run context lifecycle", () => {
     emitRunEvent("run-agent-event-generation", "tool", { name: "successor" });
     await waitForPluginEventHandlers();
 
-    // Restoring the same registry object must not revive callbacks admitted before cutover.
     setActivePluginRegistry(prior.registry.registry);
     priorHandlerRelease.resolve();
     await waitForPluginEventHandlers();

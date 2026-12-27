@@ -14,7 +14,7 @@ This broker exposes:
 - `POST /qa-credentials/v1/admin/list`
 
 The implementation matches the contract documented in
-`docs/help/testing.md` for `--credential-source convex`.
+`contributing/help/testing.md` for `--credential-source convex`.
 
 ## Policy baked in
 

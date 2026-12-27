@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { decodeNodeTestGroups } from "./ci-node-test-groups-codec.mts";
 import type { NodeTestShardGroup } from "./ci-node-test-plan.mts";
+import { isObservationPath } from "./ci-test-observations.mjs";
 import {
   NATIVE_SOLO_TIMING_PROFILE,
   CI_TIMING_PROFILES,
@@ -28,20 +29,20 @@ import {
 export type CiTimingRun = {
   id: number;
   createdAt: string;
-  /** Failed workflows and selected PR plans never prove absent keys disappeared. */
   completeInventory: boolean;
-  /** The workflow/job SHA identifies the PR head, while tests run its merge-ref. */
+  selectedInventory: boolean;
   pullRequestMergeRef?: boolean;
-  /** Historical file durations cannot reprice a changed UI test. */
   changedUiFiles?: string[];
   logs: (
     | { kind: "uiE2e" | "repoE2e"; text: string }
-    | { kind: "compact" | "tooling" | "release-packed"; text: string; labels: string[] }
+    | { kind: "compact" | "tooling" | "direct" | "release-packed"; text: string; labels: string[] }
   )[];
 };
 
 type Samples = Map<string, number[]>;
 type WorkerCeilings = Map<string, Set<number | "unspecified" | "ambiguous">>;
+const passedVitestFile =
+  /^✓\s+(?:\|[^|]+\||\S+)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?:\s+>|\s+\(\d+ tests?)/u;
 type ParentGenerationSample = {
   parent: string;
   generationKey: string;
@@ -52,7 +53,6 @@ type ParentGenerationSample = {
 };
 
 function normalizeTimingLog(text: string): string {
-  // Quoted child output remains nested; only gh's outer job/step columns are removed.
   return stripVTControlCharacters(text).replace(
     /^(?!\d{4}-\d\d-\d\dT[\d:.]+Z(?:\s|$))[^\t\r\n]+\t[^\t\r\n]+\t(?=\d{4}-\d\d-\d\dT[\d:.]+Z(?:\s|$))/gmu,
     "",
@@ -85,9 +85,6 @@ function splitRuntimeTimingLogs(
   if (policy !== "bun-all" && policy !== "dual-all") {
     return [{ text, prefix: "" }];
   }
-  // A Bun policy envelope includes its native Bun and named Node companions.
-  // Dual validation reuses its full Node pass for named Node-only files, so its
-  // partial Bun pass cannot supply a complete bun-all observation.
   const collapse = (includeNode: boolean, includeBun: boolean): string => {
     const spans = new Map<
       string,
@@ -133,8 +130,6 @@ function splitRuntimeTimingLogs(
       })
       .join("\n");
   };
-  // A split leg is not the historical serial envelope. Only dual-all
-  // has a full Node pass that can reuse the original Node costs.
   if (owner) {
     const prefix = owner === "node" && policy === "dual-all" ? "" : `${policy}:${owner}:`;
     return [{ text: collapse(owner === "node", owner === "bun"), prefix, runtime: owner }];
@@ -173,7 +168,6 @@ function readRuntimeTimingGroups(text: string): RuntimeTimingGroup[] {
       }
       return value ? JSON.parse(value) : undefined;
     };
-    // Singleton matrix rows use the same executor without a packed group descriptor.
     const groups: unknown[] =
       encoded.size === 1
         ? decodeNodeTestGroups([...encoded][0]!)
@@ -219,7 +213,6 @@ function readRuntimeTimingGroups(text: string): RuntimeTimingGroup[] {
     });
     return validGroups.length === groups.length ? validGroups : [];
   } catch {
-    // Historical/malformed descriptors cannot supply a placement identity.
     return [];
   }
 }
@@ -329,7 +322,6 @@ function readWorkerResources(text: string) {
 
 function isQualifiedBoatTimingLog(text: string): boolean {
   const resources = readWorkerResources(text);
-  // Only the observed xlarge cohort is qualified; a label alone proves no capacity.
   return (
     resources?.logicalCpuCount === 16 &&
     resources.requestedPlans === 1 &&
@@ -357,19 +349,14 @@ function readE2eLog(text: string, samples: Samples, overhead?: number[]) {
     }
     const summary = /\bDuration\s+([\d.]+)(m?s)(?:\s|$)/u.exec(line);
     if (summary && files.size > 0) {
-      // Commit complete native file times, including suite hooks, once per invocation.
       for (const [name, duration] of files) {
         recordSample(samples, name, duration);
       }
-      // V5 prints phase percentages, not absolute times. File durations include
-      // suite hooks; historical v4 logs retain their explicit aggregate test time.
       const legacyTests = /\btests\s+([\d.]+)(m?s)(?:[,\s)]|$)/u.exec(line);
       const testsSeconds = legacyTests
         ? seconds(legacyTests[1]!, legacyTests[2]!)
         : [...files.values()].reduce((total, duration) => total + duration, 0);
       const value = (seconds(summary[1]!, summary[2]!) - testsSeconds) / files.size;
-      // Vitest sums test time across workers, so wall-minus-tests measures
-      // per-file overhead only for serial invocations.
       if (overhead && !hasParallelFiles && Number.isFinite(value)) {
         overhead.push(value);
       }
@@ -463,10 +450,7 @@ function readSingletonVitestInvocations(
       }
       active.runs += 1;
     }
-    const file =
-      /^✓\s+(?:\|[^|]+\||\S+)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?:\s+>|\s+\(\d+ tests?)/u.exec(
-        body,
-      );
+    const file = passedVitestFile.exec(body);
     if (file && active) {
       active.files.add(file[1]!);
     }
@@ -583,7 +567,6 @@ function readPackedReleaseLog(text: string, labels: string[], samples: Samples) 
         return;
       }
       if (key === owner) {
-        // Dual validation starts with one full Node run.
         if (group.node) {
           return;
         }
@@ -613,8 +596,6 @@ function readPackedReleaseLog(text: string, labels: string[], samples: Samples) 
   ) {
     return;
   }
-  // The completion receipt accounts for every invocation. Include all selected
-  // Bun runs and the gaps between runtimes in one complete serial group wall.
   for (const [key, group] of groups) {
     recordSample(samples, `dual-all:${key}`, (group.end - group.start!) / 1000);
   }
@@ -630,7 +611,7 @@ function readCompactLog(
   workerCeilings: Record<CiTimingProfile, WorkerCeilings>,
   exactInventoryOnly: boolean,
 ) {
-  const starts = new Map<string, number>();
+  const starts = new Map<string, { started: number; reportedSeconds: number }>();
   const ambiguousStarts = new Set<string>();
   const descriptors = readRuntimeTimingGroups(text);
   const runtimeModes = new Map<string, "runtime" | "private-qa">();
@@ -658,6 +639,23 @@ function readCompactLog(
     const output = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+\[shard:([^\]]+)\]/u.exec(line);
     if (output) {
       singletonLogs.get(output[1]!)?.lines.push(line);
+      const completed = /^\[test\] passed [1-9]\d* Vitest shards? in (\d+(?:\.\d+)?)s$/u.exec(
+        line.slice(output[0].length).trim(),
+      );
+      if (completed) {
+        const matches = descriptors.filter(
+          (group) => group.shard_name === output[1] || group.timing_key === output[1],
+        );
+        if (matches.length === 1) {
+          const group = matches[0]!;
+          const key = group.timing_key ?? group.shard_name;
+          const duration = Number(completed[1]);
+          const span = starts.get(key);
+          if (span && Number.isFinite(duration) && duration > 0) {
+            span.reportedSeconds = Math.max(span.reportedSeconds, duration);
+          }
+        }
+      }
     }
     const readiness =
       /\[shard:([^\]]+)\] \[test\] preparing (runtime|private-qa) runtime before Vitest workers/u.exec(
@@ -686,7 +684,7 @@ function readCompactLog(
       if (starts.has(key)) {
         ambiguousStarts.add(key);
       }
-      starts.set(key, Date.parse(timestamp));
+      starts.set(key, { started: Date.parse(timestamp), reportedSeconds: 0 });
       runtimeModes.delete(key);
       const matches = descriptors.filter((group) => (group.timing_key ?? group.shard_name) === key);
       const descriptor = matches.length === 1 ? matches[0] : undefined;
@@ -711,14 +709,15 @@ function readCompactLog(
       }
       continue;
     }
-    const started = starts.get(key);
-    if (exitCode === "0" && started !== undefined && !ambiguousStarts.has(key)) {
-      // Preserve the workload as executed. Packed plans may be serial or
-      // concurrent, and admission must use the wrapper span it actually ran.
+    const span = starts.get(key);
+    if (exitCode === "0" && span !== undefined && !ambiguousStarts.has(key)) {
+      const elapsed = (Date.parse(timestamp) - span.started) / 1000;
+      const measuredSeconds =
+        Number.isFinite(elapsed) && elapsed >= 0
+          ? Math.max(elapsed, span.reportedSeconds)
+          : elapsed;
       const matches = descriptors.filter((group) => (group.timing_key ?? group.shard_name) === key);
       const group = matches.length === 1 ? matches[0] : undefined;
-      // Runtime subsets inherit the envelope's worker pin, but their files
-      // cannot supply a full-envelope runtime placement observation.
       const workerMatches = descriptors.filter(
         (entry) =>
           (entry.timing_key ?? entry.shard_name) === key.replace(/^(?:bun|node-subset):/u, ""),
@@ -760,7 +759,6 @@ function readCompactLog(
         (typeof workerCeiling === "number" &&
           namedWorkers.some((match) => Number(match[1]) !== workerCeiling))
       ) {
-        // A fallback or incomplete receipt cannot refresh the requested worker identity.
         workerCeiling = null;
       }
       const extensionGroup = group?.shard_name.startsWith("changed-extensions-config") === true;
@@ -828,8 +826,6 @@ function readCompactLog(
         ) {
           exactKey = createExtensionTestTimingKey(group.configs[0]!, selectedFiles, env);
         } else if (workerCeiling === 2 && key.endsWith("#file-parallel-2")) {
-          // PR descriptors prove this selected inventory, never an unsplit family total.
-          // Eight-worker command placement rewrites the name after its selector is made.
           exactKey = createCompactSplitTimingGeneration({
             configs: group.configs,
             env,
@@ -853,7 +849,7 @@ function readCompactLog(
         );
         if (invocations) {
           const total = [...invocations.values()].reduce((sum, value) => sum + value, 0);
-          const overhead = (Date.parse(timestamp) - started) / 1000 - total;
+          const overhead = elapsed - total;
           if (overhead >= 0) {
             const env = sampledEnv;
             for (const [file, duration] of invocations) {
@@ -901,8 +897,7 @@ function readCompactLog(
           observed.add(workerCeiling === null ? "ambiguous" : (workerCeiling ?? "unspecified"));
           workerCeilings[profile].set(identity, observed);
         }
-        // An unsplit PR key does not prove that its full owner inventory ran.
-        recordSample(samples[profile], measuredKey, (Date.parse(timestamp) - started) / 1000);
+        recordSample(samples[profile], measuredKey, measuredSeconds);
       }
       if (
         group &&
@@ -916,12 +911,12 @@ function readCompactLog(
           ),
           includePatterns: group.includePatterns?.toSorted(),
           pretestBuildMode: runtimeModes.get(key),
-          seconds: Math.max(1, Math.round((Date.parse(timestamp) - started) / 1000)),
+          seconds: Math.max(1, Math.round(measuredSeconds)),
         };
         if (isRuntimePlacementTiming(observation)) {
           const identity = runtimePlacementTimingIdentity(observation);
           runtimeDescriptors.set(identity, observation);
-          recordSample(runtimeSamples[profile], identity, (Date.parse(timestamp) - started) / 1000);
+          recordSample(runtimeSamples[profile], identity, measuredSeconds);
         }
       }
     }
@@ -930,6 +925,172 @@ function readCompactLog(
       if (log.key === key) {
         singletonLogs.delete(shard);
       }
+    }
+  }
+}
+
+function readDirectTargetInputs(text: string): Map<string, string> | undefined {
+  try {
+    const targets: unknown = JSON.parse(
+      readLogEnv(text, "OPENCLAW_NODE_TEST_TARGETS_JSON") ?? "null",
+    );
+    const encoded = readLogEnv(text, "OPENCLAW_NODE_TEST_TARGET_VOLUMES_GZIP_BASE64");
+    if (
+      !isRuntimePlacementIncludePatterns(targets) ||
+      !targets.every(isObservationPath) ||
+      !encoded
+    ) {
+      return undefined;
+    }
+    const volumes = decodeNodeTestGroups(encoded);
+    const configs = new Map<string, string>();
+    for (const value of volumes) {
+      if (!isRecord(value) || typeof value.target !== "string" || !targets.includes(value.target)) {
+        continue;
+      }
+      if (
+        configs.has(value.target) ||
+        !Array.isArray(value.configs) ||
+        value.configs.length !== 1 ||
+        typeof value.configs[0] !== "string" ||
+        !isObservationPath(value.configs[0]) ||
+        !isRecord(value.volume)
+      ) {
+        return undefined;
+      }
+      configs.set(value.target, value.configs[0]);
+    }
+    if (configs.size !== targets.length) {
+      return undefined;
+    }
+    const receipts = [
+      ...text.matchAll(/^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:completion\] (.+)$/gmu),
+    ];
+    if (receipts.length !== 1) {
+      return undefined;
+    }
+    const receipt: unknown = JSON.parse(receipts[0]![2]!);
+    if (
+      !isRecord(receipt) ||
+      receipt.version !== 1 ||
+      receipt.planned !== targets.length ||
+      receipt.completed !== targets.length ||
+      receipt.failedInvocations !== 0
+    ) {
+      return undefined;
+    }
+    const active = new Map<string, number>();
+    const seen = new Set<string>();
+    const completed = new Set<string>();
+    let count = 0;
+    let lastEnd = 0;
+    for (const event of text.matchAll(
+      /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:([^\]]+)\] (begin|end \(exit (\d+)\))$/gmu,
+    )) {
+      const timestamp = Date.parse(event[1]!);
+      const key = event[2]!;
+      const target = key.replace(/^(?:bun|bun-native|node-subset):/u, "");
+      if (!configs.has(target) || !Number.isFinite(timestamp)) {
+        return undefined;
+      }
+      if (event[3] === "begin") {
+        if (seen.has(key)) {
+          return undefined;
+        }
+        seen.add(key);
+        active.set(key, timestamp);
+      } else {
+        const start = active.get(key);
+        if (start === undefined || event[4] !== "0" || timestamp <= start) {
+          return undefined;
+        }
+        active.delete(key);
+        completed.add(target);
+        count += 1;
+        lastEnd = Math.max(lastEnd, timestamp);
+      }
+    }
+    return active.size === 0 &&
+      completed.size === targets.length &&
+      count === receipt.invocations &&
+      Date.parse(receipts[0]![1]!) >= lastEnd
+      ? configs
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readDirectTargetLog(
+  text: string,
+  configs: ReadonlyMap<string, string>,
+  samples: Samples,
+  workerCeilings?: WorkerCeilings,
+) {
+  const workers = readJobWorkerCeiling(text);
+  const active = new Map<
+    string,
+    {
+      start: number;
+      last: number;
+      stage: "begin" | "running" | "passed" | "invalid";
+      matchedFile: boolean;
+      reportedSeconds: number;
+    }
+  >();
+  for (const line of text.split("\n")) {
+    const row = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:([^\]]+)\]\s+(.*)$/u.exec(line);
+    if (!row || !configs.has(row[2]!)) {
+      continue;
+    }
+    const timestamp = Date.parse(row[1]!);
+    const target = row[2]!;
+    const body = row[3]!.trim();
+    if (body === "begin") {
+      active.set(target, {
+        start: timestamp,
+        last: timestamp,
+        stage: "begin",
+        matchedFile: false,
+        reportedSeconds: 0,
+      });
+      continue;
+    }
+    const span = active.get(target);
+    if (!span) {
+      continue;
+    }
+    if (!Number.isFinite(timestamp) || timestamp < span.last) {
+      span.stage = "invalid";
+      continue;
+    }
+    span.last = timestamp;
+    if (body.startsWith("end (exit ")) {
+      const elapsed = (timestamp - span.start) / 1000;
+      if (body === "end (exit 0)" && span.stage === "passed" && elapsed > 0) {
+        recordSample(samples, target, Math.max(elapsed, span.reportedSeconds));
+        if (workerCeilings) {
+          const ceilings = workerCeilings.get(target) ?? new Set();
+          ceilings.add(typeof workers === "number" ? workers : "ambiguous");
+          workerCeilings.set(target, ceilings);
+        }
+      }
+      active.delete(target);
+      continue;
+    }
+    const start = /^\[test\] starting (\S+)$/u.exec(body);
+    if (start) {
+      span.stage =
+        span.stage === "begin" && start[1] === configs.get(target) ? "running" : "invalid";
+    } else if (passedVitestFile.exec(body)?.[1] === target && span.stage === "running") {
+      span.matchedFile = true;
+    } else if (body.startsWith("[test] passed ")) {
+      const completed = /^\[test\] passed 1 Vitest shard in (\d+(?:\.\d+)?)s$/u.exec(body);
+      span.reportedSeconds = Number(completed?.[1]);
+      span.stage =
+        span.stage === "running" && span.matchedFile && Number.isFinite(span.reportedSeconds)
+          ? "passed"
+          : "invalid";
     }
   }
 }
@@ -1022,14 +1183,9 @@ function readToolingLog(text: string, samples: Samples, workerCeilings?: WorkerC
             Number.isFinite(singletonSeconds) &&
             singletonSeconds > 0
           ) {
-            // A complete one-file invocation includes startup and suite hooks;
-            // concurrent case sums and duplicate reporters can overstate its wall.
-            // Native file time wins; older logs can use an unambiguous summary.
             files.set(singletonFile, singletonSeconds);
           }
           for (const [file, duration] of files) {
-            // Tooling fixtures print nested reporters. Only this shard's
-            // declared inventory can supply measurements for its real files.
             if (invocation.declaredFiles.has(file)) {
               if (workerCeilings) {
                 const ceilings = workerCeilings.get(file) ?? new Set();
@@ -1079,8 +1235,6 @@ function readToolingLog(text: string, samples: Samples, workerCeilings?: WorkerC
         );
       }
     }
-    // Nested reporters can print their own summaries inside this shard's output.
-    // Count those too, but only an unwrapped native header qualifies the wall.
     if (/\bTest Files\b/u.test(row[2]!)) {
       invocation.fileSummaryCount += 1;
       invocation.singletonSummary = /^Test Files\s+1 passed\s+\(1\)\s*$/u.test(row[2]!);
@@ -1118,8 +1272,6 @@ function recordCompleteParentSamples(
       continue;
     }
     observedParents.add(parsed.parentShardName);
-    // A selected PR subset can share the reduced full inventory's parent name.
-    // Its exact child key is evidence; completeness of that subset is not.
     if (
       !foldParents ||
       /^(?:(?:bun-all|dual-all):)?extension-test:/u.test(parsed.parentShardName)
@@ -1147,9 +1299,6 @@ function recordCompleteParentSamples(
     if (parts.size !== expected) {
       continue;
     }
-    // Inventory-specific child keys expire when files move. Retain the full
-    // measured cost at its parent so the next inventory has a measured floor.
-    // One run/profile supplies one sample, even after retries or repartitioning.
     const direct = samples.get(parent);
     samples.set(parent, [Math.max(total, direct ? median(direct) : 0)]);
   }
@@ -1198,8 +1347,7 @@ function refitMap(
   );
 }
 
-export function refitTestTimings(
-  runs: CiTimingRun[],
+export function createTestTimingRefit(
   previous?: CiTestTimings,
   options: { seedTooling?: boolean } = {},
 ) {
@@ -1258,22 +1406,17 @@ export function refitTestTimings(
   );
   const parentSamples: (ParentGenerationSample & { runId: number; profile: CiTimingProfile })[] =
     [];
-  const uniqueRuns = new Map<number, CiTimingRun>();
-  for (const run of runs) {
-    const retained = uniqueRuns.get(run.id);
-    if (retained) {
-      retained.logs.push(...run.logs);
-      retained.completeInventory = retained.completeInventory && run.completeInventory;
-      retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
-      retained.changedUiFiles = [
-        ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
-      ];
-    } else {
-      uniqueRuns.set(run.id, { ...run, logs: [...run.logs] });
-    }
-  }
-  const acceptedRuns = [...uniqueRuns.values()];
-  for (const run of acceptedRuns) {
+  const acceptedRuns: {
+    id: number;
+    createdAt: string;
+    pullRequestMergeRef?: boolean;
+    canPrune: boolean;
+    canPruneBoat: boolean;
+  }[] = [];
+  function addRun(run: CiTimingRun) {
+    const hasPackedRelease = run.logs.some((log) => log.kind === "release-packed");
+    let canPrune = run.completeInventory && !hasPackedRelease;
+    let canPruneBoat = canPrune;
     const current = {
       uiE2e: new Map<string, number[]>(),
       repoE2e: new Map<string, number[]>(),
@@ -1293,11 +1436,21 @@ export function refitTestTimings(
       const text = normalizeTimingLog(log.text);
       if (log.kind === "release-packed") {
         readPackedReleaseLog(text, log.labels, current.github);
-      } else if (log.kind === "compact" || log.kind === "tooling") {
+      } else if (log.kind === "compact" || log.kind === "tooling" || log.kind === "direct") {
         const profile = ciTimingRunnerProfile(log.labels);
-        if (!profile || (profile === "boat" && !isQualifiedBoatTimingLog(text))) {
+        const qualified = profile !== "boat" || isQualifiedBoatTimingLog(text);
+        if (log.kind === "compact") {
+          if (!profile) {
+            canPrune = false;
+            canPruneBoat = false;
+          } else if (!qualified) {
+            canPruneBoat = false;
+          }
+        }
+        if (!profile || !qualified) {
           continue;
         }
+        const directTargets = log.kind === "direct" ? readDirectTargetInputs(text) : undefined;
         for (const runtimeLog of splitRuntimeTimingLogs(text)) {
           const compact = {
             blacksmith: new Map<string, number[]>(),
@@ -1324,7 +1477,7 @@ export function refitTestTimings(
               runtime,
               descriptors,
               ceilings,
-              run.pullRequestMergeRef === true,
+              run.selectedInventory,
             );
             for (const [key, values] of compact[profile]) {
               for (const value of values) {
@@ -1354,17 +1507,25 @@ export function refitTestTimings(
               }
             }
           }
-          if (
-            runtimeLog.prefix !== "dual-all:" &&
-            (log.kind === "tooling" || run.pullRequestMergeRef)
-          ) {
+          if (runtimeLog.prefix !== "dual-all:") {
             const tooling = new Map<string, number[]>();
             const toolingWorkers: WorkerCeilings = new Map();
-            readToolingLog(
-              runtimeLog.text,
-              tooling,
-              profile === "boat" ? toolingWorkers : undefined,
-            );
+            if (log.kind === "direct") {
+              if (directTargets) {
+                readDirectTargetLog(
+                  runtimeLog.text,
+                  directTargets,
+                  tooling,
+                  profile === "boat" ? toolingWorkers : undefined,
+                );
+              }
+            } else {
+              readToolingLog(
+                runtimeLog.text,
+                tooling,
+                profile === "boat" ? toolingWorkers : undefined,
+              );
+            }
             const destination =
               profile === "blacksmith"
                 ? current.toolingBlacksmith
@@ -1398,7 +1559,7 @@ export function refitTestTimings(
       const generations = recordCompleteParentSamples(
         current[profile],
         observedParents[profile],
-        !run.pullRequestMergeRef && !run.logs.some((log) => log.kind === "release-packed"),
+        !run.selectedInventory && !hasPackedRelease,
       );
       for (const sample of generations) {
         parentSamples.push(Object.assign(sample, { runId: run.id, profile }));
@@ -1407,7 +1568,6 @@ export function refitTestTimings(
         recordSample(runtimeSamples[profile], identity, median(values));
       }
     }
-    // Retries or duplicate reporter lines in one run must not satisfy the two-run minimum.
     for (const profile of [
       "uiE2e",
       "repoE2e",
@@ -1418,7 +1578,6 @@ export function refitTestTimings(
       "toolingGithub",
       "toolingBoat",
     ] as const) {
-      // Missing or unparseable profile logs are not evidence that its keys disappeared.
       if (current[profile].size > 0) {
         contributingRuns[profile].add(run.id);
         pruningNamespaces[profile].set(
@@ -1430,235 +1589,261 @@ export function refitTestTimings(
         recordSample(samples[profile], key, median(values));
       }
     }
+    acceptedRuns.push({
+      id: run.id,
+      createdAt: run.createdAt,
+      pullRequestMergeRef: run.pullRequestMergeRef,
+      canPrune,
+      canPruneBoat,
+    });
   }
 
-  const rejectedWorkerKeys = {
-    blacksmith: [] as string[],
-    github: [] as string[],
-    boat: [] as string[],
-  };
-  for (const profile of CI_TIMING_PROFILES) {
-    for (const [key, ceilings] of workerCeilings[profile]) {
+  function finish() {
+    const rejectedWorkerKeys = {
+      blacksmith: [] as string[],
+      github: [] as string[],
+      boat: [] as string[],
+    };
+    for (const profile of CI_TIMING_PROFILES) {
+      for (const [key, ceilings] of workerCeilings[profile]) {
+        if (ceilings.size > 1 || ceilings.has("ambiguous")) {
+          samples[profile].delete(key);
+          observedParents[profile].add(key);
+          rejectedWorkerKeys[profile].push(key);
+        }
+      }
+      rejectedWorkerKeys[profile].sort();
+    }
+
+    for (const [key, ceilings] of toolingBoatWorkers) {
       if (ceilings.size > 1 || ceilings.has("ambiguous")) {
-        // Historical keys can omit inherited job caps. Do not average unlike
-        // execution policies or turn rejected evidence into a pruning signal.
-        samples[profile].delete(key);
-        observedParents[profile].add(key);
-        rejectedWorkerKeys[profile].push(key);
+        samples.toolingBoat.delete(key);
       }
     }
-    rejectedWorkerKeys[profile].sort();
-  }
 
-  for (const [key, ceilings] of toolingBoatWorkers) {
-    if (ceilings.size > 1 || ceilings.has("ambiguous")) {
-      samples.toolingBoat.delete(key);
-    }
-  }
-
-  const pruningRunCount = (profile: keyof typeof contributingRuns) => {
-    const counts = new Map<string, number>();
-    for (const run of acceptedRuns) {
-      if (
-        !run.completeInventory ||
-        run.logs.some(
-          (log) =>
-            log.kind === "release-packed" ||
-            (log.kind === "compact" &&
-              (!ciTimingRunnerProfile(log.labels) ||
-                (profile === "boat" &&
-                  ciTimingRunnerProfile(log.labels) === "boat" &&
-                  !isQualifiedBoatTimingLog(normalizeTimingLog(log.text))))),
-        )
-      ) {
-        continue;
+    const pruningRunCount = (profile: keyof typeof contributingRuns) => {
+      const counts = new Map<string, number>();
+      for (const run of acceptedRuns) {
+        if (!run.canPrune || (profile === "boat" && !run.canPruneBoat)) {
+          continue;
+        }
+        const namespaces = pruningNamespaces[profile].get(run.id);
+        for (const namespace of namespaces ?? []) {
+          counts.set(namespace, (counts.get(namespace) ?? 0) + 1);
+        }
       }
-      const namespaces = pruningNamespaces[profile].get(run.id);
-      for (const namespace of namespaces ?? []) {
-        counts.set(namespace, (counts.get(namespace) ?? 0) + 1);
-      }
-    }
-    return counts;
-  };
+      return counts;
+    };
 
-  const measuredOverhead =
-    overhead.length >= 2 ? Math.max(0, Math.min(5, median(overhead))) : undefined;
-  const oldOverhead = previous?.uiE2e.perFileOverheadSeconds;
-  const keepOverhead =
-    measuredOverhead === undefined ||
-    (oldOverhead !== undefined && Math.abs(measuredOverhead - oldOverhead) <= oldOverhead * 0.15);
-  const runIds = acceptedRuns.map((run) => run.id).toSorted((a, b) => a - b);
-  const pullRequestRunIds = acceptedRuns
-    .filter((run) => run.pullRequestMergeRef)
-    .map((run) => run.id);
-  function refitRuntime(profile: CiTimingProfile): RuntimePlacementTiming[] {
-    return Object.entries(
-      refitMap(
-        runtimeSamples[profile],
-        runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
-        pruningRunCount(profile),
+    const measuredOverhead =
+      overhead.length >= 2 ? Math.max(0, Math.min(5, median(overhead))) : undefined;
+    const oldOverhead = previous?.uiE2e.perFileOverheadSeconds;
+    const keepOverhead =
+      measuredOverhead === undefined ||
+      (oldOverhead !== undefined && Math.abs(measuredOverhead - oldOverhead) <= oldOverhead * 0.15);
+    const runIds = acceptedRuns.map((run) => run.id).toSorted((a, b) => a - b);
+    const pullRequestRunIds = acceptedRuns
+      .filter((run) => run.pullRequestMergeRef)
+      .map((run) => run.id);
+    function refitRuntime(profile: CiTimingProfile): RuntimePlacementTiming[] {
+      return Object.entries(
+        refitMap(
+          runtimeSamples[profile],
+          runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
+          pruningRunCount(profile),
+        ),
+      ).map(([identity, measuredSeconds]) =>
+        Object.assign({}, runtimeDescriptors.get(identity)!, { seconds: measuredSeconds }),
+      );
+    }
+    const timings: CiTestTimings = {
+      compactGroupSeconds: {
+        boat: refitMap(
+          samples.boat,
+          previous?.compactGroupSeconds.boat,
+          pruningRunCount("boat"),
+          observedParents.boat,
+        ),
+        blacksmith: refitMap(
+          samples.blacksmith,
+          previous?.compactGroupSeconds.blacksmith,
+          pruningRunCount("blacksmith"),
+          observedParents.blacksmith,
+        ),
+        github: refitMap(
+          samples.github,
+          previous?.compactGroupSeconds.github,
+          pruningRunCount("github"),
+          observedParents.github,
+          2,
+          true,
+        ),
+      },
+      repoE2eFileSeconds: refitMap(
+        samples.repoE2e,
+        previous?.repoE2eFileSeconds,
+        pruningRunCount("repoE2e"),
       ),
-    ).map(([identity, measuredSeconds]) =>
-      Object.assign({}, runtimeDescriptors.get(identity)!, { seconds: measuredSeconds }),
-    );
-  }
-  const timings: CiTestTimings = {
-    compactGroupSeconds: {
-      boat: refitMap(
-        samples.boat,
-        previous?.compactGroupSeconds.boat,
-        pruningRunCount("boat"),
-        observedParents.boat,
+      runtimePlacementTimings: {
+        boat: refitRuntime("boat"),
+        blacksmith: refitRuntime("blacksmith"),
+        github: refitRuntime("github"),
+      },
+      source: options.seedTooling
+        ? `tooling seed from successful pull_request CI merge-ref runs: ${runIds.join(", ")}; retained other timings: ${previous?.source ?? "none"}`
+        : `median of successful timing jobs from ${runIds.length} CI and release-check runs: ${runIds.join(", ")}${pullRequestRunIds.length > 0 ? `; pull_request merge-ref runs: ${[...new Set(pullRequestRunIds)].toSorted((a, b) => a - b).join(", ")}` : ""}`,
+      toolingFileSeconds: {
+        boat: refitMap(
+          samples.toolingBoat,
+          previous?.toolingFileSeconds.boat,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+        blacksmith: refitMap(
+          samples.toolingBlacksmith,
+          previous?.toolingFileSeconds.blacksmith,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+        github: refitMap(
+          samples.toolingGithub,
+          previous?.toolingFileSeconds.github,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+      },
+      uiE2e: {
+        fileSeconds: refitMap(
+          samples.uiE2e,
+          previous?.uiE2e.fileSeconds,
+          pruningRunCount("uiE2e"),
+          changedUiFiles,
+        ),
+        perFileOverheadSeconds: keepOverhead
+          ? (oldOverhead ?? 0)
+          : Math.round(measuredOverhead * 10) / 10,
+      },
+      updatedAt:
+        acceptedRuns
+          .map((run) => run.createdAt.slice(0, 10))
+          .toSorted()
+          .at(-1) ??
+        previous?.updatedAt ??
+        new Date().toISOString().slice(0, 10),
+      version: 1,
+    };
+    const changes: { key: string; old: number | undefined; next: number | undefined }[] = [];
+    const comparedMaps: [string, Record<string, number>, Record<string, number> | undefined][] = [
+      ...CI_TIMING_PROFILES.map(
+        (profile): [string, Record<string, number>, Record<string, number>] => [
+          `runtimePlacementTimings.${profile}`,
+          runtimePlacementSecondsMap(timings.runtimePlacementTimings[profile]),
+          runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
+        ],
       ),
-      blacksmith: refitMap(
-        samples.blacksmith,
+      [
+        "compactGroupSeconds.blacksmith",
+        timings.compactGroupSeconds.blacksmith,
         previous?.compactGroupSeconds.blacksmith,
-        pruningRunCount("blacksmith"),
-        observedParents.blacksmith,
-      ),
-      github: refitMap(
-        samples.github,
-        previous?.compactGroupSeconds.github,
-        pruningRunCount("github"),
-        observedParents.github,
-        2,
-        true,
-      ),
-    },
-    repoE2eFileSeconds: refitMap(
-      samples.repoE2e,
-      previous?.repoE2eFileSeconds,
-      pruningRunCount("repoE2e"),
-    ),
-    runtimePlacementTimings: {
-      boat: refitRuntime("boat"),
-      blacksmith: refitRuntime("blacksmith"),
-      github: refitRuntime("github"),
-    },
-    source: options.seedTooling
-      ? `tooling seed from successful pull_request CI merge-ref runs: ${runIds.join(", ")}; retained other timings: ${previous?.source ?? "none"}`
-      : `median of successful timing jobs from ${runIds.length} CI and release-check runs: ${runIds.join(", ")}${pullRequestRunIds.length > 0 ? `; pull_request merge-ref runs: ${[...new Set(pullRequestRunIds)].toSorted((a, b) => a - b).join(", ")}` : ""}`,
-    // PR plans may select only part of tooling. Absence is not evidence that
-    // a file disappeared; preserve unobserved measurements across those windows.
-    toolingFileSeconds: {
-      boat: refitMap(
-        samples.toolingBoat,
-        previous?.toolingFileSeconds.boat,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-      blacksmith: refitMap(
-        samples.toolingBlacksmith,
-        previous?.toolingFileSeconds.blacksmith,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-      github: refitMap(
-        samples.toolingGithub,
-        previous?.toolingFileSeconds.github,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-    },
-    uiE2e: {
-      fileSeconds: refitMap(
-        samples.uiE2e,
-        previous?.uiE2e.fileSeconds,
-        pruningRunCount("uiE2e"),
-        changedUiFiles,
-      ),
-      perFileOverheadSeconds: keepOverhead
-        ? (oldOverhead ?? 0)
-        : Math.round(measuredOverhead * 10) / 10,
-    },
-    updatedAt:
-      acceptedRuns
-        .map((run) => run.createdAt.slice(0, 10))
-        .toSorted()
-        .at(-1) ??
-      previous?.updatedAt ??
-      new Date().toISOString().slice(0, 10),
-    version: 1,
-  };
-  const changes: { key: string; old: number | undefined; next: number | undefined }[] = [];
-  const comparedMaps: [string, Record<string, number>, Record<string, number> | undefined][] = [
-    ...CI_TIMING_PROFILES.map(
-      (profile): [string, Record<string, number>, Record<string, number>] => [
-        `runtimePlacementTimings.${profile}`,
-        runtimePlacementSecondsMap(timings.runtimePlacementTimings[profile]),
-        runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
       ],
-    ),
-    [
-      "compactGroupSeconds.blacksmith",
-      timings.compactGroupSeconds.blacksmith,
-      previous?.compactGroupSeconds.blacksmith,
-    ],
-    [
-      "compactGroupSeconds.github",
-      timings.compactGroupSeconds.github,
-      previous?.compactGroupSeconds.github,
-    ],
-    [
-      "compactGroupSeconds.boat",
-      timings.compactGroupSeconds.boat,
-      previous?.compactGroupSeconds.boat,
-    ],
-    ["toolingFileSeconds.boat", timings.toolingFileSeconds.boat, previous?.toolingFileSeconds.boat],
-    ["uiE2e.fileSeconds", timings.uiE2e.fileSeconds, previous?.uiE2e.fileSeconds],
-    ["repoE2eFileSeconds", timings.repoE2eFileSeconds, previous?.repoE2eFileSeconds],
-    [
-      "toolingFileSeconds.blacksmith",
-      timings.toolingFileSeconds.blacksmith,
-      previous?.toolingFileSeconds.blacksmith,
-    ],
-    [
-      "toolingFileSeconds.github",
-      timings.toolingFileSeconds.github,
-      previous?.toolingFileSeconds.github,
-    ],
-    [
-      "uiE2e",
-      { perFileOverheadSeconds: timings.uiE2e.perFileOverheadSeconds },
-      oldOverhead === undefined ? undefined : { perFileOverheadSeconds: oldOverhead },
-    ],
-  ];
-  for (const [prefix, next, old] of comparedMaps) {
-    for (const key of new Set([...Object.keys(next), ...Object.keys(old ?? {})])) {
-      const value = next[key];
-      const oldValue = old?.[key];
-      if (value !== oldValue) {
-        changes.push({ key: `${prefix}.${key}`, old: oldValue, next: value });
+      [
+        "compactGroupSeconds.github",
+        timings.compactGroupSeconds.github,
+        previous?.compactGroupSeconds.github,
+      ],
+      [
+        "compactGroupSeconds.boat",
+        timings.compactGroupSeconds.boat,
+        previous?.compactGroupSeconds.boat,
+      ],
+      [
+        "toolingFileSeconds.boat",
+        timings.toolingFileSeconds.boat,
+        previous?.toolingFileSeconds.boat,
+      ],
+      ["uiE2e.fileSeconds", timings.uiE2e.fileSeconds, previous?.uiE2e.fileSeconds],
+      ["repoE2eFileSeconds", timings.repoE2eFileSeconds, previous?.repoE2eFileSeconds],
+      [
+        "toolingFileSeconds.blacksmith",
+        timings.toolingFileSeconds.blacksmith,
+        previous?.toolingFileSeconds.blacksmith,
+      ],
+      [
+        "toolingFileSeconds.github",
+        timings.toolingFileSeconds.github,
+        previous?.toolingFileSeconds.github,
+      ],
+      [
+        "uiE2e",
+        { perFileOverheadSeconds: timings.uiE2e.perFileOverheadSeconds },
+        oldOverhead === undefined ? undefined : { perFileOverheadSeconds: oldOverhead },
+      ],
+    ];
+    for (const [prefix, next, old] of comparedMaps) {
+      for (const key of new Set([...Object.keys(next), ...Object.keys(old ?? {})])) {
+        const value = next[key];
+        const oldValue = old?.[key];
+        if (value !== oldValue) {
+          changes.push({ key: `${prefix}.${key}`, old: oldValue, next: value });
+        }
       }
     }
+    if (previous && changes.length === 0) {
+      timings.source = previous.source;
+      timings.updatedAt = previous.updatedAt;
+    }
+    return {
+      timings,
+      parentSamples: parentSamples.toSorted(
+        (a, b) =>
+          a.runId - b.runId ||
+          a.profile.localeCompare(b.profile) ||
+          a.generationKey.localeCompare(b.generationKey),
+      ),
+      changes: changes.toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+      runIds,
+      rejectedWorkerKeys,
+      contributingRunIds: {
+        blacksmith: [...contributingRuns.blacksmith].toSorted((a, b) => a - b),
+        github: [...contributingRuns.github].toSorted((a, b) => a - b),
+        boat: [...contributingRuns.boat].toSorted((a, b) => a - b),
+        repoE2e: [...contributingRuns.repoE2e].toSorted((a, b) => a - b),
+        uiE2e: [...contributingRuns.uiE2e].toSorted((a, b) => a - b),
+        toolingBlacksmith: [...contributingRuns.toolingBlacksmith].toSorted((a, b) => a - b),
+        toolingGithub: [...contributingRuns.toolingGithub].toSorted((a, b) => a - b),
+        toolingBoat: [...contributingRuns.toolingBoat].toSorted((a, b) => a - b),
+      },
+    };
   }
-  if (previous && changes.length === 0) {
-    timings.source = previous.source;
-    timings.updatedAt = previous.updatedAt;
+  return { addRun, finish };
+}
+
+export function refitTestTimings(
+  runs: CiTimingRun[],
+  previous?: CiTestTimings,
+  options: { seedTooling?: boolean } = {},
+) {
+  const uniqueRuns = new Map<number, CiTimingRun>();
+  for (const run of runs) {
+    const retained = uniqueRuns.get(run.id);
+    if (retained) {
+      retained.logs.push(...run.logs);
+      retained.completeInventory = retained.completeInventory && run.completeInventory;
+      retained.selectedInventory ||= run.selectedInventory;
+      retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
+      retained.changedUiFiles = [
+        ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
+      ];
+    } else {
+      uniqueRuns.set(run.id, { ...run, logs: [...run.logs] });
+    }
   }
-  return {
-    timings,
-    parentSamples: parentSamples.toSorted(
-      (a, b) =>
-        a.runId - b.runId ||
-        a.profile.localeCompare(b.profile) ||
-        a.generationKey.localeCompare(b.generationKey),
-    ),
-    changes: changes.toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
-    runIds,
-    rejectedWorkerKeys,
-    contributingRunIds: {
-      blacksmith: [...contributingRuns.blacksmith].toSorted((a, b) => a - b),
-      github: [...contributingRuns.github].toSorted((a, b) => a - b),
-      boat: [...contributingRuns.boat].toSorted((a, b) => a - b),
-      repoE2e: [...contributingRuns.repoE2e].toSorted((a, b) => a - b),
-      uiE2e: [...contributingRuns.uiE2e].toSorted((a, b) => a - b),
-      toolingBlacksmith: [...contributingRuns.toolingBlacksmith].toSorted((a, b) => a - b),
-      toolingGithub: [...contributingRuns.toolingGithub].toSorted((a, b) => a - b),
-      toolingBoat: [...contributingRuns.toolingBoat].toSorted((a, b) => a - b),
-    },
-  };
+  const refit = createTestTimingRefit(previous, options);
+  for (const run of uniqueRuns.values()) {
+    refit.addRun(run);
+  }
+  return refit.finish();
 }

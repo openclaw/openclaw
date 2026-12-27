@@ -8,7 +8,6 @@ import type {
   SpeechProviderOverrides,
 } from "./tts-runtime-types.js";
 
-/** Parse a numeric speech directive token and return provider overrides when policy allows it. */
 export function parseSpeechDirectiveNumberOverride(params: {
   ctx: SpeechDirectiveTokenParseContext;
   overrideKey: string;

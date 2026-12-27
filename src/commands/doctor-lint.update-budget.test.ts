@@ -105,8 +105,6 @@ async function runLintFixture(
       );
     }
     closeOpenClawStateDatabaseForTest();
-    // Emulate the child's rehearsal env without moving the process-lived broker
-    // socket into state that this fixture removes after each case.
     vi.spyOn(os, "tmpdir").mockReturnValue(processTempDir);
     syncBuiltinESMExports();
     for (const [key, value] of Object.entries(env)) {
@@ -115,7 +113,6 @@ async function runLintFixture(
       }
     }
     observed.now = startedAt + validationElapsedMs;
-    // This lint command's process started one second before it inspects.
     vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(observed.now - 1_000);
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => {
       observed.reports += 1;
@@ -184,8 +181,6 @@ it.each([3, 480])(
 it.each([true, false])(
   "anchors lint after a slow snapshot and Doctor (snapshot receipt: %s)",
   async (snapshotReceipt) => {
-    // #170333: snapshot 122s + candidate-doctor 153s before lint started. The
-    // copied ledger has no candidate-doctor-lint step; it ends at the snapshot.
     const result = await runLintFixture(3, {}, { snapshotReceipt, validationElapsedMs: 280_000 });
     const { budgetResolvedAt, deferred } = result;
     expect(result, result.stdout).toMatchObject({

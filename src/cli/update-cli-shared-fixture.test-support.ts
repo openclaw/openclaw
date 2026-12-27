@@ -3,7 +3,6 @@ import type { ConfigMutationIO, TransformConfigFileWithRetryParams } from "../co
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { getMockCallOutput } from "./test-runtime-capture.js";
 
-/** Model the parent phase that precedes an otherwise standalone post-core child. */
 export async function withPostCoreUpdateFixtureRun<T>(operation: () => Promise<T>): Promise<T> {
   if (process.env.OPENCLAW_UPDATE_RUN_ID?.trim()) {
     return await operation();
@@ -22,8 +21,6 @@ export async function withPostCoreUpdateFixtureRun<T>(operation: () => Promise<T
 
 export function createUpdateConfigMock() {
   const readConfigFileSnapshot = vi.fn();
-  // Keep orchestration I/O synthetic while using the config owner's transform
-  // and publication receipts, including custom plugin-index commits.
   const io: ConfigMutationIO = {
     readConfigFileSnapshotForWrite: async (options) => ({
       snapshot: await readConfigFileSnapshot(options),
@@ -38,7 +35,6 @@ export function createUpdateConfigMock() {
     },
   );
   return {
-    // Source-only recovery cleanup may import the runtime loader, but must not use it.
     loadConfig: vi.fn((): OpenClawConfig => {
       throw new Error("Unexpected runtime config load in update fixture");
     }),

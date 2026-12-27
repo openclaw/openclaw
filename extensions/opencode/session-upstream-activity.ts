@@ -92,7 +92,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           output = await runOpenCodeApi("session.log", [
             `sessionID=${threadId}`,
             "follow=false",
-            // log.synced carries the current head even when no events follow this cursor.
             `after=${Number.MAX_SAFE_INTEGER}`,
           ]);
         } catch (error) {
@@ -119,7 +118,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           }
           const event: unknown = JSON.parse(line.slice(6));
           if (isRecord(event) && event.type === "log.synced" && event.aggregateID === threadId) {
-            // Released v2 omits seq when the captured log watermark is empty.
             const seq = event.seq === undefined ? 0 : event.seq;
             if (Number.isSafeInteger(seq) && Number(seq) >= 0) {
               return { threadId, seq: Number(seq) };
@@ -352,7 +350,6 @@ export async function linkContinuedOpenCodeSession(
       },
     };
   } catch {
-    // Liveness metadata is optional; continuation success must survive baseline failure.
     return { sessionKey };
   }
 }
@@ -366,7 +363,6 @@ async function classifyChangedProbe(
     return undefined;
   }
   if (indicator.seq < marker.seq) {
-    // OpenCode migrations may reset event_sequence while preserving the session.
     return {
       kind: "activity",
       sessionKey: probe.sessionKey,
@@ -389,8 +385,6 @@ async function classifyChangedProbe(
     const newerThanMarker =
       marker.lastHumanMessageId === null || message.id > marker.lastHumanMessageId;
     if (text !== undefined && message.createdAt !== undefined && newerThanMarker) {
-      // Consume complete user-shaped rows even when replay/self-echo filtering suppresses
-      // them, so a later own-text window cannot turn an old row into new activity.
       lastHumanMessageId = latestMessageId(lastHumanMessageId, message.id);
     }
     if (
@@ -434,7 +428,6 @@ export async function checkOpenCodeUpstreamActivity(
   try {
     indicators = await readIndicators([...new Set(eligible.map((probe) => probe.threadId))]);
   } catch {
-    // A failed batch read confirms nothing about whether any thread still exists.
     return [];
   }
   const { results: outcomes } = await runTasksWithConcurrency({
@@ -446,7 +439,6 @@ export async function checkOpenCodeUpstreamActivity(
       try {
         return await classifyChangedProbe(probe, indicator);
       } catch {
-        // Export failures are transient reads, not evidence that a thread was deleted.
         return undefined;
       }
     }),

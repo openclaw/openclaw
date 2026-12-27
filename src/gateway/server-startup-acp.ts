@@ -15,9 +15,7 @@ export async function waitForAcpRuntimeBackendReady(backendId?: string): Promise
         if (!backend.healthy || backend.healthy()) {
           return true;
         }
-      } catch {
-        // Treat transient backend health probe errors like "not ready yet".
-      }
+      } catch {}
     }
     await sleep(ACP_BACKEND_READY_POLL_MS, undefined, { ref: false });
   } while (performance.now() < deadline);

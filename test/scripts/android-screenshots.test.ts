@@ -104,7 +104,6 @@ esac
 printf '%s\\n' '${"a".repeat(40)}'
 `,
   );
-  // Readiness polling is exercised without spending real time between fixed UI states.
   executable(root, "sleep", "exit 0\n");
   const result = run({
     ADB: adb,

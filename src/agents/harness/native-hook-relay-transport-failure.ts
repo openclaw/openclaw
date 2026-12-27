@@ -1,9 +1,6 @@
 /** Relay-transport failure accounting shared by the bridge and the relay entrypoint. */
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  normalizeNativeHookToolName,
-  readNativeHookRelayApprovalMode,
-} from "./native-hook-relay-codec.js";
+import { readNativeHookRelayApprovalMode } from "./native-hook-relay-codec.js";
 import type {
   ActiveNativeHookRelayRegistration,
   NativeHookRelayRegistration,
@@ -306,6 +303,7 @@ function projectNativeHookRelayPreToolUseFailure(
 export function createNativeHookRelayPreToolUseFailureProjector(
   registration: ActiveNativeHookRelayRegistration,
   normalized: NativeHookRelayInvocation,
+  toolName: string,
   startedAt: number,
 ): (disposition: NonNullable<NativeHookRelayProcessResponse["failureDisposition"]>) => void {
   // Neither a permission_request nor a post_tool_use response ever carries a
@@ -321,7 +319,7 @@ export function createNativeHookRelayPreToolUseFailureProjector(
       return;
     }
     projectNativeHookRelayPreToolUseFailure(registration, {
-      toolName: normalizeNativeHookToolName(normalized.toolName),
+      toolName,
       toolCallId: normalized.toolUseId,
       disposition,
       durationMs: Date.now() - startedAt,

@@ -47,9 +47,10 @@ it.each([
   const before = bounds();
   expect(before[1].height).toBe(56);
   expect(card.getAllByText("Created", { exact: true })).toHaveLength(count);
-  expect(card.queryByRole("switch")).toBeNull();
+  const actions = () => card.container.querySelectorAll(".chat-created-automations__menu-trigger");
+  expect(actions()).toHaveLength(0);
 
   read.resolve();
-  await waitForSolid(() => expect(card.getAllByRole("switch")).toHaveLength(count));
+  await waitForSolid(() => expect(actions()).toHaveLength(count));
   expect(bounds()).toEqual(before);
 });

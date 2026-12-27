@@ -60,8 +60,6 @@ suite.define(() => {
         await conversation.waitFor();
         expect(await composer.inputValue()).toBe("Keep my unsent research question.");
 
-        // A filtered roster omits both surviving and expired sessions. Only the
-        // exact Gateway resolution may retire the established route.
         await gateway.setMethodResponse("sessions.list", {
           ...sessionList,
           count: 0,

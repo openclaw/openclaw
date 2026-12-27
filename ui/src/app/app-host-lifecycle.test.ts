@@ -51,7 +51,7 @@ describe("OpenClaw shell event lifecycle", () => {
         dispatchActions();
         expect(shell.commandPaletteTarget).toBe(target);
         expect(navigate).toHaveBeenCalledTimes(connection);
-        expect(navigate).toHaveBeenLastCalledWith("appearance");
+        expect(navigate).toHaveBeenLastCalledWith("profile");
 
         shell.disconnect();
         shell.commandPaletteTarget = undefined;

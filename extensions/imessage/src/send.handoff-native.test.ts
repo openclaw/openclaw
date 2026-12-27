@@ -112,7 +112,6 @@ if (args[0] === "rpc") {
       withinTest(
         Promise.race([
           receipts.waitFor(logPath, mode === "group" ? "cli" : "rpc"),
-          // The durable record precedes every reply; its receipt travels on a separate pipe.
           Promise.resolve(operation).then(() => {
             if (readRecords().length === 0) {
               throw new Error("send settled before the native request boundary");
@@ -154,7 +153,6 @@ describe("iMessage caller authority at native request boundaries", () => {
     ({ rememberIMessageReplyCache } = await loadFreshIMessageReplyCacheForTest());
     ({ sendMessageIMessage } = await import("./send.js"));
     ({ createIMessageRpcClient } = await import("./client.js"));
-    // Every executable path below belongs to this fixture, including RPC startup.
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("VITEST", "");
   });
@@ -330,7 +328,6 @@ describe("iMessage caller authority at native request boundaries", () => {
     ]);
     fixture.release();
     await expectReceipt(sendingA, "p:0/caller-a");
-    // A completed borrower cannot close the shared transport used by the next send.
     await expectReceipt(fixture.send("caller B after A", optionsB), "p:0/native-send");
     expect(fixture.readRequests().map((request) => request.params.text)).toEqual([
       "caller A",

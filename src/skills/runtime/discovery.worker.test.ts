@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -10,7 +11,6 @@ import * as boundaryFileRead from "../../infra/boundary-file-read.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store-write.js";
@@ -59,6 +59,7 @@ async function scan(requests: ScanRequest[]) {
     kind: "scan",
     nativeMode: "auto",
     path: process.env.PATH,
+    released: new Int32Array(new SharedArrayBuffer(requests.length * Int32Array.BYTES_PER_ELEMENT)),
     requests,
   });
   if (result.kind !== "scan") {
@@ -123,8 +124,7 @@ it("refreshes every agent from admitted metadata without inventory fallback in a
       description: `Workspace ${index}`,
     });
   }
-  // Only replace the thread transport; refresh and the worker execute their real owners.
-  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(async (input) =>
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (input) =>
     worker(structuredClone(input)),
   );
   const fallback = vi.spyOn(pluginSkills, "resolvePluginSkillRoots");
@@ -240,6 +240,66 @@ it.each(["standalone", "gateway"])(
     await assertInventory("successor", "Original");
   },
 );
+
+it("reads deferred plugin files once while choosing different names for each workspace", async () => {
+  const root = temporary.make("skills-scan-deferred-");
+  const shared = path.join(root, "shared");
+  await write(shared, "aaa-helper", "Helper");
+  const requests: ScanRequest[] = [];
+  for (const name of ["red-guide", "blue-guide"]) {
+    const workspaceDir = path.join(root, name);
+    await write(shared, name, "Shared");
+    await write(workspaceDir, name, "Local copy");
+    const roots = [workspaceDir, shared].map((dir) => ({
+      dir,
+      source: "openclaw-extra",
+      tier: "extra" as const,
+    }));
+    requests.push(
+      request(name, {
+        kind: "selected",
+        request: {
+          sourcePlan: {
+            workspaceDir,
+            managedSkillsDir: workspaceDir,
+            roots,
+            pluginSkillRoots: [shared, workspaceDir].map((dir) => ({ dir, rejectHardlinks: true })),
+          },
+          limits: { ...resolveSkillDiscoveryLimits(), maxSkillsLoadedPerSource: 1 },
+          additionalBins: [],
+        },
+      }),
+    );
+  }
+  const red = path.join(shared, "red-guide", "SKILL.md");
+  const stamp = new Date("2020-01-01T00:00:00Z");
+  await fs.utimes(red, stamp, stamp);
+  const opened = vi.spyOn(boundaryFileRead, "openRootFileSync");
+  const results = await scan(requests);
+  expect(
+    results.map(({ sources }) =>
+      mergeSkillRecords(sources.entries, root, false)
+        .filter(({ skill }) => skill.name !== "aaa-helper")
+        .map(facts),
+    ),
+  ).toEqual([[["red-guide", "Shared"]], [["blue-guide", "Shared"]]]);
+  const blue = path.join(shared, "blue-guide", "SKILL.md");
+  expect(opened.mock.calls.filter(([params]) => params.absolutePath === blue)).toHaveLength(1);
+  opened.mockClear();
+  await scan([requests[1]!]);
+  expect(opened.mock.calls.filter(([params]) => params.absolutePath === red)).toHaveLength(0);
+
+  const replacement = `${red}.new`;
+  await fs.writeFile(
+    replacement,
+    (await fs.readFile(red, "utf8")).replace("red-guide", "blue-guide").replace("Shared", "Moved"),
+  );
+  await fs.utimes(replacement, stamp, stamp);
+  await fs.rename(replacement, red);
+  const [refreshed] = await scan([requests[1]!]);
+  const winners = mergeSkillRecords(refreshed!.sources.entries, root, false);
+  expect(winners.find(({ skill }) => skill.name === "blue-guide")?.skill.description).toBe("Moved");
+});
 
 it("reads shared skill roots once per scan while retaining workspace entries and fresh content", async () => {
   const root = temporary.make("skills-scan-shared-roots-");

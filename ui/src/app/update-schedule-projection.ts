@@ -57,11 +57,6 @@ export function projectUpdateAvailableEvent(
   };
 }
 
-/**
- * Every campaign toward a newer release or revision publishes its target. The Gateway announces
- * one without a target only to restart on its running version and finish plugin updates that an
- * earlier update left owed.
- */
 export function isFinishingUpdateCampaign(
   schedule: UpdateScheduleState | null | undefined,
 ): boolean {
@@ -76,7 +71,6 @@ export function formatUpdateCampaignLabel(
   if (!campaign) {
     return null;
   }
-  // The lazy update views that call this register the finishing copy.
   const copy = isFinishingUpdateCampaign(schedule) ? "updates.finishing" : "updates.campaign";
   if (campaign.state === "applying") {
     return t(`${copy}.applying`);
@@ -111,7 +105,6 @@ export function getUpdateGitComparison(
   }
   const git = schedule?.install?.git;
   if (schedule?.campaign && target?.kind === "git") {
-    // update.run adopts this frozen campaign, even after upstream advances.
     const currentSha =
       updateAvailable?.upstreamSha === target.upstreamSha &&
       (!git?.currentSha || git.currentSha === updateAvailable.currentSha)
@@ -144,7 +137,6 @@ export function getUpdateGitComparison(
     : null;
 }
 
-/** Campaign targets and checkout comparisons keep their own revision/distance snapshot. */
 export function formatUpdateTargetLabel(
   schedule: UpdateScheduleState | null | undefined,
   updateAvailable: UpdateAvailable | null | undefined,

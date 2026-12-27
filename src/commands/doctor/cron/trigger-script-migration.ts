@@ -108,7 +108,6 @@ function legacyToolCall(
     : undefined;
 }
 
-/** Rewrite only the exact v2026.7.1 Cron trigger idiom; custom legacy code stays untouched. */
 export function migrateLegacyCronTriggerScript(script: string): TriggerScriptMigration {
   const parsed = parseCodeModeScriptSyntax(script);
   if (!parsed.ok) {

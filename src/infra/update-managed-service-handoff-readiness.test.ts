@@ -93,7 +93,6 @@ it.for(["readiness", "exit"] as const)(
       if (event === "exit") {
         expect(outcome).toMatchObject({
           error: expect.objectContaining({
-            // The real pipe may close before ChildProcess emits its exit notification.
             message: expect.stringMatching(
               /exited before signaling readiness \(code=23|handoff control input closed/,
             ),

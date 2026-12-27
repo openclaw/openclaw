@@ -1,6 +1,3 @@
-/**
- * Pre-auth WebSocket connection-budget regression tests.
- */
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../../test-utils/env.js";
 import { createPreauthConnectionBudget } from "./preauth-connection-budget.js";

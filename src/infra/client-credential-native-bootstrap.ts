@@ -13,7 +13,6 @@ import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 
-/** Read-only classification for the native credential bootstrap that predates engine selection. */
 export function isNativeClientCredentialBootstrap(database: DatabaseSync): boolean {
   admitSqliteSchema(database);
   const facts = getAdmittedSqliteSchemaFacts(database)!;
@@ -41,7 +40,6 @@ export function isNativeClientCredentialBootstrap(database: DatabaseSync): boole
     facts.tables.has("macos_port_guardian_records") ||
     facts.indexes.has("idx_macos_port_guardian_records_port")
   ) {
-    // Load the canonical companion contract only when validating a present companion.
     const portGuardianTables = readGeneratedSqliteCatalog(OPENCLAW_STATE_SCHEMA_SQL)?.tables.filter(
       ({ name }) => name === "macos_port_guardian_records",
     );
@@ -70,7 +68,6 @@ export function isNativeClientCredentialBootstrap(database: DatabaseSync): boole
   return true;
 }
 
-/** Independent native sources are read-only; journal bytes and timestamps are not content identity. */
 export function readIndependentClientCredentialSource(pathname: string) {
   const file = readClientCredentialFileIdentity(pathname);
   if (!file) {

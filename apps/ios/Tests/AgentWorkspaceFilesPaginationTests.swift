@@ -1,8 +1,8 @@
 import Testing
 @testable import OpenClaw
 
-/// Regression coverage for the workspace Files pagination cursor
-/// (#193500): the request offset tracks server progress, never the
+/// Regression coverage for the workspace Files pagination cursor.
+/// The request offset tracks server progress, never the
 /// deduplicated local row count, and a stalled final page detects drift.
 struct AgentWorkspaceFilesPaginationTests {
     @Test func `static folder completes without drift`() {

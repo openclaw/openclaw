@@ -56,7 +56,6 @@ const protocolPaths = [
   ["google-generative-ai", "google/v1beta", "/models/fixture-model:streamGenerateContent?alt=sse"],
 ] as const;
 
-// Exercise both manifest owners, each proxy adapter, and both legacy Zen URL shapes.
 const routes: Route[] = [
   ...protocolPaths.flatMap(([api, path, suffix]): Route[] => [
     [api, "opencode-go", "https://opencode.ai/inference/go/" + path, true, suffix],
@@ -83,7 +82,6 @@ it.each(routes)(
       requests.push(new Request(input, init));
       return responseFor(api);
     };
-    // Stub both SDK-global and managed fetches so neither can escape to the network.
     vi.stubGlobal("fetch", captureFetch);
     const host = createAiTransportHost({
       buildModelFetch: () => captureFetch,
@@ -118,7 +116,6 @@ it.each(routes)(
       };
 
       for (let turn = 0; turn < 2; turn++) {
-        // Gemini uses its SDK; other APIs use the runner's boundary-aware transport.
         const result = await runWithAiTransportHost(host, async () => {
           if (api === "google-generative-ai") {
             return runtime.completeSimple(model, context, options);
@@ -136,7 +133,6 @@ it.each(routes)(
       }
     }
 
-    // One physical request per turn; no rejected response or retry is hidden.
     expect(requests).toHaveLength(4);
     for (const [index, request] of requests.entries()) {
       const header = (name: string) => request.headers.get(name);

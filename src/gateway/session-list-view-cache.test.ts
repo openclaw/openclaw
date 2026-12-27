@@ -175,8 +175,6 @@ it("invalidates exactly the full-scan membership without visiting unrelated view
   for (const [index, view] of views.entries()) {
     cache.setRows(view, [rows[index % 20]!, rows[(index + 1) % 20]!], true);
   }
-  // Replacement, duplicate row keys, repeat invalidation and LRU eviction must all
-  // agree with the original scan, including old handles used after eviction/clear.
   const invalidate = (key?: string) => {
     const current = [...cache.values()];
     const expected = current.filter((view) => key === undefined || view.rowKeys?.has(key));

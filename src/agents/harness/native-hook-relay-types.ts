@@ -77,7 +77,7 @@ export type InvokeNativeHookRelayParams = {
  */
 export type NativeHookRelayInvocationHooks = {
   /** Called once generation, thread, and turn admission accepted this callback. */
-  onAdmitted?: () => void;
+  onAdmitted?: (toolName: string) => void;
 };
 
 export type InvokeNativeHookRelayBridgeParams = InvokeNativeHookRelayParams & {
@@ -122,6 +122,8 @@ export type NativeHookRelayPermissionApprovalRequest = {
   cwd?: string;
   model?: string;
   toolInput: Record<string, JsonValue>;
+  /** Exact digits for numbers in `toolInput` that parsing rounded. */
+  inexactNumbers?: ReadonlyArray<readonly [path: readonly string[], source: string]>;
   signal?: AbortSignal;
 };
 
