@@ -1,4 +1,4 @@
-import { Dynamic, type JSX as SolidJSX } from "@solidjs/web";
+import { Dynamic, insert, type JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, onSettled, Show } from "solid-js";
 import { isSessionRouteId, pathForRoute, pluginSlugCandidate } from "../app-route-paths.ts";
 import type { SolidRouteProps } from "../app-route-types.tsx";
@@ -11,6 +11,7 @@ import {
 } from "../components/solid/lazy-view-error.tsx";
 import { LoadingState } from "../components/solid/loading-state.tsx";
 import { isAgentDatabaseInspectionPendingError } from "../lib/gateway-availability.ts";
+import { ApplicationProvider, useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import { finishBootFrame } from "./boot-composer.ts";
@@ -229,6 +230,32 @@ type RouteContent =
 
 type Presentation = { key: string; render: (presented: boolean) => RouteContent };
 
+function PageApplication(props: {
+  routeId: ApplicationRouteMatch["routeId"];
+  children: SolidJSX.Element;
+}) {
+  const application = useOptionalApplication();
+  const pages = () => (isSessionRouteId(props.routeId) ? undefined : application?.pages);
+  return (
+    <Show when={pages()} fallback={props.children}>
+      {(context) => {
+        const host = document.createElement("openclaw-route-fragment");
+        host.style.display = "contents";
+        return (
+          <ApplicationProvider value={context()} host={host}>
+            <PageApplicationHost host={host}>{props.children}</PageApplicationHost>
+          </ApplicationProvider>
+        );
+      }}
+    </Show>
+  );
+}
+
+function PageApplicationHost(props: { host: HTMLElement; children: SolidJSX.Element }) {
+  insert(props.host, () => props.children);
+  return props.host;
+}
+
 function RoutePresentation(props: {
   presentation?: boolean;
   presented?: boolean;
@@ -273,11 +300,13 @@ function RoutePresentation(props: {
                     />
                   )}
                 >
-                  <View
-                    data={current().props.data}
-                    loaderPending={current().props.loaderPending}
-                    presented={current().props.presented}
-                  />
+                  <PageApplication routeId={current().boundary.routeId}>
+                    <View
+                      data={current().props.data}
+                      loaderPending={current().props.loaderPending}
+                      presented={current().props.presented}
+                    />
+                  </PageApplication>
                 </Errored>
               )}
             </Show>

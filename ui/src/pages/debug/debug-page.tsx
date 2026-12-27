@@ -13,6 +13,7 @@ import {
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -253,9 +254,11 @@ export function DebugPage() {
       void loadDiagnostics();
       publish();
     });
+    const stopReconnect = subscribeGatewayReconnect(context.gateway, () => void loadDiagnostics());
     syncPolling();
     void loadDiagnostics();
     return () => {
+      stopReconnect();
       invalidate();
       paneHistory?.stop();
       stopSelection();

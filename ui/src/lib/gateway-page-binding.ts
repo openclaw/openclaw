@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import { subscribeGatewayReconnect } from "../app/page-gateway.ts";
 import { isGatewayAvailable } from "./gateway-availability.ts";
 import {
   createGatewayConnectionLifecycle,
@@ -73,11 +74,16 @@ export class GatewayPageBinding {
       return;
     }
     this.applySnapshot(gateway.snapshot, { initial, sourceChanged });
-    this.stopGateway = gateway.subscribe((snapshot) => {
+    const stopReconnect = subscribeGatewayReconnect(gateway, () => this.refreshAfterReconnect());
+    const stopSnapshots = gateway.subscribe((snapshot) => {
       if (this.currentGateway === gateway && this.options.getGateway() === gateway) {
         this.applySnapshot(snapshot, { initial: false, sourceChanged: false });
       }
     });
+    this.stopGateway = () => {
+      stopReconnect();
+      stopSnapshots();
+    };
   }
 
   get gateway(): ApplicationContext["gateway"] | null {
@@ -164,6 +170,26 @@ export class GatewayPageBinding {
     } else {
       this.lifecycle.invalidate();
     }
+    this.notify();
+  }
+
+  private refreshAfterReconnect(): void {
+    const snapshot = this.currentSnapshot;
+    if (!snapshot || this.currentGateway !== this.options.getGateway()) {
+      return;
+    }
+    this.lifecycle.invalidate();
+    this.options.ensureInitialData?.({
+      snapshot,
+      initial: false,
+      sourceChanged: false,
+      clientChanged: false,
+      connectionChanged: true,
+      identityChanged: false,
+      presentationChanged: false,
+      becameConnected: true,
+      becameAvailable: true,
+    });
     this.notify();
   }
 

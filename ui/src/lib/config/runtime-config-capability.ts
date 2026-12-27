@@ -3,6 +3,7 @@ import { registerListener } from "../../../../src/shared/listeners.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
@@ -240,6 +241,7 @@ export function createRuntimeConfigCapability(
     return completion.promise;
   }
   async function ensureDisplayLoaded(options?: { background?: boolean }): Promise<void> {
+    refreshAfterReconnect();
     if (options?.background) {
       if (
         !state.configSnapshot &&
@@ -343,6 +345,21 @@ export function createRuntimeConfigCapability(
         .finally(() => displayRefresh.reconcile());
     }
     publish();
+  });
+  let staleAfterReconnect = false;
+  const refreshAfterReconnect = () => {
+    if (!staleAfterReconnect) {
+      return;
+    }
+    staleAfterReconnect = false;
+    if (state.configSnapshot) {
+      void scheduleDisplayRead({ force: true, background: true, invalidated: true }).catch(
+        () => undefined,
+      );
+    }
+  };
+  const stopReconnect = subscribeGatewayReconnect(gateway, () => {
+    staleAfterReconnect = state.configSnapshot !== null;
   });
   const canCallConfigMethod = (
     method: ConfigMethod,
@@ -526,10 +543,12 @@ export function createRuntimeConfigCapability(
     },
     ensureDisplayLoaded,
     refreshDisplay,
-    ensureLoaded: () =>
-      !editor && !state.configSnapshot && !displayRead && !canEnsureConfigRead(state)
+    ensureLoaded: () => {
+      refreshAfterReconnect();
+      return !editor && !state.configSnapshot && !displayRead && !canEnsureConfigRead(state)
         ? activate().then(() => undefined)
-        : read((loaded) => loaded.ensureLoaded()),
+        : read((loaded) => loaded.ensureLoaded());
+    },
     ensureSchemaLoaded: () => loadSchema(false).then(() => undefined),
     refresh: (options) => read((loaded) => loaded.refresh(options), options?.background),
     refreshSchema: () => loadSchema(true),
@@ -581,6 +600,7 @@ export function createRuntimeConfigCapability(
     dispose() {
       disposed = true;
       stopGateway();
+      stopReconnect();
       stopBootstrap?.();
       stopEditor?.();
       displayRefresh.dispose();

@@ -10,6 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
   isStaleChunkImportError,
@@ -150,7 +151,13 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
                   ? context.gateway.snapshot.client
                   : null;
               return (
-                <Logbook initialClient={initialClient} getRetired={() => lifecycle.actionRetired} />
+                <Logbook
+                  initialClient={initialClient}
+                  getRetired={() => lifecycle.actionRetired}
+                  subscribeReconnect={(listener) =>
+                    subscribeGatewayReconnect(context.gateway, listener)
+                  }
+                />
               );
             }}
           </Show>

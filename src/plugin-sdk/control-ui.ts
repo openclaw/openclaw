@@ -28,6 +28,7 @@ export type ControlUiRecoveryStorageV1 = {
 
 export type ControlUiConnection = {
   connected: boolean;
+  resumed?: number;
   canRead: boolean;
   canWrite: boolean;
   canGrant: boolean;

@@ -6,6 +6,7 @@ import { ENV_SECRET_REF_ID_RE } from "../../../../src/config/types.secrets.js";
 import { isSensitiveEnvName } from "../../../../src/secrets/secret-env-name.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -74,10 +75,12 @@ export class SecretsPageState {
       }
       this.notify();
     });
+    const stopReconnect = subscribeGatewayReconnect(source, () => this.reload());
     this.ensureInitialData();
     this.notify();
     return () => {
       release();
+      stopReconnect();
       this.lifecycle.invalidate();
       this.resetGatewayState();
     };

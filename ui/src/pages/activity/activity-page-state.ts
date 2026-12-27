@@ -8,6 +8,7 @@ import { activityPersonFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { readPresenceEntries, type PresencePayload } from "../../app/user-profile.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -356,8 +357,10 @@ export function createActivityPageState(context: ApplicationContext) {
   const stopGateway = gateway.subscribe((snapshot) =>
     applyGatewaySnapshot(gateway, snapshot, false),
   );
+  const stopReconnect = subscribeGatewayReconnect(gateway, () => syncSessionActivity("reconnect"));
   onCleanup(() => {
     active = false;
+    stopReconnect();
     stopGateway();
     stopEvents();
     cancelInspectorRequest();

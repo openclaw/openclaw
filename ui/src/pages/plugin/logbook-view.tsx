@@ -22,6 +22,7 @@ registerEnglishCatalog(registerLogbookEnglish);
 type LogbookProps = {
   initialClient: GatewayBrowserClient | null;
   getRetired: () => Promise<void>;
+  subscribeReconnect?: (listener: () => void) => () => void;
 };
 
 function categoryHue(category: string): number {
@@ -358,7 +359,10 @@ export function Logbook(props: LogbookProps) {
   const actions = createLogbookActions(model, () => props.getRetired());
   const state = () => model.state;
   const load = model.load;
-  onSettled(() => void load());
+  onSettled(() => {
+    void load();
+    return props.subscribeReconnect?.(() => void load({ silent: true }));
+  });
   const isToday = () => state().day === (state().status?.today ?? localDayKey());
   return (
     <section class="logbook">
