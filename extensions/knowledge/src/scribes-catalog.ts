@@ -727,9 +727,6 @@ export function checkRunMessage(
       ? EARLIER_WORDINGS.at(-1)!
       : CURRENT_WORDING,
   );
-  if (id === "conversations") {
-    current[3] = [current[3], CONVERSATION_RECOVERY].filter(Boolean).join("\n");
-  }
   const replaced = RUN_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>

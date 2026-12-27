@@ -1152,6 +1152,52 @@ it("saves independent lessons and retries rejected corrections atomically", asyn
     ).toHaveLength(0);
     expect(await c.plan()).toMatchObject({ pending: [c.sessionKey], covered: [] });
   }
+  const duplicateText = "Use wide margins.";
+  const duplicateEvidence = await s.attach(duplicateText, "Alex");
+  await s.saveClaim({
+    title: duplicateText,
+    body: duplicateText,
+    claim_kind: "preference",
+    attribution: "Alex",
+    evidence: [{ ...duplicateEvidence, start_line: 1, end_line: 1 }],
+  });
+  const [duplicate] = (await s.tool("knowledge_grep", { query: "wide", kind: "claim" })).hits;
+  const reference = (await c.refs([s.claim]))[0]!;
+  reference.correctionRef = reference.correctionRef.replace(":1:", ":2:");
+  const retry = [
+    c.lesson("Alex chose option C.", { replaces: [reference] }),
+    {
+      kind: "preference" as const,
+      text: "Use narrow margins.",
+      excerpt: "Use narrow margins.",
+      infer_subject: false,
+    },
+    {
+      kind: "preference" as const,
+      text: duplicateText,
+      excerpt: duplicateText,
+      infer_subject: false,
+    },
+  ];
+  await expect(c.finish(retry)).rejects.toThrow("Saved lesson1.");
+  const evidence = await s.attach("Use medium margins.", "Alex");
+  await s.tool("knowledge_correct", {
+    correctionRef: duplicate.correctionRef,
+    reason: "The preference changed.",
+    replacement: {
+      kind: "claim",
+      body: "Use medium margins.",
+      attribution: "Alex",
+      evidence: [{ ...evidence, start_line: 1, end_line: 1 }],
+    },
+  });
+  const replay = c.finish(retry);
+  await expect(replay).rejects.toThrow("Lifecycle conflict");
+  expect((await s.tool("knowledge_grep", { query: "wide", kind: "claim" })).hits).toHaveLength(0);
+  expect((await s.tool("knowledge_grep", { query: "narrow", kind: "claim" })).hits).toHaveLength(1);
+  await expect(replay).rejects.toThrow("Saved lesson1.");
+  await c.unchanged(s.claim);
+  expect(await c.plan()).toMatchObject({ pending: [c.sessionKey], covered: [] });
   await c.finish([c.lesson("Alex chose option C.", { replaces: await c.refs([s.claim]) })]);
   expect((await c.successor(s.claim)).body).toBe("Alex chose option C.");
   expect(await c.plan()).toMatchObject({

@@ -270,6 +270,11 @@ describe("scribes catalog", () => {
         const allTime = "since" in options && options.since === "all";
         for (const generated of allTime ? [message, ongoingPrompt(setup)] : [message]) {
           const previous = generated.split("\n").slice(0, -1).join("\n");
+          if ("scope" in options && options.scope === "active" && options.since === "30d") {
+            expect(checkRunMessage(id, previous + "\nSkip the release-planning chat.")).toEqual({
+              state: "custom",
+            });
+          }
           const saveOnly =
             previous +
             "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";

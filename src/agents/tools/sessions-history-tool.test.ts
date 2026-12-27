@@ -12,7 +12,7 @@ import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibil
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
-import { compactToolOutputHint } from "../tool-schema-hints.js";
+import { compactToolOutputHint, toolSchemaDeclaration } from "../tool-schema-hints.js";
 import {
   historyFixture,
   readHistory,
@@ -224,8 +224,9 @@ it("declares complete success and closed error contracts", async () => {
       },
     }),
   ).toBe(false);
-  expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+  expect(compactToolOutputHint(tool.outputSchema)).toBeUndefined();
+  expect(toolSchemaDeclaration(tool.outputSchema)).toBe(
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; contextMessages?: Array<unknown>; droppedMessages: boolean; hasMore?: boolean; messages: Array<unknown>; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; endCause?: "user-stop" | "delete" | "reset" | "revoked" | "restart-unrecoverable" | "overflow" | "policy-refused" | "failed"; id: string; message: unknown; queued?: true; runId?: string; state: "queued" | "cancelled" | "interrupted" }>; nextBefore?: number /* integer, >= 1 */; queuedCount?: number /* integer, >= 0 */; total: number /* integer, >= 0 */ }; scan?: { pages: number /* integer */; requested: number /* integer */; resultAnchors?: Array<string>; stopReason: "end" | "target" | "budget" | "noCursor" | "reset" }; sessionKey: string; sessionLinkRule?: string; totalMessages?: number; truncated: boolean; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 

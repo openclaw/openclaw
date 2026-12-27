@@ -694,7 +694,7 @@ export class StorageConversations extends StorageIngestion {
         });
       }
       throw new Error(
-        `${error.message}. Saved ${independent.map((item) => item.key).join(", ")}. No corrections or checkpoint were published. Fix the invalid lessons and retry the window.`,
+        `${error.message}. Saved ${(receipt.items ?? []).map((item) => item.key).join(", ")}. No corrections or checkpoint were published. Fix the invalid lessons and retry the window.`,
         { cause: error },
       );
     }
