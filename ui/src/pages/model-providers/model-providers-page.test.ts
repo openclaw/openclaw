@@ -1301,7 +1301,7 @@ describe("ModelProvidersPage agent scope", () => {
     context.agents.state.agentsList = agentRoster(
       { main: "Main", research: "Research" },
       "main",
-      "project",
+      "per-sender",
     );
     Object.assign(context, {
       agentSelection: {

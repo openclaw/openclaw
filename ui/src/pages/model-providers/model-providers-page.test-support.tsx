@@ -162,7 +162,7 @@ export function createApiKeyProviderData(): ModelProvidersData {
 }
 
 export async function expandProvider(
-  page: ModelProvidersPageTestElement,
+  page: Pick<ParentNode, "querySelector">,
   providerId: string,
 ): Promise<HTMLElement> {
   const selector = `li.provider-row[data-provider-id="${providerId}"]`;
@@ -174,9 +174,8 @@ export async function expandProvider(
   expect(summary, `${providerId} provider summary`).not.toBeNull();
   if (summary!.getAttribute("aria-expanded") !== "true") {
     summary!.click();
-    await page.updateComplete;
   }
-  expect(summary!.getAttribute("aria-expanded")).toBe("true");
+  await waitForSolid(() => expect(summary!.getAttribute("aria-expanded")).toBe("true"));
   return row!;
 }
 
