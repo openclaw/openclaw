@@ -21,8 +21,12 @@ export function subscribeChatPaneSnapshotInvalidation(
     // Cache eviction must preserve the active transcript and its completed load.
     const state = getState();
     if (
-      reason === "cache-eviction" ||
       !state ||
+      (reason === "cache-eviction" &&
+        (!scopePrefix ||
+          (state.connected &&
+            state.client?.recoveryScopeReady &&
+            !state.client.offlineRecoveryRetired))) ||
       (scopePrefix &&
         !resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }).startsWith(scopePrefix)) ||
       (sessionKey && resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }) !== sessionKey)

@@ -13,15 +13,23 @@ import {
 } from "./boot-record.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { clearWarmBootState } from "./warm-boot-retirement.ts";
+import { clearWarmBootState, evictWarmBootSnapshots } from "./warm-boot-retirement.ts";
+
+function canConfirmBootOwner(snapshot: ApplicationGateway["snapshot"]) {
+  return (
+    snapshot.phase === "connected" &&
+    !snapshot.client?.offlineRecoveryRetired &&
+    (snapshot.client?.recoveryScopeReady !== false || Boolean(snapshot.hello?.auth?.recoveryScope))
+  );
+}
 
 export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
   record: BootRecord | null,
   onRejected: () => void,
 ): () => void {
-  const bootConnectionRevision = gateway.connectionRevision;
-  let pendingBootProfileId = record?.profileId;
+  let connectionRevision = gateway.connectionRevision;
+  let pendingBoot = record;
   let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
@@ -34,7 +42,10 @@ export function subscribeWarmBootConnection(
         const capturedOwner = admittedOwner;
         const currentOwner = owner ? { recoveryScope: owner } : capturedOwner;
         if (sameBootRecordOwner(replacement, currentOwner)) {
-          if (!sameBootRecordOwner(replacement, capturedOwner)) {
+          if (
+            !sameBootRecordOwner(replacement, capturedOwner) &&
+            (!external || sameBootRecordOwner(retiredOwner, capturedOwner))
+          ) {
             admittedOwner = undefined;
           }
           return;
@@ -47,7 +58,7 @@ export function subscribeWarmBootConnection(
         ) {
           return;
         }
-        pendingBootProfileId = undefined;
+        pendingBoot = null;
         admittedOwner = undefined;
         if (
           external ||
@@ -71,15 +82,17 @@ export function subscribeWarmBootConnection(
   );
   // Rejected connection receipts retire warm-boot ownership before recovery consumers run.
   const stopConnection = gateway.subscribe((snapshot) => {
-    if (gateway.connectionRevision !== bootConnectionRevision) {
+    if (gateway.connectionRevision !== connectionRevision) {
       if (admittedOwner) {
         onRejected();
       }
-      pendingBootProfileId = undefined;
+      connectionRevision = gateway.connectionRevision;
+      pendingBoot = null;
+      retainedScope = undefined;
       admittedOwner = undefined;
     }
     if (
-      pendingBootProfileId !== undefined &&
+      pendingBoot &&
       (snapshot.lastErrorAuthReason ||
         (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY"))
     ) {
@@ -89,26 +102,33 @@ export function subscribeWarmBootConnection(
       if (admittedOwner) {
         clearBootRecords(gatewayCredentialScope(gateway.connection.gatewayUrl), admittedOwner);
       }
-      pendingBootProfileId = undefined;
+      pendingBoot = null;
     }
-    if (snapshot.phase !== "connected" || pendingBootProfileId === undefined) {
+    if (!canConfirmBootOwner(snapshot)) {
       return;
     }
-    const scopeMismatch =
-      retainedScope !== undefined && snapshot.hello?.auth?.recoveryScope !== retainedScope;
-    const profileMismatch =
-      retainedScope === undefined && pendingBootProfileId !== (snapshot.selfUser?.id ?? null);
-    pendingBootProfileId = undefined;
-    if (profileMismatch || scopeMismatch) {
+    const previousScope = retainedScope;
+    retainedScope =
+      snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
+    const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
+    const legacy = pendingBoot?.recoveryScope ? null : pendingBoot;
+    const profile = snapshot.selfUser && snapshot.selfUser.id;
+    if (!scopeMismatch && legacy && profile === undefined && !snapshot.selfProfileFailed) {
+      return;
+    }
+    const captured = pendingBoot;
+    pendingBoot = null;
+    if (scopeMismatch || (legacy && legacy.profileId !== profile)) {
+      admittedOwner = undefined;
       onRejected();
-      if (admittedOwner) {
-        void clearWarmBootState(
-          gatewayCredentialScope(gateway.connection.gatewayUrl),
-          admittedOwner,
-        );
+      const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
+      if (scopeMismatch && !captured?.recoveryScope) {
+        void evictWarmBootSnapshots(scope, previousScope);
+      }
+      if (captured) {
+        void clearWarmBootState(scope, bootRecordOwner(captured));
       }
     }
-    retainedScope = snapshot.hello?.auth?.recoveryScope;
   });
   return () => {
     stopRetirement();
@@ -135,7 +155,7 @@ export function subscribeBootRecordPersistence(
       }
     : null;
   const persistLiveBootRecord = () => {
-    if (gateway.snapshot.phase !== "connected" || gateway.snapshot.client?.offlineRecoveryRetired) {
+    if (!canConfirmBootOwner(gateway.snapshot)) {
       lastInputs = undefined;
       return;
     }

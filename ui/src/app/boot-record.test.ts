@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import {
   createTestSessionCapability,
@@ -372,6 +373,41 @@ describe("Control UI boot record", () => {
       expect(error).toHaveBeenCalledOnce();
     },
   );
+  it.each(["timeout", "removal", "first save"])("settles pending identity: %s", async (end) => {
+    const { gateway, current, scope, key, rejected } = createConnection();
+    const saved = makeBootRecord(scope, { authMethod: "device-token" });
+    localStorage.setItem(key, JSON.stringify(saved));
+    disposers.push(subscribeWarmBootConnection(gateway, saved, rejected));
+    gateway.connect();
+    const client = current();
+    const profile = createDeferred<never>();
+    client.request.mockReturnValueOnce(profile.promise);
+    const auth = { role: "operator", scopes: ["operator.read"], recoveryScope: "account-b" };
+    client.testOptions.onHello?.({ type: "hello-ok", protocol: 1, auth });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).not.toBeNull();
+    const peer = makeBootRecord(scope, { recoveryScope: "account-b" });
+    localStorage.setItem(key + "#token", JSON.stringify(peer));
+    const previous = end === "first save" ? null : { ...peer, savedAt: peer.savedAt - 1 };
+    storageChange(key + "#token", previous, peer);
+    if (end !== "timeout") {
+      localStorage.removeItem(key);
+      storageChange(key, saved, null);
+      expect(gateway.snapshot.phase).toBe("stopped");
+      return;
+    }
+    profile.reject(new Error("Profile timeout"));
+    await vi.advanceTimersByTimeAsync(0);
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).toEqual(["users.self"]);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(key + "#token")).toBe(JSON.stringify(peer));
+    expect(gateway.snapshot.phase).toBe("connected");
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    expect(client.offlineRecoveryRetired).toBe(false);
+  });
   it.each(["unreplaced", "local replacement", "peer replacement"])(
     "tracks captured legacy admission after hello until %s",
     (publication) => {

@@ -57,6 +57,7 @@ export type ApplicationGatewaySnapshot = {
   lastErrorPairing?: ReturnType<typeof readPairingConnectErrorDetails>;
   /** This connection owns identity: undefined is unresolved; null is resolved profileless. */
   selfUser?: AuthenticatedUser | null;
+  selfProfileFailed?: boolean;
 };
 
 export type ApplicationGatewayConnection = {

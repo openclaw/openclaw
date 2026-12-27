@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "@openclaw/retry";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import {
   MAX_CHAT_THUMBNAILS,
@@ -92,17 +93,8 @@ export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | 
     return entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
   // Only this pane waits: an unavailable cache must never hold first mount indefinitely.
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  return (
-    Promise.race([
-      entry.ready,
-      new Promise<void>((resolve) => {
-        timeout = setTimeout(resolve, 100);
-      }),
-    ])
-      .finally(() => clearTimeout(timeout))
-      // Cached wide Details must join the first pane frame, even after the data read has settled.
-      .then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined))
+  return raceWithTimeout(entry.ready ?? Promise.resolve(), 100, () => undefined).then(() =>
+    entry.prepared?.snapshot ? entry.detailsReady : undefined,
   );
 }
 
