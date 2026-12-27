@@ -18,10 +18,9 @@ export { resolveMatrixCredentialsDir, resolveMatrixCredentialsPath } from "../st
 
 function matrixCredentialsStoreOptions(env: NodeJS.ProcessEnv) {
   const runtime = getOptionalMatrixRuntime();
-  const resolvedEnv =
-    env.OPENCLAW_STATE_DIR?.trim() || !runtime
-      ? env
-      : { ...env, OPENCLAW_STATE_DIR: runtime.state.resolveStateDir(env) };
+  const resolvedEnv = runtime
+    ? { ...env, OPENCLAW_STATE_DIR: runtime.state.resolveStateDir(env) }
+    : env;
   return {
     namespace: MATRIX_CREDENTIALS_NAMESPACE,
     maxEntries: MATRIX_CREDENTIALS_MAX_ENTRIES,

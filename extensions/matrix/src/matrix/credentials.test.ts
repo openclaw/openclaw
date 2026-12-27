@@ -12,7 +12,11 @@ import { matrixSetupPlugin } from "../channel.setup.js";
 import { getMatrixRuntime } from "../runtime.js";
 import { installMatrixTestRuntime } from "../test-runtime.js";
 import { resolveConfiguredMatrixBotUserIds } from "./accounts.js";
-import { loadMatrixCredentialsAsync, openMatrixCredentialsStore } from "./credentials-read.js";
+import {
+  captureMatrixCredentialsEnv,
+  loadMatrixCredentialsAsync,
+  openMatrixCredentialsStore,
+} from "./credentials-read.js";
 import {
   clearMatrixCredentials,
   credentialsMatchConfig,
@@ -311,4 +315,24 @@ it.each([
   expect(
     credentialsMatchConfig(stored, { homeserver: stored.homeserver, userId: "", accessToken }),
   ).toBe(expected);
+});
+
+it("resolves saves, captured reads, and revocations to the runtime state dir", async () => {
+  const callerDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-matrix-caller-"));
+  try {
+    const callerEnv = { OPENCLAW_STATE_DIR: callerDir };
+    await saveMatrixCredentials(auth, callerEnv, "default");
+
+    await expect(
+      loadMatrixCredentialsAsync(captureMatrixCredentialsEnv(callerEnv), "default"),
+    ).resolves.toMatchObject(auth);
+    expect(fs.existsSync(path.join(callerDir, "state"))).toBe(false);
+
+    await clearMatrixCredentials(callerEnv, "default");
+    await expect(
+      loadMatrixCredentialsAsync(captureMatrixCredentialsEnv(callerEnv), "default"),
+    ).resolves.toBeNull();
+  } finally {
+    fs.rmSync(callerDir, { recursive: true, force: true });
+  }
 });
