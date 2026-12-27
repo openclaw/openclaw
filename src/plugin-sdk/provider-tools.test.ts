@@ -593,6 +593,47 @@ it("pools literal discriminators in oneOf with disjoint const and enum", () => {
   }
 });
 
+it("pools anyOf literal discriminators across object union branches", () => {
+  const branch = (kind: Record<string, unknown>, id: string) =>
+    objectVariant({ kind, [id]: string }, ["kind", id]);
+  const normalized = normalizeDeepSeek(
+    objectSchema({
+      parent: {
+        oneOf: [
+          branch(stringUnion("page", "page_v2"), "page_id"),
+          branch({ type: "string", const: "data_source" }, "data_source_id"),
+        ],
+      },
+    }),
+    "literal-anyof-parent",
+  );
+
+  expect(normalized[0]?.parameters).toMatchObject({
+    properties: {
+      parent: {
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["page", "page_v2", "data_source"],
+          },
+        },
+        required: ["kind"],
+      },
+    },
+  });
+  expect(inspectDeepSeekToolSchemas(deepSeekContext(normalized as never))).toStrictEqual([]);
+  for (const parent of [
+    { kind: "page", page_id: "page-1" },
+    { kind: "page_v2", page_id: "page-2" },
+    { kind: "data_source", data_source_id: "data-source-1" },
+  ]) {
+    expect(validateDeepSeekTool(normalized, { parent })).toEqual({ parent });
+  }
+  expect(() =>
+    validateDeepSeekTool(normalized, { parent: { kind: "archive", page_id: "page-1" } }),
+  ).toThrow(/Validation failed for tool "literal-anyof-parent"/);
+});
+
 it("skips openai strict-tool normalization on non-native routes", () => {
   const tools = [tool({}, "ping")];
   const route = {
