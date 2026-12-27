@@ -765,34 +765,31 @@ it.each<[name: string, frames: unknown[], expected: unknown[]]>([
   expect(observed).toEqual(expected);
 });
 
-it("passes the recorded native reply identity when flushing commentary before a tool block", () => {
+it("passes native identity for commentary and streams offsets only for assistant replies", () => {
   const commentary: Array<{
     text: string;
     nativeIdentity?: { cliSessionId: string; externalId: string };
   }> = [];
+  const streamed: Array<[string, string, number]> = [];
   const parser = createClaudeParser({
     onCommentaryText: (text, nativeIdentity) => commentary.push({ text, nativeIdentity }),
+    onNativeReplyStreamed: (id, sid, end) => streamed.push([id, sid, end]),
     onToolUseStart: () => {},
+  });
+  const delta = (text: string) => ({
+    type: "stream_event",
+    event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+  });
+  const assistantFrame = (uuid: string, id: string, text: string) => ({
+    type: "assistant",
+    session_id: "claude-sess-1",
+    uuid,
+    message: { id, content: [{ type: "text", text }] },
   });
   parser.push(
     joinJsonlFrames(
-      {
-        type: "stream_event",
-        event: {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text: "Checking the config." },
-        },
-      },
-      {
-        type: "assistant",
-        session_id: "claude-sess-1",
-        uuid: "note-1",
-        message: {
-          id: "msg-1",
-          content: [{ type: "text", text: "Checking the config." }],
-        },
-      },
+      delta("Checking"),
+      assistantFrame("note-1", "msg-1", "Checking"),
       {
         type: "stream_event",
         event: {
@@ -801,15 +798,16 @@ it("passes the recorded native reply identity when flushing commentary before a 
           content_block: { type: "tool_use", id: "tool-1", name: "Bash" },
         },
       },
-      result("Done"),
+      delta("Checking the result"),
+      assistantFrame("note-2", "msg-2", "Checking the result"),
+      { type: "stream_event", event: { type: "message_stop" } },
+      result("Checking the result"),
       "",
     ),
   );
   parser.finish();
   expect(commentary).toEqual([
-    {
-      text: "Checking the config.",
-      nativeIdentity: { cliSessionId: "claude-sess-1", externalId: "note-1" },
-    },
+    { text: "Checking", nativeIdentity: { cliSessionId: "claude-sess-1", externalId: "note-1" } },
   ]);
+  expect(streamed).toEqual([["note-2", "claude-sess-1", "Checking the result".length]]);
 });

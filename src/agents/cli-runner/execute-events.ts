@@ -564,6 +564,13 @@ export function createCliEventHandlers(params: {
       (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
     return { hidden, sourceText: hidden ? "" : (stripped ?? value) };
   };
+  const rebaseNativeReplies = (shift: number) => {
+    assistantSource.nativeReplies = new Map(
+      [...(assistantSource.nativeReplies ?? [])]
+        .filter(([, r]) => r.end > shift)
+        .map(([id, r]) => [id, { ...r, end: r.end - shift }]),
+    );
+  };
   const emitCliAssistantDelta = (
     { text: rawText, delta, replace }: CliStreamingDelta,
     forceProjection = false,
@@ -584,7 +591,11 @@ export function createCliEventHandlers(params: {
     let projection: AgentAssistantProjection | undefined;
     if (liveTextOffset > 0) {
       if (!projectedVisibleText && rawText.length > liveTextOffset) {
-        liveTextOffset += /^\n{1,2}/.exec(rawText.slice(liveTextOffset))?.[0].length ?? 0;
+        const sep = /^\n{1,2}/.exec(rawText.slice(liveTextOffset))?.[0].length ?? 0;
+        if (sep > 0) {
+          liveTextOffset += sep;
+          rebaseNativeReplies(sep);
+        }
       }
       const sliced = normalizeVisibleAssistantText(rawText.slice(liveTextOffset));
       if (
@@ -703,29 +714,20 @@ export function createCliEventHandlers(params: {
     emitLiveEvents,
     assistantSource,
     getLiveTextOffset: () => liveTextOffset,
-    resetLiveAssistantText: (settledTexts: readonly string[]) => {
-      let pos = liveTextOffset;
-      for (const settledText of settledTexts) {
-        const trimmed = settledText.trim();
-        if (!trimmed) {
-          continue;
-        }
-        const ws = /^\s*/.exec(lastRawText.slice(pos))?.[0].length ?? 0;
-        const nextPos = pos + ws;
-        if (lastRawText.startsWith(trimmed, nextPos)) {
-          pos = nextPos + trimmed.length;
+    resetLiveAssistantText: (settledExternalIds: readonly string[]) => {
+      let shift = 0;
+      for (const externalId of settledExternalIds) {
+        const entry = assistantSource.nativeReplies?.get(externalId);
+        if (entry && entry.end > shift) {
+          shift = entry.end;
         }
       }
-      const shift = Math.max(0, pos - liveTextOffset);
       if (shift === 0) {
         return;
       }
       liveTextOffset += shift;
-      assistantSource.nativeReplies = new Map(
-        [...(assistantSource.nativeReplies ?? [])]
-          .filter(([, r]) => r.end > shift)
-          .map(([id, r]) => [id, { ...r, end: r.end - shift }]),
-      );
+      projectedVisibleText = "";
+      rebaseNativeReplies(shift);
       emitCliAssistantDelta({ text: lastRawText, delta: "" }, true);
     },
     signalModelCallStarted: () => signalExecutionPhase("model_call_started"),

@@ -787,6 +787,14 @@ it("retains a held response across a warning, trailing thinking and later silent
 const steerFlushFixture = async (name: string, cliSessionId: string) => {
   const fixture = await transcriptFixture(name);
   const collector = collectCliNativeReplies(fixture.runParams, "claude-opus-4-6");
+  const addReply = (externalId: string, text: string, timestamp: number, phase?: "commentary") =>
+    collector.callbacks.onNativeReply({
+      externalId,
+      text,
+      timestamp,
+      cliSessionId,
+      ...(phase ? { phase } : {}),
+    });
   const resolveRows = (
     output: Parameters<typeof resolveCliAssistantRows>[0]["output"],
     finalMessageText?: string,
@@ -799,25 +807,17 @@ const steerFlushFixture = async (name: string, cliSessionId: string) => {
       flushedReplies: collector.flushed,
       sourceReplyWasDelivered: false,
     });
-  return { ...fixture, collector, resolveRows };
+  return { ...fixture, collector, addReply, resolveRows };
 };
 
 it("flushes pre-steer native replies before steered user input and does not duplicate on turn end or stop", async () => {
   const sessionId = "claude-native-steer";
-  const { target, runParams, persist, collector, resolveRows } = await steerFlushFixture(
+  const { target, runParams, persist, collector, addReply, resolveRows } = await steerFlushFixture(
     "steer-flush",
     sessionId,
   );
-  collector.callbacks.onNativeReply({
-    text: "Checking the first item",
-    cliSessionId: sessionId,
-    externalId: "note-1",
-    timestamp: 1_000,
-    phase: "commentary",
-  });
-  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual([
-    "Checking the first item",
-  ]);
+  addReply("note-1", "Checking the first item", 1_000, "commentary");
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual(["note-1"]);
   expect(collector.flushed.has("note-1")).toBe(true);
   const firstPreSteer = (await transcriptMessages(target))[0];
   const preSteerBlock =
@@ -839,14 +839,12 @@ it("flushes pre-steer native replies before steered user input and does not dupl
     "Checking the first item",
   );
   expect(noNewReply).toMatchObject({ text: "", nativeReplies: [] });
+  const distinctFinal = resolveRows({ text: "Done.", resumeCheckpointId: "note-1" }, "Done.");
+  expect(distinctFinal).toMatchObject({ text: "Done.", nativeReplies: [] });
+  expect(distinctFinal.nativeIdentity).toBeUndefined();
   await persist(noNewReply);
   expect(resolveRows({ text: "Yielded summary", yielded: true }).text).toBe("Yielded summary");
-  collector.callbacks.onNativeReply({
-    text: "done",
-    cliSessionId: sessionId,
-    externalId: "note-overlap",
-    timestamp: 2_500,
-  });
+  addReply("note-overlap", "done", 2_500);
   for (const [text, resumeCheckpointId, coveredNativeReplies, expected] of [
     [
       "Checking the first item done",
@@ -892,12 +890,7 @@ it("flushes pre-steer native replies before steered user input and does not dupl
       terminalInterruption: { reason: "aborted" },
     }),
   );
-  collector.callbacks.onNativeReply({
-    text: "All finished",
-    cliSessionId: sessionId,
-    externalId: "note-2",
-    timestamp: 3_000,
-  });
+  addReply("note-2", "All finished", 3_000);
   await persist(
     resolveRows(
       { text: "Checking the first item\n\nAll finished", resumeCheckpointId: "note-2" },
@@ -923,7 +916,7 @@ it("flushes pre-steer native replies before steered user input and does not dupl
 
 it("does not re-save a pre-steer reply blocked by before_message_write on turn end or failure", async () => {
   const sessionId = "claude-native-blocked";
-  const { target, persist, collector, resolveRows } = await steerFlushFixture(
+  const { target, persist, collector, addReply, resolveRows } = await steerFlushFixture(
     "steer-blocked",
     sessionId,
   );
@@ -944,13 +937,8 @@ it("does not re-save a pre-steer reply blocked by before_message_write on turn e
     },
   });
   initializeGlobalHookRunner(registry);
-  collector.callbacks.onNativeReply({
-    text: "SECRET note",
-    cliSessionId: sessionId,
-    externalId: "blocked-1",
-    timestamp: 1_000,
-  });
-  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual(["SECRET note"]);
+  addReply("blocked-1", "SECRET note", 1_000);
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual(["blocked-1"]);
   expect(collector.flushed.has("blocked-1")).toBe(true);
   await collector.persistFailed(new Error("aborted"));
   await persist(

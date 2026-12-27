@@ -294,24 +294,24 @@ A transport can register these optional capabilities, which last for the run:
 | `ctx.registerTurnInterrupt({ interrupt })` | `interrupt(reason)` ends the current turn without closing the session. `"yield"` follows a completed `sessions_yield`; `"source_reply"` follows a confirmed final `message` reply. The stream must finish normally and the session stay reusable. |
 | `ctx.registerTurnStatus({ capture })`      | Read-only check before the watchdog recovers a silent model attempt.                                                                                                                                                                              |
 
-**Message injection.** The sink answers `isAvailable()` and resolves
-`queueMessage(text, withCurrent, options)` only after the runtime acknowledges
-consumption, not after writing to stdin. Pass the synchronous native write to
-`await withCurrent(submit)` and recheck availability inside `submit`. Reject when
-the input never started, so the host replays it as an ordinary queued turn. Do not
-write started input to the session transcript yourself; return
-`{ cliSessionId, externalId }` if the runtime records its own. `options.promptOrigin`
-and `options.promptContext` belong to the queued input, not the running turn. Set
-`acceptsImages: true` when the runtime can deliver `options.images` (base64 data
-and MIME type); otherwise input with images waits for the next turn.
+**Message injection.** `isAvailable()` reports readiness, and
+`queueMessage(text, withCurrent, options)` resolves only after runtime consumption,
+not stdin write. Pass the synchronous native write to `await withCurrent(submit)`
+and recheck availability inside `submit`. Reject if input never started so the host
+replays it as a queued turn. Do not write started input to the transcript; return
+`{ cliSessionId, externalId }` when the runtime records its own. `options.promptOrigin`
+and `options.promptContext` belong to the queued input. Set `acceptsImages: true`
+only when `options.images` (base64 data and MIME type) can be delivered.
 
-If the runtime reads new input only between tool calls, call `options.onInputWritten`
-once the native write succeeds, before waiting for consumption. The host then lets
-the next message through instead of holding it until this one is read. For a
-person's message it also ends the run's interruptible OpenClaw tool waits, such as
-a foreground command, until the message is read, without stopping the work. See
-[Runtime boundary](/concepts/queue-steering#runtime-boundary). A sink that never
-calls it keeps later messages and those waits as they are.
+If the runtime reads input only between tool calls, call `options.onInputWritten`
+after the native write succeeds to unblock later messages and interruptible tool
+waits ([Runtime boundary](/concepts/queue-steering#runtime-boundary)). When the
+runtime confirms input start, call `options.onInputBoundary?.()` synchronously at
+that parser boundary (after earlier replies, before post-steer replies) and
+`options.onInputStarted?.(beforePersist)` (omitting `beforePersist` when no output
+is queued ahead of the receipt, or resolving it—never rejecting—on drain or abort).
+Completion-only receipts without `started` call neither callback so post-steer
+replies stay below the steered message.
 
 **Turn status.** `capture()` returns `{ isCurrent, assess }` for the exact native
 input, or `undefined`. `assess({ signal })` returns only `closed` facts or

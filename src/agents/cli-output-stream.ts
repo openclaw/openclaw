@@ -137,6 +137,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingMessageSeparator = false;
       sawToolUseSinceText = false;
       appendAssistantText(text);
+      const nativeIdentity = nativeReplies.flushCommentary(assistantText.length);
+      if (nativeIdentity && text) {
+        params.onNativeReplyStreamed?.(
+          nativeIdentity.externalId,
+          nativeIdentity.cliSessionId,
+          assistantText.length,
+        );
+      }
     } else {
       const nativeIdentity = nativeReplies.flushCommentary(assistantText.length);
       if (text) {

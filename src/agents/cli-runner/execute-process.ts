@@ -533,12 +533,12 @@ export async function executeCliProcess(params: {
         capturePreSteerReplies: () => params.options?.capturePreSteerReplies?.() ?? [],
         beforePersistSteeredInput: async (replyIds) => {
           const mirrored = params.toolTracking.getMirroredSourceReplyTexts();
-          const settledTexts = await params.options?.flushNativeRepliesBeforeSteer?.(
+          const settledExternalIds = await params.options?.flushNativeRepliesBeforeSteer?.(
             mirrored,
             replyIds,
           );
-          if (settledTexts?.length) {
-            params.events.resetLiveAssistantText(settledTexts);
+          if (settledExternalIds?.length) {
+            params.events.resetLiveAssistantText(settledExternalIds);
           }
         },
         mcpCapture: {

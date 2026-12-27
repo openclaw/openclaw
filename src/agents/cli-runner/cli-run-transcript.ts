@@ -102,7 +102,6 @@ export function collectCliNativeReplies(
 ) {
   const replies = new Map<string, CliNativeReply>();
   const flushed = new Map<string, CliNativeReply>();
-  const rawTexts = new Map<string, string>();
   let flushing: Promise<unknown> | undefined;
   return {
     replies,
@@ -110,16 +109,12 @@ export function collectCliNativeReplies(
     waitForFlushes: () => flushing,
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
-        rawTexts.set(reply.externalId, reply.sourceText ?? reply.text);
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
         const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
-      onNativeReplyRejected: (externalId: string) => {
-        rawTexts.delete(externalId);
-        replies.delete(externalId);
-      },
+      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
       onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
         for (const id of externalIds) {
           const reply = replies.get(id);
@@ -150,15 +145,14 @@ export function collectCliNativeReplies(
           }
         }
         const collectSettled = () => {
-          const settledTexts: string[] = [];
+          const settledIds: string[] = [];
           for (const id of candidateIds) {
-            const entry = flushed.get(id);
-            if (!entry) {
+            if (!flushed.has(id)) {
               break;
             }
-            settledTexts.push(rawTexts.get(id) ?? entry.text);
+            settledIds.push(id);
           }
-          return settledTexts;
+          return settledIds;
         };
         if (!pending.length) {
           return collectSettled();

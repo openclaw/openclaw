@@ -84,11 +84,12 @@ export function resolveCliAssistantRows(params: {
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
+  const flushedCheckpoint = checkpointId ? params.flushedReplies?.get(checkpointId) : undefined;
   const terminal =
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
-    !params.flushedReplies?.has(checkpointId) &&
+    !flushedCheckpoint &&
     params.cliSessionId &&
     (params.finalMessageText || receipt)
       ? {
@@ -100,6 +101,23 @@ export function resolveCliAssistantRows(params: {
         ? replies.at(-1)
         : undefined;
   let persistedText = terminal?.text;
+  if (
+    !terminal &&
+    flushedCheckpoint &&
+    !output.yielded &&
+    !output.terminalInterruption &&
+    !params.sourceReplyWasDelivered &&
+    params.finalMessageText &&
+    !output.coveredNativeReplies
+  ) {
+    const finalTrimmed = params.finalMessageText.trimEnd();
+    if (
+      finalTrimmed !== flushedCheckpoint.text.trimEnd() &&
+      finalTrimmed !== flushedCheckpoint.sourceText?.trimEnd()
+    ) {
+      persistedText = params.finalMessageText;
+    }
+  }
   if (
     terminal &&
     !params.preserveNativeWrites &&

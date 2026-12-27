@@ -300,22 +300,30 @@ it("resetLiveAssistantText emits empty replace projection after completed reply 
     }
   });
   try {
-    handlers.emitCliAssistantDelta({ text: "NOTE-ONE", delta: "NOTE-ONE" });
-    handlers.emitCliCompletedReply("NOTE-ONE", 0);
-    handlers.emitCliAssistantDelta({ text: "NOTE-ONE\n\nUNSETTLED", delta: "\n\nUNSETTLED" });
-    handlers.resetLiveAssistantText(["COMMENTARY", "NOTE-ONE"]);
-    handlers.resetLiveAssistantText(["\n\nUNSETTLED"]);
+    handlers.emitCliAssistantDelta({ text: "Checking", delta: "Checking" });
+    handlers.emitCliCompletedReply("Checking", 0);
+    handlers.assistantSource.nativeReplies = new Map([
+      ["note-1", { key: "cli:s:note-1", end: "Checking".length }],
+      ["note-2", { key: "cli:s:note-2", end: "Checking\n\nChecking the result".length }],
+    ]);
     handlers.emitCliAssistantDelta({
-      text: "NOTE-ONE\n\nUNSETTLED\n\nNOTE-TWO",
+      text: "Checking\n\nChecking the result",
+      delta: "\n\nChecking the result",
+    });
+    handlers.resetLiveAssistantText(["commentary-id"]);
+    handlers.resetLiveAssistantText(["commentary-id", "note-1"]);
+    handlers.resetLiveAssistantText(["note-2"]);
+    handlers.emitCliAssistantDelta({
+      text: "Checking\n\nChecking the result\n\nNOTE-TWO",
       delta: "\n\nNOTE-TWO",
     });
   } finally {
     off();
   }
-  expect(events[3]?.data).toMatchObject({ text: "NOTE-ONE\n\nUNSETTLED", delta: "" });
+  expect(events[3]?.data).toMatchObject({ text: "Checking\n\nChecking the result", delta: "" });
   expect(events[3]?.data.replace).toBeUndefined();
-  expect(events[3]?.projection).toMatchObject({ text: "UNSETTLED", replace: true });
+  expect(events[3]?.projection).toMatchObject({ text: "Checking the result", replace: true });
   expect(events[4]?.projection).toMatchObject({ text: "", replace: true });
-  expect(events[5]?.data).toMatchObject({ text: "NOTE-ONE\n\nUNSETTLED\n\nNOTE-TWO" });
+  expect(events[5]?.data).toMatchObject({ text: "Checking\n\nChecking the result\n\nNOTE-TWO" });
   expect(events[5]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
 });
