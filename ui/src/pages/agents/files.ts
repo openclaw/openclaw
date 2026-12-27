@@ -213,12 +213,11 @@ async function requestAgentFile(
   const afterWrite = state.agentFileEditors[name]?.afterWrite;
   if (afterWrite) {
     await afterWrite;
-    const readsSelection = operation.kind === "read" && operation.resolution === undefined;
     if (
       !isConnected() ||
       state[busy] ||
       state.agentFileEditors[name]?.afterWrite !== afterWrite ||
-      (readsSelection && state.agentFileActive !== name)
+      (operation.kind === "read" && state.agentFileActive !== name)
     ) {
       return false;
     }
