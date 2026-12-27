@@ -1239,6 +1239,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     return current;
   }
   const listeners = new Map<ts.Expression, ts.CallExpression[]>();
+  const suspensionPoints = new Map<ts.Node, number[]>();
   function isPromiseSettlement(name: ts.Identifier) {
     const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
     if (
@@ -1294,6 +1295,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const stream = /^(?:net|tls|http2)\./u.test(api);
     const callbacks: ts.Node[] = [];
     const block = blockOf(node);
+    const owner = functionOwner(node);
+    const suspension = suspensionPoints.get(owner)?.find((position) => position >= node.end);
     let uncertain = false;
     for (const registration of listeners.get(receiver) ?? []) {
       const callback = registration.arguments[1];
@@ -1318,13 +1321,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           duration &&
           ts.isNumericLiteral(duration) &&
           Number(duration.text) === 0);
+      if (
+        functionOwner(registration) !== owner ||
+        (suspension !== undefined && registration.pos >= suspension)
+      ) {
+        continue;
+      }
       if (!direct) {
         uncertain = true;
-        if (
-          !removal ||
-          registration.end > node.pos ||
-          functionOwner(registration) !== functionOwner(node)
-        ) {
+        if (!removal) {
           continue;
         }
       }
@@ -1468,6 +1473,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       : -1;
   }
   function collectWrites(node: ts.Node): void {
+    if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
+      const owner = functionOwner(node);
+      const points = suspensionPoints.get(owner) ?? [];
+      points.push(node.end);
+      suspensionPoints.set(owner, points);
+    }
     if (ts.isBinaryExpression(node)) {
       recordWrite(node);
     }
