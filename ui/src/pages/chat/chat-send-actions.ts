@@ -28,11 +28,8 @@ import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import {
-  forgetParkedChatQueueItem,
-  parkedChatQueueRows,
-  setChatQueuePaused,
-} from "./chat-queue-pause.ts";
+import { forgetParkedChatQueueItem } from "./chat-queue-parked.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import {
   locateVisibleQueuedMessage,
   removeQueuedMessage,

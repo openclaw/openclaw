@@ -949,7 +949,7 @@ async function submitChat(
       );
     }
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
-    if (isParked()) {
+    if (!pendingSettings && isParked()) {
       return admittedDurably;
     }
     if (!foreground() || reservation?.cancelled) {

@@ -2,10 +2,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -31,6 +32,7 @@ import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPageNavigationContext, showSession } from "./chat-page.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { removeQueuedMessage } from "./chat-queue.ts";
 import { clearChatQueue, moveQueuedChatMessage, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { chatQueueRetryPositions } from "./chat-send-presentation.ts";
@@ -42,6 +44,7 @@ import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
@@ -1180,19 +1183,15 @@ it("admits all four submissions in click order across a pane switch and remount"
   expect(listStoredChatOutboxes(state)).toEqual([]);
 });
 
-it("parks the replacement pane’s waiting submissions until Resume sends each once", async () => {
+it("parks the replacement pane’s waiting submissions until Resume sends each once", async ({
+  signal,
+}) => {
   const { original, send, mountPage, visit, firstStored, gate, submissions } =
     await switchWithWaitingDrafts();
   const stoppedPage = mountPage(original);
   const stopped = await visit(stoppedPage, original);
   await stopped.state.handleAbortChat({ scope: "session", preserveDraft: true });
-  expect(
-    await withTestTimeout(
-      Promise.all(submissions.slice(1)),
-      5_000,
-      "Stopped follow-ups did not park",
-    ),
-  ).toEqual([true, true]);
+  expect(await withinTest(Promise.all(submissions.slice(1)), signal)).toEqual([true, true]);
   expect(send).not.toHaveBeenCalled();
   stoppedPage.remove();
   const { pane, state } = await visit(mountPage(original), original);
@@ -1242,9 +1241,9 @@ it("parks the replacement pane’s waiting submissions until Resume sends each o
   expect(state.chatMessage).toBe("A newer draft");
 });
 
-it.each(["Resume", "Clear paused", "failed write"] as const)(
+it.for(["Resume", "Clear paused", "failed write"] as const)(
   "applies %s to stopped follow-ups without bypassing pending admission",
-  async (action) => {
+  async (action, { signal }) => {
     const { original, send, mountPage, visit, gate, submissions, target, firstStored } =
       await switchWithWaitingDrafts();
     const { state } = await visit(mountPage(original), original);
@@ -1267,13 +1266,10 @@ it.each(["Resume", "Clear paused", "failed write"] as const)(
     }
     await stopping;
     const accepted = action === "Resume";
-    expect(
-      await withTestTimeout(
-        Promise.all(submissions.slice(1)),
-        5_000,
-        "Follow-ups still depend on the cancelled write",
-      ),
-    ).toEqual([accepted, accepted]);
+    expect(await withinTest(Promise.all(submissions.slice(1)), signal)).toEqual([
+      accepted,
+      accepted,
+    ]);
     const messages = waitingDrafts.map(({ text }) => text.trim());
     if (accepted) {
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(messages.length));
@@ -1303,6 +1299,101 @@ it.each(["Resume", "Clear paused", "failed write"] as const)(
     expect(send).toHaveBeenCalledTimes(accepted ? messages.length : 0);
     expect(listStoredChatOutboxes(state)).toEqual([]);
     expect(state.chatMessage).toBe("A newer draft");
+  },
+);
+
+it.for(["confirm", "reject", "clear", "remove"] as const)(
+  "settles the model change for a stopped follow-up behind an attachment (%s)",
+  async (outcome, { signal }) => {
+    const sessionKey = "agent:main:parked-model";
+    const draft = "  Send after the file  ";
+    const picker = createDeferred<boolean>();
+    const dispatched = createDeferred();
+    const send = vi.fn((params: unknown) => {
+      dispatched.resolve();
+      return { runId: requireRecord(params, "send").idempotencyKey, status: "ok", messageSeq: 1 };
+    });
+    const { host } = admissionFixture("With files", {
+      connected: true,
+      sessionKey,
+      pendingSettingsPatches: { [sessionKey]: picker.promise },
+      requestHandlers: {
+        "sessions.abort": { status: "aborted" },
+        "chat.history": idleChatHistory(sessionKey),
+        "chat.send": send,
+      },
+    });
+    const gate = holdPayloadWrite();
+    const file = handleSendChat(host);
+    let followUp: ReturnType<typeof handleSendChat> | undefined;
+    try {
+      await enteredBeforeSettling(gate.entered.promise, file);
+      host.chatAttachments = [];
+      handleChatDraftChange(host, draft);
+      const admitted = createDeferred<string>();
+      followUp = handleSendChat(host, undefined, {
+        onOutboxAdmitted: ({ runId }) => admitted.resolve(runId),
+      });
+      expect(host.chatMessage).toBe("");
+      await handleAbortChat(host, { scope: "session", preserveDraft: true });
+      const runId = await withinTest(admitted.promise, signal);
+      const item = expectDefined(host.chatQueue[0], "parked follow-up");
+      expect(item).toMatchObject({
+        text: draft.trim(),
+        sendRunId: runId,
+        sendState: "waiting-model",
+      });
+      expect(parkedChatQueueRows(host)?.has(item.id)).toBe(true);
+      const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+      expect(stored()).toMatchObject([{ id: item.id, sendRunId: runId, sendAttempts: 0 }]);
+      expect(send).not.toHaveBeenCalled();
+      if (outcome === "clear") {
+        clearChatQueue(host);
+      } else if (outcome === "remove") {
+        expect(removeQueuedMessage(host, item.id, { discard: true })).toBe("removed");
+      }
+      if (outcome === "clear" || outcome === "remove") {
+        expect(stored()).toEqual([]);
+      }
+      picker.resolve(outcome === "confirm" || outcome === "clear");
+      expect(await followUp).toBe(outcome === "confirm");
+      await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+      expect(send).not.toHaveBeenCalled();
+      if (outcome === "confirm") {
+        expect(stored()).toMatchObject([
+          { id: item.id, sendState: "waiting-idle", sendAttempts: 0 },
+        ]);
+        expect(parkedChatQueueRows(host)?.has(item.id)).toBe(true);
+      } else {
+        expect(host.chatQueue).toEqual([]);
+        expect(stored()).toEqual([]);
+      }
+      expect(host.chatMessage).toBe(outcome === "reject" ? draft : "");
+      if (outcome === "reject") {
+        expect(host.chatError).toBe(INTERRUPTED_SETTINGS_WAIT_ERROR);
+      }
+      resumeChatQueue(host);
+      if (outcome === "confirm") {
+        await withinTest(dispatched.promise, signal);
+      }
+      await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+      gate.release.resolve();
+      expect(await file).toBe(false);
+      expect(send).toHaveBeenCalledTimes(outcome === "confirm" ? 1 : 0);
+      if (outcome === "confirm") {
+        expect(send.mock.calls[0]?.[0]).toMatchObject({
+          message: draft.trim(),
+          sessionKey,
+          idempotencyKey: runId,
+        });
+      }
+      expect(stored()).toEqual([]);
+      expect(parkedChatQueueRows(host)).toBeUndefined();
+    } finally {
+      picker.resolve(false);
+      gate.release.resolve();
+      await Promise.all([file, followUp]);
+    }
   },
 );
 

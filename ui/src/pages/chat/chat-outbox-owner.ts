@@ -56,7 +56,7 @@ import {
   type ChatOutboxReloadBinding,
   type CapturedChatOutboxInput,
 } from "./chat-outbox-reload-recovery.ts";
-import { forgetParkedChatQueueItem } from "./chat-queue-pause.ts";
+import { forgetParkedChatQueueItem } from "./chat-queue-parked.ts";
 import {
   type StoredChatQueueReplacement,
   admitStoredChatComposerQueueItemResult,
