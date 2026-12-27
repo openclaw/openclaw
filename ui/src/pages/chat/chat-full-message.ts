@@ -137,9 +137,12 @@ export async function recoverTranscriptMessage(
   if (!loader || !current()) {
     return;
   }
-  const source = props.messages.find((entry) => resolveSourceMessageId(entry) === messageId);
+  const candidates = props.messages.filter((entry) => resolveSourceMessageId(entry) === messageId);
+  const oversized = candidates.find(
+    (entry) => asOptionalRecord(asOptionalRecord(entry)?.["__openclaw"])?.reason === "oversized",
+  );
+  const source = oversized ?? candidates.find(isCapped);
   const record = asOptionalRecord(source);
-  const oversized = asOptionalRecord(record?.["__openclaw"])?.reason === "oversized";
   const anchored =
     oversized && persistedMessageEntryId(source) === messageId && savedReplyIdentity(source);
   const result = await loader({

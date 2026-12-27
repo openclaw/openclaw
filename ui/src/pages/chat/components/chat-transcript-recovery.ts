@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  savedReplyIdentity,
   messageRecoveryKey,
   resolveFullMessageRecovery,
   type AssistantMessageExpansionState,
@@ -14,7 +15,7 @@ import { createTranscriptMemo } from "./chat-transcript-memo.ts";
 
 const expansionPrunes = createTranscriptMemo<void>();
 const recoveredRows = createTranscriptMemo<unknown[]>();
-const oversizedIndexes = createTranscriptMemo<number[]>();
+const oversizedReplies = createTranscriptMemo<unknown[]>();
 
 export function projectTranscriptRecovery(
   expandedAssistantMessages: Map<string, AssistantMessageExpansionState>,
@@ -79,18 +80,16 @@ export function projectTranscriptRecovery(
   };
   const revision = getExpansionStateVersion(expandedAssistantMessages);
   const get = (messageId: string) => expandedAssistantMessages.get(recoveryKey(messageId));
-  const indexes = oversizedIndexes(props.messages, [], () => {
-    const found: number[] = [];
-    props.messages.forEach((source, index) => {
-      const meta = asNullableRecord(asNullableRecord(source)?.["__openclaw"]);
-      if (meta?.reason === "oversized" && asNullableRecord(source)?.role === "assistant") {
-        found.push(index);
-      }
-    });
-    return found;
-  });
-  const parts = indexes.map((index) => {
-    const source = props.messages[index];
+  const markers = oversizedReplies(props.messages, [], () =>
+    props.messages.filter((source) => {
+      const record = asNullableRecord(source);
+      return (
+        record?.role === "assistant" &&
+        asNullableRecord(record["__openclaw"])?.reason === "oversized"
+      );
+    }),
+  );
+  const parts = markers.map((source) => {
     const state = resolveFullMessageRecovery(source, "assistant", {
       displayFacts: props.displayFacts,
       canFetchFullMessage: Boolean(props.loadFullAssistantMessage),
@@ -102,14 +101,16 @@ export function projectTranscriptRecovery(
   const messages = !parts.some(Boolean)
     ? props.messages
     : recoveredRows(expandedAssistantMessages, [props.messages, ...parts], () => {
-        const rows = props.messages.slice();
-        for (let i = indexes.length - 1; i >= 0; i--) {
-          const group = parts[i];
-          if (group) {
-            rows.splice(indexes[i]!, 1, ...group);
+        const groups = new Map(markers.map((source, i) => [savedReplyIdentity(source), parts[i]]));
+        return props.messages.flatMap((row) => {
+          const id = savedReplyIdentity(row);
+          const group = groups.get(id);
+          if (!group) {
+            return [row];
           }
-        }
-        return rows;
+          groups.set(id, []);
+          return group;
+        });
       });
   return {
     messages,

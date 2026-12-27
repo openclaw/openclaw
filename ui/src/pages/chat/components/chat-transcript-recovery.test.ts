@@ -244,9 +244,10 @@ describe("chat transcript full-message recovery", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it.each([8, 64])(
-    "keeps each part of a saved reply searchable and copyable at %i KiB",
-    async (cap) => {
+  it.each(["intact", "collapsed", "final", "commentary"])(
+    "keeps saved reply parts searchable and copyable: %s",
+    async (scenario) => {
+      const cap = scenario === "intact" ? 64 : 8;
       const commentary = "Checking " + "a".repeat(6153);
       const final = "Finished " + "b".repeat(4985);
       const transcriptPosition = { source: "transcript", rawSeq: 2 };
@@ -262,24 +263,26 @@ describe("chat transcript full-message recovery", () => {
         { entry: undefined, maxHistoryBytes: cap * 1024, messageId: undefined },
       );
       expect(messages).toHaveLength(cap === 8 ? 1 : 2);
+      if (scenario === "final") {
+        messages.unshift(parts[0]);
+      }
+      if (scenario === "commentary") {
+        messages.push(parts[1]);
+      }
       const sessionId = "physical-session";
       const target = { sessionKey: "agent:work:main", agentId: "work" };
       const request = vi.fn((method: string): unknown => {
         state.chatHistoryPagination = { hasMore: false };
         return method === "chat.history" ? { sessionId, messages: parts } : fullMessage(final);
       });
-      const { state, context } = createRefreshChatPane(
-        createGatewayBrowserClientFixture({ request }),
-      );
+      const client = createGatewayBrowserClientFixture({ request });
+      const { state, context } = createRefreshChatPane(client);
       state.sessionKey = target.sessionKey;
       state.currentSessionId = sessionId;
       state.chatMessages = [previewMessage, ...messages];
       const cache = state.chatMessagesBySession;
-      cacheChatSessionSnapshot(cache, state, target, {
-        messages,
-        pagination: { hasMore: false },
-        sessionId,
-      });
+      const snapshot = { messages, pagination: { hasMore: false } as const, sessionId };
+      cacheChatSessionSnapshot(cache, state, target, snapshot);
       const load = createSidebarFullMessageLoader(state, context.gateway);
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -293,7 +296,7 @@ describe("chat transcript full-message recovery", () => {
           stream: "Live answer",
           streamStartedAt: 2000,
         });
-        await shows(pane, "Finished");
+        await shows(pane, scenario === "commentary" ? "Checking" : "Finished");
         for (const body of [commentary, final]) {
           const input = await searchTranscript(pane, body.slice(0, 8));
           input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -307,7 +310,7 @@ describe("chat transcript full-message recovery", () => {
         pane.remove();
       }
       expect(request).toHaveBeenCalledTimes(cap === 8 ? 1 : 0);
-      if (cap === 8) {
+      if (scenario === "collapsed") {
         const anchor = { sessionKey: target.sessionKey, sessionId, messageId: "answer", limit: 1 };
         expect(request.mock.calls[0]?.slice(0, 2)).toMatchObject(["chat.history", anchor]);
         const moved = { ...transcriptPosition, rawSeq: 3 };
@@ -317,12 +320,9 @@ describe("chat transcript full-message recovery", () => {
           load!({ ...target, messageId: "answer", source: messages[0], maxChars: 8_000_000 });
         expect(await read()).toBeNull();
         const block = (text: string) => ({ type: "text", text });
-        request
-          .mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] })
-          .mockReturnValueOnce({
-            ok: true,
-            message: { ...base, content: [block(commentary), block(final)] },
-          });
+        const message = { ...base, content: [block(commentary), block(final)] };
+        request.mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] });
+        request.mockReturnValueOnce({ ok: true, message });
         expect((await read())?.message).toEqual([parts[0], { ...base, content: [block(final)] }]);
       }
     },
