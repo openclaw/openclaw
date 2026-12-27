@@ -8,6 +8,10 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { captureMatrixSendContext, withMatrixSendCurrentness } from "./send-currentness.js";
 
+// The SDK records the rejection on the pending event. Only this refusal
+// proves that the local echo never entered the SDK's dispatch function.
+export class MatrixUnsentPlaintextError extends Error {}
+
 type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
@@ -17,15 +21,15 @@ type QueueOutcome = SendOutcome | { kind: "draining"; completion: Promise<SendOu
 export class MatrixSendScheduler extends MatrixScheduler {
   private readonly senders = new WeakMap<
     MatrixEvent,
-    { resume: ReturnType<typeof AsyncLocalStorage.snapshot>; retry?: "encrypted-retry" }
+    { resume: ReturnType<typeof AsyncLocalStorage.snapshot>; retry?: boolean }
   >();
   private readonly queue = new MatrixScheduler<QueueOutcome>((event, attempts, error) => {
     const delay = this.retryAlgorithm(event, attempts, error);
     // Only a retry within this enqueue reuses the dispatched ciphertext.
     // An explicit resend can already be encrypted, but starts a new enqueue.
-    const queued = delay >= 0 && event?.isEncrypted() ? this.senders.get(event) : undefined;
+    const queued = delay >= 0 && event ? this.senders.get(event) : undefined;
     if (queued) {
-      queued.retry = "encrypted-retry";
+      queued.retry = true;
     }
     return delay;
   }, this.queueAlgorithm);
@@ -47,21 +51,27 @@ export class MatrixSendScheduler extends MatrixScheduler {
     const processInContext = async (
       event: MatrixEvent,
       sender: ReturnType<typeof captureMatrixSendContext>,
-      retry?: "encrypted-retry",
+      retry = false,
     ): Promise<SendOutcome> => {
       let refusal: SendOutcome | undefined;
       let encryptionChanged = false;
       try {
         const check = () => {
           try {
-            sender?.assertCurrent(retry);
+            sender?.assertCurrent(retry && event.isEncrypted() ? "encrypted-retry" : undefined);
             // A room can also change during the SDK's own async encryption check.
             // Refuse key sharing or dispatch for a message prepared as plaintext.
             if (
               sender?.isStillPlaintext &&
               (encryptionChanged || event.status === EventStatus.ENCRYPTING || event.isEncrypted())
             ) {
-              throw new Error("Matrix room encryption changed before dispatch. Retry the send.");
+              const message =
+                "Matrix room encryption changed while the message was queued. Retry the send.";
+              // A rate-limited attempt or a manual resend may already be on the server.
+              if (encryptionChanged && !retry && event.error === null) {
+                throw new MatrixUnsentPlaintextError(message);
+              }
+              throw new Error(message);
             }
           } catch (error) {
             refusal = { kind: "rejected", error };

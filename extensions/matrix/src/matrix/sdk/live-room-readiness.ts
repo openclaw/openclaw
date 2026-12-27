@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type { MatrixClient } from "matrix-js-sdk/lib/matrix.js";
+import { RoomEvent } from "matrix-js-sdk/lib/models/room.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitMatrixStartupWithAbort } from "../startup-abort.js";
 import type { MatrixSyncState } from "../sync-state.js";
@@ -19,6 +20,10 @@ type MatrixLiveEncryptedRoomParams = {
   getSync: () => MatrixLiveSyncSnapshot;
 };
 
+function roomChangedError() {
+  return new Error("Matrix live encrypted room changed before dispatch; retry the send");
+}
+
 export async function withMatrixLiveEncryptedRoom<T>(
   owner: object,
   run: (assertCurrent: () => void) => Promise<T>,
@@ -29,7 +34,9 @@ export async function withMatrixLiveEncryptedRoom<T>(
     operations: Set<Promise<() => void>>;
   },
 ): Promise<T> {
+  const membership = new AbortController();
   const signal = AbortSignal.any([
+    membership.signal,
     params.generationSignal,
     ...(params.abortSignal ? [params.abortSignal] : []),
   ]);
@@ -61,7 +68,20 @@ export async function withMatrixLiveEncryptedRoom<T>(
     params.emitter.off("sync.state", onSyncState);
   }
   assertCurrent();
-  return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent), signal);
+  // Losing membership retires this send even if the bot rejoins while a shared
+  // key claim is pending. The scheduler can release other rooms immediately.
+  const room = params.client.getRoom(params.roomId);
+  const onMembership = () => {
+    if (room?.getMyMembership() !== "join") {
+      membership.abort(roomChangedError());
+    }
+  };
+  room?.on(RoomEvent.MyMembership, onMembership);
+  try {
+    return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent), signal);
+  } finally {
+    room?.off(RoomEvent.MyMembership, onMembership);
+  }
 }
 
 async function probeMatrixLiveEncryptedRoom(
@@ -118,7 +138,7 @@ async function probeMatrixLiveEncryptedRoom(
             // A transient sync retry need not invalidate ciphertext already sent.
             // New encryption still needs live device state, even on a manual resend.
             if (!isCurrent(phase === "encrypted-retry") || !isEncrypted()) {
-              throw new Error("Matrix live encrypted room changed before dispatch; retry the send");
+              throw roomChangedError();
             }
           };
         }

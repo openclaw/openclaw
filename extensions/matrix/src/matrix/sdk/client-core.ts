@@ -14,6 +14,7 @@ import {
   withMatrixSendCurrentness,
   withoutMatrixSendCurrentness,
 } from "./send-currentness.js";
+import { MatrixUnsentPlaintextError } from "./send-scheduler.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
 import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
 
@@ -203,9 +204,17 @@ export abstract class MatrixClientCore extends MatrixClientBase {
                 return existingId;
               }
               if (existing.status === EventStatus.NOT_SENT && room) {
-                const resent = await this.withPreparedRoom(roomId, existing.getContent(), () =>
-                  this.client.resendEvent(existing, room),
-                );
+                // Reuse the SDK's transaction and local echo. Only a refused first
+                // preparation may switch to a freshly encrypted attachment.
+                const replace =
+                  existing.error instanceof MatrixUnsentPlaintextError && !existing.isEncrypted();
+                const payload: MessageEventContent = replace ? content : existing.getContent();
+                const resent = await this.withPreparedRoom(roomId, payload, () => {
+                  if (replace) {
+                    existing.event.content = content;
+                  }
+                  return this.client.resendEvent(existing, room);
+                });
                 return resent.event_id;
               }
               throw new Error(

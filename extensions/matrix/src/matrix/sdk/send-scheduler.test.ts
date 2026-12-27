@@ -1,6 +1,6 @@
 import { KeysClaimRequest, OlmMachine } from "@matrix-org/matrix-sdk-crypto-wasm";
 import { ConnectionError } from "matrix-js-sdk/lib/http-api/index.js";
-import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
+import { createClient, MatrixEvent, Room, RoomEvent } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -202,113 +202,140 @@ function stubSdkFetch(
   });
 }
 
-it.each(["in flight", "canceled during backoff", "active during backoff"])(
-  "preserves delivery across rooms with a key claim %s",
-  async (phase) => {
-    const client = createTestClient();
-    const sender = new AbortController();
-    const started = createDeferred<AbortSignal>();
-    const response = createDeferred<Response>();
-    const canceled = new Error("sender canceled");
-    const sent: string[] = [];
-    let claims = 0;
-    stubSdkFetch((path, init) => {
-      if (path.endsWith("/keys/claim")) {
-        if (++claims > 1) {
-          return Response.json({ one_time_keys: {} });
-        }
-        const signal = init?.signal;
-        expect.assert(signal);
-        signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
-        started.resolve(signal);
-        return response.promise;
+it.each([
+  "in flight",
+  "left in flight",
+  "canceled during backoff",
+  "left during backoff",
+  "active during backoff",
+])("preserves delivery across rooms with a key claim %s", async (phase) => {
+  const client = createTestClient();
+  const sender = new AbortController();
+  const started = createDeferred<AbortSignal>();
+  const response = createDeferred<Response>();
+  const canceled = new Error("sender canceled");
+  const sent: string[] = [];
+  let claims = 0;
+  stubSdkFetch((path, init) => {
+    if (path.endsWith("/keys/claim")) {
+      if (++claims > 1) {
+        return Response.json({ one_time_keys: {} });
       }
-      if (path.includes("/send/")) {
-        sent.push(path);
-        return Response.json({ event_id: path.includes("!first:") ? "$first" : "$second" });
-      }
-      return undefined;
-    });
-
-    try {
-      const { crypto, room, encryption } = await createCryptoRoom(client.sdk);
-      await crypto.onCryptoEvent(room, encryption);
-      // Keep the SDK session manager, HTTP retry loop and queue in the test.
-      vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
-        new KeysClaimRequest(
-          "claim",
-          JSON.stringify({ one_time_keys: { "@peer:example.org": { PEER: "signed_curve25519" } } }),
-        ),
-      );
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const timers = vi.spyOn(globalThis, "setTimeout");
-      const first = withMatrixSendCurrentness(
-        client,
-        () => sender.signal.throwIfAborted(),
-        () => client.sdk.sendTextMessage(room.roomId, "first", "txn-first"),
-        sender.signal,
-      );
-      const results = Promise.allSettled([
-        first,
-        client.sdk.sendTextMessage("!second:example.org", "second"),
-      ]);
-      try {
-        const signal = await Promise.race([started.promise, first.then(() => undefined)]);
-        expect.assert(signal);
-        if (phase === "in flight") {
-          sender.abort(canceled);
-          await vi.advanceTimersByTimeAsync(0);
-          // A single claim can also repair sessions for unrelated devices. The
-          // next room can send before this response arrives, without losing it.
-          expect(signal.aborted).toBe(false);
-          expect(sent).toHaveLength(1);
-          expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
-          response.resolve(Response.json({ one_time_keys: {} }));
-        } else {
-          response.resolve(
-            Response.json(
-              { errcode: "M_LIMIT_EXCEEDED", error: "retry later" },
-              { status: 429, headers: { "Retry-After": "17" } },
-            ),
-          );
-          await vi.advanceTimersByTimeAsync(0);
-          expect(timers.mock.calls.some(([, ms]) => ms === 17_000)).toBe(true);
-          if (phase === "canceled during backoff") {
-            sender.abort(canceled);
-          }
-          await vi.advanceTimersByTimeAsync(16_999);
-          expect(claims).toBe(1);
-          expect(sent).toHaveLength(phase === "canceled during backoff" ? 1 : 0);
-          expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
-          await vi.advanceTimersByTimeAsync(1);
-        }
-        const [initial, next] = await results;
-        if (phase === "active during backoff") {
-          expect(initial).toEqual({ status: "fulfilled", value: { event_id: "$first" } });
-          expect(claims).toBe(2);
-          expect(sent).toHaveLength(2);
-          expect(sent[0]).toContain("/rooms/!first:example.org/send/m.room.encrypted/");
-        } else {
-          expect.assert(initial.status === "rejected");
-          expect(initial.reason).toBe(canceled);
-          expect(claims).toBe(1);
-          expect(sent).toHaveLength(1);
-        }
-        expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
-        expect(sent.at(-1)).toContain("/rooms/!second:example.org/send/m.room.message/");
-      } finally {
-        response.resolve(Response.json({ one_time_keys: {} }));
-        await vi.advanceTimersByTimeAsync(17_000);
-        await results;
-      }
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-      await client.stopWithoutPersist();
-      clearTestUndiciRuntimeDepsOverride();
+      const signal = init?.signal;
+      expect.assert(signal);
+      signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+      started.resolve(signal);
+      return response.promise;
     }
-  },
-);
+    if (path.includes("/send/")) {
+      sent.push(path);
+      return Response.json({ event_id: path.includes("!first:") ? "$first" : "$second" });
+    }
+    return undefined;
+  });
+
+  try {
+    const { crypto, room, encryption } = await createCryptoRoom(client.sdk);
+    await crypto.onCryptoEvent(room, encryption);
+    room.updateMyMembership("join");
+    client.setSync("SYNCING");
+    const membershipListeners = room.listenerCount(RoomEvent.MyMembership);
+    // Keep the SDK session manager, HTTP retry loop and queue in the test.
+    vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
+      new KeysClaimRequest(
+        "claim",
+        JSON.stringify({ one_time_keys: { "@peer:example.org": { PEER: "signed_curve25519" } } }),
+      ),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const first = withMatrixSendCurrentness(
+      client,
+      () => sender.signal.throwIfAborted(),
+      () => client.sendMessage(room.roomId, { msgtype: "m.text", body: "first" }, "txn-first"),
+      sender.signal,
+    );
+    const signal = await Promise.race([started.promise, first.then(() => undefined)]);
+    expect.assert(signal);
+    const results = Promise.allSettled([
+      first,
+      client.sdk.sendTextMessage("!second:example.org", "second"),
+    ]);
+    const left = phase === "left in flight" || phase === "left during backoff";
+    const retire = () => {
+      if (left) {
+        room.updateMyMembership("leave");
+        room.updateMyMembership("join");
+      } else {
+        sender.abort(canceled);
+      }
+    };
+    try {
+      const other = new Room("!unrelated:example.org", client.sdk, userId);
+      other.updateMyMembership("leave");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(0);
+      if (phase === "in flight" || phase === "left in flight") {
+        retire();
+        await vi.advanceTimersByTimeAsync(0);
+        // A single claim can also repair sessions for unrelated devices. The
+        // next room can send before this response arrives, without losing it.
+        expect(signal.aborted).toBe(false);
+        expect(sent).toHaveLength(1);
+        expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
+        response.resolve(Response.json({ one_time_keys: {} }));
+      } else {
+        response.resolve(
+          Response.json(
+            { errcode: "M_LIMIT_EXCEEDED", error: "retry later" },
+            { status: 429, headers: { "Retry-After": "17" } },
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(timers.mock.calls.some(([, ms]) => ms === 17_000)).toBe(true);
+        if (phase !== "active during backoff") {
+          retire();
+        }
+        await vi.advanceTimersByTimeAsync(16_999);
+        expect(claims).toBe(1);
+        expect(sent).toHaveLength(phase === "active during backoff" ? 0 : 1);
+        expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      const [initial, next] = await results;
+      if (phase === "active during backoff") {
+        expect(initial).toEqual({ status: "fulfilled", value: "$first" });
+        expect(claims).toBe(2);
+        expect(sent).toHaveLength(2);
+        expect(sent[0]).toContain("/rooms/!first:example.org/send/m.room.encrypted/");
+      } else {
+        expect.assert(initial.status === "rejected");
+        if (left) {
+          expect(sender.signal.aborted).toBe(false);
+          expect(initial.reason).toMatchObject({
+            message: expect.stringContaining("room changed"),
+          });
+        } else {
+          expect(initial.reason).toBe(canceled);
+        }
+        expect(claims).toBe(1);
+        expect(sent).toHaveLength(1);
+      }
+      expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
+      expect(room.listenerCount(RoomEvent.MyMembership)).toBe(membershipListeners);
+      expect(sent.at(-1)).toContain("/rooms/!second:example.org/send/m.room.message/");
+    } finally {
+      response.resolve(Response.json({ one_time_keys: {} }));
+      await vi.advanceTimersByTimeAsync(17_000);
+      await results;
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    await client.stopWithoutPersist();
+    clearTestUndiciRuntimeDepsOverride();
+  }
+});
 
 it.each(["connected", "reconnecting", "left", "canceled", "cached"] as const)(
   "retries the same encrypted request only for a current sender and room (%s)",
@@ -366,6 +393,19 @@ it.each(["connected", "reconnecting", "left", "canceled", "cached"] as const)(
   },
 );
 
+const image = { msgtype: "m.image", body: "photo.png", url: "mxc://example.org/plain" };
+const encryptedImage = {
+  msgtype: image.msgtype,
+  body: image.body,
+  file: {
+    url: "mxc://example.org/encrypted",
+    key: { alg: "A256CTR", key_ops: ["encrypt", "decrypt"], kty: "oct", k: "key", ext: true },
+    iv: "iv",
+    hashes: { sha256: "hash" },
+    v: "v2",
+  },
+};
+
 it.each(["room state", "crypto memory"] as const)(
   "stops a queued plaintext send when %s enables encryption",
   async (source) => {
@@ -389,7 +429,7 @@ it.each(["room state", "crypto memory"] as const)(
       const encrypt = vi.spyOn(crypto, "encryptEvent");
       const pending = Promise.allSettled([
         client.sdk.sendTextMessage("!other:example.org", "first"),
-        client.sendMessage(room.roomId, { msgtype: "m.text", body: "waiting" }, "txn"),
+        client.sendMessage(room.roomId, image, "txn"),
       ]);
       try {
         await expect.poll(() => room.getEventForTxnId("txn")?.status).toBe(EventStatus.QUEUED);
@@ -410,6 +450,20 @@ it.each(["room state", "crypto memory"] as const)(
       });
       expect(encrypt).not.toHaveBeenCalled();
       expect(puts).toHaveLength(1);
+      const pendingEvent = room.getEventForTxnId("txn");
+      expect(pendingEvent?.status).toBe(EventStatus.NOT_SENT);
+      client.setSync("SYNCING");
+      if (source === "room state") {
+        await crypto.onCryptoEvent(room, encryption);
+      }
+      const retry = () => client.sendMessage(room.roomId, encryptedImage, "txn");
+      await expect(retry()).resolves.toBe("$later");
+      await expect(retry()).resolves.toBe("$later");
+      expect(room.getEventForTxnId("txn")).toBe(pendingEvent);
+      expect(encrypt).toHaveBeenCalledTimes(1);
+      expect(pendingEvent?.getContent()).toEqual(encryptedImage);
+      expect(puts).toHaveLength(2);
+      expect(puts[1]).toContain("/rooms/!first:example.org/send/m.room.encrypted/txn");
     } finally {
       vi.restoreAllMocks();
       await client.stopWithoutPersist();
@@ -417,3 +471,39 @@ it.each(["room state", "crypto memory"] as const)(
     }
   },
 );
+
+it("keeps a rate-limited plaintext attachment when encryption changes", async () => {
+  const client = createTestClient();
+  const puts: string[] = [];
+  try {
+    const { room, encryption } = await createCryptoRoom(client.sdk, "plaintext");
+    room.updateMyMembership("join");
+    client.setSync("SYNCING");
+    stubSdkFetch((path) => {
+      if (path.includes("/state/m.room.encryption")) {
+        return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+      }
+      if (path.includes("/send/")) {
+        puts.push(path);
+        room.currentState.setStateEvents([encryption]);
+        return Response.json(
+          { errcode: "M_LIMIT_EXCEEDED", error: "retry later", retry_after_ms: 1 },
+          { status: 429 },
+        );
+      }
+      return undefined;
+    });
+    await expect(client.sendMessage(room.roomId, image, "txn")).rejects.toThrow(
+      "encryption changed",
+    );
+    await expect(client.sendMessage(room.roomId, encryptedImage, "txn")).rejects.toThrow(
+      "unencrypted media",
+    );
+    expect(room.getEventForTxnId("txn")?.getContent()).toEqual(image);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toContain("/rooms/!first:example.org/send/m.room.message/txn");
+  } finally {
+    await client.stopWithoutPersist();
+    clearTestUndiciRuntimeDepsOverride();
+  }
+});
