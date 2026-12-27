@@ -154,6 +154,24 @@ struct ChatModelPickerPhoneTests {
         #expect(model.composerInlineModelLabel == "Nova")
     }
 
+    @Test func `an earlier chat finishing recovery does not cancel the new chat's model read`() async {
+        let history = CatalogReads()
+        let transport = OpeningTransport(history: history)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.pendingTransportRecoveryID = UUID()
+        model.load()
+        await history.first.wait()
+        model.pendingTransportRecoveryID = nil
+        history.finishFirst.open()
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(model.hasReceivedModelCatalog)
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+    }
+
     @Test(arguments: [false, true])
     func `an older chat keeps its model outside the first page`(_ hasCachedRow: Bool) async {
         let transport = OpeningTransport(olderChat: true)

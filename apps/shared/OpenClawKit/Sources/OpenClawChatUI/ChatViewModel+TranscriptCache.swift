@@ -297,7 +297,8 @@ extension OpenClawChatViewModel {
                    let index = durableSessions.firstIndex(where: { $0.key == live.key }),
                    (live.updatedAt ?? 0) >= (durableSessions[index].updatedAt ?? 0)
                 {
-                    durableSessions[index] = live
+                    durableSessions[index].model = live.model
+                    durableSessions[index].modelProvider = live.modelProvider
                 }
                 #endif
                 let organized = OpenClawChatSessionListOrganizer.organize(durableSessions)

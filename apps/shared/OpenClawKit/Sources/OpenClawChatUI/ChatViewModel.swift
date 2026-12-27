@@ -1249,7 +1249,7 @@ extension OpenClawChatViewModel {
             return
         }
         #if os(iOS)
-        if self.pendingTransportRecoveryID == openingRecoveryID {
+        if self.pendingTransportRecoveryID == nil || self.pendingTransportRecoveryID == openingRecoveryID {
             _ = self.presentationModelCatalogRead(session: context.session)
         }
         #endif
