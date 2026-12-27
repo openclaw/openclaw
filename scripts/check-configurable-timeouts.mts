@@ -15,6 +15,10 @@ import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-ut
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
+const clientType = /(?:Client|Transport|Connection|Session|Request|OpenAI|Anthropic)$/u;
+const operation =
+  /(?:^|_)(?:send|request|fetch|execute|connect|listen|read|write|call|run|wait|spawn|open|dispatch|invoke|download|upload|timeout)(?:_|$)/iu;
+
 function rustCallArguments(text: string) {
   const consumed = new Set<number>();
   const mutable = new WeakSet<Set<number>>();
@@ -48,8 +52,6 @@ function rustCallArguments(text: string) {
     nameAt?: number;
   };
   let initializer: number | undefined;
-  const consumesOptions =
-    /(?:^|_)(?:send|request|fetch|execute|connect|listen|read|write|get|post|put|patch|delete|call|run|wait|spawn|open|dispatch|invoke|download|upload|timeout|client|transport)(?:_|::|\s*\()/iu;
   const startsArgument = (before: string) => before.endsWith("(") || before === ",";
   const endsArgument = (after: string) => after === ")" || after === ",";
   const groups: Group[] = [{ kind: "other", locals: new Map() }];
@@ -79,8 +81,10 @@ function rustCallArguments(text: string) {
       group.pattern = false;
     }
     if (token.endsWith("(") || token === "[") {
+      const method = token.split(/[:(\s]/u, 1)[0]!;
+      const constructor = prev === ":" && at(i - 2) === ":" && clientType.test(at(i - 3));
       groups.push({
-        kind: !group.pattern && consumesOptions.test(token) ? "call" : "other",
+        kind: !group.pattern && (operation.test(method) || constructor) ? "call" : "other",
         locals,
         pattern: group.pattern,
       });
@@ -239,40 +243,17 @@ function nativeCallArguments(text: string, python: boolean) {
   return offsets;
 }
 
-const curlValueOptions = new Set(
-  `abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout
-connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii data-binary
-data-raw data-urlencode delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url
-dump-header ech egd-file engine etag-compare etag-save expect100-timeout form form-string ftp-account
-ftp-alternative-to-user ftp-method ftp-port ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip
-header help hostpubmd5 hostpubsha256 hsts interface ip-tos ipfs-gateway json keepalive-cnt keepalive-time
-key key-type knownhosts krb libcurl limit-rate local-port login-options mail-auth mail-from mail-rcpt
-max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer output output-dir parallel-max
-parallel-max-host pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert
-proxy-capath proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile proxy-header proxy-key proxy-key-type
-proxy-pass proxy-pinnedpubkey proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword
-proxy-tlsuser proxy-user proxy1.0 pubkey quote random-file range rate referer request request-target
-resolve retry retry-delay retry-max-time sasl-authzid service-name sigalgs socks4 socks4a socks5
-socks5-gssapi-service socks5-hostname speed-limit speed-time ssl-sessions stderr telnet-option
-tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii
-trace-config unix-socket upload-file upload-flags url url-query user user-agent variable vlan-priority write-out`.split(
-    /\s+/u,
-  ),
-);
-
-function optionTakesValue(word: string, curl: boolean) {
-  if (!/^--?[a-z\d][^=]*$/iu.test(word)) {
-    return false;
-  }
-  if (curl) {
-    return word.startsWith("--")
-      ? curlValueOptions.has(word.slice(2))
-      : /^-[012346aBfgGiIjJkLlMnNOpq#:RsSvVZ]*[AbcCdeDEFhHKmoPQrtTuUwxXyYz]$/u.test(word);
-  }
-  return !/^(?:-[fsSLkqvNIOi]+|--(?:quiet|verbose|silent|show-error|fail|fail-with-body|location|insecure|compressed|head|no-check-certificate))$/u.test(
-    word,
-  );
-}
+const commandOptions = new Map([
+  [
+    "curl",
+    /^(?:-[fsSLkqvNIOi046g]*[aAbcCdDeEFhHKmoPQrtTuUwxXyYz]|--(?:data(?:-\w+)?|form(?:-string)?|json|header|output|url(?:-query)?|user(?:-agent)?|config|request|cookie|referer|proxy|upload-file|write-out|connect-timeout|max-time))$/u,
+  ],
+  [
+    "wget",
+    /^(?:-[aeioOtxTUBP]|--(?:header|post-data|post-file|body-data|body-file|user-agent|output-document|output-file|execute|config|(?:read-|dns-|connect-)?timeout))$/u,
+  ],
+  ["openclaw", /^(?:--[^=]+|-\w)$/u],
+]);
 
 async function shellScanner(resources: DisposableStack) {
   const { Language, Parser } = await import("web-tree-sitter");
@@ -301,7 +282,7 @@ async function shellScanner(resources: DisposableStack) {
         });
         let wrapper = true;
         let shell = false;
-        let curl = false;
+        let takesValue: RegExp | undefined;
         let script = false;
         let operand = false;
         for (const { value, start } of words) {
@@ -319,7 +300,7 @@ async function shellScanner(resources: DisposableStack) {
             if (executable === "timeout") {
               argumentsAt.add(start + value.length - executable.length);
             }
-            curl = executable === "curl";
+            takesValue = commandOptions.get(executable);
             shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
             wrapper = false;
           } else if (script) {
@@ -334,10 +315,11 @@ async function shellScanner(resources: DisposableStack) {
           } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
             script = true;
           } else {
-            if (value.startsWith("--") && !/\s/u.test(value)) {
+            const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
+            if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
               argumentsAt.add(start);
             }
-            operand = optionTakesValue(value, curl);
+            operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
           }
         }
       }
@@ -403,36 +385,6 @@ function objectMethod(callee: ts.Expression) {
     node.expression.text === "Object"
     ? node.name.text
     : undefined;
-}
-
-function inspectsData(callee: ts.Expression): boolean {
-  const node = unwrapExpression(callee);
-  if (!ts.isPropertyAccessExpression(node)) {
-    return false;
-  }
-  const owner = node.expression;
-  const method = node.name.text;
-  if (ts.isIdentifier(owner)) {
-    switch (owner.text) {
-      case "Object":
-        return /^(?:keys|entries|values|fromEntries|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
-          method,
-        );
-      case "Reflect":
-        return method === "ownKeys" || method === "has" || method === "isExtensible";
-      case "console":
-        return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
-    }
-  }
-  return (
-    method === "call" &&
-    ts.isPropertyAccessExpression(owner) &&
-    /^(?:hasOwnProperty|propertyIsEnumerable|isPrototypeOf|toString)$/u.test(owner.name.text) &&
-    ts.isPropertyAccessExpression(owner.expression) &&
-    owner.expression.name.text === "prototype" &&
-    ts.isIdentifier(owner.expression.expression) &&
-    owner.expression.expression.text === "Object"
-  );
 }
 
 function isNullish(argument: ts.Expression | undefined, checker: Checker): boolean {
@@ -719,7 +671,7 @@ function entryFilter(
   }
 }
 
-function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
+function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
@@ -868,68 +820,53 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
     }
   }
-  function receiverRoot(expression: ts.Expression) {
-    let receiver = unwrapExpression(expression);
-    const seen = new Set<ts.Node>();
-    while (!seen.has(receiver)) {
-      seen.add(receiver);
-      if (ts.isIdentifier(receiver)) {
-        const initializer = constants.get(receiver.text);
-        if (!initializer) {
-          return receiver.text;
-        }
-        receiver = unwrapExpression(initializer);
-      } else if (
-        ts.isCallExpression(receiver) &&
-        ts.isPropertyAccessExpression(receiver.expression)
-      ) {
-        receiver = unwrapExpression(receiver.expression.expression);
-      } else {
-        break;
-      }
-    }
-    return undefined;
-  }
-  function optionArguments(node: ts.CallExpression | ts.NewExpression) {
+  function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
-    if (inspectsData(callee) || dataTransform(callee, checker)) {
-      return () => false;
+    const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+    if (!ts.isIdentifier(name)) {
+      return -1;
     }
-    if (ts.isIdentifier(callee)) {
-      if (
-        callee.text === "Response" ||
-        (file.startsWith("src/gateway/") && callee.text === "respond")
-      ) {
-        return () => false;
+    const method = name.text;
+    const last = (node.arguments?.length ?? 0) - 1;
+    if (ts.isNewExpression(node)) {
+      return clientType.test(method) ? last : -1;
+    }
+    if (ts.isPropertyAccessExpression(callee)) {
+      const owner = unwrapExpression(callee.expression);
+      if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
+        return ts.isPropertyAccessExpression(owner) && owner.name.text === "request" ? 1 : 2;
       }
-    } else if (ts.isPropertyAccessExpression(callee)) {
-      const method = callee.name.text;
-      const root = receiverRoot(callee.expression);
-      if (root === "axios" && /^(?:post|put|patch)(?:Form)?$/u.test(method)) {
-        return (position: number) => position === 2;
+      if (/^(?:get|delete|head|options)$/u.test(method)) {
+        return 1;
+      }
+      if (method === "create" && ts.isIdentifier(owner) && owner.text === "axios") {
+        return 0;
       }
       if (
-        root &&
-        /^(?:Response|res|response|reply)$/u.test(root) &&
-        /^(?:json|send|end|write|jsonp|header|set|setHeader)$/u.test(method)
+        /^(?:goto|click|dblclick|hover|fill|type|press|innerText|textContent|waitFor\w*)$/u.test(
+          method,
+        )
       ) {
-        return () => false;
+        return last;
+      }
+      if (method === "send" && (!ts.isIdentifier(owner) || !/client$/iu.test(owner.text))) {
+        return -1;
       }
     }
-    return () => true;
+    return operation.test(method) ||
+      /^(?:execa|execFile|exec|axios|callGateway|fetchWithTimeout|runWithTimeout)$/u.test(method)
+      ? last
+      : -1;
   }
   function collectRequestObjects(node: ts.Node): void {
-    if (
-      (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
-      ts.isNewExpression(node)
-    ) {
-      const isOption = optionArguments(node);
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const options = optionIndex(node);
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         collectOptions(
           argument,
           new Map(),
           new Set(),
-          isOption(position) ? requestProperties : otherProperties,
+          position === options ? requestProperties : otherProperties,
         );
       }
     }
@@ -1115,7 +1052,7 @@ export async function findNewFixedTimeouts(
       if (!parsed) {
         throw new Error(`Native TypeScript did not parse ${fileName}`);
       }
-      return fixedTimeouts(parsed, program.getProject().checker, file);
+      return fixedTimeouts(parsed, program.getProject().checker);
     };
     const existing = prior ? scan(prior) : [];
     for (const hit of scan(text)) {
