@@ -38,20 +38,25 @@ export function readRunReplyRecipientInTransaction(
     return undefined;
   }
   const navigation = transcriptEventNavigationSql(database.db, "transcript_events");
+  const native = jsonNativeFieldsValid(database.db, navigation);
+  const steerTargetRunId =
+    /* kysely-allow-raw: CASE fences native decoding; the loop rechecks other rows. */
+    sql<
+      string | null
+    >`CASE WHEN ${native} THEN ${jsonPathValue(database.db, navigation, sql.lit("$.message.__openclaw.steerTargetRunId"))} END`;
   const steers = getSessionKysely(database.db)
     .selectFrom("transcript_events")
     .select(transcriptEventJsonSql(database.db).as("event_json"))
     .where("session_id", "=", scope.sessionId)
     .where("seq", ">", owner.seq)
-    .where(
-      /* kysely-allow-raw: CASE fences native decoding of escapes JSONB rejects. */
-      sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, navigation)}
-        THEN ${jsonPathValue(database.db, navigation, sql.lit("$.message.__openclaw.steerTargetRunId"))} = ${runId}
-        ELSE 0 END`,
-    );
+    .where((eb) => eb.or([eb.not(native), eb(steerTargetRunId, "=", runId)]));
   for (const row of iterateSqliteQuerySync(database.db, steers)) {
     const event: unknown = JSON.parse(row.event_json);
-    if (sourceSessionKey(asOptionalRecord(event)?.message) !== sourceSessionKey(request)) {
+    const steer = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (
+      asOptionalRecord(steer?.["__openclaw"])?.steerTargetRunId === runId &&
+      sourceSessionKey(steer) !== sourceSessionKey(request)
+    ) {
       return undefined;
     }
   }

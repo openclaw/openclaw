@@ -197,6 +197,14 @@ it("batches automation names across history reads after rename and deletion with
         }),
       );
       expect(projected.payload?.message).toMatchObject(expected[0]!);
+      const { agentId, sessionKey, label } = expected[0]!.senderSession;
+      const reply = { role: "assistant", __openclaw: { replyRecipient: { agentId, sessionKey } } };
+      expect(
+        projectForwardedMessages(
+          [reply],
+          await prepareForwardedMessageCronJobNameResolver([reply]),
+        ),
+      ).toMatchObject([{ __openclaw: { replyRecipient: { agentId, sessionKey, label } } }]);
     }
     await measure(() => {
       expect(() => projectSessionMessagePayload({ message, sessionKey: scope.sessionKey })).toThrow(
@@ -206,43 +214,4 @@ it("batches automation names across history reads after rename and deletion with
       const ordinary = [{ role: "user", content: "No automation." }];
       expect(projectForwardedMessages(ordinary)).toBe(ordinary);
     }, /./su);
-  }));
-
-it("names the automation a reply is for like the request it answers", () =>
-  withOpenClawTestState({ label: "cron-reply-recipient" }, async () => {
-    const sessionKey = "agent:main:cron:daily-report:run:completed-run";
-    const request = {
-      role: "user",
-      content: "Is the queue clear?",
-      provenance: {
-        kind: "inter_session",
-        sourceTool: "sessions_send",
-        sourceSessionKey: sessionKey,
-      },
-    };
-    const reply = {
-      role: "assistant",
-      content: "The queue is clear.",
-      __openclaw: { id: "reply", replyRecipient: { agentId: "main", sessionKey } },
-    };
-    expect(projectForwardedMessages([reply])).toEqual([reply]);
-    let messages: Array<Record<string, unknown>> = [request, reply];
-    for (const name of ["Daily report", "Renamed report", undefined]) {
-      await saveCronJobsStore(resolveCronJobsStorePath(), {
-        version: 1,
-        jobs: name ? [makeCronJob({ id: "daily-report", name })] : [],
-      });
-      expect((await prepareForwardedMessageCronJobNameResolver([reply]))("daily-report")).toBe(
-        name,
-      );
-      messages = projectForwardedMessages(
-        messages,
-        await prepareForwardedMessageCronJobNameResolver(messages),
-      );
-      const label = name ?? "Automation";
-      expect(messages).toMatchObject([
-        { senderSession: { sessionKey, label } },
-        { __openclaw: { id: "reply", replyRecipient: { agentId: "main", sessionKey, label } } },
-      ]);
-    }
   }));

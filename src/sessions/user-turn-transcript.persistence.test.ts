@@ -236,7 +236,7 @@ describe("persistUserTurnTranscript", () => {
     expect(persisted).not.toHaveProperty("__openclaw.workContext");
   });
 
-  it("keeps the human-addressed marker when a write hook replaces metadata", async () => {
+  it("keeps the human-addressed marker and reply recipient when a write hook replaces metadata", async () => {
     const recorder = makeRecorder({
       input: {
         text: "@Bob some of the stickers are cool",
@@ -244,6 +244,7 @@ describe("persistUserTurnTranscript", () => {
         idempotencyKey: "addressed:user",
         mentions: [{ profileId: "bob", start: 0, end: 4 }],
         humanAddressed: true,
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:review" },
       },
       beforeMessageWrite: ({ message }) => ({
         ...message,
@@ -255,32 +256,12 @@ describe("persistUserTurnTranscript", () => {
     const persisted = await readMessage();
     expect(persisted).toMatchObject({
       content: "[redacted]",
-      __openclaw: { humanAddressed: true },
+      __openclaw: {
+        humanAddressed: true,
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:review" },
+      },
     });
     expect(persisted).not.toHaveProperty("__openclaw.humanMentions");
-  });
-
-  it("keeps the host-owned reply route when a write hook replaces metadata", async () => {
-    const recorder = makeRecorder({
-      input: {
-        text: "Check the release notes draft.",
-        timestamp: 123,
-        idempotencyKey: "peer-run:user",
-        provenance: {
-          kind: "inter_session",
-          sourceSessionKey: "agent:main:dashboard:release-review",
-          sourceTool: "sessions_send",
-        },
-        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:release-review" },
-      },
-      beforeMessageWrite: ({ message }) => ({ ...message, __openclaw: {} }),
-    });
-    await recorder.persistApproved();
-    await expect(readMessage()).resolves.toMatchObject({
-      __openclaw: {
-        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:release-review" },
-      },
-    });
   });
 
   it("resolves committed hook metadata and redacted content for runtime replay", async () => {

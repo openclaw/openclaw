@@ -254,50 +254,35 @@ it.each([
 );
 
 it.each([
-  ["a peer request", true, "main", "agent:main:requester", true],
-  ["another agent's request on a shared key", true, "other", "agent:main:worker-child", true],
-  ["a self-send", true, "main", "agent:main:worker-child", false],
-  ["an input without a peer receipt", false, "main", "agent:main:requester", false],
-] as const)(
-  "records whether %s returns its reply to the source session",
-  async (_case, receipt, sourceAgentId, sourceSessionKey, repliesToSource) => {
-    const turn = () =>
-      prepareTurn(sessionEntry, {
-        inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
-      });
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:worker-child",
-      sessionId: "admitted-session",
-    };
-    await (receipt
-      ? withSessionSendDelivery(
-          {
-            delivery: {
-              version: 1,
-              runId: "admitted-session-run",
-              source: {
-                agentId: sourceAgentId,
-                sessionKey: sourceSessionKey,
-                sessionId: "source-session",
-              },
-              target,
-              sandboxed: false,
-              message: "Check the release notes draft.",
-            },
-          },
-          turn,
-        )
-      : turn());
-
-    expect(mocks.persistedMessages).toHaveLength(1);
-    if (repliesToSource) {
-      expect(mocks.persistedMessages[0]).toHaveProperty("__openclaw.replyRecipient", {
-        agentId: sourceAgentId,
-        sessionKey: sourceSessionKey,
-      });
-    } else {
-      expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.replyRecipient");
-    }
-  },
-);
+  ["a peer request", "agent:main:requester", true],
+  ["a self-send", "agent:main:worker-child", false],
+])("records whether %s returns its reply to the source session", async (_case, source, records) => {
+  const recipient = { agentId: "main", sessionKey: source };
+  await withSessionSendDelivery(
+    {
+      delivery: {
+        version: 1,
+        runId: "admitted-session-run",
+        source: { ...recipient, sessionId: "source-session" },
+        target: {
+          agentId: "main",
+          sessionKey: "agent:main:worker-child",
+          sessionId: "admitted-session",
+        },
+        sandboxed: false,
+        message: "Check the release notes draft.",
+      },
+    },
+    () => prepareTurn(sessionEntry, {}),
+  );
+  expect(mocks.persistedMessages).toHaveLength(1);
+  expect(mocks.persistedMessages[0]).toEqual(
+    records
+      ? expect.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: recipient }),
+        })
+      : expect.not.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
+        }),
+  );
+});

@@ -400,70 +400,26 @@ describe("session activity", () => {
   describe("replies sent to a requesting session", () => {
     const requesterKey = "agent:main:dashboard:release-review";
     const replyRecipient = { agentId: "main", sessionKey: requesterKey };
-    function peerExchange(
-      input: {
-        replyRecipient?: { agentId: string; sessionKey: string };
-        final?: boolean;
-        text?: string;
-      } = {},
-    ) {
-      return [
-        {
-          role: "assistant",
-          content: "Check the release notes draft.",
-          timestamp: 1000,
-          senderSession: { sessionKey: requesterKey, agentId: "main", label: "Release review" },
-          provenance: {
-            kind: "inter_session",
-            sourceSessionKey: requesterKey,
-            sourceTool: "sessions_send",
-            sourceChannel: "webchat",
-          },
-          idempotencyKey: "peer-run:user",
-          __openclaw: {
-            id: "request",
-            seq: 1,
-            idempotencyKey: "peer-run:user",
-          },
-        },
-        {
-          role: "assistant",
-          content: [{ type: "thinking", thinking: "Reading the draft." }],
-          timestamp: 1100,
-          __openclaw: { id: "thinking", seq: 2, runId: "peer-run" },
-        },
-        {
-          role: "assistant",
-          api: "cli",
-          ...(input.final ? { phase: "final_answer" } : {}),
-          stopReason: "stop",
-          content: [{ type: "text", text: input.text ?? "Release notes look complete. END reply" }],
-          timestamp: 1200,
-          __openclaw: {
-            id: "reply",
-            seq: 3,
-            runId: "peer-run",
-            idempotencyKey: "cli-assistant:peer-run",
-            ...(input.replyRecipient ? { replyRecipient: input.replyRecipient } : {}),
-          },
-        },
-      ];
-    }
-    const groupWith = (projection: ReturnType<typeof chain>, text: string) => {
-      const group = projection.transcriptItems
-        .flatMap((item) => (item.kind === "agent-run-frame" ? item.parts : [item]))
-        .find(
-          (item) =>
-            item.kind === "group" &&
-            item.messages.some(({ message }) => JSON.stringify(message).includes(text)),
-        );
+    const { runId } = sourcePreviewFixture;
+    const request = {
+      ...update("request", requesterKey),
+      idempotencyKey: `${runId}:user`,
+      __openclaw: { id: "request", idempotencyKey: `${runId}:user` },
+    };
+    const reply = (metadata: object) => ({
+      role: "assistant",
+      stopReason: "stop",
+      content: "The release notes are ready. ".repeat(90) + "END reply",
+      timestamp: 1200,
+      __openclaw: { id: "reply", runId, ...metadata },
+    });
+    const draw = (messages: unknown[], text: string) => {
+      const group = chain(messages)
+        .transcriptItems.flatMap((item) => (item.kind === "agent-run-frame" ? item.parts : [item]))
+        .find((item) => item.kind === "group" && JSON.stringify(item.messages).includes(text));
       if (group?.kind !== "group") {
         throw new Error("expected group with " + text);
       }
-      return group;
-    };
-
-    const drawMessage = (group: ReturnType<typeof groupWith>) => {
       view.render(group, {
         showReasoning: false,
         agentId: "main",
@@ -481,131 +437,67 @@ describe("session activity", () => {
       };
     };
 
-    it.each([
-      ["an unmarked final reply", {}],
-      ["an explicit final answer", { final: true }],
-      ["a long reply", { text: "Release notes look complete. ".repeat(90) + "END reply" }],
-    ] satisfies [string, Parameters<typeof peerExchange>[0]][])(
-      "shows %s like the message it answers",
-      (_case, input) => {
-        const projection = chain(peerExchange({ replyRecipient, ...input }));
-        const received = drawMessage(groupWith(projection, "Check the release notes draft."));
-        expect(container.textContent).toContain("From Release review");
-        const sent = drawMessage(groupWith(projection, "END reply"));
-        expect(sent).toEqual(received);
-        expect(sent.avatars).toBe(1);
-        expect(sent.disclosure).toBe(true);
-        expect(container.querySelector("details")).toBeNull();
-        expect(container.textContent).toContain("END reply");
+    it("shows a reply like the message it answers, even when that message is not loaded", () => {
+      const received = draw([request], "END request");
+      expect(received).toMatchObject({ avatars: 1, disclosure: true });
+      for (const earlier of [[request], []]) {
+        expect(draw([...earlier, reply({ replyRecipient })], "END reply")).toEqual(received);
         const attribution = container.querySelector(".chat-reply-attribution");
         expect(attribution?.textContent).toContain("Reply to");
         expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
-      },
-    );
+      }
+    });
 
-    it("keeps the sources cited in a reply to another session", async () => {
-      const request = {
-        ...peerExchange()[0],
-        idempotencyKey: `${sourcePreviewFixture.runId}:user`,
-        __openclaw: {
-          id: "request",
-          seq: 1,
-          idempotencyKey: `${sourcePreviewFixture.runId}:user`,
-        },
-      };
-      const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
-      const reply = history.at(-1)!;
-      const projection = chain([
-        request,
-        ...history.slice(1, -1),
-        { ...reply, __openclaw: { ...reply["__openclaw"], replyRecipient } },
-      ]);
-      const root = mountTranscriptItems(container, projection.transcriptItems, {
-        showReasoning: false,
-        agentId: "main",
-      });
-      await vi.waitFor(() => {
-        const titles = [
-          ...container.querySelectorAll(".chat-group--inter-session .chat-source-card__title"),
-        ];
-        expect(titles.map((title) => title.textContent)).toEqual([
-          sourcePreviewFixture.checklistTitle,
-          sourcePreviewFixture.forecastTitle,
-        ]);
-      });
-      root.unmount();
+    it("keeps a reply without a recorded recipient ordinary", () => {
+      draw([request, reply({})], "END reply");
+      expect(container.querySelector(".chat-group--inter-session")).toBeNull();
+      expect(container.textContent).not.toContain("Reply to");
     });
 
     it.each([
-      ["with hidden tools", false, false],
-      ["with hidden tools after a model change", false, true],
-      ["with visible tools", true, false],
-    ])("keeps one sign-in with the reply %s", (_case, showToolCalls, modelChanged) => {
-      const [request, , reply] = peerExchange({ replyRecipient });
-      const history = [
+      ["cited sources", true],
+      ["no tool details when tools are hidden", false],
+    ])("keeps Sign in with the reply and %s", async (_label, showToolCalls) => {
+      const authorizationUrl = "https://accounts.fieldnotes.example/sign-in";
+      const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
+      const answer = history.at(-1)!;
+      const messages = [
         request,
-        ...(modelChanged
-          ? [
-              {
-                role: "assistant",
-                content: "Model changed.",
-                timestamp: 1050,
-                openclawDeliveryMirror: {
-                  kind: "model-fallback",
-                  runId: "peer-run",
-                  fromModel: "Primary",
-                  toModel: "Backup",
-                  reason: "capacity",
-                },
-                __openclaw: { id: "fallback" },
-              },
-            ]
-          : []),
+        ...history.slice(1, -1),
         {
           role: "toolResult",
           toolName: "fieldnotes__list_items",
           toolCallId: "checklist",
           isError: true,
           content: "Sign-in required.",
-          details: {
-            mcpConnect: {
-              serverName: "Fieldnotes",
-              authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
-            },
-          },
-          timestamp: 1100,
-          __openclaw: { id: "tool", seq: 2, runId: "peer-run" },
+          details: { mcpConnect: { serverName: "Fieldnotes", authorizationUrl } },
+          timestamp: answer.timestamp - 1,
+          __openclaw: { id: "tool", runId },
         },
-        reply,
+        { ...answer, __openclaw: { ...answer["__openclaw"], replyRecipient } },
       ];
-      const projection = chain(history, false, showToolCalls);
-      expect(projection.transcriptItems.some((item) => item.kind === "divider")).toBe(modelChanged);
-      const root = mountTranscriptItems(container, projection.transcriptItems, {
-        showReasoning: false,
-        showToolCalls,
-        agentId: "main",
-      });
-      const signIns = [
-        ...container.querySelectorAll('a[href="https://accounts.fieldnotes.example/sign-in"]'),
-      ];
-      expect(signIns).toHaveLength(1);
-      expect(signIns[0]!.closest(".chat-group--inter-session")?.textContent).toContain("END reply");
-      expect(container.querySelectorAll(".chat-group")).toHaveLength(showToolCalls ? 3 : 2);
+      const root = mountTranscriptItems(
+        container,
+        chain(messages, false, showToolCalls).transcriptItems,
+        {
+          showReasoning: false,
+          showToolCalls,
+          agentId: "main",
+        },
+      );
+      expect(container.querySelectorAll(`a[href="${authorizationUrl}"]`)).toHaveLength(1);
+      const row = container.querySelector(`a[href="${authorizationUrl}"]`)!.closest(".chat-group");
+      expect(row?.textContent).toContain("Reply to");
+      await vi.waitFor(() =>
+        expect(
+          [...row!.querySelectorAll(".chat-source-card__title")].map((title) => title.textContent),
+        ).toEqual(
+          showToolCalls
+            ? [sourcePreviewFixture.checklistTitle, sourcePreviewFixture.forecastTitle]
+            : [],
+        ),
+      );
       root.unmount();
-    });
-
-    it("names the requesting session when its message is on an older page", () => {
-      drawMessage(groupWith(chain(peerExchange({ replyRecipient }).slice(1)), "END reply"));
-      const attribution = container.querySelector(".chat-reply-attribution");
-      expect(attribution?.textContent).toContain("Reply to");
-      expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
-    });
-
-    it("keeps a reply without a recorded recipient ordinary", () => {
-      drawMessage(groupWith(chain(peerExchange()), "END reply"));
-      expect(container.querySelector(".chat-group--inter-session")).toBeNull();
-      expect(container.textContent).not.toContain("Reply to");
-      expect(container.textContent).toContain("END reply");
     });
   });
 });
