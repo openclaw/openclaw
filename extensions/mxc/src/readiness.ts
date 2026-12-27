@@ -33,7 +33,7 @@ function probeMxcIsolationTier(executablePath: string): { tier: string; warnings
       windowsHide: true,
     });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
     // Node can find an installed file using extended paths even when process creation
     // cannot launch that image. A successful probe is authoritative at any length.
     if (

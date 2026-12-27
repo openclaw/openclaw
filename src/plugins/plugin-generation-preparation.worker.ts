@@ -536,7 +536,7 @@ serveOwnedWorkerTasks<GenerationWorkerReply>(
           captureId: command.captureId,
           storage: command.storage,
           prefix: "plugin-preparation-",
-          purpose: "generation",
+          purpose: "module-preparation",
         });
         if (!source) {
           throw new Error("Plugin capture owner returned no source root");

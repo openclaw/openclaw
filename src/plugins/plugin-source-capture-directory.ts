@@ -719,9 +719,9 @@ export function createPluginSourceCaptureRoot(
   stateDir: string,
   prefix: string,
   placement?: PluginSourceCaptureStorage["placement"],
-  purpose?: "generation",
+  purpose?: "module-preparation",
 ) {
-  const compactGeneration = purpose === "generation" && process.platform === "win32";
+  const compactGeneration = purpose === "module-preparation" && process.platform === "win32";
   const instance = retainPluginSourceCaptureInstance(
     stateDir,
     placement,

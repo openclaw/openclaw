@@ -9,7 +9,7 @@ export type PluginCaptureResourceCommand =
       captureId: number;
       storage: PluginSourceCaptureStorage;
       prefix: string;
-      purpose?: "generation";
+      purpose?: "module-preparation";
     }
   | { type: "native"; captureId: number; storage: PluginSourceCaptureStorage }
   | { type: "recovery"; captureId: number; input: PluginRecoveryCaptureInput }
