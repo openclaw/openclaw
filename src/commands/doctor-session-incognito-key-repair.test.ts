@@ -40,6 +40,13 @@ afterEach(async () => {
   tempDirs.cleanup();
 });
 
+const note = vi.hoisted(() => vi.fn());
+
+vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../packages/terminal-core/src/note.js")>()),
+  note,
+}));
+
 describe("doctor reserved incognito session key repair", () => {
   it("renames durable collisions and every key-bearing linkage idempotently", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-key-");
@@ -396,7 +403,19 @@ describe("doctor reserved incognito session key repair", () => {
     stateSql`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('tui.lastSession.main', 'not json', 1)`.run();
     writeConfigMachineState("tui.lastSession.work", oldKey, { env });
 
-    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    for (const [apply, repaired] of [
+      [false, 0],
+      [true, 1],
+    ] as const) {
+      note.mockClear();
+      expect(await repairKeys({ apply, cfg: {}, env })).toEqual({ found: 1, repaired });
+      expect(note.mock.calls).toEqual([
+        [
+          "- 1 saved chat reference is damaged and was left unchanged: tui.lastSession.main.",
+          "Session SQLite",
+        ],
+      ]);
+    }
     expect(listEntries({ agentId: "main", env, clone: false })[0]?.sessionKey).toBe(newKey);
     expect(readConfigMachineState<string>("tui.lastSession.work", { env })).toBe(newKey);
     expect(

@@ -39,13 +39,12 @@ function listTuiLastSessions(database: EngineConnection) {
       .selectFrom("config_machine_state")
       .select(["state_key", "value_json"])
       .where("state_key", "like", "tui.lastSession.%"),
-  ).rows.flatMap((row) => {
+  ).rows.map(({ state_key: stateKey, value_json: value }) => {
+    let sessionKey: unknown;
     try {
-      const sessionKey: unknown = JSON.parse(row.value_json);
-      return typeof sessionKey === "string" ? [{ stateKey: row.state_key, sessionKey }] : [];
-    } catch {
-      return [];
-    }
+      sessionKey = JSON.parse(value);
+    } catch {}
+    return { stateKey, sessionKey: typeof sessionKey === "string" ? sessionKey : undefined };
   });
 }
 
@@ -107,9 +106,6 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
         } catch {}
       }
     }
-  }
-  for (const { sessionKey } of listTuiLastSessions(database)) {
-    keys.add(sessionKey);
   }
   return keys;
 }
@@ -175,7 +171,7 @@ export function rewriteSharedStateSessionKeys(
   const stateDb =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
   for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
-    const renamedKey = renames.get(sessionKey);
+    const renamedKey = sessionKey && renames.get(sessionKey);
     if (renamedKey) {
       executeSqliteQuerySync(
         database,
@@ -228,7 +224,16 @@ function readRepairJournal(database: EngineConnection): ReservedKeyRename[] {
 
 export function readReservedIncognitoKeyRepairState(database: EngineConnection) {
   const occupiedKeys = collectSharedStateSessionKeys(database);
+  const damagedTuiSessions: string[] = [];
+  for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
+    if (sessionKey === undefined) {
+      damagedTuiSessions.push(stateKey);
+    } else {
+      occupiedKeys.add(sessionKey);
+    }
+  }
   return {
+    damagedTuiSessions,
     occupiedKeys,
     reservedKeys: [...occupiedKeys].filter(isIncognitoSessionKey),
     renames: readRepairJournal(database),
