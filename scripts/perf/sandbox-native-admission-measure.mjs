@@ -1170,8 +1170,8 @@ for line in sys.stdin:
       "Candidate did not stop the running legacy generation",
     );
     const original = runtimeFor(key(0));
-    const first = await measured("shared-upgrade-first", key(0), original);
     const offset = commands().filter((command) => command.trace === gatewayTrace).length;
+    const first = await measured("shared-upgrade-first", key(0), original);
     const warm = await measured("shared-upgrade-warm", key(0), original);
     const sharedTurnStarted = Date.now();
     const sharedTurnOffset = commands().filter((command) => command.trace === gatewayTrace).length;
@@ -1207,17 +1207,19 @@ for line in sys.stdin:
       path.join(nextRoot, "shared-upgrade-marker.txt"),
       constants.COPYFILE_EXCL,
     );
+    await fs.appendFile(path.join(nextRoot, "shared-upgrade-marker.txt"), " in the new workspace");
     const restored = await rpc("sessions.files.get", {
       sessionKey: sharedKey,
       path: "shared-upgrade-marker.txt",
     });
-    assert.equal(restored.file.content, "previous shared work");
+    assert.equal(restored.root, nextRoot);
+    assert.equal(restored.file.content, "previous shared work in the new workspace");
+    await stop(gateway, true);
     assert.equal(await fs.readFile(privateFile, "utf8"), privateMarker);
     assert.equal(
       await fs.readFile(path.join(legacyRoot, "shared-upgrade-marker.txt"), "utf8"),
       "previous shared work",
     );
-    await stop(gateway, true);
     const allCommands = commands().filter((command) => command.trace === gatewayTrace);
     assert(
       !allCommands
