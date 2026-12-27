@@ -196,6 +196,7 @@ export function MembershipPanel(props: {
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
   const [clearing, setClearing] = createSignal("");
+  const [reviewing, setReviewing] = createSignal(false);
   let active = false;
   let disposed = false;
   let stopKit: (() => void) | undefined;
@@ -326,14 +327,17 @@ export function MembershipPanel(props: {
           <DeviceRequest
             device={device()}
             inventory={props.inventory}
-            disabled={disabled()}
-            onReview={() =>
+            disabled={disabled() || reviewing()}
+            onReview={() => {
+              setError(undefined);
+              setReviewing(true);
               void props.host
                 .reviewDevice(device().operationId)
                 .then(props.refresh, () =>
                   setError({ message: roleText("deviceRequestFailed"), diagnostic: "" }),
                 )
-            }
+                .finally(() => setReviewing(false));
+            }}
           />
         )}
       </Show>

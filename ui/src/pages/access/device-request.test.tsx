@@ -203,4 +203,21 @@ it("says so when the code check can't open", async () => {
   await view.settle();
   expect(view.container.textContent).toContain("The code check didn’t open");
   expect(view.container.textContent).toContain(title);
+  button(view.container, "Review request")!.click();
+  await view.settle();
+  expect(view.container.textContent).not.toContain("The code check didn’t open");
+});
+
+it("opens one code check however often the button is pressed", async () => {
+  const view = await setup("owner", waiting("owner"));
+  const opened = Promise.withResolvers<void>();
+  view.reviewDevice.mockReturnValueOnce(opened.promise);
+  button(view.container, "Review request")!.click();
+  flush();
+  button(view.container, "Review request")!.click();
+  flush();
+  expect(view.reviewDevice).toHaveBeenCalledOnce();
+  opened.resolve();
+  await view.settle();
+  expect(button(view.container, "Review request")!.disabled).toBe(false);
 });
