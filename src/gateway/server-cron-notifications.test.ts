@@ -213,6 +213,20 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     setActiveDegradedSecretOwners([]);
   });
 
+  it("warns the owner about a possible write before a task failed to start", async () => {
+    const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
+    dispatchCompletion(job, {
+      evt: { jobId: job.id, action: "finished", status: "error", runAtMs, triggerFired: true },
+      runNotStarted: true,
+      hadPotentialSideEffects: true,
+      resolveCronAgent: () => ({ agentId: "main", cfg: {} }),
+    });
+    await waitForFast(() => expect(mocks.commitCronConversationResult).toHaveBeenCalledOnce());
+    const text = mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text;
+    expect(text).toMatch(/trigger.*may have made changes.*automation history/is);
+    expect(text).not.toMatch(/did not start|run (it )?again|run now/i);
+  });
+
   it.each([
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },

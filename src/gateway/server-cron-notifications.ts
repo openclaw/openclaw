@@ -665,6 +665,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -715,7 +716,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         payloads: [
           {
             text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+              params.hadPotentialSideEffects
+                ? `Automation "${job.name}" failed. ${params.evt.triggerFired ? "The trigger ran. " : ""}This run may have made changes. Check Automation history to see what happened before taking further action.`
+                : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
             ),
           },
         ],
