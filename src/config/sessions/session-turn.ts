@@ -41,7 +41,7 @@ import {
   acceptSessionTurnFreshAuthority,
   prepareSessionTurnMention,
 } from "./session-turn-fresh-authority.js";
-import { commitSessionTurnInGroup } from "./session-turn-group.js";
+import { commitSessionTurnInGroup, settleGroupedSessionTurns } from "./session-turn-group.js";
 import {
   completeSessionTurnPublication,
   publishCommittedSessionTurn,
@@ -180,6 +180,9 @@ export async function appendSessionTurnInWorker(
     !holdsOpenClawAgentWriteAdmission(database)
       ? execution
       : undefined;
+  if (!groupExecution && !holdsOpenClawAgentWriteAdmission(database)) {
+    await settleGroupedSessionTurns(database, plan.agentId, plan.sessionKey);
+  }
   let outcome = await (async () => {
     const restore = async () => {
       if (memory) {

@@ -22,6 +22,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { withTranscriptWriteLock } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { captureSessionEntryCurrentRead } from "../config/sessions/session-entry-current-runtime.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
@@ -396,10 +397,31 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         { status: "fulfilled", value: true },
         { status: "rejected", reason: { message: "checkpoint retired" } },
       ]);
+
+      let later: Promise<unknown>[] = [];
+      await whileWaiting(
+        () => [save(chats.a, "a2"), save(chats.b, "b3")],
+        () => {
+          const message = (content: string) => ({ message: { role: "assistant", content } });
+          later = [
+            persistSessionTranscriptTurn(chats.a, { messages: [message("a3")] }),
+            persistSessionTranscriptTurn(chats.b, {
+              expectedSessionId: chats.b.sessionId,
+              messages: [message("b4")],
+            }),
+          ];
+        },
+      );
+      await Promise.all(later);
     } finally {
       off();
     }
-    expect(Object.values(chats).map(contents)).toEqual([["a1"], ["b1", "b2"], ["c1"], []]);
+    expect(Object.values(chats).map(contents)).toEqual([
+      ["a1", "a2", "a3"],
+      ["b1", "b2", "b3", "b4"],
+      ["c1"],
+      [],
+    ]);
   });
 });
 

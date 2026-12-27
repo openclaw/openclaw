@@ -39,7 +39,20 @@ type GroupMember = SessionTurnGroupRequest<void> & {
   fail: (error: unknown) => void;
 };
 
-const waitingByDatabase = new Map<string, GroupMember[]>();
+type WaitingTurns = { waiting: GroupMember[]; pending: Map<string, Promise<unknown>> };
+
+const waitingByDatabase = new Map<string, WaitingTurns>();
+
+const databaseKey = (database: { path: string }, agentId: string) => `${agentId}\0${database.path}`;
+
+/** Resolves once this chat's grouped turns are settled, so a later write keeps its place behind them. */
+export async function settleGroupedSessionTurns(
+  database: { path: string },
+  agentId: string,
+  sessionKey: string,
+): Promise<void> {
+  await waitingByDatabase.get(databaseKey(database, agentId))?.pending.get(sessionKey);
+}
 
 export function commitSessionTurnInGroup<Result>(
   database: GroupDatabase,
@@ -58,14 +71,24 @@ export function commitSessionTurnInGroup<Result>(
     complete: (candidate) => outcome.resolve(candidate.result),
     fail: outcome.reject,
   };
-  const key = `${request.plan.agentId}\0${database.path}`;
-  const waiting = waitingByDatabase.get(key);
-  if (waiting) {
-    waiting.push(member);
-  } else {
-    const members = [member];
-    waitingByDatabase.set(key, members);
-    void runInDetachedAsyncContext(() => commitWaitingTurns(key, database, members));
+  const key = databaseKey(database, request.plan.agentId);
+  const { sessionKey } = request.plan;
+  const current = waitingByDatabase.get(key);
+  const turns = current ?? { waiting: [], pending: new Map<string, Promise<unknown>>() };
+  turns.waiting.push(member);
+  const settled = outcome.promise.then(
+    () => undefined,
+    () => undefined,
+  );
+  turns.pending.set(sessionKey, settled);
+  void settled.then(() => {
+    if (turns.pending.get(sessionKey) === settled) {
+      turns.pending.delete(sessionKey);
+    }
+  });
+  if (!current) {
+    waitingByDatabase.set(key, turns);
+    void runInDetachedAsyncContext(() => commitWaitingTurns(key, database, turns.waiting));
   }
   return outcome.promise;
 }

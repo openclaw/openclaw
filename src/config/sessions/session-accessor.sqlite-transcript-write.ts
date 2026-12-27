@@ -4,6 +4,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import type {
   SessionTranscriptAccessScope,
   SessionTranscriptWriteScope,
@@ -211,7 +212,13 @@ async function withHostTranscriptWriteLock<T>(
       return runNativeTranscriptWriteLock(fenced, run);
     }
     const captured = captureLifecycleDatabaseScope(resolved);
-    const { withWorkerTranscriptWriteLock } = await import("./session-transcript-locked-write.js");
+    const [{ withWorkerTranscriptWriteLock }, { settleGroupedSessionTurns }] = await Promise.all([
+      import("./session-transcript-locked-write.js"),
+      import("./session-turn-group.js"),
+    ]);
+    if (!holdsOpenClawAgentWriteAdmission(toDatabaseOptions(captured))) {
+      await settleGroupedSessionTurns(captured, captured.agentId, resolved.sessionKey);
+    }
     return withWorkerTranscriptWriteLock(
       { ...fenced, ...captured, storePath: captured.path },
       { ...fenced, ...captured, storePath: captured.ownerStorePath ?? captured.path },

@@ -14,6 +14,7 @@ import {
   type CodexSessionTranscriptMirrorWriteContext,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
+import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   composeSessionTranscriptWriteAssertion,
   type TranscriptEntryAnchor,
@@ -168,7 +169,12 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
     let nextTaint = { tainted: state.tainted };
     let committed: CodexAppServerTranscriptMirrorResult | undefined;
     try {
-      if (!params.checkpoint || !(await checkpointBatch(params, batch, nextTaint))) {
+      // A write hook must run once per message, after the lookup for one that is already saved.
+      const grouped =
+        params.checkpoint &&
+        (params.skipBeforeMessageWriteHooks ||
+          !getGlobalHookRunner()?.hasHooks("before_message_write"));
+      if (!grouped || !(await checkpointBatch(params, batch, nextTaint))) {
         nextTaint = { tainted: state.tainted };
         committed = await mirrorBatch(params, batch, nextTaint);
       }

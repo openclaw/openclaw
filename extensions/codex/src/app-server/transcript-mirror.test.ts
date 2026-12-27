@@ -265,31 +265,40 @@ describe("mirrorTranscript", () => {
 
   it("checkpoints a batch without a mirror sequence and leaves the final mirror nothing to add", async () => {
     const target = await createTarget("openclaw-codex-mirror-checkpoint-");
-    beforeMessageWrite((event) => {
-      const { message } = event as { message: AgentMessage };
-      return JSON.stringify(message).includes("private") ? { block: true } : undefined;
-    });
     const messages = [
       mirroredAssistant("first step", "turn-1:commentary:1", 1),
-      mirroredAssistant("private step", "turn-1:commentary:2", 2),
-      mirroredAssistant("second step", "turn-1:commentary:3", 3),
+      mirroredAssistant("second step", "turn-1:commentary:2", 2),
     ];
     const advance = vi.fn();
     const checkpoint = { state: { tainted: false }, advance };
     const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
     await mirrorTranscript({ ...params, messages, checkpoint });
-    await mirrorTranscript({ ...params, messages: messages.slice(2), checkpoint });
+    await mirrorTranscript({ ...params, messages: messages.slice(1), checkpoint });
 
-    expect(advance.mock.calls).toEqual([[3], [1]]);
+    expect(advance.mock.calls).toEqual([[2], [1]]);
     expect(openMirrorSequence).not.toHaveBeenCalled();
     const saved = [row("assistant", "first step"), row("assistant", "second step")];
     expect(await readMirrorMessages(target)).toEqual(saved);
 
     const final = await mirrorTranscript({ ...params, messages });
-    expect(final.assistantMirrorIdentitiesOwned).toHaveLength(3);
+    expect(final.assistantMirrorIdentitiesOwned).toHaveLength(2);
     expect(openMirrorSequence).toHaveBeenCalledOnce();
     expect(publishTranscript).not.toHaveBeenCalled();
     expect(await readMirrorMessages(target)).toEqual(saved);
+  });
+
+  it("does not run a write hook again for a checkpoint that is already saved", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-hook-");
+    const hook = vi.fn();
+    beforeMessageWrite(hook);
+    const messages = [mirroredAssistant("first step", "turn-1:commentary:1", 1)];
+    const checkpoint = { state: { tainted: false }, advance: vi.fn() };
+    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
+    await mirrorTranscript({ ...params, messages, checkpoint });
+    await mirrorTranscript({ ...params, messages, checkpoint });
+
+    expect(hook).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", "first step")]);
   });
 
   it("preserves mirror identity from prompt append through final snapshot", async () => {
