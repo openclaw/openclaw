@@ -604,38 +604,31 @@ function* readSessionTranscriptSearch(
         snapshot?.return?.();
       }
     } else {
-      const newestRows = (rowMatch: typeof match, indexed: boolean, count: number) =>
+      const newestRows = (terms: typeof indexedMatch, count: number) =>
         executeSqliteQuerySync(
           database.db,
-          eligibleRows(rowMatch, indexed)
+          eligibleRows(expression.and(terms), terms.length > 0)
             .select("mapped.id")
-            .orderBy("mapped.id", "desc")
+            .orderBy(terms.length ? fullText.identity(textIndex) : "mapped.id", "desc")
             .limit(count),
         ).rows.map((row) => row.id);
       const recentWindow = params.recentWindow === true && !recent;
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const scannedIds = scanWindowed
-        ? newestRows(expression.and(indexedMatch), useFts, SESSION_SEARCH_SCAN_WINDOW + 1)
+        ? newestRows(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1)
         : [];
       if (scanWindowed) {
         scanTruncated = scannedIds.length > SESSION_SEARCH_SCAN_WINDOW;
       }
       const windowIds = scannedIds.slice(0, SESSION_SEARCH_SCAN_WINDOW);
-      if (scanTruncated) {
+      if (scanTruncated && substringTerms.length > 1) {
         const substringWords = fullText.match(textIndex, {
           kind: "any",
           clauses: fullQuery.clauses.filter((clause) => substringTerms.includes(clause.text)),
         });
-        const seen = new Set(windowIds);
-        for (const id of newestRows(
-          expression.and([...indexedMatch, substringWords]),
-          true,
-          SESSION_SEARCH_SCAN_WINDOW,
-        )) {
-          if (!seen.has(id)) {
-            windowIds.push(id);
-          }
-        }
+        windowIds.push(
+          ...newestRows([...indexedMatch, substringWords], SESSION_SEARCH_SCAN_WINDOW),
+        );
       }
       const windowedCandidates = candidates.$if(scanWindowed, (builder) =>
         builder.where((eb) =>
