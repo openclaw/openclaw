@@ -48,16 +48,20 @@ export function resolveStdioTraceTarget(
   }
   try {
     const directory = launch.cwd ?? ".";
-    const cwd = fs.realpathSync.native(
-      path.isAbsolute(directory) ? directory : process.cwd() + path.sep + directory,
-    );
+    const launchCwd =
+      process.platform === "win32"
+        ? path.resolve(directory)
+        : path.isAbsolute(directory)
+          ? directory
+          : process.cwd() + path.sep + directory;
+    const cwd = fs.realpathSync.native(launchCwd);
     const { command } = launch;
     const env =
       launchEnv ??
       mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
-      executable = resolveWindowsTraceExecutable(command, env, cwd);
+      executable = resolveWindowsTraceExecutable(command, env, launchCwd);
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {

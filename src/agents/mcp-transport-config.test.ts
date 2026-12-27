@@ -99,6 +99,27 @@ describe("resolveMcpTransportConfig", () => {
     });
   });
 
+  it("uses the configured Windows cwd before resolving a junction for consent", () => {
+    const deploy = dirs.make("mcp-deploy-");
+    const releases = dirs.make("mcp-releases-");
+    const cwd = path.join(deploy, "current");
+    const destination = path.join(releases, "latest");
+    fs.mkdirSync(destination);
+    fs.symlinkSync(destination, cwd, "junction");
+    const selected = path.join(deploy, "server.exe");
+    fs.writeFileSync(selected, "", { mode: 0o755 });
+    fs.writeFileSync(path.join(releases, "server.exe"), "", { mode: 0o755 });
+    const probe = { cwd, command: path.join("..", "server") };
+    withMockedWindowsPlatform(() => {
+      const grant = mcpStdioTraceTarget("probe", probe);
+      expect(grant).toMatch(/^stdio:/);
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant! } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+      fs.unlinkSync(selected);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+    });
+  });
+
   it("keeps a Windows package manager shim ineligible even with a sibling executable", () => {
     const cwd = dirs.make("mcp-shim-");
     for (const name of ["npm.exe", "npm.cmd"]) {
