@@ -48,7 +48,7 @@ import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
-  reportReplyFailure,
+  logReplyFailureAfterDelivery,
 } from "./agent-runner-failure-reply.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
@@ -341,8 +341,7 @@ export async function handleReplyAgentRunError(
   context: {
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     replyExpectation: ReplyExpectation;
-    runId?: string;
-    onObservedReplyDelivery?: () => Promise<void> | void;
+    observeRecoveredReply?: () => void;
     userTurnAccepted?: boolean;
     replyOperation: ReplyOperation;
     resolvedVerboseLevel: VerboseLevel;
@@ -378,6 +377,8 @@ export async function handleReplyAgentRunError(
       isError: true,
     });
   }
+  const finalReplyDelivered =
+    replyOperation.sourceReplyDelivered && replyOperation.result?.kind !== "failed";
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,
     config: context.config,
@@ -385,17 +386,19 @@ export async function handleReplyAgentRunError(
     resolvedVerboseLevel,
     audience: context.audience,
   });
-  if (knownFailurePayload) {
+  if (!finalReplyDelivered && knownFailurePayload) {
     replyOperation.fail("run_failed", error);
     return returnWithQueuedFollowupDrain(knownFailurePayload);
   }
   const visibleReplyDelivered = await resolveVisibleReplyDelivery();
-  if ((visibleReplyDelivered || context.userTurnAccepted) && !replyOperation.abortSignal.aborted) {
-    const runFailed = replyOperation.result?.kind === "failed";
+  if (
+    (finalReplyDelivered || visibleReplyDelivered || context.userTurnAccepted) &&
+    !replyOperation.abortSignal.aborted
+  ) {
     replyOperation.fail("run_failed", error);
-    if (replyOperation.sourceReplyDelivered && !visibleReplyDelivered && !runFailed) {
-      reportReplyFailure(error, { runId: context.runId, visibleReplyDelivered: true });
-      await context.onObservedReplyDelivery?.();
+    if (finalReplyDelivered) {
+      logReplyFailureAfterDelivery();
+      context.observeRecoveredReply?.();
       return returnWithQueuedFollowupDrain(undefined);
     }
     return returnWithQueuedFollowupDrain(

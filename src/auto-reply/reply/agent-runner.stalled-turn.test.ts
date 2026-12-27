@@ -117,6 +117,8 @@ async function createStalledRun(
     operatorAuthority?: AdmittedRunOperatorAuthority;
     queuedFollowupReplyDisposition?: FollowupRun["queuedFollowupReplyDisposition"];
     originatingChannel?: string;
+    sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
+    onObservedReplyDelivery?: () => Promise<void>;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
   } = {},
 ): Promise<StalledRun> {
@@ -131,6 +133,7 @@ async function createStalledRun(
   followupRun.operatorAuthority = options.operatorAuthority;
   followupRun.queuedFollowupReplyDisposition = options.queuedFollowupReplyDisposition;
   followupRun.run.skillLibraryAuthoring = options.skillLibraryAuthoring;
+  followupRun.run.sourceReplyDeliveryMode = options.sourceReplyDeliveryMode;
   followupRun.images = [{ type: "image", data: "aW1n", mimeType: "image/png" }];
   followupRun.transcriptPrompt = "what is good at the hotel restaurant?";
   const transcriptTarget = createSqliteTranscriptTarget({
@@ -170,6 +173,7 @@ async function createStalledRun(
       replyOperation: operation,
       opts: {
         [REPLY_OPERATION_RUN_STATE]: runState,
+        onObservedReplyDelivery: options.onObservedReplyDelivery,
       },
       sessionCtx: {
         Provider: "telegram",
@@ -268,7 +272,41 @@ describe("runReplyAgent stalled turn continuation", () => {
     closeOpenClawAgentDatabasesForTest();
   });
 
-  it("keeps the failed-run notice when settlement throws after a delivered reply", async () => {
+  it.each([
+    ["automatic", "settlement failed"],
+    ["message_tool_only", "settlement failed"],
+    ["automatic", "database is locked"],
+  ] as const)(
+    "fulfills a delivered %s reply after %s and drains its queue despite a rejecting observer",
+    async (sourceReplyDeliveryMode, errorMessage) => {
+      const release = createDeferred();
+      const onObservedReplyDelivery = vi.fn().mockRejectedValue(new Error("observer failed"));
+      executeAgentTurnMock.mockImplementationOnce(
+        async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          await release.promise;
+          replyOperation?.markSourceReplyDelivered();
+          throw new Error(errorMessage);
+        },
+      );
+      const stalled = await createStalledRun({ sourceReplyDeliveryMode, onObservedReplyDelivery });
+      const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
+      enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false);
+      release.resolve();
+      try {
+        await expect(stalled.run).resolves.toBeUndefined();
+        expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+      } finally {
+        stalled.operation.complete();
+        await stalled.operation.ownerSettlement;
+      }
+      await vi.waitFor(() => expect(drainedRuns).toHaveBeenCalledExactlyOnceWith(queued));
+    },
+  );
+
+  it.each([
+    ["settlement failed", "OpenClaw couldn’t finish this reply."],
+    ["database is locked", "OpenClaw is busy saving your conversation."],
+  ])("keeps the failed-run notice after %s", async (errorMessage, notice) => {
     executeAgentTurnMock.mockImplementationOnce(
       async ({
         replyOperation,
@@ -276,14 +314,14 @@ describe("runReplyAgent stalled turn continuation", () => {
       }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
         replyOperation?.markSourceReplyDelivered();
         opts?.onAgentRunTerminalOutcome?.("failed");
-        throw new Error("settlement failed");
+        throw new Error(errorMessage);
       },
     );
     const { operation, run } = await createStalledRun();
     try {
       await expect(run).resolves.toMatchObject({
         isError: true,
-        text: "OpenClaw couldn’t finish this reply.",
+        text: expect.stringContaining(notice),
       });
       expect(operation.sourceReplyDelivered).toBe(true);
     } finally {

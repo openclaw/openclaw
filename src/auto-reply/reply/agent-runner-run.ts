@@ -537,14 +537,19 @@ export async function runReplyAgent(
       return hasVisiblePartialReply() || blockReplyPipeline?.didStream() === true;
     };
     bindReplyOperationTyping(replyOperation, typing);
-    const stopSourceReplyObservation = replyOperation.onSourceReplyDelivered(() => {
-      if (followupRun.run.sourceReplyDeliveryMode !== "message_tool_only") {
-        return;
+    let observedReplyDelivery = false;
+    const notifyObservedReplyDelivery = async () => {
+      if (!observedReplyDelivery) {
+        observedReplyDelivery = true;
+        await runOpts.onObservedReplyDelivery?.();
       }
-      try {
-        void Promise.resolve(runOpts?.onObservedReplyDelivery?.()).catch(logObservedDeliveryError);
-      } catch (error) {
-        logObservedDeliveryError(error);
+    };
+    const observeReplyBestEffort = () => {
+      void notifyObservedReplyDelivery().catch(logObservedDeliveryError);
+    };
+    const stopSourceReplyObservation = replyOperation.onSourceReplyDelivered(() => {
+      if (followupRun.run.sourceReplyDeliveryMode === "message_tool_only") {
+        observeReplyBestEffort();
       }
     });
     let runFollowupTurn = queuedRunFollowupTurn;
@@ -617,7 +622,7 @@ export async function runReplyAgent(
           resolveVisibleReplyDelivery,
           activeIsNewSession: isNewSession,
           getActiveSessionEntry: () => activeSessionEntry,
-          opts: runOpts,
+          opts: { ...runOpts, onObservedReplyDelivery: notifyObservedReplyDelivery },
           onCompactionNoticePayload: (payload) => {
             pendingCompactionNotices.push(payload);
           },
@@ -663,8 +668,7 @@ export async function runReplyAgent(
       const result = await handleReplyAgentRunError(error, {
         config: cfg,
         resolveVisibleReplyDelivery,
-        runId: turn.runId,
-        onObservedReplyDelivery: runOpts.onObservedReplyDelivery,
+        observeRecoveredReply: observeReplyBestEffort,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
         replyExpectation,
         replyOperation,

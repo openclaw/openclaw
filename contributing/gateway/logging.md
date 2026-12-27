@@ -136,21 +136,14 @@ explicit error. Generic secret-egress request audit lines, including refusals,
 stay at `debug`. Structured `secret.egress` events still count every outcome,
 and certificate failures retain their actionable warning.
 
-When the Gateway recovers from an error in the reply resolver, it logs a
-`reply resolver failed` warning even when diagnostics are off. It has the run ID
-as supplied (if present), whether a completed reply was delivered, the error
-category and, when recognized, the failure kind or HTTP status. A confirmed final
-reply gets no duplicate failure notice unless part of a streamed reply was also
-visible. A reply cut off mid-response still gets a notice.
+When reply dispatch consumes a thrown error after a partial reply or an adopted
+turn, its terminal `message.dispatch.completed` and `message.processed`
+diagnostics retain the failure outcome, identifiers, and timing. The extra
+free-form cause is omitted at the default `info` file level and less verbose
+levels, including from diagnostic subscribers and telemetry exports.
 
-The terminal `message.dispatch.completed` and `message.processed` diagnostics
-retain the failure outcome, identifiers, and timing. The extra free-form cause is
-omitted at the default `info` file level and less verbose levels, from the warning
-as well as from diagnostic subscribers and telemetry exports.
-
-To collect that cause, set the effective **file** `logging.level` to `debug` or
-`trace`. The warning then has it in `error.message`, and with
-`diagnostics.enabled` the events have it in `error`. The existing
+To collect that cause in the events' `error` field, enable `diagnostics.enabled`
+and set the effective **file** `logging.level` to `debug` or `trace`. The existing
 `OPENCLAW_LOG_LEVEL` and `--log-level` overrides apply; `logging.consoleLevel` or
 `--verbose` alone do not enable it. Chat notices stay generic.
 

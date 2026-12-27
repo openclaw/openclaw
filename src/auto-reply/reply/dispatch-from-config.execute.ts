@@ -1,7 +1,10 @@
+import { formatErrorMessage as formatErrorWithRedactor } from "@openclaw/normalization-core/error-coercion";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
 } from "openclaw/plugin-sdk/reply-payload";
+import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
@@ -9,12 +12,13 @@ import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { logVerbose } from "../../globals.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isFileLogLevelEnabled } from "../../logging/logger.js";
+import { redactToolPayloadText } from "../../logging/redact.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
-  type ReplyPayload,
   getReplyPayloadMetadata,
   isCommandReplyForDelivery,
   markReplyPayloadForSourceSuppressionDelivery,
@@ -22,7 +26,7 @@ import {
 } from "../reply-payload.js";
 import {
   buildTerminalAgentRunFailureReplyPayload,
-  reportReplyFailure,
+  logReplyFailureAfterDelivery,
 } from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
@@ -530,42 +534,43 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       await explicitFollowupStartNotice;
       await flushBlockTtsText();
     }
-  }).catch(async (error: unknown): Promise<ReplyPayload | undefined> => {
+  }).catch(async (error: unknown) => {
     await releasePendingContinuation();
     await flushDeferredFinalText();
-    const ownsFailure =
-      getAgentRunTerminalOutcome() === "failed" || state.turnAdoptionState?.adopted === true;
-    const sourceReplyDelivered = state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
-    const visibleReplyDelivered = state.getObservedReplyDelivery() || sourceReplyDelivered;
+    const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
+    const finalReplyDelivered =
+      !failedAgentRun && state.getDispatchReplyOperation()?.sourceReplyDelivered;
+    const adopted = state.turnAdoptionState?.adopted === true;
     if (
-      (!ownsFailure && !didDeliverVisiblePartialReply && !sourceReplyDelivered) ||
+      (!failedAgentRun && !didDeliverVisiblePartialReply && !adopted && !finalReplyDelivered) ||
       isDispatchOperationAborted()
     ) {
       throw error;
     }
-    replyResolverError = reportReplyFailure(error, {
-      runId: params.replyOptions?.runId,
-      visibleReplyDelivered,
-    });
-    if (sourceReplyDelivered && !didDeliverVisiblePartialReply) {
-      await state.markObservedReplyDelivery().catch((err: unknown) => {
-        logVerbose(`observed reply delivery callback failed: ${formatErrorMessage(err)}`);
-      });
+    if (isFileLogLevelEnabled("debug")) {
+      replyResolverError = truncateUtf16Safe(
+        formatErrorWithRedactor(error, { redact: redactToolPayloadText }),
+        2_048,
+      );
+    }
+    if (finalReplyDelivered) {
+      logReplyFailureAfterDelivery();
+      void state.markObservedReplyDelivery().catch(() => {});
     }
     failDispatchReplyOperation(error, "failed");
-    const completion = state.replyOperationRunState.replyCompletion;
-    if (
-      !didDeliverVisiblePartialReply &&
-      (visibleReplyDelivered ||
-        !isRequiredReplyExpectation(completion?.expectation) ||
-        completion?.outcome === "blocked" ||
-        state.suppressDelivery)
-    ) {
-      return undefined;
+    if (!didDeliverVisiblePartialReply || finalReplyDelivered) {
+      return !finalReplyDelivered &&
+        adopted &&
+        isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
+        state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
+        !state.suppressDelivery &&
+        !state.getObservedReplyDelivery()
+        ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
+        : undefined;
     }
     return buildTerminalAgentRunFailureReplyPayload({
-      replyExpectation: completion?.expectation ?? "required",
-      visibleReplyDelivered: didDeliverVisiblePartialReply,
+      replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
+      visibleReplyDelivered: true,
     });
   });
   try {
