@@ -1008,6 +1008,7 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     ".npmrc",
     "patches/native.patch",
     "packages/gateway-protocol/src/native.ts",
+    "packages/gateway-protocol/src/new.ts/README.md",
     "git-hooks/presence.txt",
   ])("refuses a sealed plan after current workflow input changes: %s", async (name) => {
     const f = await fixture({ workflowInputs: true });

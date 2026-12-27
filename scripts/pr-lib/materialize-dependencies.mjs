@@ -32,6 +32,10 @@ export function projectDependencyInputs(rows, audit) {
     }
   }
   const directories = audit.directories.map(directory);
+  const isNativeInput = (relativePath) => {
+    const firstEntry = /^.*?\.(?:ts|mts|mjs|js|json)(?=\/|$)/is.exec(relativePath);
+    return firstEntry !== null && !/\.(?:test|spec)\./.test(firstEntry[0]);
+  };
   const validators = (audit.validatorDirectories ?? []).map(directory);
   const codeInputs = [...files, ...directories, ...validators];
   const generated = (audit.generated ?? []).map(directory);
@@ -52,9 +56,9 @@ export function projectDependencyInputs(rows, audit) {
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
       generated.some((prefix) => name.startsWith(prefix)) ||
-      (directories.some((prefix) => name.startsWith(prefix)) &&
-        /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
-        !/\.(?:test|spec)\./.test(path)) ||
+      directories.some(
+        (prefix) => name.startsWith(prefix) && isNativeInput(path.slice(prefix.length)),
+      ) ||
       (validators.some((prefix) => name.startsWith(prefix)) &&
         /\.[cm]?[jt]s$/.test(name) &&
         !/\.test\.[^./]+$/.test(path))
