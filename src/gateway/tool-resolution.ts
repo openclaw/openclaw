@@ -161,7 +161,13 @@ export async function resolveGatewayScopedTools(
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
   });
-  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
+  const {
+    groupPolicy,
+    senderPolicy,
+    subagentPolicy,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
+  } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
   // The Gateway runs these tools, so it enforces the session's permission mode for every caller,
@@ -238,7 +244,7 @@ export async function resolveGatewayScopedTools(
   const requestedPolicies = [...basePolicies, requestedToolPolicy];
   const catalogPolicies = [
     ...sessionPolicies,
-    completionHandoff ? undefined : inheritedToolPolicy,
+    completionHandoff ? sessionInheritedToolPolicy : inheritedToolPolicy,
     requestedToolPolicy,
   ];
   const gatewayDenyPolicies = [
@@ -639,7 +645,10 @@ export async function resolveGatewayScopedTools(
         { policy: sandboxPolicy, label: "sandbox tools.allow" },
         { policy: subagentPolicy, label: "subagent tools.allow" },
         {
-          policy: scope === "session" && completionHandoff ? undefined : inheritedToolPolicy,
+          policy:
+            scope === "session" && completionHandoff
+              ? sessionInheritedToolPolicy
+              : inheritedToolPolicy,
           label: "inherited tools",
         },
       ],

@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunApprovalAuthority,
@@ -398,3 +401,119 @@ it("bounds an owner's loopback file tools to the session root of a mode-set sess
 });
 
 registerGatewayToolFinalEffectTests();
+
+it.each([
+  { label: "owner", senderIsOwner: true, storedAllow: ["read", "exec"] },
+  { label: "non-owner", senderIsOwner: false, storedAllow: ["read", "exec"] },
+] as const)(
+  "keeps a $label sessions_create parent's stored allowlist on completion handoffs without widening execution",
+  async ({ senderIsOwner, storedAllow }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-loopback-completion-allow-"));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    const storePath = path.join(root, "sessions.json");
+    const parentSessionKey = "agent:main:dashboard:created-parent";
+    const parentSessionId = "created-parent-session";
+    const childSessionKey = "agent:main:subagent:created-child";
+    const childSessionId = "created-child-session";
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    replaceSessionEntrySync(
+      { storePath, sessionKey: parentSessionKey },
+      {
+        sessionId: parentSessionId,
+        updatedAt: 1,
+        spawnedBy: "agent:main:main",
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: [...storedAllow],
+      },
+    );
+    replaceSessionEntrySync(
+      { storePath, sessionKey: childSessionKey },
+      {
+        sessionId: childSessionId,
+        updatedAt: 2,
+        spawnedBy: parentSessionKey,
+        spawnDepth: 2,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: ["read"],
+      },
+    );
+
+    const ordinaryAdmission = prepareSystemAgentRunAdmission(
+      cfg,
+      randomUUID(),
+      "main",
+      "loopback-ordinary-allowlist",
+    );
+    const completionAdmission = prepareSystemAgentRunAdmission(
+      cfg,
+      randomUUID(),
+      "main",
+      "loopback-completion-allowlist",
+    );
+    const ordinaryAdmitted = await ordinaryAdmission.admit("embedded");
+    const completionAdmitted = await completionAdmission.admit("embedded");
+    onTestFinished(() => {
+      ordinaryAdmission.close();
+      completionAdmission.close();
+    });
+
+    const ordinary = await resolveMcpLoopbackScopedTools({
+      cfg,
+      admittedRunContext: ordinaryAdmitted,
+      context: {
+        sessionKey: parentSessionKey,
+        sessionId: parentSessionId,
+        workspaceDir: root,
+        senderIsOwner,
+      },
+      defaultMediatedToolNames: ["exec", "read", "write"],
+    });
+    for (let turn = 0; turn < 2; turn++) {
+      const completion = await resolveMcpLoopbackScopedTools({
+        cfg,
+        admittedRunContext: completionAdmitted,
+        context: {
+          sessionKey: parentSessionKey,
+          sessionId: parentSessionId,
+          workspaceDir: root,
+          senderIsOwner,
+          modelProvider: "claude-cli",
+          modelId: "opus",
+          trustedInternalHandoff: {
+            kind: "subagent-completion",
+            sourceSessionKey: childSessionKey,
+            sourceSessionId: childSessionId,
+            targetSessionKey: parentSessionKey,
+            targetSessionId: parentSessionId,
+            provider: "claude-cli",
+            model: "opus",
+          },
+          inputProvenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_announce",
+            sourceSessionKey: childSessionKey,
+          },
+        },
+        defaultMediatedToolNames: ["exec", "read", "write"],
+      });
+
+      const ordinaryNames = ordinary.tools.map((tool) => tool.name).toSorted();
+      const completionNames = completion.tools.map((tool) => tool.name).toSorted();
+      expect(ordinaryNames).toEqual(["exec", "read"]);
+      expect(completionNames).toEqual(ordinaryNames);
+      expect(completionNames).not.toContain("write");
+      expect(completionNames).not.toContain("web_fetch");
+
+      const completionRead = completion.tools.find((tool) => tool.name === "read");
+      const completionExec = completion.tools.find((tool) => tool.name === "exec");
+      assert(completionRead && completionExec);
+      expect(isAgentToolExecutionAvailable(completionRead)).toBe(true);
+      expect(isAgentToolExecutionAvailable(completionExec)).toBe(false);
+    }
+  },
+);
