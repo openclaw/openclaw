@@ -50,9 +50,7 @@ suite.define(() => {
         const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--visible");
         const composer = pane.locator(".agent-chat__composer-combobox textarea");
         const transcript = pane.locator(".chat-thread");
-        const historyLoading = transcript.locator(
-          ime ? ".chat-conversation-loading" : ".lazy-view-state--loading",
-        );
+        const historyLoading = transcript.locator(".chat-conversation-loading");
         await composer.waitFor({ state: "visible" });
         await expect.poll(() => composer.isEnabled()).toBe(true);
         await expect.poll(() => historyLoading.isVisible()).toBe(true);
