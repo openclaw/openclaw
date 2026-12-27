@@ -52,7 +52,10 @@ suite.define(() => {
         const file = {
           file: { encoding: "utf8", content: "first\nmatched two\nmatched three\nfourth" },
         };
-        const config = { agents: { entries: { main: {} } } };
+        const config = {
+          agents: { entries: { main: {} } },
+          plugins: { slots: { memory: "file-provider" } },
+        };
         const gateway = await installMockGateway(page, {
           assistantAgentId: "main",
           defaultAgentId: "main",
@@ -60,12 +63,14 @@ suite.define(() => {
           featureMethods: [
             ...defaultControlUiFeatureMethods,
             "memory.search",
+            "doctor.memory.status",
             "agents.workspace.get",
           ],
           methodResponses: {
             "config.get": sourceConfigSnapshot(config, "memory-search-config"),
             "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
             "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
+            "doctor.memory.status": { agentId: "main", provider: "local", embedding: { ok: true } },
             "memory.search": response,
             "agents.workspace.get": file,
           },
@@ -158,9 +163,19 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         assistantAgentId: "research",
         defaultAgentId: "research",
-        featureMethods: [...defaultControlUiFeatureMethods, "memory.search", "memory.get"],
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "doctor.memory.status",
+          "memory.search",
+          "memory.get",
+        ],
         methodResponses: {
           "config.get": sourceConfigSnapshot(config, "lancedb"),
+          "doctor.memory.status": {
+            agentId: "research",
+            provider: reference.providerId,
+            health: { status: "ready" },
+          },
           "memory.search": {
             version: 2,
             agentId: "research",
@@ -178,12 +193,90 @@ suite.define(() => {
       await gateway.waitForRequest("memory.search", {
         match: { version: 2, agentId: "research", query: "Ada" },
       });
-      await memories.getByRole("button", { name: /Ada prefers tea/ }).click();
-      await gateway.waitForRequest("memory.get", { match: { agentId: "research", reference } });
-      await expect(memories.locator(".memory-memories__detail")).toHaveText(
-        "Ada prefers tea with lemon.",
-      );
+      const row = memories.getByRole("button", { name: /Ada prefers tea/ });
+      const detail = memories.locator(".memory-memories__detail");
+      const pending = await gateway.deferNext("memory.get");
+      await row.click();
+      await gateway.waitForRequest("memory.get", {
+        after: pending,
+        match: { agentId: "research", reference },
+      });
+      await expect(detail.getByRole("status")).toBeVisible();
+      await gateway.resolveDeferred("memory.get", { status: "not_found" });
+      await expect(detail.getByRole("alert")).toContainText("Search again");
+      await input.press("Enter");
+      await expect(detail).toHaveCount(0);
+      const failed = await gateway.deferNext("memory.get");
+      await row.click();
+      await gateway.waitForRequest("memory.get", { after: failed });
+      await gateway.rejectDeferred("memory.get", { message: "private diagnostics" });
+      await expect(detail.getByRole("alert")).toContainText("Couldn’t open this memory");
+      await expect(detail).not.toContainText("private diagnostics");
+      await detail.getByRole("button", { name: "Retry" }).click();
+      await expect(detail).toHaveText("Ada prefers tea with lemon.");
       expect(await gateway.getRequests("agents.workspace.get")).toHaveLength(0);
+    });
+  });
+
+  it("continues bounded Knowledge reads and shows warnings even without hits", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const reference = { providerId: "knowledge", id: "field-guide" };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "doctor.memory.status",
+          "memory.search",
+          "memory.get",
+        ],
+        methodResponses: {
+          "config.get": sourceConfigSnapshot(
+            { plugins: { slots: { memory: "knowledge" } } },
+            "knowledge",
+          ),
+          "doctor.memory.status": {
+            agentId: "main",
+            provider: "knowledge",
+            health: { status: "ready" },
+          },
+          "memory.search": {
+            providerId: "knowledge",
+            hits: [{ reference, excerpt: "Orchid field guide" }],
+          },
+          "memory.get": {
+            status: "ok",
+            reference,
+            text: "Orchids prefer indirect light.",
+            truncated: true,
+            nextFrom: 101,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
+      const memories = page.locator(".memory-memories");
+      const input = memories.getByRole("searchbox");
+      await input.fill("Orchid");
+      await input.press("Enter");
+      await memories.getByRole("button", { name: /Orchid field guide/ }).click();
+      await gateway.deferNext("memory.get");
+      await memories.getByRole("button", { name: "Show next part" }).click();
+      await gateway.waitForRequest("memory.get", { match: { reference, from: 101 } });
+      await gateway.resolveDeferred("memory.get", {
+        status: "ok",
+        reference,
+        text: "Water weekly.",
+      });
+      await expect(memories.locator("pre")).toHaveText("Water weekly.");
+      const count = await gateway.deferNext("memory.search");
+      await input.fill("Tulip");
+      await input.press("Enter");
+      await gateway.waitForRequest("memory.search", { after: count });
+      await gateway.resolveDeferred("memory.search", {
+        providerId: "knowledge",
+        hits: [],
+        warning: "Some collections are offline.",
+      });
+      await expect(memories.getByRole("status")).toHaveText("Some collections are offline.");
+      await expect(memories).toContainText("No memories matched");
     });
   });
 

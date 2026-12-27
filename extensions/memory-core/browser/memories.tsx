@@ -5,6 +5,7 @@ import type {
   ControlUiSettingsContext,
   ControlUiSettingsSnapshot,
   ControlUiSettingsView,
+  DoctorMemoryStatusPayload,
   MemorySearchResponse,
 } from "openclaw/plugin-sdk/control-ui";
 import type {
@@ -21,7 +22,6 @@ import {
   Loading,
   onSettled,
   Show,
-  untrack,
 } from "solid-js";
 import { createTranslator } from "./i18n/index.ts";
 import { loadMessages } from "./i18n/locales.ts";
@@ -30,6 +30,7 @@ import "./memories.css";
 type FileResult = MemorySearchResponse["results"][number];
 type SearchResult = FileResult | MemorySearchHit;
 type Provider = NonNullable<ActiveMemoryProviderResult["provider"]>;
+type ProviderRecord = Awaited<ReturnType<Provider["get"]>>;
 type ProviderPage = Awaited<ReturnType<Provider["search"]>> & { providerId: string };
 type SearchResultPage = {
   query: string;
@@ -109,6 +110,19 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     detailRequests.clear();
   });
 
+  async function searchVersion(agentId: string) {
+    if (
+      props.snapshot.engine.id === "memory-core" ||
+      !props.snapshot.advertisedMethods?.includes("doctor.memory.status")
+    ) {
+      return 1;
+    }
+    const status = await props.context
+      .request<DoctorMemoryStatusPayload>("doctor.memory.status", { agentId })
+      .catch(() => undefined);
+    return status?.health ? 2 : 1;
+  }
+
   function search(value: string) {
     const normalizedQuery = value.trim();
     const agentId = props.snapshot.agentId;
@@ -126,14 +140,19 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     detailRequests.clear();
     setQuery(normalizedQuery);
     setOpenResult(null);
-    const result = props.context
-      .request<MemorySearchResponse | ProviderPage>("memory.search", {
-        version: props.snapshot.engine.id === "memory-core" ? 1 : 2,
-        query: normalizedQuery,
-        agentId,
+    const result = searchVersion(agentId)
+      .then((version) => {
+        if (searchRequest !== request || props.context.signal.aborted) {
+          return undefined;
+        }
+        return props.context.request<MemorySearchResponse | ProviderPage>("memory.search", {
+          version,
+          query: normalizedQuery,
+          agentId,
+        });
       })
       .then((response) => {
-        if (searchRequest !== request || props.context.signal.aborted) {
+        if (!response || searchRequest !== request || props.context.signal.aborted) {
           return undefined;
         }
         return "hits" in response
@@ -192,35 +211,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     void request.catch(() => undefined);
   }
 
-  function ProviderDetail(detailProps: { hit: MemorySearchHit; panelId: string }) {
-    const text = createMemo(async () => {
-      const record = await props.context.request<Awaited<ReturnType<Provider["get"]>>>(
-        "memory.get",
-        {
-          agentId: props.snapshot.agentId,
-          reference: detailProps.hit.reference,
-        },
-      );
-      return record.status === "ok" ? record.text : null;
-    });
-    const unavailable = () => <p role="alert">{t("memoryPage.overview.hero.unavailable")}</p>;
-    return (
-      <div id={detailProps.panelId} class="memory-memories__detail">
-        <Loading fallback={<p role="status">{t("common.loading")}</p>}>
-          <Errored fallback={unavailable}>
-            {text() === null ? (
-              unavailable()
-            ) : (
-              <pre class="memory-memories__file" tabindex={0}>
-                {text()}
-              </pre>
-            )}
-          </Errored>
-        </Loading>
-      </div>
-    );
-  }
-
   function Detail(detailProps: { result: FileResult; panelId: string }) {
     const detail = createMemo(() => detailRequests.get(detailProps.result.path));
     const loading = () => <p role="status">{t("memoryPage.memories.fileLoading")}</p>;
@@ -261,15 +251,81 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     );
   }
 
-  function ResultRow(rowProps: { result: SearchResult; index: number }) {
-    const result = untrack(() => rowProps.result);
+  function renderRow(result: SearchResult, index: () => number) {
     const native = "reference" in result;
     const expandable = () =>
       native
         ? props.snapshot.advertisedMethods?.includes("memory.get")
         : isExpandableWorkspaceResult(result);
     const label = native ? (result.citations?.[0]?.label ?? result.reference.id) : result.path;
-    const panelId = () => `memory-detail-${rowProps.index}`;
+    const panelId = () => `memory-detail-${index()}`;
+    const [read, setRead] = createSignal<Promise<ProviderRecord | null>>();
+    let currentFrom: number | undefined;
+    function readRecord(from?: number) {
+      const { connected, agentId } = props.snapshot;
+      if (!native || !connected || !agentId || props.context.signal.aborted) {
+        return;
+      }
+      currentFrom = from;
+      setRead(
+        props.context
+          .request<ProviderRecord>("memory.get", {
+            agentId,
+            reference: result.reference,
+            from,
+          })
+          .catch(() => null),
+      );
+    }
+    function ProviderDetail() {
+      const record = createMemo(() => read());
+      function content() {
+        const value = record();
+        if (!value) {
+          return (
+            <div role="alert">
+              {t("memoryPage.memories.readFailed")}{" "}
+              <button class="btn btn--sm" onClick={() => readRecord(currentFrom)}>
+                {t("memoryPage.memories.retry")}
+              </button>
+            </div>
+          );
+        }
+        if (value.status === "not_found") {
+          return <p role="alert">{t("memoryPage.memories.gone")}</p>;
+        }
+        return (
+          <>
+            <pre class="memory-memories__file" tabindex={0}>
+              {value.text}
+            </pre>
+            {value.truncated &&
+              (value.nextFrom ? (
+                <button
+                  class="btn btn--sm"
+                  onClick={() => {
+                    const page = record();
+                    if (page?.status === "ok") {
+                      readRecord(page.nextFrom);
+                    }
+                  }}
+                >
+                  {t("memoryPage.memories.nextPage")}
+                </button>
+              ) : (
+                <p>{t("memoryPage.memories.partial")}</p>
+              ))}
+          </>
+        );
+      }
+      return (
+        <div id={panelId()} class="memory-memories__detail">
+          <Loading on={read()} fallback={<p role="status">{t("common.loading")}</p>}>
+            {content()}
+          </Loading>
+        </div>
+      );
+    }
     const details = () =>
       [
         !native &&
@@ -329,7 +385,12 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             data-settings-info
             aria-expanded={openResult() === result ? "true" : "false"}
             aria-controls={panelId()}
-            onClick={() => toggleResult(result)}
+            onClick={() => {
+              if (native && openResult() !== result) {
+                readRecord();
+              }
+              toggleResult(result);
+            }}
           >
             <Summary />
           </button>
@@ -340,11 +401,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         )}
         {expandable() &&
           openResult() === result &&
-          (native ? (
-            <ProviderDetail hit={result} panelId={panelId()} />
-          ) : (
-            <Detail result={result} panelId={panelId()} />
-          ))}
+          (native ? <ProviderDetail /> : <Detail result={result} panelId={panelId()} />)}
       </article>
     );
   }
@@ -378,9 +435,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                 )}
             </p>
             <div class="settings-group memory-memories__results">
-              <For each={resultsProps.ready.results} keyed={(result) => result}>
-                {(result, index) => <ResultRow result={result()} index={index()} />}
-              </For>
+              <For each={resultsProps.ready.results}>{renderRow}</For>
             </div>
           </section>
         )}
