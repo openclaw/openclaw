@@ -293,9 +293,10 @@ function googleDetailDelaySeconds(detail: unknown, encoded = false): number | un
 // a serialized response. Raw SDK envelopes keep their shallow read path.
 const MAX_GOOGLE_DIAGNOSTICS = 64;
 
-function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
+function diagnosticRetryDelaySeconds(value: unknown, sdkError?: unknown): number | undefined {
   let floor: number | undefined;
   visitRetryDetails(value, {
+    sdkError,
     maxRecords: MAX_GOOGLE_DIAGNOSTICS,
     maxItems: MAX_GOOGLE_ERROR_DETAILS,
     envelope(body) {
@@ -317,9 +318,9 @@ function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
   return floor;
 }
 
-function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
+function googleStatusRetryDelaySeconds(status: unknown, sdkError?: unknown): number | undefined {
   if (typeof status === "string") {
-    return diagnosticRetryDelaySeconds(status);
+    return diagnosticRetryDelaySeconds(status, sdkError);
   }
   const floor = googleStatusFloor(status);
   // Preserve the SDK projection's descriptor budget for ordinary errors.
@@ -367,7 +368,7 @@ export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined
     ];
     return maxDefined(
       ...candidates.flatMap((candidate) => [
-        googleStatusRetryDelaySeconds(candidate),
+        googleStatusRetryDelaySeconds(candidate, value),
         typeof candidate === "string"
           ? undefined
           : googleStatusRetryDelaySeconds(ownDataValue(candidate, "error")),

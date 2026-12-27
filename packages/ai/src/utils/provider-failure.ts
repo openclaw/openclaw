@@ -190,6 +190,8 @@ export function retryDetailKeys(response: boolean) {
   return response ? RESPONSE_DETAIL_KEYS : ATTEMPT_DETAIL_KEYS;
 }
 
+const ERROR_EVENT_PREFIX = /^(?:event:|data:|id:|retry:|:)/;
+
 // A provider can put a reason phrase or RPC status before its JSON.
 // Quota text and retry delays must agree about where that response begins.
 function diagnosticBody(text: string, httpStatus: number | undefined) {
@@ -203,7 +205,7 @@ function diagnosticBody(text: string, httpStatus: number | undefined) {
   const message =
     failure || httpStatus !== undefined ? response.replace(RETRY_REASON_PREFIX_RE, "") : response;
   const body = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
-  if (!failure || !/^(?:event:|data:|id:|retry:|:)/.test(body)) {
+  if (!failure || !ERROR_EVENT_PREFIX.test(body)) {
     return body;
   }
   // Interactions can include keepalives around a single SSE error.
@@ -227,9 +229,23 @@ function diagnosticBody(text: string, httpStatus: number | undefined) {
 
 // SDKs can serialize an array of errors. Only retry diagnostics use the
 // entire list. Field selection still requires a single response object.
-function readRetryDiagnostic(text: string) {
+function readRetryDiagnostic(text: string, sdkError?: unknown) {
   const status = extractErrorHttpStatus(text, "rejection");
-  const body = diagnosticBody(status?.rest ?? text, status?.code);
+  let code = status?.code;
+  // SDKs can expose HTTP status outside an event body. Only the response
+  // itself can inherit that status, never a quoted field inside the event.
+  if (code === undefined && sdkError && ERROR_EVENT_PREFIX.test(text)) {
+    const response = ownDataValue(sdkError, "response");
+    const transport =
+      ownDataValue(sdkError, "status") ??
+      ownDataValue(sdkError, "statusCode") ??
+      ownDataValue(response, "status") ??
+      ownDataValue(response, "statusCode");
+    if (isErrorStatus(transport)) {
+      code = transport;
+    }
+  }
+  const body = diagnosticBody(status?.rest ?? text, code);
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;
@@ -244,6 +260,7 @@ type RetryDetailReader =
       record(value: object, encoded: boolean): void;
       maxRecords: number;
       maxItems: number;
+      sdkError?: unknown;
     };
 
 // Both retry prose and structured delays belong to the same selected
@@ -259,7 +276,12 @@ export function visitRetryDetails(root: unknown, reader: RetryDetailReader) {
       const body = stripRetryTiming(text);
       // Encoded records have the same diagnostic fields as objects. Scanning
       // their raw JSON as prose would treat request echoes as retry advice.
-      const nested = ("text" in reader || text.includes("retryDelay")) && readRetryDiagnostic(body);
+      const nested =
+        ("text" in reader || text.includes("retryDelay")) &&
+        readRetryDiagnostic(
+          body,
+          value === root && "record" in reader ? reader.sdkError : undefined,
+        );
       if (nested) {
         // A transport can put a typed minimum wait beside its attempt list.
         // Only the original response can supply this independent floor.

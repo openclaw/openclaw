@@ -183,6 +183,17 @@ describe("provider error retry authority", () => {
     expect(googleDelay("200: data: " + data)).toBeUndefined();
     expect(googleDelay("Invalid value: data: " + data)).toBeUndefined();
     expect(googleDelay("data: " + data)).toBeUndefined();
+    for (const event of ["data: " + data, "event: error" + newline + "data: " + data]) {
+      const failure = { status: 429, headers: new Headers({ "retry-after": "2" }), message: event };
+      expect(providerSeconds(failure)).toBe(75);
+      expect(
+        providerSeconds({ ...failure, message: "event: update" + newline + "data: " + data }),
+      ).toBe(2);
+      expect(googleDelay({ response: { statusCode: 429, body: event } })).toBe(75);
+      expect(googleDelay({ status: 200, message: event })).toBeUndefined();
+      expect(googleDelay({ status: 429, message: "Invalid value: " + event })).toBeUndefined();
+      expect(googleDelay({ status: 429, message: "200: " + event })).toBeUndefined();
+    }
     expect(googleDelay(frame + metadata.replace("event: error", "event: update"))).toBeUndefined();
     expect(googleDelay(frame + "event: update" + newline + "data: " + data)).toBeUndefined();
     expect(googleDelay(frame + "data: {}" + newline + newline + "data: " + data)).toBeUndefined();
