@@ -28,6 +28,10 @@ import { renderChatComposerView } from "./chat-composer-view.tsx";
 
 export { resetChatComposerState } from "./chat-composer-state.ts";
 
+function blocksIdleTalk(entry: ChatComposerProps["queue"][number]) {
+  return entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget;
+}
+
 export function ChatComposer(props: ChatComposerProps & { questions: ComposerQuestions }) {
   return (
     <Show when={props.paneId} keyed>
@@ -162,19 +166,13 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       presented:
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
-        !context().visibleDraft &&
-        !currentProps.runActive &&
-        !currentProps.startupStatus &&
-        !currentProps.queue.some(
-          (entry) => entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget,
-        ),
+        !(context().visibleDraft || currentProps.runActive || currentProps.startupStatus) &&
+        !currentProps.queue.some(blocksIdleTalk),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
-    (
-      { context: current, predictions, commands, gateway, presented, auth, scope, userId },
-      previous,
-    ) => {
+    (next, previous) => {
+      const { context: current, predictions, commands } = next;
       state.mentionMenu.syncDirectory(current.mentionDirectory);
       const before = previous?.commands;
       if (
@@ -207,7 +205,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       const { client, connected, sessionKey } = options;
       const { runControlsProps: run, submitQueued, canCompose } = current;
       const idle =
-        Boolean(presented && sessionKey && canCompose && run.onToggleVoice && !submitQueued) &&
+        Boolean(next.presented && sessionKey && canCompose && run.onToggleVoice && !submitQueued) &&
         !(run.voiceActive || run.isBusy || run.canStop || voice.dictation.locksComposer) &&
         !(run.hasAttachments || run.preparingAttachments || run.submissionLabel) &&
         (run.submitPending
@@ -215,14 +213,14 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
           : !run.submitDisabledReason);
       if (
         previous &&
-        (previous.gateway !== gateway ||
-          previous.auth !== auth ||
-          previous.scope !== scope ||
-          (previous.userId != null && previous.userId !== userId))
+        (previous.gateway !== next.gateway ||
+          previous.auth !== next.auth ||
+          previous.scope !== next.scope ||
+          (previous.userId != null && previous.userId !== next.userId))
       ) {
         voice.picker.syncCatalog(null, false, sessionKey);
       }
-      voice.picker.syncCatalog(client, connected, sessionKey, gateway && idle, gateway);
+      voice.picker.syncCatalog(client, connected, sessionKey, next.gateway && idle, next.gateway);
       voice.dictation.update(options);
       prediction.sync(predictions);
       if (current.queuedSubmitDue) {

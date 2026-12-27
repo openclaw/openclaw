@@ -162,11 +162,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     const refresh = () => void this.loadCatalog(!this.open);
-    const retry = () => {
-      if (!this.open || this.#failed) {
-        refresh();
-      }
-    };
+    const retry = () => (!this.open || this.#failed ? refresh() : undefined);
     const focus = idle === undefined ? refresh : () => queueMicrotask(retry);
     const stopFocus = listen(window, "focus", focus);
     const agentId = parseAgentSessionKey(sessionKey)?.agentId;
