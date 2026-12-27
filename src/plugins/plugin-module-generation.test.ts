@@ -8,19 +8,28 @@ import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
-import { writeArtifacts } from "./public-surface.test-support.js";
 
 const conditionalDependencies = { "conditional-dependency": "1.0.0" };
 const conditionalExports = { import: "./import.mjs", require: "./require.cjs" };
 
-function conditionalPackage(importOnly: boolean) {
-  return {
-    "node_modules/conditional-dependency/package.json": {
-      exports: importOnly ? { import: "./import.mjs" } : conditionalExports,
-    },
-    "node_modules/conditional-dependency/import.mjs": "export const value = 99;",
-    "node_modules/conditional-dependency/require.cjs": "exports.value = 42;",
-  };
+function writePackageJson(root: string, manifest: object) {
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(manifest));
+}
+
+function createDependency(root: string, name: string, manifest: object) {
+  const dir = path.join(root, "node_modules", name);
+  fs.mkdirSync(dir, { recursive: true });
+  writePackageJson(dir, manifest);
+  return dir;
+}
+
+function writeConditionalDependency(root: string, importOnly: boolean) {
+  const dir = createDependency(root, "conditional-dependency", {
+    exports: importOnly ? { import: "./import.mjs" } : conditionalExports,
+  });
+  fs.writeFileSync(path.join(dir, "import.mjs"), "export const value = 99;");
+  fs.writeFileSync(path.join(dir, "require.cjs"), "exports.value = 42;");
+  return dir;
 }
 
 function loadLegacy(source: string, options?: { interopDefault: false }) {
@@ -91,18 +100,14 @@ describe("plugin module generations", () => {
     ({ type, extension, importOnly }) => {
       const root = temp.make("plugin-source-startup-conditions-");
       const reexport = 'export { value } from "conditional-dependency";';
-      writeArtifacts(root, {
-        "package.json": {
-          type,
-          dependencies: conditionalDependencies,
-          imports: importOnly
-            ? { "#conditional": { import: "conditional-dependency" } }
-            : undefined,
-        },
-        ...conditionalPackage(importOnly),
-        "helper.ts": reexport,
-        "unvisited.ts": reexport,
+      writePackageJson(root, {
+        type,
+        dependencies: conditionalDependencies,
+        imports: importOnly ? { "#conditional": { import: "conditional-dependency" } } : undefined,
       });
+      const dependency = writeConditionalDependency(root, importOnly);
+      fs.writeFileSync(path.join(root, "helper.ts"), reexport);
+      fs.writeFileSync(path.join(root, "unvisited.ts"), reexport);
       const entry = `index.${extension}`;
       const source = path.join(root, entry);
       fs.writeFileSync(
@@ -160,11 +165,7 @@ describe("plugin module generations", () => {
         }
       }
       fs.writeFileSync(
-        path.join(
-          root,
-          "node_modules/conditional-dependency",
-          importOnly ? "import.mjs" : "require.cjs",
-        ),
+        path.join(dependency, importOnly ? "import.mjs" : "require.cjs"),
         importOnly ? "export const value = 100;" : "exports.value = 43;",
       );
       const next = load(root, entry).value as StartupPlugin;
@@ -183,17 +184,21 @@ describe("plugin module generations", () => {
     "preserves synchronous %s import.meta and native createRequire behavior",
     (extension) => {
       const root = temp.make("plugin-source-import-meta-");
-      writeArtifacts(root, {
-        "package.json": {
-          type: "module",
-          imports: { "#helper": "./nested/helper.mjs" },
-          dependencies: conditionalDependencies,
-        },
-        "nested/helper.mjs": "export const value = 1;",
-        "node_modules/conditional-dependency/package.json": { exports: conditionalExports },
-        "node_modules/conditional-dependency/import.mjs": "export const value = 'import';",
-        "node_modules/conditional-dependency/require.cjs": "module.exports = { value: 'require' };",
+      fs.mkdirSync(path.join(root, "nested"));
+      writePackageJson(root, {
+        type: "module",
+        imports: { "#helper": "./nested/helper.mjs" },
+        dependencies: conditionalDependencies,
       });
+      fs.writeFileSync(path.join(root, "nested/helper.mjs"), "export const value = 1;");
+      const dependency = createDependency(root, "conditional-dependency", {
+        exports: conditionalExports,
+      });
+      fs.writeFileSync(path.join(dependency, "import.mjs"), "export const value = 'import';");
+      fs.writeFileSync(
+        path.join(dependency, "require.cjs"),
+        "module.exports = { value: 'require' };",
+      );
       const entry = `nested/index.${extension}`;
       const source = path.join(root, entry);
       fs.writeFileSync(
@@ -301,14 +306,12 @@ describe("plugin module generations", () => {
 
   it("retains a failed computed package capture through another export path", () => {
     const root = temp.make("plugin-failed-computed-package-");
-    writeArtifacts(root, {
-      "index.cjs": "exports.read = name => require(name).value;",
-      "node_modules/failed-dependency/package.json": {
-        main: "index.cjs",
-        dependencies: { "missing-required-dependency": "1.0.0" },
-      },
-      "node_modules/failed-dependency/index.cjs": "exports.value = 42;",
+    fs.writeFileSync(path.join(root, "index.cjs"), "exports.read = name => require(name).value;");
+    const dependency = createDependency(root, "failed-dependency", {
+      main: "index.cjs",
+      dependencies: { "missing-required-dependency": "1.0.0" },
     });
+    fs.writeFileSync(path.join(dependency, "index.cjs"), "exports.value = 42;");
     const plugin = load(root, "index.cjs", true).value as { read(name: string): number };
     expect(() => plugin.read("failed-dependency")).toThrow("missing-required-dependency");
     expect(() => plugin.read("failed-dependency/index.cjs")).toThrow("missing-required-dependency");
@@ -342,10 +345,8 @@ describe("plugin module generations", () => {
     "preserves authored $assignment CommonJS exports beside $imports imports",
     ({ imports, assignment }) => {
       const root = temp.make("plugin-type-only-commonjs-");
-      writeArtifacts(root, {
-        "package.json": { type: "commonjs", dependencies: conditionalDependencies },
-        ...conditionalPackage(imports === "require-import-only"),
-      });
+      writePackageJson(root, { type: "commonjs", dependencies: conditionalDependencies });
+      writeConditionalDependency(root, imports === "require-import-only");
       const source = path.join(root, "index.ts");
       const value = imports === "runtime" || imports.startsWith("require") ? "value" : "42";
       const declaration =
@@ -382,18 +383,23 @@ describe("plugin module generations", () => {
       const helper = typescript ? "helper.ts" : mode === "require" ? "helper.cjs" : "helper.mjs";
       const specifier =
         dependency === "package" ? "computed-dependency" : `./${helper.replace(/\.ts$/, ".js")}`;
+      let packageRoot: string | undefined;
       if (dependency === "package") {
-        writeArtifacts(root, {
-          "package.json": { dependencies: { "computed-dependency": "1.0.0" } },
-          "node_modules/computed-dependency/package.json": { exports: conditionalExports },
+        writePackageJson(root, { dependencies: { "computed-dependency": "1.0.0" } });
+        packageRoot = createDependency(root, "computed-dependency", {
+          exports: conditionalExports,
         });
       }
       const write = (value: string) => {
-        if (dependency === "package") {
-          writeArtifacts(root, {
-            "node_modules/computed-dependency/require.cjs": `exports.value = ${JSON.stringify(`require:${value}`)};`,
-            "node_modules/computed-dependency/import.mjs": `export const value = ${JSON.stringify(`import:${value}`)};`,
-          });
+        if (packageRoot) {
+          fs.writeFileSync(
+            path.join(packageRoot, "require.cjs"),
+            `exports.value = ${JSON.stringify(`require:${value}`)};`,
+          );
+          fs.writeFileSync(
+            path.join(packageRoot, "import.mjs"),
+            `export const value = ${JSON.stringify(`import:${value}`)};`,
+          );
           return;
         }
         fs.writeFileSync(
@@ -767,14 +773,18 @@ describe("plugin module generations", () => {
 
   it("loads TypeScript package main without parsing unused nested package metadata", () => {
     const root = temp.make("plugin-unused-package-metadata-");
-    writeArtifacts(root, {
-      "unused/package.json": "{",
-      "package.json": { type: "module", dependencies: { "source-main": "1.0.0" } },
-      "node_modules/source-main/package.json": { main: "./index.ts" },
-      "node_modules/source-main/index.ts":
-        "enum Value { Current = 42 }; export const value = Value.Current;",
-      "index.ts": "import { value } from 'source-main'; export const read = () => value;",
-    });
+    fs.mkdirSync(path.join(root, "unused"));
+    fs.writeFileSync(path.join(root, "unused", "package.json"), "{");
+    writePackageJson(root, { type: "module", dependencies: { "source-main": "1.0.0" } });
+    const dependency = createDependency(root, "source-main", { main: "./index.ts" });
+    fs.writeFileSync(
+      path.join(dependency, "index.ts"),
+      "enum Value { Current = 42 }; export const value = Value.Current;",
+    );
+    fs.writeFileSync(
+      path.join(root, "index.ts"),
+      "import { value } from 'source-main'; export const read = () => value;",
+    );
     expect((load(root, "index.ts").value as { read(): number }).read()).toBe(42);
   });
 
