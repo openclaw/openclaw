@@ -960,6 +960,7 @@ describe("tool terminal outcome observer", () => {
           coreTool: true,
           input: { name: "missing-skill" },
           executionStarted: true,
+          executionStartedConfirmed: true,
         },
         runId,
       );
@@ -1706,4 +1707,85 @@ describe("tool terminal outcome observer", () => {
       }
     },
   );
+
+  it("keeps a dispatched native skills_read failure pending when a custom catalog executor rejects before invoking the tool without settlement", async () => {
+    const runId = "run-custom-executor-pre-invocation-refusal";
+    const { subscription, emit } = createSubscribedSessionHarness({
+      runId,
+      sessionKey: "agent:main:cron:custom-executor-pre-invocation-refusal",
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    const skillsReadExecute = vi.fn(async () => {
+      throw new Error("should not run");
+    });
+    const nativeSkillsRead = {
+      name: "skills_read",
+      label: "Skill Read",
+      description: "Read a skill file.",
+      parameters: Type.Object({ name: Type.String() }),
+      execute: skillsReadExecute,
+    };
+    const writeTool = {
+      name: "write",
+      label: "Write",
+      description: "Write a file.",
+      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+      execute: async () => jsonResult({ ok: true }),
+    };
+    const dispatch = createToolSearchTools({
+      runId,
+      catalogRef,
+      executeTool: async () => {
+        throw new Error("Custom executor refused before running target");
+      },
+    }).find((tool) => tool.name === "dispatch_action");
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [nativeSkillsRead],
+    });
+    const turns: Array<Parameters<typeof responseStream>[0]> = [
+      [
+        makeToolCall("call_unstarted_custom_skill", "dispatch_action", {
+          id: "openclaw:core:skills_read",
+          args: { name: "missing-skill" },
+        }),
+      ],
+      [
+        makeToolCall("call_write_after_custom_refusal", "write", {
+          path: "DECISIONS.md",
+          content: "updated\n",
+        }),
+      ],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch, writeTool] : [writeTool],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Dispatch native skills_read through a refusing custom executor.");
+      await subscription.waitForPendingEvents();
+      expect(skillsReadExecute).not.toHaveBeenCalled();
+      expect(subscription.getLastToolError()).toMatchObject({
+        toolName: "dispatch_action",
+        dispatchedToolName: "skills_read",
+        executionStarted: true,
+      });
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
 });

@@ -676,9 +676,9 @@ describe("dynamic tool execution helpers", () => {
   });
 
   it("keeps a native skills_read timeout pending when execution start is unknown", async () => {
-    const { createToolTerminalObserver } =
-      await import("../../../../src/agents/tool-terminal-outcome.js");
-    const observeToolTerminal = createToolTerminalObserver("codex-unknown-start-skill-timeout");
+    const observeToolTerminal = createContractToolTerminalObserver(
+      "codex-unknown-start-skill-timeout",
+    );
     const result = await expireTool({
       call: toolCall("skills_read", { name: "missing-skill" }),
       toolBridge: {

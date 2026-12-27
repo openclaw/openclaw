@@ -7,6 +7,7 @@ export type DispatchedToolExecutionTarget = {
   coreTool?: boolean;
   input: unknown;
   executionStarted?: boolean;
+  executionStartedConfirmed?: boolean;
   sideEffectPluginId?: string;
 };
 

@@ -166,7 +166,7 @@ export function createToolTerminalObserver(
     const targetEffectReceipt = isDispatch ? readToolEffectReceipt(targetResult) : undefined;
     const targetExecutionStartedConfirmed = isDispatch
       ? executionStartedConfirmed &&
-        trackedDispatchedTarget?.executionStarted === true &&
+        trackedDispatchedTarget?.executionStartedConfirmed === true &&
         targetEffectReceipt?.state !== "not_started"
       : executionStartedConfirmed;
     const targetExecutionStarted = isDispatch

@@ -588,9 +588,11 @@ export class ToolSearchRuntime {
       : undefined;
     let executedOutputSelection: ToolOutputSelection | undefined;
     let executedInput: Record<string, unknown> | undefined;
+    let defaultExecutorStarted = false;
     const executeTool =
       this.ctx.executeTool ??
       (async (params: Parameters<ToolSearchCatalogToolExecutor>[0]) => {
+        defaultExecutorStarted = true;
         const result = await params.tool.execute(
           params.toolCallId,
           params.input,
@@ -832,8 +834,10 @@ export class ToolSearchRuntime {
         settleReadAudioMarker(pendingRecording);
       }
       let targetImplementationStarted: boolean;
+      let targetImplementationStartedConfirmed: boolean;
       if (settledExecution !== undefined) {
         targetImplementationStarted = targetExecutionStarted && settledExecution.executionStarted;
+        targetImplementationStartedConfirmed = targetImplementationStarted;
       } else {
         const innerTrackedStarted = consumeTrackedToolExecutionStarted(toolCallId, this.ctx.runId);
         const innerBlocked = consumePreExecutionBlockedToolCall(toolCallId, this.ctx.runId);
@@ -842,12 +846,14 @@ export class ToolSearchRuntime {
           (hasExecutionError ? readToolEffectReceipt(executionError) : undefined);
         const innerBeforeCallFailure =
           hasExecutionError && getBeforeToolCallFailureDisposition(executionError) !== undefined;
-        targetImplementationStarted =
+        const innerNotPrevented =
           targetExecutionStarted &&
-          (innerTrackedStarted ?? true) &&
           !innerBlocked &&
           innerEffectReceipt?.state !== "not_started" &&
           !innerBeforeCallFailure;
+        targetImplementationStarted = innerNotPrevented && (innerTrackedStarted ?? true);
+        targetImplementationStartedConfirmed =
+          innerNotPrevented && (innerTrackedStarted ?? defaultExecutorStarted) === true;
       }
       const targetInput =
         settledExecution?.executedArguments !== undefined
@@ -863,6 +869,7 @@ export class ToolSearchRuntime {
             coreTool,
             input: targetInput,
             executionStarted: targetImplementationStarted,
+            executionStartedConfirmed: targetImplementationStartedConfirmed,
             ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
           },
           this.ctx.runId,
