@@ -633,6 +633,18 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host).toMatchObject(draft);
   });
 
+  it("sends the paste with a recalled /model prompt forwarded to the Gateway", async () => {
+    const host = await recallAndSend("/model openai/gpt-4o-mini Summarize these notes:", {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "started",
+      }),
+    });
+    expect(findChatSendPayload(host).message).toContain(
+      "/model openai/gpt-4o-mini Summarize these notes:\n\nBudget notes",
+    );
+  });
+
   it("restores the failed command and its reply", async () => {
     const host = await recallAndSend("/redirect correction", {
       "chat.send": () => {
