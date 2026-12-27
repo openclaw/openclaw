@@ -18,6 +18,7 @@ import {
   createAuthStatus,
   expandProvider,
   startSelectedLogin,
+  submitCredential,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
@@ -28,6 +29,73 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
+  it("shows a second account even when the success dialog closes during config refresh", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const first = profile("google:first", { displayName: "First" });
+    const second = profile("google:second", { displayName: "Second" });
+    const google = { provider: "google", displayName: "Google" };
+    const { context, request, answer, snapshot } = loginHarness({
+      providers: createAuthStatus([{ ...google, profiles: [first] }]).providers,
+      capabilities: [
+        {
+          provider: "google",
+          apiKeySupported: true,
+          quickApiKeySetup: false,
+          loginOptions: [loginOption("google/plan", "google", "Google AI Ultra", "oauth")],
+        },
+      ],
+    });
+    snapshot.hello!.features!.methods!.push("usage.account");
+    const original = request.getMockImplementation()!;
+    let saved = false;
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (saved && method === "models.authStatus") {
+        return createAuthStatus([{ ...google, profiles: [first, second] }], 2);
+      }
+      if (method === "usage.account") {
+        const usedPercent = params?.profileId === second.profileId ? 13 : 74;
+        return {
+          updatedAt: 1,
+          providers: [{ ...google, windows: [{ label: "Monthly allowance", usedPercent }] }],
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    const refresh = createDeferred();
+    try {
+      await openPicker(page);
+      const row = await expandProvider(page, "google");
+      click(row, "[data-models-connect-provider]");
+      await page.updateComplete;
+      await startSelectedLogin(page, "Google AI Ultra");
+      const runMutation = context.runtimeConfig.runExternalMutation;
+      context.runtimeConfig.runExternalMutation = async (task, options) => {
+        const result = await runMutation(task, options);
+        await refresh.promise;
+        return result;
+      };
+      await submitCredential(page);
+      saved = true;
+      answer.resolve({ done: true, status: "done" });
+      const close = ".model-setup-wizard--done .model-setup-wizard__footer button";
+      await waitForSolid(() => expect(page.querySelector(close)).not.toBeNull());
+      click(page, close);
+      await page.updateComplete;
+      refresh.resolve();
+      const remaining = (profileId: string) =>
+        row
+          .querySelector(`[data-profile-id="${profileId}"] [role="meter"]`)
+          ?.getAttribute("aria-valuenow");
+      await waitForSolid(() => expect(remaining(second.profileId)).toBe("87"));
+      expect(remaining(first.profileId)).toBe("26");
+      expect(request.mock.calls.some(([name]) => name === "models.probe")).toBe(false);
+    } finally {
+      refresh.resolve();
+      unmountPage(page);
+    }
+  });
+
   it("keeps account sign-in separate from replacing another account’s key", async () => {
     const { context, request } = loginHarness({
       providers: createAuthStatus([

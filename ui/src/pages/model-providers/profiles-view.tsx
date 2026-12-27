@@ -22,7 +22,12 @@ import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
 import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
+import {
+  accountUsageMethod,
+  needsOAuthSignIn,
+  profileStatus,
+  providerStatusCoversAccount,
+} from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -61,7 +66,7 @@ export function configOrderBusyKey(provider: string): string {
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
-  accountUsage?: AccountUsageScope | null;
+  accountUsage?: (method: AccountUsageScope["method"]) => AccountUsageScope | undefined;
   busy: Record<string, boolean>;
   logoutSaving?: Record<string, boolean>;
   canMutate: boolean;
@@ -257,15 +262,20 @@ export function ProviderProfiles(
   const rows = createMemo(() =>
     groups().flatMap((group) => group.profiles.map((profile) => ({ group, profile }))),
   );
-  const subscriptionGroup = createMemo(() => groups().find((group) => group.provider === "openai"));
+  const subscriptionGroup = createMemo(() =>
+    groups().find((group) => group.provider === card().id),
+  );
   const readings = mapArray(
     () => {
-      const scope = props.accountUsage;
-      return scope
-        ? (subscriptionGroup()?.profiles ?? [])
-            .filter((profile) => profile.type !== "api_key")
-            .map((profile) => ({ profile, scope }))
-        : [];
+      const group = subscriptionGroup();
+      if (!group) {
+        return [];
+      }
+      return group.profiles.flatMap((profile) => {
+        const method = accountUsageMethod(group.provider, profile.type);
+        const scope = method && props.accountUsage?.(method);
+        return scope ? [{ profile, scope }] : [];
+      });
     },
     (entry) => {
       const name = createMemo(() => {
@@ -292,7 +302,7 @@ export function ProviderProfiles(
   const reads = createMemo(
     () => new Map(readings().map((read) => [read.account().profileId, read])),
   );
-  const grouped = () => readings().length > 1;
+  const grouped = () => card().id === "openai" && readings().length > 1;
   const canReorderBars = () =>
     props.canMutate && Boolean(subscriptionGroup()?.complete) && !subscriptionGroup()?.lock;
   const hasOrder = () =>

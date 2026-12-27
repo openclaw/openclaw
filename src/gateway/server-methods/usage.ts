@@ -66,6 +66,7 @@ import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { loadUsageStatusStaleWhileRevalidate } from "./models-auth-status-usage-cache.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import { accountUsageHandler } from "./usage-account.js";
 import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
@@ -109,6 +110,7 @@ let latencyReads: {
 } = { revision: "", reads: new Map() };
 
 export const usageHandlers: GatewayRequestHandlers = {
+  "usage.account": accountUsageHandler,
   "usage.status": async ({ respond, context, client }) => {
     const coldRead = hasGatewayClientCap(
       client?.connect?.caps,

@@ -5,6 +5,7 @@ import { DocsLink, SettingsStatus } from "../../components/solid/settings-ui.tsx
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import type { AccountUsageScope } from "./account-usage.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
 
@@ -167,10 +168,19 @@ export function hasVerifiedProvider(card: ModelProviderCard): boolean {
   return card.catalogStatus === "ready" && !needsAuthAttention(card);
 }
 
+export function accountUsageMethod(
+  provider: string,
+  type: ModelAuthStatusProfile["type"],
+): AccountUsageScope["method"] | undefined {
+  if (provider === "google" && type === "oauth") {
+    return "usage.account";
+  }
+  return provider === "openai" && type !== "api_key" ? "codex.accountUsage" : undefined;
+}
+
 export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   return (
-    card.id === "openai" &&
-    card.profiles.some((profile) => profile.type !== "api_key") &&
+    card.profiles.some((profile) => accountUsageMethod(card.id, profile.type)) &&
     (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
   );
 }

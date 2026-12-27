@@ -128,6 +128,102 @@ describe("usage.status provider usage cache", () => {
     vi.restoreAllMocks();
   });
 
+  async function accountUsage(profileId: string, agentId = "main") {
+    return usageReply(
+      await invokeUsage("usage.account", { agentId, profileId }, config, {
+        context: { getRuntimeConfig: () => config },
+      }),
+    );
+  }
+
+  it("reads each selected Google plan without inheriting or replacing the provider reading", async () => {
+    const google = { provider: "google", displayName: "Google" };
+    const plan = { ...oauthProfile, provider: "google", subscriptionType: "google-ai-ultra" };
+    publishStore({
+      version: 1,
+      profiles: {
+        "google:first": { ...plan, accountId: "one", access: "first" },
+        "google:second": { ...plan, accountId: "two", access: "second" },
+      },
+    });
+    mocks.listDescriptors.mockReturnValue([google]);
+    mocks.loadSummary.mockImplementation(async ({ requiredAuthProfileId: id }) => ({
+      updatedAt: now,
+      providers: [
+        {
+          ...google,
+          authProfileId: id ?? "google:first",
+          accountEmail: "fixture@example.com",
+          windows: [
+            {
+              label: "Monthly allowance",
+              usedPercent: id === "google:second" ? 13 : id ? 74 : 100,
+            },
+          ],
+        },
+      ],
+    }));
+    const cached = await runUsageStatus();
+    expect(cached).toMatchObject({ providers: [{ windows: [{ usedPercent: 100 }] }] });
+    for (const [profileId, usedPercent] of [
+      ["google:second", 13],
+      ["google:first", 74],
+    ] as const) {
+      const [ok, payload] = await accountUsage(profileId);
+      expect(ok).toBe(true);
+      expect(mocks.loadSummary).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          agentDir: resolveAgentDir(config, "main"),
+          authStore: store,
+          providers: ["google"],
+          requiredAuthProfileId: profileId,
+        }),
+      );
+      expect(payload).toEqual({
+        updatedAt: now,
+        providers: [{ ...google, windows: [{ label: "Monthly allowance", usedPercent }] }],
+      });
+    }
+    expect(await runUsageStatus()).toEqual(cached);
+    expect(mocks.loadSummary).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses missing agents, missing profiles and API keys before looking up account usage", async () => {
+    publishStore({
+      ...store,
+      profiles: { ...store.profiles, key: { type: "api_key", provider: "google", key: "fixture" } },
+    });
+    expect((await accountUsage("openai:default", "unknown"))[0]).toBe(false);
+    expect((await accountUsage("unknown"))[0]).toBe(false);
+    expect((await accountUsage("key"))[0]).toBe(false);
+    expect(mocks.loadSummary).not.toHaveBeenCalled();
+  });
+
+  it.each(["account replaced", "wrong profile", "no profile", "provider error"])(
+    "discards an unbound account reading (%s)",
+    async (reason) => {
+      mocks.loadSummary.mockImplementationOnce(async () => {
+        const result = usageSummary(now, 90);
+        const snapshot = result.providers[0]!;
+        if (reason !== "no profile") {
+          snapshot.authProfileId = reason === "wrong profile" ? "openai:other" : "openai:default";
+        }
+        if (reason === "account replaced") {
+          publishStore(createStore({ default: "replacement" }));
+        }
+        if (reason === "provider error") {
+          snapshot.error = "private error details";
+        }
+        return result;
+      });
+      const [ok, result, error] = await accountUsage("openai:default");
+      expect(ok).toBe(false);
+      expect(result).toBeUndefined();
+      expect(error.code).toBe("UNAVAILABLE");
+      expect(error.message).not.toContain("private error details");
+    },
+  );
+
   it("keeps internal quota auth profile identity out of usage.status", async () => {
     const summary = usageSummary(now, 10);
     summary.providers[0]!.authProfileId = "openai:quota";

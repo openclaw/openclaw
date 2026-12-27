@@ -35,6 +35,67 @@ import {
 useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage usage convergence", () => {
+  it("shows each Google plan's own allowance without testing the accounts or sharing a reading", async () => {
+    const { context, request, snapshot, setUsageStatus } = createHarness("main");
+    snapshot.hello!.features!.methods!.push("usage.account");
+    const original = request.getMockImplementation()!;
+    const usage = (usedPercent: number) => ({
+      updatedAt: 1,
+      providers: [
+        {
+          provider: "google",
+          displayName: "Google",
+          windows: [{ label: "Monthly allowance", usedPercent }],
+        },
+      ],
+    });
+    setUsageStatus(usage(100));
+    const first = deferred<ReturnType<typeof usage>>();
+    const reads: unknown[] = [];
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (method === "models.authStatus") {
+        return createAuthStatus([
+          {
+            provider: "google",
+            displayName: "Google",
+            profiles: [
+              profile("google:first"),
+              profile("google:key", { type: "api_key", status: "static" }),
+              profile("google:second"),
+            ],
+          },
+        ]);
+      }
+      if (method === "usage.account") {
+        reads.push(params);
+        return params?.profileId === "google:first" ? first.promise : usage(13);
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const row = await expandProvider(page, "google");
+    const remaining = (id: string) =>
+      row
+        .querySelector(`[data-profile-id="google:${id}"] [role="meter"]`)
+        ?.getAttribute("aria-valuenow");
+    try {
+      await waitForSolid(() => expect(remaining("second")).toBe("87"));
+      expect(remaining("first")).toBeUndefined();
+      first.resolve(usage(74));
+      await waitForSolid(() => expect(remaining("first")).toBe("26"));
+      expect(remaining("second")).toBe("87");
+      expect(row.querySelectorAll('[role="meter"]')).toHaveLength(2);
+      expect(reads).toEqual([
+        { agentId: "main", profileId: "google:first" },
+        { agentId: "main", profileId: "google:second" },
+      ]);
+      expect(requestCount(request, "models.probe")).toBe(0);
+    } finally {
+      first.resolve(usage(74));
+    }
+  });
+
   it.each(["refused", "accepted with a status warning", "missing its reply"])(
     "previews only the renamed usage label while a save is held and then %s",
     async (outcome) => {

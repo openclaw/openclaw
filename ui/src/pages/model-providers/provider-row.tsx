@@ -24,6 +24,7 @@ import {
 } from "./data.ts";
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
+  accountUsageMethod,
   hasSeparateAccountLimits,
   isProviderUsable,
   needsAuthAttention,
@@ -642,17 +643,18 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     const { id, profiles, profileProviderIds, usage } = card();
     return (
       props.canViewProfiles &&
-      props.accountUsage &&
       usage &&
-      canonicalModelAuthProviderId(usage.provider) === "openai" &&
-      id === "openai" &&
+      canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      profiles.some(
-        ({ profileId, type }) =>
-          type !== "api_key" &&
-          (profileProviderIds[profileId] ?? id) === "openai" &&
-          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error)),
-      )
+      profiles.some(({ profileId, type }) => {
+        const method = accountUsageMethod(id, type);
+        return (
+          method &&
+          props.accountUsage?.(method) &&
+          (profileProviderIds[profileId] ?? id) === id &&
+          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error))
+        );
+      })
     );
   });
   const limits = () =>

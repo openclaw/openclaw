@@ -21,6 +21,7 @@ import { observeState } from "../../lib/reactive/observe-state.ts";
 import { showToast } from "../../lib/toast.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { AccountUsageScope } from "./account-usage.tsx";
 import { createModelProviderConfigActions } from "./config-actions.ts";
 import { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
@@ -651,17 +652,16 @@ export function createModelProviders(
       void saveDefaults(field);
     };
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
-    const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
+    const usageClient = !mutationBlockedReason() && gatewaySnapshot.client;
+    const usageScope = { agentId: state.selectedAgentId, revision: state.accountUsageRevision };
     const props = {
       providerQuery: providerQuery(),
-      accountUsage:
-        !mutationBlockedReason() && usageAvailable && gatewaySnapshot.client
-          ? {
-              client: gatewaySnapshot.client,
-              agentId: state.selectedAgentId,
-              revision: state.accountUsageRevision,
-            }
-          : null,
+      accountUsage: (method: AccountUsageScope["method"]): AccountUsageScope | undefined => {
+        if (!usageClient || !isGatewayMethodAdvertised(gatewaySnapshot, method)) {
+          return undefined;
+        }
+        return { ...usageScope, client: usageClient, method };
+      },
       connected: gatewaySnapshot.phase === "connected",
       loading: state.data === null && !rosterError && !noSelectableAgents,
       refreshing: core.loading,

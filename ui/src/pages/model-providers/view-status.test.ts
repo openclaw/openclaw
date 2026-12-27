@@ -68,29 +68,38 @@ it("preserves setup status when a probe has no model to check", () => {
   );
 });
 
-it("labels a single measured account when per-login limits are unavailable", () => {
-  const profile = { profileId: "openai:first", type: "oauth" as const, status: "ok" as const };
-  const base = card({
-    apiKey: undefined,
-    auth: { kind: "ok" },
-    catalogStatus: "ready",
-    usage: {
-      provider: "openai",
-      displayName: "OpenAI",
-      windows: [{ label: "Week", usedPercent: 100 }],
-    },
-  });
-  const view = (profiles: (typeof profile)[]) => props({ cards: [{ ...base, profiles }] });
-  const container = mount(view([profile, { ...profile, profileId: "openai:second" }]));
-  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
-  flush();
-  expect(text(container.querySelector(".provider-row__limits-pane"))).toContain(
-    "Limits for one account",
-  );
-  expect(text(container.querySelector(".provider-row__summary"))).not.toContain("0% left");
-  mount(view([profile]), container);
-  expect(text(container.querySelector(".provider-row__summary"))).toContain("Week 0% left");
-});
+it.each(["openai", "google"])(
+  "labels one measured %s account when per-login limits are unavailable",
+  (provider) => {
+    const profile = {
+      profileId: `${provider}:first`,
+      type: "oauth" as const,
+      status: "ok" as const,
+    };
+    const base = card({
+      id: provider,
+      credentialProviderIds: [provider],
+      apiKey: undefined,
+      auth: { kind: "ok" },
+      catalogStatus: "ready",
+      usage: {
+        provider,
+        displayName: provider,
+        windows: [{ label: "Week", usedPercent: 100 }],
+      },
+    });
+    const view = (profiles: (typeof profile)[]) => props({ cards: [{ ...base, profiles }] });
+    const container = mount(view([profile, { ...profile, profileId: `${provider}:second` }]));
+    container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+    flush();
+    expect(text(container.querySelector(".provider-row__limits-pane"))).toContain(
+      "Limits for one account",
+    );
+    expect(text(container.querySelector(".provider-row__summary"))).not.toContain("0% left");
+    mount(view([profile]), container);
+    expect(text(container.querySelector(".provider-row__summary"))).toContain("Week 0% left");
+  },
+);
 
 it.each([true, false])(
   "shows a plan-only sample for one account, not the whole provider (profiles visible: %s)",
@@ -129,7 +138,7 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
     cards: [
       card({ apiKey: undefined, profiles, usage, catalogStatus: "ready", auth: { kind: "ok" } }),
     ],
-    accountUsage: { client, agentId: "main", revision: 0 },
+    accountUsage: () => ({ client, agentId: "main", method: "codex.accountUsage", revision: 0 }),
   });
   const container = mount(view);
   const summary = container.querySelector<HTMLButtonElement>(".provider-row__summary")!;
