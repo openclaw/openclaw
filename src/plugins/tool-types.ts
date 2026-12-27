@@ -28,6 +28,8 @@ export type OpenClawPluginToolSandbox = {
       skillName: string;
       executable: string;
       args: readonly string[];
+      /** Require exact stdout and a zero exit from the same executable before starting the exchange. */
+      verify?: { args: readonly string[]; expectedStdout: string };
       signal?: AbortSignal;
       maxReadBytes: number;
       maxWriteBytes: number;

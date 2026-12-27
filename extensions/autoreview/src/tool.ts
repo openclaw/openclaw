@@ -316,9 +316,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
     return null;
   }
   const executable = "scripts/autoreview.exe";
-  const helper = windows
-    ? path.win32.join(skillRoot, executable)
-    : `${skillRoot}/scripts/autoreview`;
+  const helper = `${skillRoot}/scripts/autoreview`;
   const entry = modelExecution.cliEntryPath;
   const python = (
     code: string,
@@ -590,22 +588,16 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           const settings = helperArgs(params, windows);
           context.assertInvocationCurrent();
           if (windows && runExchange) {
-            const receipt = await sandbox.run({
-              argv: [helper, "guest", "verify-stream-v1", skillRoot],
-              signal: callerSignal,
-              maxOutputBytes: 4_096,
-            });
-            if (receipt.code !== 0 || receipt.stdout !== "autoreview-stdio-v1") {
-              throw new Error(
-                "Auto Review could not verify its Windows stream helper. Install the complete native skill for this sandbox.",
-              );
-            }
-            stalledPhase = "capturing review changes in the sandbox helper";
+            stalledPhase = "verifying and starting the installed Auto Review helper";
             return await runExchange(
               {
                 skillName: "autoreview",
                 executable,
                 args: ["guest", "stream-v1", ...settings],
+                verify: {
+                  args: ["guest", "verify-stream-v1", skillRoot],
+                  expectedStdout: "autoreview-stdio-v1",
+                },
                 signal: callerSignal,
                 maxReadBytes: MAX_REPORT_BYTES,
                 maxWriteBytes: MAX_RESULT_BYTES,

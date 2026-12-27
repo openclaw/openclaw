@@ -465,6 +465,8 @@ function windowsExchange(records: unknown[], code: number, receipt = "autoreview
   const replies: string[] = [];
   const selected = vi.fn();
   sandbox.runInstalledSkillExchange = async (options, action) => {
+    if (options.verify?.expectedStdout !== receipt)
+      throw new Error("Installed skill verification failed.");
     selected(options);
     return await action({
       exited: new AbortController().signal,
@@ -492,15 +494,15 @@ it("uses the verified Windows stream helper and returns findings when its proces
   };
   const { selected, replies } = windowsExchange([request, { code: 1, report, status }], 1);
   expect((await execute({ mode: "local" })).details).toEqual({ report, status });
-  expect(context.sandbox!.run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      argv: [windowsRoot + "\\scripts\\autoreview.exe", "guest", "verify-stream-v1", windowsRoot],
-    }),
-  );
+  expect(context.sandbox!.run).not.toHaveBeenCalled();
   expect(selected).toHaveBeenCalledWith(
     expect.objectContaining({
       skillName: "autoreview",
       executable: "scripts/autoreview.exe",
+      verify: {
+        args: ["guest", "verify-stream-v1", windowsRoot],
+        expectedStdout: "autoreview-stdio-v1",
+      },
       args: ["guest", "stream-v1", "--mode", "local"],
       maxReadBytes: 8 * 1024 * 1024,
       maxWriteBytes: 2_000_000,
@@ -546,7 +548,7 @@ it.each([
 
 it("requires the stream receipt before model admission and launch", async () => {
   const { selected } = windowsExchange([], 1, "autoreview-exec-v1");
-  await expect(execute({})).rejects.toThrow(/verify its Windows stream helper/);
+  await expect(execute({})).rejects.toThrow(/verification failed/);
   expect(selected).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
 });
@@ -561,3 +563,24 @@ it.each(["C:relative", "C:\\outside\\file", "..\\outside.txt"])(
     expect(selected).not.toHaveBeenCalled();
   },
 );
+
+it("rejects a terminal Windows model identity that differs from the admitted reviewer", async () => {
+  windowsExchange(
+    [
+      request,
+      {
+        code: 1,
+        report,
+        status: {
+          report_produced: true,
+          exit_code: 1,
+          status: "findings",
+          effective_models: ["fixture/other"],
+        },
+      },
+    ],
+    1,
+  );
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+  expect(command).toHaveBeenCalledTimes(1);
+});

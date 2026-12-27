@@ -346,7 +346,8 @@ A sandbox with protected native installations can also provide `runInstalledSkil
 Read the selected path from `installedSkillRoots` in the factory, then pass its skill name,
 a relative executable path, argument vector, and per-frame byte limits. The callback reads
 and writes UTF-8 records terminated by LF and calls `finish()` to check process completion.
-Its methods expire when the callback ends. Caller cancellation terminates the process.
+An optional `verify` command runs the same executable first and requires exact stdout and a zero exit.
+The callback methods expire when it ends. Caller cancellation terminates the process.
 MXC supplies this capability during execution of an admitted version 2 tool registered with `workspaceAccess: "execute"`.
 
 A sensitive local tool should still require explicit plugin or operator opt-in, and refuse to

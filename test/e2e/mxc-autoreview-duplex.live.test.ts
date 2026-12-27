@@ -24,7 +24,7 @@ import {
   readWireRequest,
   writeReply,
 } from "../helpers/fake-model-transports.js";
-import { listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
 
 const state = useSandboxRegistryState("mxc-autoreview-duplex-");
 const api = "openai-completions";
@@ -141,12 +141,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       }
     });
     const origin = await listenLoopback(server);
-    resources.defer(async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    });
+    resources.defer(() => closeHttpServer(server));
     const provider = buildFakeProvider(api, origin);
     const model = provider.config.models[0]!.id;
     const config = createConfig(

@@ -14,6 +14,12 @@ import { shellEscape } from "./remote-shell-command.js";
 import { SkillFrameReader } from "./skill-frame-reader.js";
 
 type Exchange = NonNullable<OpenClawPluginToolSandbox["runInstalledSkillExchange"]>;
+type Channel = Parameters<Parameters<Exchange>[1]>[0];
+const VERIFICATION_LIMIT = 4_096;
+const verificationFailed = () =>
+  new Error(
+    "Installed skill verification failed. Install the matching native skill for this sandbox.",
+  );
 
 export function bindInstalledSkillExchange(
   backend: SandboxBackendHandle,
@@ -25,7 +31,11 @@ export function bindInstalledSkillExchange(
   assertInvocationCurrent: () => void,
   executionScopeKey?: string,
 ): Exchange {
-  return async (options, action) => {
+  const run = async <T>(
+    options: Parameters<Exchange>[0],
+    action: (channel: Channel) => Promise<T>,
+    expected?: Buffer,
+  ): Promise<T> => {
     const { maxReadBytes, maxWriteBytes } = options;
     const selected = roots[options.skillName];
     const assertInstallation = checks.get(options.skillName);
@@ -120,6 +130,7 @@ export function bindInstalledSkillExchange(
       assertLaunch();
       const stderr: Buffer[] = [];
       let stderrBytes = 0;
+      let verifiedBytes = 0;
       run = await supervisor.spawn({
         mode: "child",
         scopeKey,
@@ -134,14 +145,20 @@ export function bindInstalledSkillExchange(
         assertCurrent: assertLaunch,
         onStdoutRaw(chunk) {
           try {
-            frames.push(chunk);
+            if (expected) {
+              if (!expected.subarray(verifiedBytes, verifiedBytes + chunk.length).equals(chunk))
+                throw verificationFailed();
+              verifiedBytes += chunk.length;
+            } else {
+              frames.push(chunk);
+            }
           } catch (error) {
             lifetime.abort(error);
           }
         },
         onStderrRaw(chunk) {
           stderrBytes += chunk.length;
-          if (stderrBytes > 64_000) {
+          if (stderrBytes > (expected ? VERIFICATION_LIMIT : 64_000)) {
             lifetime.abort(new Error("Installed skill diagnostics exceed the byte limit."));
           } else {
             stderr.push(Buffer.from(chunk));
@@ -165,6 +182,8 @@ export function bindInstalledSkillExchange(
           if (result.reason !== "exit" || code === null) {
             throw new Error("Installed skill exited without a normal process result.");
           }
+          if (expected && (code !== 0 || verifiedBytes !== expected.length))
+            throw verificationFailed();
           return { code, stderr: Buffer.concat(stderr).toString("utf8") };
         })
         .finally(() => exited.abort());
@@ -251,5 +270,24 @@ export function bindInstalledSkillExchange(
       lifetime.abort(closed);
       await settle(finished);
     }
+  };
+  return async (options, action) => {
+    const command = { ...options, args: [...options.args] };
+    const verification = command.verify;
+    if (verification) {
+      if (
+        !verification.expectedStdout ||
+        Buffer.byteLength(verification.expectedStdout) > VERIFICATION_LIMIT
+      ) {
+        throw new Error("Expected a bounded installed skill verification token.");
+      }
+      // A verifier prints a bare token and exits. Its process needs the same cancellation owner as the review.
+      await run(
+        { ...command, args: [...verification.args] },
+        ({ finish }) => finish(),
+        Buffer.from(verification.expectedStdout),
+      );
+    }
+    return run(command, action);
   };
 }

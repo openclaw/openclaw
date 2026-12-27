@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withPluginExecCall } from "../plugin-session-exec.js";
 import type {
   SandboxBackendHandle,
@@ -37,6 +40,7 @@ describe("installed skill records", () => {
   });
 });
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const root = "C:\\protected\\fixture";
 const options = {
   skillName: "fixture",
@@ -46,12 +50,12 @@ const options = {
   maxWriteBytes: 128,
 };
 
-function fixture(source: string, authority = new AbortController()) {
+function fixture(source: string, authority = new AbortController(), probe = source) {
   const attest = vi.fn<SandboxInstalledSkillAttestation["assertCommand"]>();
   const selected = new Set([attest]);
   const finalizeExec = vi.fn();
-  const buildExecSpec = vi.fn<SandboxBackendHandle["buildExecSpec"]>(async () => ({
-    argv: [process.execPath, "-e", source],
+  const buildExecSpec = vi.fn<SandboxBackendHandle["buildExecSpec"]>(async ({ argv }) => ({
+    argv: [process.execPath, "-e", argv?.at(-1) === "verify" ? probe : source],
     env: {},
     stdinMode: "pipe-open",
     finalizeToken: 1,
@@ -182,3 +186,66 @@ it.each([
     );
   },
 );
+
+const verifiedOptions = { ...options, verify: { args: ["verify"], expectedStdout: "receipt" } };
+
+it("settles the exact finite verifier before starting the same installed executable", async () => {
+  const { run, buildExecSpec, attest, finalizeExec } = fixture(
+    "process.stdout.write('done\\n')",
+    undefined,
+    "process.stdout.write('receipt')",
+  );
+  await run(verifiedOptions, async (channel) => {
+    expect(finalizeExec).toHaveBeenCalledTimes(1);
+    expect(await channel.readFrame()).toBe("done");
+    return channel.finish();
+  });
+  expect(buildExecSpec.mock.calls.map(([spec]) => spec.argv)).toEqual(
+    ["verify", "review"].map((arg) => [root + "\\scripts\\fixture.exe", arg]),
+  );
+  expect(attest).toHaveBeenCalledTimes(2);
+  expect(finalizeExec).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  "process.stdout.write('receip')",
+  "process.stdout.write('receipt\\n')",
+  "process.stdout.write('receipt'); process.exitCode=2",
+])(
+  "rejects an incomplete token, extra bytes or a nonzero verification exit before review",
+  async (probe) => {
+    const { run, buildExecSpec, finalizeExec } = fixture("", undefined, probe);
+    const action = vi.fn();
+    await expect(run(verifiedOptions, action)).rejects.toThrow(/verification failed/);
+    expect(action).not.toHaveBeenCalled();
+    expect(buildExecSpec).toHaveBeenCalledTimes(1);
+    expect(finalizeExec).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+  },
+);
+
+it("cancels a live finite verifier that has emitted its token and remains alive on EOF", async () => {
+  const marker = path.join(tempDirs.make("skill-verifier-"), "pid");
+  const source =
+    "process.stdout.write('receipt'); process.stdin.resume(); process.stdin.on('end', () => require('node:fs').writeFileSync(" +
+    JSON.stringify(marker) +
+    ",String(process.pid))); setInterval(() => {},1000);";
+  const authority = new AbortController();
+  const { run, buildExecSpec, finalizeExec } = fixture("", authority, source);
+  const action = vi.fn();
+  const pending = run(verifiedOptions, action);
+  try {
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 5000 });
+    const pid = Number(readFileSync(marker, "utf8"));
+    expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+    process.kill(pid, 0);
+    authority.abort(new Error("Receipt verification interrupted"));
+    await expect(pending).rejects.toThrow(/interrupted/);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(action).not.toHaveBeenCalled();
+    expect(buildExecSpec).toHaveBeenCalledTimes(1);
+    expect(finalizeExec).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+  } finally {
+    authority.abort();
+    await pending.catch(() => {});
+  }
+});
