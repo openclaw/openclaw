@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
@@ -125,6 +122,7 @@ import type {
   PluginHookBeforePromptBuildResult,
   PluginHookRegistration,
 } from "../src/plugins/types.js";
+import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
 const MARKER_OPEN = '<dropped_plugin_context hook="before_prompt_build">';
 const MARKER_CLOSE = "</dropped_plugin_context>";
@@ -272,72 +270,68 @@ async function runCliPromptBuild(
   specs: HookSpec[],
   options: { failBeforeDispatch?: boolean } = {},
 ): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-proof-201-cli-"));
-  process.env.OPENCLAW_STATE_DIR = dir;
-  const sessionFile = path.join(dir, "agents", "main", "sessions", "proof-session.jsonl");
-  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
-  fs.writeFileSync(
-    sessionFile,
-    `${JSON.stringify({
-      type: "session",
-      version: CURRENT_SESSION_VERSION,
-      id: "proof-session",
-      timestamp: new Date(0).toISOString(),
-      cwd: dir,
-    })}\n`,
-    "utf-8",
-  );
+  return withOpenClawTestState({ prefix: "openclaw-proof-201-cli-" }, async (state) => {
+    const dir = state.stateDir;
+    const sessionFile = await state.writeText(
+      "agents/main/sessions/proof-session.jsonl",
+      `${JSON.stringify({
+        type: "session",
+        version: CURRENT_SESSION_VERSION,
+        id: "proof-session",
+        timestamp: new Date(0).toISOString(),
+        cwd: dir,
+      })}\n`,
+    );
 
-  const backend = buildDefaultTestCliBackend();
-  const runtimeRegistry = createEmptyPluginRegistry();
-  runtimeRegistry.cliBackends.push({ pluginId: backend.pluginId, backend } as never);
-  setActivePluginRegistry(runtimeRegistry);
-  initializeGlobalHookRunner(buildRegistry(specs));
+    const backend = buildDefaultTestCliBackend();
+    const runtimeRegistry = createEmptyPluginRegistry();
+    runtimeRegistry.cliBackends.push({ pluginId: backend.pluginId, backend } as never);
+    setActivePluginRegistry(runtimeRegistry);
+    initializeGlobalHookRunner(buildRegistry(specs));
 
-  const runId = `proof-cli-${specs.length}${options.failBeforeDispatch ? "-predispatch" : ""}`;
-  // The CLI preparation path asserts live run authority before it resolves the
-  // skills prompt (cli-runner/prepare.ts -> resolveCliSkillsPrompt), so this
-  // scenario has to hold a real delegated-authority lease rather than the bare
-  // no-audit carrier. withTestRunAdmission owns real admission for the duration
-  // of the prepare call and releases it afterwards.
-  const admittedRunContext = createTestAdmittedRunContext(runId);
-  const runParams: Record<string, unknown> = {
-    sessionId: "proof-session",
-    sessionFile,
-    workspaceDir: dir,
-    prompt: "latest ask",
-    provider: "test-cli",
-    model: "test-model",
-    timeoutMs: 1_000,
-    runId,
-    admittedRunContext,
-    config: {},
-  };
-  if (options.failBeforeDispatch) {
-    // Cold-transcript restoration now reads sessionTarget before hook preparation.
-    // Fail the actual history read through a caller-owned in-memory session,
-    // inside the preparation catch and before any hook is dispatched.
-    const manager = SessionManager.inMemory();
-    const getBranch = manager.getBranch.bind(manager);
-    let firstHistoryRead = true;
-    manager.getBranch = (...args) => {
-      if (firstHistoryRead) {
-        firstHistoryRead = false;
-        throw new Error(`pre-dispatch preparation failed: ${SECRET}`);
-      }
-      return getBranch(...args);
+    const runId = `proof-cli-${specs.length}${options.failBeforeDispatch ? "-predispatch" : ""}`;
+    // The CLI preparation path asserts live run authority before it resolves the
+    // skills prompt (cli-runner/prepare.ts -> resolveCliSkillsPrompt), so this
+    // scenario has to hold a real delegated-authority lease rather than the bare
+    // no-audit carrier. withTestRunAdmission owns real admission for the duration
+    // of the prepare call and releases it afterwards.
+    const admittedRunContext = createTestAdmittedRunContext(runId);
+    const runParams: Record<string, unknown> = {
+      sessionId: "proof-session",
+      sessionFile,
+      workspaceDir: dir,
+      prompt: "latest ask",
+      provider: "test-cli",
+      model: "test-model",
+      timeoutMs: 1_000,
+      runId,
+      admittedRunContext,
+      config: {},
     };
-    runParams.sessionManager = manager;
-  }
-  const prompt = await withTestRunAdmission({ admittedRunContext, runId }, async (context) => {
-    const prepared = await prepareCliRunContext({
-      ...runParams,
-      admittedRunContext: context,
-    } as never);
-    return prepared.params.prompt;
+    if (options.failBeforeDispatch) {
+      // Cold-transcript restoration now reads sessionTarget before hook preparation.
+      // Fail the actual history read through a caller-owned in-memory session,
+      // inside the preparation catch and before any hook is dispatched.
+      const manager = SessionManager.inMemory();
+      const getBranch = manager.getBranch.bind(manager);
+      let firstHistoryRead = true;
+      manager.getBranch = (...args) => {
+        if (firstHistoryRead) {
+          firstHistoryRead = false;
+          throw new Error(`pre-dispatch preparation failed: ${SECRET}`);
+        }
+        return getBranch(...args);
+      };
+      runParams.sessionManager = manager;
+    }
+    return withTestRunAdmission({ admittedRunContext, runId }, async (context) => {
+      const prepared = await prepareCliRunContext({
+        ...runParams,
+        admittedRunContext: context,
+      } as never);
+      return prepared.params.prompt;
+    });
   });
-  fs.rmSync(dir, { recursive: true, force: true });
-  return prompt;
 }
 
 async function main(): Promise<void> {
