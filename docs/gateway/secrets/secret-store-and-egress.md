@@ -117,6 +117,8 @@ When enabled, OpenClaw adds these values to non-durable Gateway-hosted exec envi
 
 When Secret Egress is enabled, these managed settings replace inherited uppercase and lowercase proxy routes. Clients that prefer lowercase variables, such as curl and Python `requests`, therefore use the authenticated Gateway proxy instead of an inherited route. Requests to destinations excluded by the traffic policy, or plain-HTTP requests outside the literal-loopback exception described below, may be refused even if the inherited route previously allowed them. `NO_PROXY` and `no_proxy` remain unchanged; clients that honor those bypass settings still bypass the proxy and receive no secret substitution. With Secret Egress disabled, inherited proxy routes are unchanged.
 
+Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command. Everything a command starts shares its access. If it leaves processes behind, that access ends when the last one OpenClaw tracks stops. If OpenClaw [tracks none of them](/gateway/background-process), it ends with the command.
+
 [Durable commands](/gateway/background-process#durable-processes) launch without
 these grants, sentinels, or proxy settings because grants end with the Gateway.
 The exec result reports the number of omitted credentials. Managed GitHub
