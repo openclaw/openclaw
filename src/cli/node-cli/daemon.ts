@@ -40,7 +40,10 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
-import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
+import {
+  hasEnvironmentFileSource,
+  omitProcessLocalServiceEnv,
+} from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
@@ -407,14 +410,21 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     title: "Node daemon runtime",
   });
   const shellCaEnv = omitProcessLocalServiceEnv(process.env);
-  const installedCaEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const proxyFromFile = hasEnvironmentFileSource(
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
+  );
+  const proxyUrl =
+    process.env.OPENCLAW_PROXY_URL ??
+    (proxyFromFile && process.platform === "linux" ? undefined : installedEnv.OPENCLAW_PROXY_URL);
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedCaEnv),
+      OPENCLAW_PROXY_URL: proxyUrl,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
-        resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
+        resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"),
       ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
@@ -525,6 +535,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
+              ...(proxyFromFile && proxyUrl !== undefined ? { OPENCLAW_PROXY_URL: "file" } : {}),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
                 ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }
                 : {}),

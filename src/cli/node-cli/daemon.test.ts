@@ -649,6 +649,31 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", undefined],
+    ["clears the saved URL", "inline", "", undefined, undefined],
+    ["leaves the file alone", "file", undefined, undefined, undefined],
+    ["replaces the URL in the file", "file", "http://new.local", "http://new.local", "file"],
+    ["clears the URL in the file", "file", "", undefined, "file"],
+  ] as const)(
+    "node proxy on reinstall: %s",
+    async (_case, source, shell, expected, expectedSource) => {
+      useLinuxPlatform();
+      vi.stubEnv("OPENCLAW_PROXY_URL", shell);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
+        environmentValueSources: { OPENCLAW_PROXY_URL: source },
+      });
+
+      await runNodeDaemonInstall({ force: true });
+
+      const plan = installedPlan();
+      expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);
+      expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+    },
+  );
+
+  it.each([
     { name: "keeps the installed system CA setting", expected: "1" },
     { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
     {
