@@ -359,6 +359,10 @@
       "destination": "/cli/onboard"
     },
     {
+      "source": "/gateway/multi-tenant-hosting",
+      "destination": "/gateway/security"
+    },
+    {
       "source": "/gateway/security/shrinkwrap",
       "destination": "/gateway/security/dependency-locking"
     },
@@ -1628,6 +1632,10 @@
     },
     {
       "source": "/cli/tasks",
+      "destination": "/automation#background-execution-and-workflows"
+    },
+    {
+      "source": "/plugins/reference/webhooks",
       "destination": "/automation#background-execution-and-workflows"
     },
     {
