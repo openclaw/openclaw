@@ -21,6 +21,7 @@ const otherReaders = {
 
 const dependencies: Record<string, Dependency> = {
   meta: "metadata",
+  timeouts: "both",
   env: "both",
   secrets: "both",
   auth: "both",

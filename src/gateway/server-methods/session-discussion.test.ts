@@ -24,7 +24,8 @@ vi.mock("../../plugins/session-discussion-registry.js", () => ({
   getSessionDiscussionProvider: mocks.getProvider,
 }));
 // mock-isolation: Capture title delegation without starting title generation or persistence workers.
-vi.mock("../dashboard-session-title.js", () => ({
+vi.mock(import("../dashboard-session-title.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   maybeGenerateSessionTitle: mocks.generateTitle,
 }));
 // mock-isolation: Capture title lifecycle notifications without starting Gateway broadcast workers.
@@ -160,27 +161,42 @@ describe("session discussion gateway methods", () => {
     );
   });
 
-  it("opens the discussion when title generation times out", async () => {
-    vi.useFakeTimers();
-    mockSession("session-timeout");
-    const generation = createDeferredCore<boolean>();
-    const generationStarted = createDeferredCore();
-    mocks.generateTitle.mockImplementation(() => {
-      generationStarted.resolve();
-      return generation.promise;
-    });
-    const registered = provider();
-    const responsePromise = invoke();
-    await generationStarted.promise;
-    await vi.advanceTimersByTimeAsync(10_000);
+  it.each([
+    [undefined, 10_000],
+    [500, 5_500],
+    [60_000, 65_000],
+  ] as const)(
+    "opens the discussion after the %s title budget and grace",
+    async (configured, waitMs) => {
+      vi.useFakeTimers();
+      mockSession("session-timeout");
+      const generation = createDeferredCore<boolean>();
+      const generationStarted = createDeferredCore();
+      mocks.generateTitle.mockImplementation(() => {
+        generationStarted.resolve();
+        return generation.promise;
+      });
+      const registered = provider();
+      const responsePromise = invoke(
+        "session.discussion.open",
+        { sessionKey },
+        {
+          timeouts: configured ? { "session-title": configured } : undefined,
+        },
+      );
+      await generationStarted.promise;
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      expect(registered.open).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
 
-    await expect(responsePromise).resolves.toMatchObject({
-      ok: true,
-      payload: { state: "available" },
-    });
-    expect(registered.open).toHaveBeenCalledOnce();
-    generation.resolve(false);
-  });
+      await expect(responsePromise).resolves.toMatchObject({
+        ok: true,
+        payload: { state: "available" },
+      });
+      expect(registered.open).toHaveBeenCalledOnce();
+      generation.resolve(false);
+    },
+  );
 
   it("returns a retryable error when the provider throws from open", async () => {
     const registered = provider();

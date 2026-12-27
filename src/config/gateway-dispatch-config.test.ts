@@ -47,6 +47,7 @@ it("reads only gateway dispatch fields from JSON5 config with includes and env v
       $include: "./gateway-base.json5",
       env: { vars: { OPENCLAW_GATEWAY_TOKEN: "inline-token" } },
       agents: { defaults: { timeoutSeconds: 42 }, entries: { ops: {} } },
+      timeouts: { "session-title": 55000 },
       plugins: { allow: ["vault"], entries: { vault: { enabled: true } },
         load: { paths: ["./plugins/vault"] } },
       session: { mainKey: "main-ops", store: "./sessions.json" },
@@ -61,6 +62,7 @@ it("reads only gateway dispatch fields from JSON5 config with includes and env v
   expect(config).toMatchObject({
     gateway: { port: 18888, auth: { mode: "token", token: "inline-token" } },
     agents: { defaults: { timeoutSeconds: 42 } },
+    timeouts: { "session-title": 55_000 },
     session: { mainKey: "main" },
   });
   expect(config.agents?.entries).toEqual({ ops: {} });

@@ -7,6 +7,7 @@ import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/dia
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 
 const runIsolatedCompletion = vi.hoisted(() => vi.fn());
 const resolveSimpleCompletionSelectionForAgent = vi.hoisted(() => vi.fn());
@@ -224,16 +225,68 @@ describe("generateConversationLabel", () => {
     },
   );
 
-  it("uses one explicit model, timeout, and the utility temperature when supplied", async () => {
-    await generate({ modelRef: "anthropic/claude-haiku@team", timeoutMs: 900 });
+  it.each([
+    [undefined, undefined, 15_000],
+    [500, undefined, 500],
+    [45_000, undefined, 45_000],
+    [45_000, 900, 900],
+  ] as const)(
+    "dispatches configured %s or explicit %s milliseconds",
+    async (configured, timeoutMs, expected) => {
+      vi.useFakeTimers();
+      try {
+        await generate({
+          cfg: { timeouts: configured ? { "session-title": configured } : undefined },
+          modelRef: "anthropic/claude-haiku@team",
+          timeoutMs,
+        });
+        expectCompletion({
+          provider: "anthropic",
+          model: "claude-haiku",
+          authProfileId: "team",
+          timeoutMs: expected,
+          streamParams: { temperature: 0.2 },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
-    expectCompletion({
-      provider: "anthropic",
-      model: "claude-haiku",
-      authProfileId: "team",
-      timeoutMs: 900,
-      streamParams: { temperature: 0.2 },
-    });
+  it("spends only the remaining budget on the main model and aborts it at the original deadline", async () => {
+    vi.useFakeTimers();
+    const started = createDeferredCore();
+    try {
+      runIsolatedCompletion
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(600);
+          throw unavailable();
+        })
+        .mockImplementationOnce(({ abortSignal }: { abortSignal: AbortSignal }) => {
+          started.resolve();
+          return new Promise((_, reject) => {
+            abortSignal.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  abortSignal.reason instanceof Error ? abortSignal.reason : new Error("Aborted"),
+                ),
+              { once: true },
+            );
+          });
+        });
+      const label = fallback({ cfg: { timeouts: { "session-title": 1_000 } } });
+      const rejected = expect(label).rejects.toThrow();
+      await started.promise;
+      expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+        ["gpt-mini", 1_000],
+        ["gpt-main", 400],
+      ]);
+      await vi.advanceTimersByTimeAsync(400);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["retired", "aborted"] as const)(

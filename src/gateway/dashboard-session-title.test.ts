@@ -340,7 +340,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
 
-  it("retries a historical session from the transcript's first user message", async () => {
+  it("titles a historical session from its first user message with the remaining budget", async () => {
+    vi.useFakeTimers();
     const entry = { ...baseEntry, systemSent: true };
     const transcript = createDeferredCore<{
       firstUserMessage: string;
@@ -351,9 +352,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
 
     const naming = maybeGenerateDashboardSessionTitle({
       ...titleParams(entry),
+      cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
       currentUserMessage: "Latest follow-up",
       userMessage: "Latest follow-up",
     });
+    await vi.advanceTimersByTimeAsync(300);
     expect(mocks.generate).not.toHaveBeenCalled();
     transcript.resolve({
       firstUserMessage: "Original release plan",
@@ -361,7 +364,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     });
     await expect(naming).resolves.toBe(true);
 
-    expect(mocks.generate.mock.calls[0]?.[0]?.userMessage).toBe("Original release plan");
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userMessage: "Original release plan", timeoutMs: 700 }),
+    );
   });
 
   it("does not persist a deterministic title when utility-only speculation fails", async () => {
@@ -427,6 +432,35 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each([400, 1_000])(
+    "does not restart the model budget after a %s ms retry wait",
+    async (elapsed) => {
+      vi.useFakeTimers();
+      const reply = createDeferredCore();
+      const first = pendingLabel(true);
+      const pending = maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        retryAfter: reply.promise,
+      });
+      await first.started;
+      first.reject(new Error("Utility temporarily unavailable"));
+      await vi.advanceTimersByTimeAsync(elapsed);
+      if (elapsed < 1_000) {
+        reply.resolve();
+        await expect(pending).resolves.toBe(true);
+        expect(mocks.generate.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+          1_000, 600,
+        ]);
+      } else {
+        await expect(pending).resolves.toBe(false);
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        reply.resolve();
+        expect(mocks.generate).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   it("does not write into a reset session generation", async () => {
     mockSessionUpdate({ ...baseEntry, sessionId: "session-2" });
 
@@ -435,12 +469,19 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.generate).toHaveBeenCalledOnce();
   });
 
-  it.each(["generated", "fallback", "background owner"])(
-    "persists a late title after the worktree caller stops waiting (%s)",
-    async (outcome) => {
+  it.each([
+    ["generated", undefined, 30_000],
+    ["fallback", 500, 5_500],
+    ["background owner", 60_000, 65_000],
+  ] as const)(
+    "persists a late title after the worktree caller stops waiting (%s, configured %s)",
+    async (outcome, configured, waitMs) => {
       vi.useFakeTimers();
       const naming = pendingLabel();
-      const params = titleParams();
+      const params = {
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: configured ? { "session-title": configured } : undefined },
+      };
       const backgroundFirst = outcome === "background owner";
       const original = backgroundFirst ? maybeGenerateDashboardSessionTitle(params) : undefined;
       const { onError, onTitleStateChanged, worktree } = worktreeRequest({
@@ -450,9 +491,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const background = original ?? maybeGenerateDashboardSessionTitle(params);
 
       await naming.started;
-      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
       expect(onError).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(22_000);
+      await vi.advanceTimersByTimeAsync(1);
       await expect(worktree).resolves.toBeUndefined();
       expect(onError).toHaveBeenCalledOnce();
       expect(mocks.patch).not.toHaveBeenCalled();
@@ -469,7 +510,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       );
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
       expectCalls(1, mocks.patch);
-      expectCalls(outcome !== "fallback" ? 1 : 2, mocks.generate);
+      expectCalls(1, mocks.generate);
     },
   );
 

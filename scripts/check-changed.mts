@@ -818,6 +818,12 @@ export function createChangedCheckPlan(
         (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
     )
   ) {
+    add("configurable timeouts", [
+      "check:configurable-timeouts",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
     add("test timeout race ratchet", [
       "check:test-timeout-race-ratchet",
       ...(options.staged ? ["--staged"] : []),

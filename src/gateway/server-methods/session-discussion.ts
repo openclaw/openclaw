@@ -8,7 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getSessionDiscussionProvider } from "../../plugins/session-discussion-registry.js";
-import { maybeGenerateSessionTitle } from "../dashboard-session-title.js";
+import { maybeGenerateSessionTitle, sessionTitleWaitMs } from "../dashboard-session-title.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { hasExplicitSessionName } from "../session-title-state.js";
@@ -71,9 +71,14 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       warn(error);
       return false;
     });
-    await raceWithTimeout(observedTitleRequest, DISCUSSION_TITLE_TIMEOUT_MS, () => false, {
-      ref: false,
-    });
+    await raceWithTimeout(
+      observedTitleRequest,
+      sessionTitleWaitMs(cfg, DISCUSSION_TITLE_TIMEOUT_MS),
+      () => false,
+      {
+        ref: false,
+      },
+    );
   } catch (error) {
     warn(error);
   }

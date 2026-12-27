@@ -181,7 +181,8 @@ describe("sessions.title.prepare", () => {
       model: "title-test/primary",
     };
     const client = connectedClient(ownerId);
-    const running = prepare(params, cfg, client).then(
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const running = prepare(params, { ...cfg, timeouts: { "session-title": 1_000 } }, client).then(
       (respond) => ({ respond }),
       (error: unknown) => ({ error }),
     );
@@ -189,12 +190,14 @@ describe("sessions.title.prepare", () => {
       await entered.promise;
       params.message = "Replacement title request";
       params.model = "title-test/blocked";
+      vi.advanceTimersByTime(300);
       resume.resolve();
       const result = await running;
       expect(result).toHaveProperty("respond");
       expect(mocks.runIsolatedCompletion).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           prompt: expect.stringContaining("Original title request"),
+          timeoutMs: 700,
         }),
       );
       expect(releases).toHaveLength(1);
@@ -203,6 +206,7 @@ describe("sessions.title.prepare", () => {
       resume.resolve();
       await running;
       spy.mockRestore();
+      vi.useRealTimers();
     }
   });
 

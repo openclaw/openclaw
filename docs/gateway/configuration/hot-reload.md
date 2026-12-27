@@ -49,6 +49,8 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 ### What hot-applies vs what needs a restart
 
+Changes to `timeouts` require a Gateway restart.
+
 In `hybrid` mode, the Gateway restarts itself when one of these settings changes:
 
 | Category            | Settings that restart the Gateway                                                                                                                                       |
