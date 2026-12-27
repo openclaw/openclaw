@@ -108,23 +108,29 @@ describe("runCapability video", () => {
     expect(result.decision.attachmentDispositions).toEqual({ 0: { kind } });
   });
 
-  it("prefers the configured video input over automatic video descriptions", async () => {
-    const describeVideo = vi.fn(async () => ({ text: "description", model: "other" }));
-    const result = await runVideo(
-      { id: "moonshot", capabilities: ["video"], describeVideo },
-      {
-        models: {
-          providers: {
-            ...nativeVideoConfig().models?.providers,
-            ...videoConfig().models?.providers,
+  it.each([false, true])(
+    "prefers native video unless descriptions are explicit: %s",
+    async (explicit) => {
+      const describeVideo = vi.fn(async () => ({ text: "description", model: "other" }));
+      const result = await runVideo(
+        { id: "moonshot", capabilities: ["video"], describeVideo },
+        {
+          tools: explicit ? videoConfig().tools : undefined,
+          models: {
+            providers: {
+              ...nativeVideoConfig().models?.providers,
+              ...videoConfig().models?.providers,
+            },
           },
         },
-      },
-      nativeModel,
-    );
-    expect(result.decision.attachmentDispositions).toEqual({ 0: { kind: handoff } });
-    expect(describeVideo).not.toHaveBeenCalled();
-  });
+        nativeModel,
+      );
+      expect(result.decision.attachmentDispositions).toEqual({
+        0: { kind: explicit ? "handled" : handoff },
+      });
+      expect(describeVideo).toHaveBeenCalledTimes(explicit ? 1 : 0);
+    },
+  );
 
   it("hands off every local video despite the default understanding attachment limit", async () => {
     await withVideoFixture("openclaw-video-first", async (first) => {

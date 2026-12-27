@@ -667,7 +667,14 @@ async function runCapabilityForAttachments(
       modelId: params.activeModel?.model ?? "",
       api: params.activeModel?.api,
     });
-  if (nativeVideo && !params.request && selection.selected.every(nativeDeliverable)) {
+  if (
+    nativeVideo &&
+    !params.request &&
+    !config.enabled &&
+    !config.prompt &&
+    !config.preferredModel &&
+    selection.selected.every(nativeDeliverable)
+  ) {
     return await handOffToNativeModel(activeProvider);
   }
   if (!automaticAudio && resolvedEntries.length === 0) {

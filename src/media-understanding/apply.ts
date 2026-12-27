@@ -79,6 +79,7 @@ export async function applyMediaUnderstanding(params: {
   if (
     active?.model &&
     params.processingMode !== "files-only" &&
+    params.processingMode !== "audio-only" &&
     audio?.enabled !== false &&
     !isTranscriptCommand(ctx, senderText) &&
     !cfg.tools?.media?.models?.length &&
@@ -93,12 +94,13 @@ export async function applyMediaUnderstanding(params: {
     })
   ) {
     ctx.media = media.map((fact) =>
-      fact.path &&
+      (fact.path || fact.url?.startsWith("media://inbound/")) &&
+      !fact.nativeAudio &&
       !fact.source &&
       !fact.transcribed &&
       !fact.hydrationSuppressed &&
       normalizeMimeType(fact.contentType) === "audio/ogg"
-        ? { ...fact, nativeAudio: true as const }
+        ? { ...fact, nativeAudio: true as const, audioUpload: true as const }
         : fact,
     );
   }
