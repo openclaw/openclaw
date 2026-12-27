@@ -374,7 +374,7 @@ it.each([
         await expect(ready).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
       } else {
         await expect(ready).rejects.toMatchObject({
-          name: "StateDatabaseAccessError",
+          name: "StateDatabaseOfflineMaintenanceError",
           message: expect.stringContaining(databasePath),
         });
       }
