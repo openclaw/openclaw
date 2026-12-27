@@ -117,7 +117,6 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
     if (!binding) {
       throw invalidInput("Plugin state operations require host-owned stores.");
     }
-    binding.admit?.();
     binding.assertCurrent?.();
     return binding;
   };
@@ -183,6 +182,11 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
     }
     authority?.assertCurrent();
   };
+  const admit = () => {
+    for (const binding of allBindings) {
+      binding.admit?.();
+    }
+  };
   const select = (indices: readonly number[]) =>
     [...new Set(indices)].map((index) => {
       const binding = Number.isSafeInteger(index) ? bindings[index] : undefined;
@@ -195,9 +199,6 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
   let preparedEmptyShortcut = false;
   return {
     async execute(command, options) {
-      for (const binding of allBindings) {
-        binding.admit?.();
-      }
       assertActive();
       const writes = select(options.writeStores);
       const emptyStores = options.ifEmpty ? select([options.ifEmpty.store]) : [];
@@ -250,6 +251,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         const result = await executePluginStateOperationInWorker(
           {
             context,
+            admit,
             assertActive,
             sessionEntryCurrent,
             ...handler,

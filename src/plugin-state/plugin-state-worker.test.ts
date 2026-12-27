@@ -392,7 +392,11 @@ it.for(["revoked", "closing"])(
         ).rejects.toMatchObject({ code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" });
       }
       release.resolve();
-      await expect(pending).resolves.toMatchObject({ ok: true, value: { value: "owner" } });
+      await expect(pending).resolves.toMatchObject(
+        mode === "revoked"
+          ? { ok: false, error: { code: "PLUGIN_STATE_READ_FAILED", cause: revoked } }
+          : { ok: true, value: { value: "owner" } },
+      );
       await closing;
       if (mode === "closing") {
         expect(events).toEqual(["read", "retired"]);
@@ -472,7 +476,7 @@ it("observes a nonresident key while another connection holds the writer", async
   expect(await store.lookup("1")).toBe(2);
 });
 
-it("settles a contended compareDelete admitted before its owner is revoked", async ({ state }) => {
+it("revalidates contended compareDelete and rolls back refused transactions", async ({ state }) => {
   const revoked = new Error("plugin owner revoked after dispatch");
   const owner = authority(revoked);
   const store = createPluginStateKeyedStore<string>(
@@ -525,13 +529,20 @@ it("settles a contended compareDelete admitted before its owner is revoked", asy
     ]);
     owner.revoke();
     foreign.release();
-    await expect(pending).resolves.toEqual({ ok: true, value: { status: "applied" } });
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PLUGIN_STATE_WRITE_FAILED" },
+    });
   } finally {
     dispatch.mockRestore();
     foreign.close();
     await pending;
     owner.restore();
   }
+  expect(await store.lookup("workspace")).toBe("owner");
+  const nextOwner = holdForeignWriter(captured);
+  nextOwner.close();
+  await expect(execute()).resolves.toEqual({ status: "applied" });
   expect(await store.lookup("workspace")).toBeUndefined();
 });
 

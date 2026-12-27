@@ -77,6 +77,7 @@ export async function capturePluginStateNativeBindingFacts(
       ...scope,
       env: options.env,
       context,
+      admit: store.admit,
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });

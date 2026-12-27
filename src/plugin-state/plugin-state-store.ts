@@ -196,12 +196,9 @@ function createAsyncKeyedStore<T>(
     pluginId: prepared.pluginId,
     namespace: prepared.namespace,
     env: prepared.env,
+    admit,
     assertActive,
     sessionEntryCurrent,
-  };
-  const admitted = () => {
-    admit?.();
-    return scope;
   };
 
   const store: Required<PluginStateKeyedStore<T, 2>> = {
@@ -210,7 +207,7 @@ function createAsyncKeyedStore<T>(
     deleteKeys: (keys, options) => deletePluginStateKeys(store, keys, options?.alsoFrom),
     observe: async (key) => {
       const observation = await observePluginStateInWorker({
-        ...admitted(),
+        ...scope,
         key: validateKey(key, "lookup"),
       });
       // SAFETY: The namespace's JSON value type is caller-owned, as with lookup.
@@ -235,7 +232,7 @@ function createAsyncKeyedStore<T>(
         };
       });
       const common = {
-        ...admitted(),
+        ...scope,
         key: normalizedKey,
         comparison,
         conditions,
@@ -287,7 +284,7 @@ function createAsyncKeyedStore<T>(
         prepared.namespace,
       );
       await registerPluginStateInWorker({
-        ...admitted(),
+        ...scope,
         ...entry,
         assertCurrent: opts?.assertCurrent,
         maxEntries: prepared.maxEntries,
@@ -303,7 +300,7 @@ function createAsyncKeyedStore<T>(
         prepared.namespace,
       );
       return await registerPluginStateIfAbsentInWorker({
-        ...admitted(),
+        ...scope,
         maxEntries: prepared.maxEntries,
         overflowPolicy: prepared.overflowPolicy,
         ...entry,
@@ -324,32 +321,32 @@ function createAsyncKeyedStore<T>(
         },
       });
       return await deletePluginStateIfEqualInWorker({
-        ...admitted(),
+        ...scope,
         key: normalizedKey,
         expected,
       });
     },
     lookup: async (key) => {
-      const input = { ...admitted(), key: validateKey(key, "lookup") };
+      const normalizedKey = validateKey(key, "lookup");
       // SAFETY: This namespace stores the caller's serialized JSON value type.
-      return (await lookupPluginStateInWorker(input)) as T | undefined;
+      return (await lookupPluginStateInWorker({ ...scope, key: normalizedKey })) as T | undefined;
     },
     lookupMany: async (keys) => {
-      const input = { ...admitted(), keys: prepareLookupKeys(keys) };
+      const normalizedKeys = prepareLookupKeys(keys);
       // SAFETY: Successful slots carry this namespace's caller-selected JSON value type.
-      return (await lookupManyPluginStateInWorker(input)) as Array<
+      return (await lookupManyPluginStateInWorker({ ...scope, keys: normalizedKeys })) as Array<
         Result<T | undefined, PluginStateStoreError>
       >;
     },
     consume: async (key) => {
-      const input = { ...admitted(), key: validateKey(key, "consume") };
+      const normalizedKey = validateKey(key, "consume");
       // SAFETY: The atomically consumed value has this namespace's caller-selected JSON type.
-      return (await consumePluginStateInWorker(input)) as T | undefined;
+      return (await consumePluginStateInWorker({ ...scope, key: normalizedKey })) as T | undefined;
     },
     delete: async (key, opts) => {
       const normalizedKey = validateKey(key, "delete");
       return await deletePluginStateInWorker({
-        ...admitted(),
+        ...scope,
         key: normalizedKey,
         assertCurrent: opts?.assertCurrent,
         signal: opts?.signal,
@@ -357,7 +354,7 @@ function createAsyncKeyedStore<T>(
     },
     entries: async () => {
       const entries = await listPluginStateInWorker({
-        ...admitted(),
+        ...scope,
         signal: getAsyncWorkSignal(),
       });
       // SAFETY: Entries come from this namespace and retain the caller's JSON value type.
@@ -365,7 +362,7 @@ function createAsyncKeyedStore<T>(
     },
     entriesInKeyRange: async (range) => {
       const params = {
-        ...admitted(),
+        ...scope,
         keyStartInclusive: range.keyStartInclusive,
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
@@ -402,15 +399,15 @@ function createAsyncKeyedStore<T>(
         return entry;
       });
       return movePluginStateEntriesInWorker({
-        ...admitted(),
+        ...scope,
         sourceNamespace,
         entries,
         assertActive,
       });
     },
-    count: async () => await countPluginStateInWorker(admitted()),
+    count: async () => await countPluginStateInWorker(scope),
     clear: async () => {
-      await clearPluginStateInWorker(admitted());
+      await clearPluginStateInWorker(scope);
     },
   };
   return bindPluginStateNativeBindingStore(

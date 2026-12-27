@@ -143,11 +143,7 @@ function createPluginBlobStoreInternal<TMetadata>(
     defaultTtlMs,
   });
 
-  const scope = { pluginId, namespace, ...(env ? { env } : {}) };
-  const admitted = () => {
-    admit?.();
-    return scope;
-  };
+  const scope = { pluginId, namespace, admit, ...(env ? { env } : {}) };
   const prepareWrite = (
     key: string,
     bytes: Uint8Array,
@@ -168,7 +164,7 @@ function createPluginBlobStoreInternal<TMetadata>(
     });
     const ttlMs = validateTtl(opts?.ttlMs, "register") ?? defaultTtlMs;
     return {
-      ...admitted(),
+      ...scope,
       key: normalizedKey,
       bytes,
       metadataJson,
@@ -194,30 +190,30 @@ function createPluginBlobStoreInternal<TMetadata>(
     },
     async lookup(key) {
       return lookupPluginBlobInWorker<TMetadata>({
-        ...admitted(),
+        ...scope,
         key: validateKey(key, "lookup"),
       });
     },
     async entries() {
-      return listPluginBlobsInWorker<TMetadata>(admitted());
+      return listPluginBlobsInWorker<TMetadata>(scope);
     },
     async delete(key) {
       return deletePluginBlobInWorker({
-        ...admitted(),
+        ...scope,
         key: validateKey(key, "delete"),
       });
     },
     async deleteExpiredKey(key) {
       return deleteExpiredPluginBlobKeyInWorker<TMetadata>({
-        ...admitted(),
+        ...scope,
         key: validateKey(key, "sweep"),
       });
     },
     async deleteExpired() {
-      return deleteExpiredPluginBlobsInWorker<TMetadata>(admitted());
+      return deleteExpiredPluginBlobsInWorker<TMetadata>(scope);
     },
     async clear() {
-      await clearPluginBlobsInWorker(admitted());
+      await clearPluginBlobsInWorker(scope);
     },
   };
 }

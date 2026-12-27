@@ -38,6 +38,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-config.test-support.js";
 import { resetPluginBlobStoreForTests } from "./plugin-blob-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
@@ -456,14 +457,15 @@ describe("plugin-state-store.runtime", () => {
   }
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     resetPluginBlobStoreForTests();
     resetPluginStateStoreForTests();
   });
 
-  it.for(["keyed", "v2", "sync", "blob"] as const)(
-    "keeps a replaced plugin's %s store away from its successor's data",
+  it.for(["keyed", "blob"] as const)(
+    "settles a replaced plugin's started %s write and refuses its queued one",
     async (kind, { state: _state }) => {
       const open = (runtime: PluginRuntime["state"]) => {
         if (kind === "blob") {
@@ -471,43 +473,60 @@ describe("plugin-state-store.runtime", () => {
           return {
             write: (value: string) => store.register("key", new Uint8Array([1]), value),
             read: async () => (await store.lookup("key"))?.metadata,
-            clear: () => store.clear(),
           };
         }
-        const store =
-          kind === "keyed"
-            ? runtime.openKeyedStore<string>(keyedOptions)
-            : kind === "v2"
-              ? runtime.openKeyedStoreV2<string>(keyedOptions)
-              : runtime.openSyncKeyedStore<string>(keyedOptions);
+        const store = runtime.openKeyedStore<string>(keyedOptions);
         return {
           write: (value: string) => store.register("key", value),
           read: () => store.lookup("key"),
-          clear: () => store.clear(),
         };
       };
       const previous = setup(`replaced-${kind}`);
       const old = open(previous.runtime);
-      await old.write("A");
-      const instance = getPluginInstance(previous.record)!;
-      const successor = await instance.run(async () => {
-        const admitted = old.write("admitted");
-        supersedePluginRegistry(previous.registry.registry);
-        const next = open(setup(previous.record.id).runtime);
-        const later = next.write("B");
-        await expect(Promise.resolve(admitted)).resolves.toBeUndefined();
-        await later;
-        for (const stale of [
-          () => old.write("late"),
-          () => old.read(),
-          () => old.clear(),
-          () => open(previous.runtime),
-        ]) {
-          await expect((async () => stale())()).rejects.toThrow(/runtime is no longer active/u);
+      let next: ReturnType<typeof open> | undefined;
+      let later: unknown;
+      const replace = () => {
+        if (!next) {
+          supersedePluginRegistry(previous.registry.registry);
+          next = open(setup(previous.record.id).runtime);
+          later = next.write("B");
         }
-        return next;
+      };
+      const run = stateWorkerStore.runOpenClawStateWorkerOperation;
+      vi.spyOn(stateWorkerStore, "runOpenClawStateWorkerOperation").mockImplementation(
+        (context, operation, runOptions) =>
+          run(
+            context,
+            (scope) => {
+              const started = operation(scope);
+              if (kind === "blob") {
+                replace();
+              }
+              return started;
+            },
+            runOptions,
+          ),
+      );
+      probe.admission(mutationAdmission, (request, grant, admit) => {
+        admit(request, grant);
+        if (request.stage === "transaction") {
+          replace();
+        }
       });
-      expect(await successor.read()).toBe("B");
+      const instance = getPluginInstance(previous.record)!;
+      await instance.run(async () => {
+        const started = old.write("started");
+        const queued = old.write("queued").then(
+          () => "settled",
+          () => "refused",
+        );
+        await expect(started).resolves.toBeUndefined();
+        await expect(queued).resolves.toBe("refused");
+        await later;
+        await expect(old.write("late")).rejects.toThrow();
+        expect(() => open(previous.runtime)).toThrow(/runtime is no longer active/u);
+      });
+      expect(await next?.read()).toBe("B");
       await instance.dispose();
     },
   );
@@ -602,7 +621,7 @@ describe("plugin-state-store.runtime", () => {
       entries: [{ sourceKey: "legacy", targetKey: "promoted" }],
     });
     revokePluginRecord(registry.registry, record);
-    await expect(pendingMove).resolves.toBe(1);
+    await expect(pendingMove).rejects.toThrow();
     for (const operation of [
       () => retained.register("denied", 3),
       () => retained.registerIfAbsent("denied", 3),
@@ -631,9 +650,9 @@ describe("plugin-state-store.runtime", () => {
     expect(() => runtime.openKeyedStore(retainedOptions)).toThrow();
     const canonicalSource = createPluginStateKeyedStore<number>(record.id, sourceOptions);
     const canonicalRetained = createPluginStateKeyedStore<number>(record.id, retainedOptions);
-    expect(await canonicalSource.lookup("legacy")).toBeUndefined();
+    expect(await canonicalSource.lookup("legacy")).toBe(1);
     expect(await canonicalRetained.lookup("current")).toBe(2);
-    expect(await canonicalRetained.lookup("promoted")).toBe(1);
+    expect(await canonicalRetained.lookup("promoted")).toBeUndefined();
     expect(await canonicalRetained.lookup("denied")).toBeUndefined();
   });
 

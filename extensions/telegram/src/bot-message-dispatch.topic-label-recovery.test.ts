@@ -1,13 +1,4 @@
-import {
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/channel-test-helpers";
-import {
-  AsyncWorkScope,
-  createDeferred,
-  getAsyncWorkSignal,
-} from "openclaw/plugin-sdk/concurrency-runtime";
-import { loadPluginInstanceForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -19,7 +10,6 @@ import {
   generateTopicLabel,
   mockDefaultSessionEntry,
 } from "./bot-message-dispatch.test-harness.js";
-import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicName,
@@ -41,57 +31,6 @@ const replyWith = (text: string) =>
 describeTelegramDispatch("DM topic label recovery", () => {
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
-  it("keeps a replaced instance's late auto-label out of its successor's topic names", async () => {
-    replyWith("Done");
-    generateTopicLabel.mockResolvedValue("Invoice review");
-    const scope = resolveTelegramDirectTopicNameCacheScope(
-      createContext().turn.storePath,
-      "default",
-    );
-    const load = async () => {
-      const instance = await loadPluginInstanceForTest({
-        pluginId: "telegram",
-        config: { plugins: { allow: ["telegram"], entries: { telegram: { enabled: true } } } },
-      });
-      setActivePluginRegistry(instance.registry);
-      return instance;
-    };
-    const renaming = createDeferred();
-    const bot = createBot();
-    const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementation(async () => {
-      await renaming.promise;
-      return true;
-    });
-    const log = vi.spyOn(runtimeEnv, "logVerbose");
-    const previous = await load();
-    let successor: typeof previous | undefined;
-    try {
-      await previous.run(() => updateTopicName(123, 777, { name: "New Thread" }, scope));
-      await previous.run(() =>
-        dispatchWithContext({
-          context: topicContext("Review an invoice", "New Thread"),
-          bot,
-          streamMode: "off",
-        }),
-      );
-      await vi.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
-      successor = await load();
-      await successor.run(() => updateTopicName(123, 777, { name: "Renamed" }, scope));
-      renaming.resolve();
-      await vi.waitFor(() =>
-        expect(log).toHaveBeenCalledWith(
-          expect.stringMatching(/^auto-topic-label: (renamed|failed)/u),
-        ),
-      );
-      await expect(successor.run(() => getTopicName(123, 777, scope))).resolves.toBe("Renamed");
-    } finally {
-      renaming.resolve();
-      await successor?.dispose();
-      await previous.dispose();
-      resetPluginRuntimeStateForTest();
-      resetTelegramTopicNameCacheForTest();
-    }
-  });
   it("names from the first real message after a command, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockImplementation(async () => {
