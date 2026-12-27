@@ -5,6 +5,7 @@ import {
   getGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { notifyListeners } from "../shared/listeners.js";
 import type {
   ReplyOperation,
   SessionControllerMailboxClaim,
@@ -144,6 +145,14 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           input.putBack = true;
           mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
         } else {
+          if (
+            mailbox.replyTakeovers?.size &&
+            !claim.operation &&
+            input.taskTurnKind !== "direct" &&
+            (claim.failedBeforeExecution || input.custody.failure !== undefined)
+          ) {
+            notifyListeners(mailbox.replyTakeovers, undefined);
+          }
           retireSessionControllerInput(input);
         }
       }

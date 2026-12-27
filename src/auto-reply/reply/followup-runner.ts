@@ -653,6 +653,9 @@ export function createFollowupRunner(
       if (disposition.kind === "consumed") {
         if (claim) {
           claim.retryBeforeExecution = false;
+          if (!claim.operation && completion.kind === "failed") {
+            claim.failedBeforeExecution = true;
+          }
         }
         completeFollowupRunLifecycle(queued);
       }

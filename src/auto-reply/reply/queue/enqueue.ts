@@ -47,6 +47,9 @@ import {
   type QueueSettings,
 } from "./types.js";
 
+type QueuedInput = NonNullable<FollowupRun["controllerInput"]>;
+const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput) => void>();
+
 const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_IDS = 10_000;
 const QUEUE_DROP_OLD_CONTEXT_KEY = "queue:drop-old";
@@ -83,7 +86,7 @@ export function enqueueFollowupRun(
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
-  options: EnqueueFollowupRunOptions = {},
+  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (input: QueuedInput) => void } = {},
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
@@ -163,6 +166,16 @@ export function enqueueFollowupRun(
       goal.controllerInput!.payload = "unbound";
     }
     for (const goal of superseded) {
+      const previous = goal.controllerInput!;
+      const displaced = displacedGoals.get(previous);
+      if (displaced) {
+        displacedGoals.delete(previous);
+        try {
+          displaced(input);
+        } catch {
+          defaultRuntime.error?.("Could not defer the displaced goal continuation");
+        }
+      }
       completeFollowupRunLifecycle(goal);
     }
     if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
@@ -199,6 +212,15 @@ export function enqueueFollowupRun(
         inputInstance,
         expires: now + RECENT_MESSAGE_ID_TTL,
       });
+      const displaced = options.onGoalDisplaced;
+      if (displaced) {
+        displacedGoals.set(recentInput, (replacement) => {
+          if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+            mailbox.recentSources.delete(recentMessageIdKey);
+          }
+          displaced(replacement);
+        });
+      }
       const lifecycle = run.turnAdoptionLifecycle;
       if (lifecycle) {
         const onAbandoned = lifecycle.onAbandoned;

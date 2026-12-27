@@ -497,6 +497,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  retryFailure?: unknown;
   accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
@@ -605,6 +606,7 @@ export type SessionControllerMailboxClaim = {
   released: boolean;
   releaseRequested?: boolean;
   retryBeforeExecution?: boolean;
+  failedBeforeExecution?: true;
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
   personStreakBefore?: number;
 };
@@ -614,6 +616,7 @@ export type SessionControllerMailbox = {
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
+  replyTakeovers?: Set<() => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;

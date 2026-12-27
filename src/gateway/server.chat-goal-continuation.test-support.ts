@@ -45,7 +45,7 @@ export function registerGoalAutomaticContinuationCases(
   scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string },
   runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>,
   rpc: (
-    method: "chat.send" | "sessions.abort" | "sessions.goal.update",
+    method: "chat.send" | "chat.abort" | "sessions.abort" | "sessions.goal.update",
     params: Record<string, unknown>,
   ) => Promise<MockInstance<RespondFn>>,
   goalStart: (message: string) => Record<string, unknown>,
@@ -69,6 +69,70 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  it.each(["before", "after"] as const)(
+    "continues a Goal when the deleted message was queued %s successor selection",
+    async (when) => {
+      const runId = randomUUID();
+      const { sessionKey } = scope();
+      const queueMessage = async () => {
+        const queued = createDeferred();
+        const unsubscribe = onSessionLifecycleEvent((event) => {
+          if (event.sessionKey === sessionKey && event.reason === "agent.input.queued") {
+            queued.resolve();
+          }
+        });
+        onTestFinished(unsubscribe);
+
+        await runInDetachedAsyncContext(() =>
+          rpc("chat.send", {
+            sessionKey,
+            idempotencyKey: runId,
+            queueMode: "followup",
+            message: "Label the results too",
+          }),
+        );
+        await queued.promise;
+      };
+      runEmbeddedAgent.mockImplementationOnce(async (params) => {
+        if (when === "before") {
+          await queueMessage();
+        }
+        return result(params.sessionId);
+      });
+      const select = goalContinuation.enqueueTurnSuccessor;
+      let deleted: unknown;
+      let hadSuccessor: boolean | undefined;
+      using _ = vi
+        .spyOn(goalContinuation, "enqueueTurnSuccessor")
+        .mockImplementationOnce(async (params) => {
+          const enqueued = await select(params);
+          hadSuccessor = enqueued;
+          if (when === "after") {
+            await queueMessage();
+          }
+          const response = await runInDetachedAsyncContext(() =>
+            rpc("chat.abort", {
+              sessionKey,
+              runId,
+              discardPendingInput: true,
+            }),
+          );
+          deleted = response.mock.calls[0]?.[1];
+          return enqueued;
+        });
+      await start("Finish the checklist");
+      await expectDrained();
+      expect(hadSuccessor).toBe(when === "after");
+      expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
+      expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+      expect(runEmbeddedAgent.mock.calls[1]?.[0].inputProvenance?.sourceTool).toBe(
+        "session_goal_continue",
+      );
+      expect(userMessages()).toHaveLength(1);
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+    },
+  );
+
   it("continues a Goal past a yielded child whose delivery was discarded", async () => {
     const runId = randomUUID();
     await addSubagentRunForTests({

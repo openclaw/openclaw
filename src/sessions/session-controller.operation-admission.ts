@@ -7,15 +7,17 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   hasNetworkChildResult,
   markNetworkChildResult,
 } from "./session-controller.child-result.js";
-import type {
-  SessionControllerMailboxClaim,
-  SessionControllerOperation,
-  SessionControllerTurnKind,
+import {
+  sessionControllerOperationState,
+  type SessionControllerMailboxClaim,
+  type SessionControllerOperation,
+  type SessionControllerTurnKind,
 } from "./session-controller.contracts.js";
 import { notify } from "./session-controller.lifecycle-state.js";
 import {
@@ -97,6 +99,12 @@ export function installReplyOperationAdmission(
       markNetworkChildResult(operation);
     }
     mailboxClaim.operation = operation;
+  }
+  if (
+    owner.mailbox?.replyTakeovers?.size &&
+    operation[sessionControllerOperationState].turnKind !== "direct"
+  ) {
+    notifyListeners(owner.mailbox.replyTakeovers, undefined);
   }
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({

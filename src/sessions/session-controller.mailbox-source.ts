@@ -380,7 +380,10 @@ export function trackSessionControllerSourceWork(
     }
   };
   void work.then(settled, (error: unknown) => {
-    input.custody.failure ??= error;
+    const { custody } = input;
+    if (custody.failure === undefined || custody.failure === custody.retryFailure) {
+      custody.failure = error;
+    }
     settled();
   });
 }
@@ -624,6 +627,10 @@ export function holdSessionControllerSourceWithdrawal(
   const commit = (reason?: unknown): boolean => {
     if (released || input.cancelling) {
       return false;
+    }
+    const { custody } = input;
+    if (custody.retryFailure !== undefined && custody.failure === custody.retryFailure) {
+      custody.failure = undefined;
     }
     markSessionControllerInputRetiring(input);
     input.cancelling = true;

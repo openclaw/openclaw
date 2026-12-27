@@ -25,6 +25,7 @@ import {
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { registerListener } from "../../shared/listeners.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GoalContinuation, PlanFollowup } from "./goal-continuation.types.js";
@@ -50,16 +51,18 @@ type TurnSource = {
   operation: ReplyOperation;
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
-type SettledTurnSource = TurnSource & {
+type GoalTurn = TurnSource & { sourceRunId: string };
+type SettledTurnSource = GoalTurn & {
   result: EmbeddedAgentRunResult;
-  sourceRunId: string;
   admittedGoalId?: string;
 };
 type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
 type ParkedGoal = {
-  turn: TurnSource;
+  turn: GoalTurn;
+  queuedInputs?: WeakSet<SessionControllerInput>;
   goalId: string;
   holds: DisposableStack;
+  drop: () => void;
   settled: Map<string, SettledCommand>;
 };
 
@@ -232,6 +235,7 @@ export function hasQueuedGoalTurn(
   storePath: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
+  collect?: (input: SessionControllerInput) => void,
 ): boolean {
   return hasSessionControllerQueuedTurn(
     storePath,
@@ -240,16 +244,21 @@ export function hasQueuedGoalTurn(
     (input) =>
       commandInputs.has(input) ||
       (decision === "complete" && input.resolvingControl === "serialized"),
+    collect,
   );
 }
 
-async function hasPendingWork(params: TurnSource): Promise<boolean> {
+async function hasPendingWork(
+  params: TurnSource,
+  onQueued?: (input: SessionControllerInput) => void,
+): Promise<boolean> {
   const queued = () =>
     hasQueuedGoalTurn(
       "continue",
       params.storePath,
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,
+      onQueued,
     );
   if (queued()) {
     return true;
@@ -272,7 +281,7 @@ async function hasPendingWork(params: TurnSource): Promise<boolean> {
 }
 
 function enqueueTranscriptSuccessor(
-  params: SettledTurnSource,
+  params: GoalTurn,
   successor: Pick<
     FollowupRun,
     "goalContinuation" | "planFollowup" | "summaryLine" | "messageId"
@@ -323,6 +332,7 @@ function enqueueTranscriptSuccessor(
     strandedReplyRetry: undefined,
     stalledTurnRecovery: undefined,
   };
+  const goalId = successor.goalContinuation?.goalId;
   const enqueued = enqueueFollowupRun(
     params.queueKey,
     nudge,
@@ -330,7 +340,16 @@ function enqueueTranscriptSuccessor(
     "message-id",
     params.runFollowup,
     false,
-    { storePath: params.storePath },
+    {
+      storePath: params.storePath,
+      onGoalDisplaced: goalId
+        ? (input) => {
+            if (isSourceCurrent(params) && !isFollowupRunAborted(nudge)) {
+              parkGoal(params, goalId, [input], nudge);
+            }
+          }
+        : undefined,
+    },
   );
   if (enqueued) {
     runAfterReplyOperationClear(params.operation, () => {
@@ -345,12 +364,17 @@ function enqueueTranscriptSuccessor(
   return enqueued;
 }
 
-function parkGoal(params: TurnSource, goalId: string): void {
-  const source = params.base.queuedFollowupReplyDisposition;
+function parkGoal(
+  params: GoalTurn,
+  goalId: string,
+  queuedInputs?: SessionControllerInput[],
+  deliverySource = params.base,
+): void {
+  const source = deliverySource.queuedFollowupReplyDisposition;
   if (source?.kind === "drop") {
     return;
   }
-  const holds = new DisposableStack();
+  using holds = new DisposableStack();
   const retainAuthority = params.base.operatorAuthority?.retain;
   if (retainAuthority) {
     holds.defer(retainAuthority());
@@ -371,21 +395,48 @@ function parkGoal(params: TurnSource, goalId: string): void {
   const parked: ParkedGoal = {
     turn: { ...params, base, reader: undefined },
     goalId,
-    holds,
+    holds: holds.move(),
+    drop: () => dropIfCurrent(parked),
     settled: new Map(),
   };
   parkedGoals.set(params.sessionKey, parked);
+  watchQueuedInputs(parked, queuedInputs);
   const stopped = resolveFollowupAbortSignal(params.base);
   const signal = stopped
     ? AbortSignal.any([stopped, params.operation.abortSignal])
     : params.operation.abortSignal;
-  const onStop = () => {
-    if (parkedGoals.get(params.sessionKey) === parked) {
-      dropParkedGoal(params.sessionKey);
-    }
-  };
+  const onStop = parked.drop;
   signal.addEventListener("abort", onStop, { once: true });
-  holds.defer(() => signal.removeEventListener("abort", onStop));
+  parked.holds.defer(() => signal.removeEventListener("abort", onStop));
+}
+
+function dropIfCurrent(parked: ParkedGoal): void {
+  const { sessionKey } = parked.turn;
+  if (parkedGoals.get(sessionKey) === parked) {
+    dropParkedGoal(sessionKey);
+  }
+}
+
+function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] | undefined) {
+  if (!inputs?.length) {
+    return;
+  }
+  const { drop } = parked;
+  if (!parked.queuedInputs) {
+    parked.queuedInputs = new WeakSet();
+    void parked.turn.base.controllerInput?.settlement.promise.catch(drop);
+  }
+  for (const input of inputs) {
+    if (parked.queuedInputs.has(input)) {
+      continue;
+    }
+    parked.queuedInputs.add(input);
+    const listeners = (input.mailbox.replyTakeovers ??= new Set());
+    if (!listeners.has(drop)) {
+      parked.holds.defer(registerListener(listeners, drop));
+    }
+    void input.settlement.promise.catch(drop);
+  }
 }
 
 export function dropParkedGoal(sessionKey: string): void {
@@ -398,7 +449,8 @@ async function maybeContinueGoal(
   drain = false,
   parkedGoalId?: string,
 ): Promise<boolean> {
-  const { base, result } = params;
+  const { result, ...turn } = params;
+  const { base } = turn;
   if (
     !hasIndependentGoalSource(base) ||
     !endedNormally(result) ||
@@ -407,18 +459,44 @@ async function maybeContinueGoal(
   ) {
     return false;
   }
+  return continueGoal(turn, { ready: endedWithNothingPending(result), drain, parkedGoalId });
+}
+
+async function continueGoal(
+  params: GoalTurn,
+  options: { ready: boolean; drain: boolean; parkedGoalId?: string; withdrawal?: ParkedGoal },
+): Promise<boolean> {
+  const { drain, parkedGoalId, withdrawal } = options;
+  const { base, sessionKey } = params;
   const entry = await readSessionEntryReadOnlyInWorker(
     { storePath: params.storePath, sessionKey: params.sessionKey },
     undefined,
     params.reader,
   );
   const goal = entry?.goal;
-  if (!goal || (parkedGoalId && goal.id !== parkedGoalId) || !isSourceCurrent(params)) {
+  if (
+    !goal ||
+    (parkedGoalId && goal.id !== parkedGoalId) ||
+    !isSourceCurrent(params) ||
+    (withdrawal &&
+      !matchesSessionGeneration({ ...params.expectedSession, exact: "transcript" }, entry))
+  ) {
+    if (withdrawal) {
+      dropIfCurrent(withdrawal);
+    }
     return false;
   }
-  if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
-    if (isSourceCurrent(params)) {
-      parkGoal(params, goal.id);
+  let queuedInputs: SessionControllerInput[] | undefined;
+  const rememberQueue = (input: SessionControllerInput) => {
+    if (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct") {
+      (queuedInputs ??= []).push(input);
+    }
+  };
+  if (!options.ready || (await hasPendingWork(params, rememberQueue))) {
+    if (withdrawal) {
+      watchQueuedInputs(withdrawal, queuedInputs);
+    } else if (isSourceCurrent(params)) {
+      parkGoal(params, goal.id, queuedInputs);
     }
     return false;
   }
@@ -431,16 +509,24 @@ async function maybeContinueGoal(
           requiresWorker: Boolean(base.run.config?.cloudWorkers?.requiredProfile),
         })
       : undefined;
-  if (codexPlacement === "worker" && !base.operatorAuthority) {
-    return false;
-  }
   const continuation: GoalContinuation = {
     ...params.expectedSession,
     goalId: goal.id,
     ...(codexPlacement === "worker" ? { workerGoal: true as const } : {}),
     ...(codexPlacement === "local" ? { localCodexGoal: true as const } : {}),
   };
-  if (!isGoalContinuationCurrent(continuation, entry) || !isSourceCurrent(params)) {
+  if (withdrawal) {
+    if (parkedGoals.get(sessionKey) !== withdrawal) {
+      return false;
+    }
+    parkedGoals.delete(sessionKey);
+  }
+  using _ = withdrawal?.holds;
+  if (
+    (codexPlacement === "worker" && !base.operatorAuthority) ||
+    !isGoalContinuationCurrent(continuation, entry) ||
+    !isSourceCurrent(params)
+  ) {
     return false;
   }
   return enqueueTranscriptSuccessor(
@@ -492,6 +578,37 @@ export async function deliverGoalCommandResult<T>(
     if (command.input) {
       commandInputs.delete(command.input);
     }
+  }
+}
+
+export async function resumeGoalAfterWithdrawal(
+  sessionKey: string,
+  input: SessionControllerInput,
+): Promise<void> {
+  await input.settlement.promise;
+  const parked = parkedGoals.get(sessionKey);
+  if (!input.custody.rpcAccepted || !parked?.queuedInputs?.has(input)) {
+    return;
+  }
+  const { turn } = parked;
+  await turn.base.controllerInput?.settlement.promise;
+  if (parkedGoals.get(sessionKey) !== parked) {
+    return;
+  }
+  if (turn.operation.result?.kind !== "completed" || !isSourceCurrent(turn)) {
+    dropParkedGoal(sessionKey);
+    return;
+  }
+  try {
+    await continueGoal(turn, {
+      ready: true,
+      drain: true,
+      parkedGoalId: parked.goalId,
+      withdrawal: parked,
+    });
+  } catch (error) {
+    dropIfCurrent(parked);
+    throw error;
   }
 }
 
