@@ -135,13 +135,15 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
+// Match executor errors exactly as Antigravity prints them: a reply may explain or quote similar text.
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_TWO_LINE_NOTICE =
-  /(?:^|\n)⚠ ?(agent executor error: [^\n]*discarded due to a generation error\n([^\n]*\S))\s*$/;
+  /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\n([^\n]*\S))\s*$/;
 const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
-const AGY_BACKEND_ERROR = /^(?:agent executor error: .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_BACKEND_ERROR =
+  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
-  /^agent executor error: .*(A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
+  /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 // The second line may still be streaming, so any prefix of it counts.
 const matchAgyNotice = (text: string) => {
   const notice = AGY_TWO_LINE_NOTICE.exec(text);
@@ -652,6 +654,7 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let backendFailed = false;
+  let retriesExhausted = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -1951,9 +1954,8 @@ export async function runAcpHarnessAttempt(params: {
         // Antigravity has already retried, so another prompt would only repeat the failure.
         return {
           retry: false,
-          error: new Error(
-            `${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}. Choose another model, and check what this turn already did before you send the message again.`,
-          ),
+          exhausted: true,
+          error: new Error(`${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}`),
         };
       }
       if (!backend) {
@@ -2018,6 +2020,7 @@ export async function runAcpHarnessAttempt(params: {
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (backendError) {
       backendFailed = true;
+      retriesExhausted = backendError.exhausted === true && !approvalFailure;
       throw approvalFailure ?? backendError.error;
     }
     if (!text && preToolFallbackText) {
@@ -2234,6 +2237,21 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const replayMetadata = {
+    hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
+    replaySafe: replaySafe || (backendFailed && !interacted && toolUpdates.size === 0),
+  };
+  if (
+    retriesExhausted &&
+    (input.isFinalFallbackAttempt === true ||
+      !replayMetadata.replaySafe ||
+      replayMetadata.hadPotentialSideEffects)
+  ) {
+    // This error type stops model fallback, so use it only when no other model may answer.
+    failure = new AgentHarnessPreflightError(formatErrorMessage(failure), {
+      userMessage: `${params.label} ran out of retries before it could answer. Choose another model, and check what this turn already did before you send the message again.`,
+    });
+  }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -2273,10 +2291,7 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTargets: [],
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || (backendFailed && !interacted && toolUpdates.size === 0),
-    },
+    replayMetadata,
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,
