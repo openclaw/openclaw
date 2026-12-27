@@ -218,6 +218,11 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           "There is no conversation context to fork yet. Send a message in this thread first.",
         );
       }
+      if (operatorAuthority && parent.visibility === "draft") {
+        return commandReply(
+          "/fork is unavailable here. Use a supported channel thread, or Fork conversation in the OpenClaw app.",
+        );
+      }
       const forkKey = `agent:${agentId}:fork:${randomUUID()}`;
       if (operatorAuthority) {
         const resolveGatewayContext =

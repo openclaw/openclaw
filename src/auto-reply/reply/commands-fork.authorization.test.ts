@@ -271,6 +271,7 @@ it.each([
     undefined,
   ],
   ["forks for the chat's owner", ["operator.sessions.write"], "none", "self", undefined],
+  ["refuses the owner's Draft chat", ["operator.sessions.write"], "none", "self", undefined],
 ] as const)("linked Discord operator /fork %s", async (label, scopes, others, creator, sandbox) => {
   const records: SessionBindingRecord[] = [];
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>
@@ -323,6 +324,7 @@ it.each([
             id: fixture.admins[creator === "self" ? 0 : 1]!.profile.id,
           },
           ...(sandbox ? { sandbox } : {}),
+          ...(label.includes("Draft") ? { visibility: "draft" as const } : {}),
         },
       );
       await appendTranscriptMessage(
@@ -378,7 +380,11 @@ it.each([
       );
       const text = replies.map((reply) => reply.text).join("\n");
       if (label.startsWith("refuses")) {
-        expect(text).toMatch(/^OpenClaw did not fork this conversation\. Your role/);
+        expect(text).toMatch(
+          label.includes("Draft")
+            ? /^\/fork is unavailable here\./
+            : /^OpenClaw did not fork this conversation\. Your role/,
+        );
         expect(records).toEqual([]);
         expect(
           listSessionEntriesCore({ agentId: "main", storePath }).map((row) => row.sessionKey),
