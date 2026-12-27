@@ -865,6 +865,56 @@ describe("agent file requests", () => {
     expect(state.agentFileConflict).toBe(confirmed ? null : name);
   });
 
+  it("retires a restored file read when another file is selected before the save settles", async () => {
+    const name = "AGENTS.md";
+    const other = "SOUL.md";
+    const original = "a\r\nb";
+    const submitted = "xa\r\nb";
+    const saved = createDeferred<AgentsFilesSetResult>();
+    const soul = fileResult("soul");
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult(original, loadedHash))
+      .mockReturnValueOnce(saved.promise)
+      .mockResolvedValueOnce({ ...soul, file: { ...soul.file, name: other, path: other } })
+      .mockRejectedValueOnce(new Error("obsolete AGENTS read"));
+    const { actions, files, state, editor } = createFixture(request);
+    const select = createFileSelection(state, files);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "xa\nb");
+    const save = actions.onFileSave(name);
+    actions.onFileDraftChange(name, "a\nb");
+    select("research");
+    select("main");
+    const restoredRead = actions.onSelectFile(name);
+
+    expect(await actions.onSelectFile(other)).toBe(true);
+    const soulRead = state.agentFileRead;
+    expect(await soulRead).toEqual({ result: true });
+    expect(state.agentFileOutcome).toBe(soulRead);
+    const editors = state.agentFileEditors;
+    expect(editors[other]?.content).toBe("soul");
+
+    saved.resolve({ ok: true, ...fileResult(submitted, writtenHash) });
+    expect(await save).toBe(false);
+    expect(await restoredRead).toBe(false);
+    expect(request.mock.calls).toEqual([
+      ["agents.files.get", { agentId: "main", name }],
+      setCall(submitted),
+      ["agents.files.get", { agentId: "main", name: other }],
+    ]);
+    expect(state.agentFileActive).toBe(other);
+    expect(state.agentFilesLoading).toBe(false);
+    expect(state.agentFileRead).toBe(soulRead);
+    expect(state.agentFileOutcome).toBe(soulRead);
+    expect(state.agentFileEditors).toBe(editors);
+    expect(editor()).toMatchObject({
+      draft: original,
+      version: { hash: loadedHash },
+      workspace: "workspace",
+    });
+  });
+
   it("preserves textarea line endings from the new source after an ordinary save", async () => {
     const name = "AGENTS.md";
     const request = vi

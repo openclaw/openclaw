@@ -37,6 +37,7 @@ export type AgentFilesState = {
   connected: boolean;
   requestGeneration: number;
   agents: Pick<AgentCapability, "recordFile" | "files" | "ensureFiles" | "refreshFiles">;
+  agentFileActive: string | null;
   agentFilesLoading: boolean;
   agentFileRead: Promise<AgentFileOutcome> | null;
   agentFileOutcome: Promise<AgentFileOutcome> | null;
@@ -48,6 +49,7 @@ export type AgentFilesState = {
 
 export type AgentFilesViewState = Pick<
   AgentFilesState,
+  | "agentFileActive"
   | "agentFilesLoading"
   | "agentFileRead"
   | "agentFileOutcome"
@@ -56,7 +58,6 @@ export type AgentFilesViewState = Pick<
   | "agentFileConflict"
 > & {
   agentFilesList: AgentsFilesListResult | null;
-  agentFileActive: string | null;
 };
 
 export function hasAgentFileContent(
@@ -154,9 +155,7 @@ export type RetainedAgentFileDrafts = {
   conflict: string | null;
 };
 
-export function retainAgentFileDrafts(
-  state: AgentFilesState & { agentFileActive: string | null },
-): RetainedAgentFileDrafts | null {
+export function retainAgentFileDrafts(state: AgentFilesState): RetainedAgentFileDrafts | null {
   const entries = Object.entries(state.agentFileEditors).filter(
     ([name, file]) =>
       isAgentFileDirty(file) ||
@@ -214,7 +213,13 @@ async function requestAgentFile(
   const afterWrite = state.agentFileEditors[name]?.afterWrite;
   if (afterWrite) {
     await afterWrite;
-    if (!isConnected() || state[busy] || state.agentFileEditors[name]?.afterWrite !== afterWrite) {
+    const readsSelection = operation.kind === "read" && operation.resolution === undefined;
+    if (
+      !isConnected() ||
+      state[busy] ||
+      state.agentFileEditors[name]?.afterWrite !== afterWrite ||
+      (readsSelection && state.agentFileActive !== name)
+    ) {
       return false;
     }
   }
