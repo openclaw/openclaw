@@ -145,6 +145,45 @@ it.each(["replace", "remove", "remove last"] as const)(
   },
 );
 
+it.each([true, false])(
+  "checks that a removed nested override stays absent (inherited: %s)",
+  async (inherited) => {
+    const { readSourceConfigSnapshot } = await import("./io.js");
+    const root = {
+      $include: "./defaults.json",
+      gateway: { $include: "./gateway.json", trustedProxies: ["192.0.2.20"] },
+    };
+    await withTempHomeConfig(root, async ({ configPath }) => {
+      const outer = path.join(path.dirname(configPath), "defaults.json");
+      const inner = path.join(path.dirname(configPath), "gateway.json");
+      await fs.writeFile(outer, "{}");
+      await fs.writeFile(
+        inner,
+        JSON.stringify({ mode: "local", ...(inherited ? { trustedProxies: ["192.0.2.10"] } : {}) }),
+      );
+      const bytes = () =>
+        Promise.all([configPath, outer, inner].map((file) => fs.readFile(file, "utf8")));
+      const before = await bytes();
+      const snapshot = await readSourceConfigSnapshot();
+      expect(snapshot.valid).toBe(true);
+      expect(snapshot.sourceConfig.gateway?.trustedProxies).toContain("192.0.2.20");
+      const gateway = { ...snapshot.sourceConfig.gateway };
+      delete gateway.trustedProxies;
+      const save = replaceConfigFile({ sourceConfig: { ...snapshot.sourceConfig, gateway } });
+      if (inherited) {
+        await expect(save).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
+        expect(await bytes()).toEqual(before);
+      } else {
+        await save;
+        expect(
+          (await readSourceConfigSnapshot()).sourceConfig.gateway?.trustedProxies,
+        ).toBeUndefined();
+        expect((await bytes()).slice(1)).toEqual(before.slice(1));
+      }
+    });
+  },
+);
+
 it.each(["traceContextTargets", "traceparentOrigins"] as const)(
   "rejects removing %s when a nested include would restore sharing",
   async (key) => {

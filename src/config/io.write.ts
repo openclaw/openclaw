@@ -31,13 +31,17 @@ import {
   applyUnsetPathsForWrite,
   resolveManagedUnsetPathsForWrite,
 } from "./config-path-mutation.js";
+import { getConfigValueAtPath } from "./config-paths.js";
 import { assertConfigWriteAllowedInCurrentMode } from "./config-write-guard.js";
 import {
   readConfigWriteMigrationFacts,
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "./deferred-plugin-migration-config.js";
-import { resolveKeyedAgentEntryIncludePreservation } from "./include-write-boundary.js";
+import {
+  collectChangedConfigPaths,
+  resolveKeyedAgentEntryIncludePreservation,
+} from "./include-write-boundary.js";
 import {
   appendConfigAuditRecord,
   capConfigAuditIssues,
@@ -352,18 +356,22 @@ export async function writeConfigFileFromContext(
     includeFileTargets,
     validationEnvBase,
   );
-  if (hasAuthoredIncludes && snapshot.sourceConfig.mcp && sourceConfigForPreflight.mcp) {
-    const requested = applyUnsetPathsForWrite(configForWrite, unsetPaths).mcp;
-    for (const key of ["servers", "traceContextTargets", "traceparentOrigins"] as const) {
-      const remaining = sourceConfigForPreflight.mcp[key];
-      if (!remaining) {
+  if (hasAuthoredIncludes) {
+    const requested = applyUnsetPathsForWrite(configForWrite, unsetPaths);
+    const overrides =
+      snapshot.includeProvenance?.filter((entry) => entry.hasSiblingOverrides) ?? [];
+    for (const segments of collectChangedConfigPaths(snapshot.sourceConfig, requested).paths) {
+      if (
+        getConfigValueAtPath(requested, segments) !== undefined ||
+        getConfigValueAtPath(sourceConfigForPreflight, segments) === undefined
+      ) {
         continue;
       }
-      const wanted = requested?.[key] ?? {};
-      for (const name of Object.keys(snapshot.sourceConfig.mcp[key] ?? {})) {
-        if (!Object.hasOwn(wanted, name) && Object.hasOwn(remaining, name)) {
-          throw createConfigIncludeOwnershipError({ ownedConfigPath: `mcp.${key}.${name}` });
-        }
+      if (
+        segments[0] === "mcp" ||
+        overrides.filter((entry) => entry.path.every((part, i) => segments[i] === part)).length > 1
+      ) {
+        throw createConfigIncludeOwnershipError({ ownedConfigPath: segments.join(".") });
       }
     }
   }
