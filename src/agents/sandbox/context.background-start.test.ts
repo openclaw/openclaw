@@ -67,12 +67,21 @@ function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxB
   return backend;
 }
 
-async function open(startInBackground = true, assertCurrent?: () => void) {
+async function open(
+  startInBackground = true,
+  assertCurrent?: () => void,
+  docker?: { setupCommand: string },
+) {
   const workspaceDir = await fs.realpath(tempDirs.make("openclaw-background-start-"));
   const sandbox = await (
     startInBackground ? resolveSandboxContextBeforeStart : resolveSandboxContext
   )({
-    config: createConfig({ backend: "podman", scope: "session", workspaceAccess: "rw" }),
+    config: createConfig({
+      backend: "podman",
+      scope: "session",
+      workspaceAccess: "rw",
+      docker,
+    }),
     sessionKey: "agent:main:main",
     workspaceDir,
     ...(assertCurrent ? { assertCurrent } : {}),
@@ -202,8 +211,11 @@ it("still waits when a plugin replaced the container backend", async () => {
   expect((await opened).sandbox.runtimeId).toBe("started");
 });
 
-it("still waits for the container when a caller does not opt in", async () => {
-  const opened = open(false);
+it.each([
+  { label: "a caller does not opt in", background: false, docker: undefined },
+  { label: "a setup command runs", background: true, docker: { setupCommand: "make" } },
+] as const)("still waits for the container when $label", async ({ background, docker }) => {
+  const opened = open(background, undefined, docker);
   await requested.promise;
   expect(await pending(opened)).toBe(true);
   start.resolve(startedBackend());

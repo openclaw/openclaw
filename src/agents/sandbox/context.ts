@@ -514,6 +514,8 @@ async function resolveSandboxContextWithAuthority(
           if (
             !startInBackground ||
             resolvedCfg.browser.enabled ||
+            // A setup command may outlast a short reply, whose end would discard the new container.
+            executionCfg.docker.setupCommand?.trim() ||
             (cfg.backend !== "docker" && cfg.backend !== "podman") ||
             !usesBuiltinSandboxBackend(cfg.backend)
           ) {
@@ -531,6 +533,7 @@ async function resolveSandboxContextWithAuthority(
           const starting = createStartingSandboxContext(
             planned,
             start().catch((error: unknown) => {
+              ownedParams.assertCurrent();
               const failure = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
                 ? error
                 : toSandboxProvisioningError(error, cfg.backend);

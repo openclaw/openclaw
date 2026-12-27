@@ -125,7 +125,10 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
   };
 
   phases.mark("attempt.setup.workspace");
-  const submitted = params.userTurnTranscriptRecorder?.message;
+  const submitted =
+    params.trigger === "user"
+      ? await params.userTurnTranscriptRecorder?.resolveMessage()
+      : undefined;
   // Attachments are read through the sandbox before the model call, and a failed start keeps them for a retry.
   const startSandboxInBackground =
     params.trigger === "user" &&
