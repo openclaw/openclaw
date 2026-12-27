@@ -173,7 +173,7 @@ export async function processCompletionsStream(
     bufferedChunkCount?: number;
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
-    sawStreamDONE?: () => boolean;
+    getDoneAt?: () => number | undefined;
     cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
@@ -693,7 +693,8 @@ export async function processCompletionsStream(
     emitReasoningUsageActivity(hasReasoningUsageActivity);
   }
   throwIfModelStreamAborted(options?.signal);
-  if (!finishReason && (directMode || options?.sawStreamDONE?.() === false)) {
+  const doneAt = options?.getDoneAt?.();
+  if (!finishReason && (directMode || (options?.getDoneAt && doneAt === undefined))) {
     throw new Error("Stream ended without finish_reason");
   }
   // Managed streams can end on a clean [DONE] without a finish_reason; settle
@@ -715,7 +716,7 @@ export async function processCompletionsStream(
   }
   finalizeOpenAICompletionsToolCalls(output, {
     allowSilentToolCallPromotion:
-      finishReason === "stop" || (sawNativeToolCallDelta && (options?.sawStreamDONE?.() ?? false)),
+      finishReason === "stop" || (sawNativeToolCallDelta && doneAt !== undefined),
     onConfirmedToolCall(block, contentIndex) {
       if (directMode) {
         return;
@@ -774,7 +775,7 @@ export async function processCompletionsStream(
       throw error;
     }
   }
-  return terminalAt;
+  return terminalAt ?? doneAt;
 }
 
 const MAX_MISSING_USAGE_HINT_KEYS = 256;

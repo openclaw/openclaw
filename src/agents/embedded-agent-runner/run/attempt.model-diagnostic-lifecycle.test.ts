@@ -1107,9 +1107,13 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each(["empty", "early", "live", "interleaved"] as const)(
-    "settles a Responses seed against its own empty completion (%s)",
-    async (scenario) => {
+  it.each(
+    (["empty", "early", "live", "interleaved"] as const).flatMap((scenario) =>
+      [false, true].map((terminalOnly) => ({ scenario, terminalOnly })),
+    ),
+  )(
+    "settles a Responses seed against its own empty completion ($scenario, terminal only=$terminalOnly)",
+    async ({ scenario, terminalOnly }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const model = responsesModel();
@@ -1149,15 +1153,14 @@ describe("model diagnostic lifecycle", () => {
             yield { type: "response.output_item.done", output_index: 1, item: retained };
           }
           now += 20;
-          yield {
-            type: "response.output_item.done",
-            output_index: 0,
-            item: { ...item, content: [] },
-          };
+          const empty = { ...item, content: [] };
+          if (!terminalOnly) {
+            yield { type: "response.output_item.done", output_index: 0, item: empty };
+          }
           now += 20;
           yield {
             type: "response.completed",
-            response: { id: "resp", status: "completed", output: [] },
+            response: { id: "resp", status: "completed", output: terminalOnly ? [empty] : [] },
           };
         }
         await processResponsesStream(wire(), message, source, model, { requestObservation });

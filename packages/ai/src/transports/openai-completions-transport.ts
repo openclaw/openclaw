@@ -127,11 +127,11 @@ function createSseDoneDetector() {
   const decoder = new TextDecoder();
   let line = "";
   let lineOverflowed = false;
-  let sawDone = false;
+  let doneAt: number | undefined;
 
   const finishLine = () => {
     if (!lineOverflowed && SSE_DONE_LINE_RE.test(line)) {
-      sawDone = true;
+      doneAt ??= Date.now();
     }
     line = "";
     lineOverflowed = false;
@@ -151,12 +151,12 @@ function createSseDoneDetector() {
 
   return {
     observe(chunk: Uint8Array) {
-      if (!sawDone) {
+      if (doneAt === undefined) {
         observeText(decoder.decode(chunk, { stream: true }));
       }
     },
     finish() {
-      if (sawDone) {
+      if (doneAt !== undefined) {
         return;
       }
       observeText(decoder.decode());
@@ -164,7 +164,7 @@ function createSseDoneDetector() {
         finishLine();
       }
     },
-    sawDone: () => sawDone,
+    getDoneAt: () => doneAt,
   };
 }
 
@@ -352,7 +352,7 @@ export function streamOpenAICompletionsRequest(
         mode === "direct"
           ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention, noTools }
           : { mode };
-      const { client, sawStreamDONE } =
+      const { client, getDoneAt } =
         policy.mode === "direct"
           ? {
               client: (() => {
@@ -382,7 +382,7 @@ export function streamOpenAICompletionsRequest(
                   options?.onResponse,
                 );
               })(),
-              sawStreamDONE: undefined,
+              getDoneAt: undefined,
             }
           : (() => {
               const turnState = resolveProviderTransportTurnState(model, {
@@ -476,7 +476,7 @@ export function streamOpenAICompletionsRequest(
                   fetch: doneDetectingFetch,
                   ...buildOpenAISdkClientOptions(model),
                 }),
-                sawStreamDONE: doneDetector.sawDone,
+                getDoneAt: doneDetector.getDoneAt,
               };
             })();
       const requestObservation = providerRequestObservation.get(options);
@@ -709,7 +709,7 @@ export function streamOpenAICompletionsRequest(
             bufferedChunkCount: buffered?.bufferedChunkCount,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
-            sawStreamDONE,
+            getDoneAt,
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );

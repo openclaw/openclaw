@@ -36,6 +36,7 @@ import {
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
+import { createOpenAICompletionsTransportStreamFn } from "../packages/ai/src/transports/openai-completions-transport.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
 import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
@@ -548,6 +549,47 @@ it.each(["", "visible\n", "```\n"])(
     expect(observation.snapshot?.kind).toBe(prefix ? "initial" : undefined);
   },
 );
+
+it("times a managed Completions stream at a split DONE marker before cleanup", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  const target = model("openai-completions");
+  const encoder = new TextEncoder();
+  const chunk = {
+    id: "chatcmpl-stop",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: target.id,
+    choices: [{ index: 0, delta: { role: "assistant", content: "reply" }, finish_reason: null }],
+  };
+  let sink: ReadableStreamDefaultController<Uint8Array>;
+  const send = (s: string) => sink.enqueue(encoder.encode(s));
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      sink = controller;
+      controller.enqueue(encoder.encode("data: " + JSON.stringify(chunk) + "\n\n"));
+    },
+    cancel() {
+      clock.mockReturnValue(810);
+    },
+  });
+  respond(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+  const stream = await createOpenAICompletionsTransportStreamFn()(target, context, options);
+  const timings = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      timings.push(getAssistantEventTimes(event)?.first);
+      clock.mockReturnValue(160);
+      send("data: [DO");
+      send("NE]\n\n");
+    } else if (event.type === "done") {
+      timings.push(getAssistantEventTimes(event)?.last);
+    }
+  }
+  const result = await stream.result();
+  expect(result.stopReason, result.errorMessage).toBe("stop");
+  expect(Date.now()).toBe(810);
+  expect(timings).toEqual([100, 160]);
+});
 
 function completionsResponse(withUsage: boolean) {
   return sseResponse({

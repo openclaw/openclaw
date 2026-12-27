@@ -238,6 +238,8 @@ export async function processResponsesStream<TApi extends Api>(
     model,
     options,
     outputs,
+    pendingTextItem: (outputIndex) =>
+      outputSlots.resolve({ output_index: outputIndex }, "text")?.item,
     toolCalls: streamingToolCalls,
     getLastTextBlock: () => lastTextBlock,
     setLastTextBlock: (block) => {

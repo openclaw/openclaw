@@ -144,6 +144,7 @@ export function createResponsesTerminalController(params: {
     | "resolveResponseModel"
   >;
   outputs: ResponsesOutputTracker;
+  pendingTextItem: (outputIndex: number | undefined) => object | undefined;
   toolCalls: Pick<
     ReturnType<typeof createResponsesToolCallTracker<ResponsesToolCallState & { block: ToolCall }>>,
     "resolve" | "values" | "hasActive"
@@ -349,6 +350,10 @@ export function createResponsesTerminalController(params: {
           continue;
         }
         const rendered = renderResponsesMessageText(item.content ?? []);
+        const source = params.pendingTextItem(tracked ? tracked.outputIndex : terminalIndex);
+        if (source) {
+          params.outputs.completeTextSnapshot(source, rendered.text);
+        }
         const appendedIndex = appendText(item, tracked?.contentIndex, rendered);
         if (appendedIndex !== undefined) {
           params.outputs.set(item, appendedIndex, terminalIndex, true, rendered.prose);
