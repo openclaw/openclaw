@@ -101,6 +101,7 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                   })}
                   <Show when={isNativeMobileHost()}>
                     <AssistantPanel
+                      data-dashboard-dock
                       pageRouteId="dashboard"
                       pageSessionKey={data().sessionKey}
                       pageAgentId={data().agentId ?? ""}

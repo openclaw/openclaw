@@ -135,7 +135,9 @@ it("binds an acknowledged conversation only while the dashboard document is moun
 
 it("opens a registered panel in the mobile session without a saved widget", async () => {
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   const signal = new AbortController().signal;
   const panel = {
     key: "example/inbox",

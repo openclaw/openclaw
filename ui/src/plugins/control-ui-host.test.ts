@@ -666,7 +666,9 @@ it("adapts dock operations, publishes snapshots, and retires activation and view
   });
   expect(first.host.dock?.openSessionKey).toBeNull();
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   first.host.sessions.open({ sessionKey: params.sessionKey, agentId: params.agentId });
   expect(first.host.dock?.openSessionKey).toBe(params.sessionKey);
   first.host.dock?.close();

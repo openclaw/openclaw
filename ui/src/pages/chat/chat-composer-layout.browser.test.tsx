@@ -148,9 +148,10 @@ describe("composer layout", () => {
       }
     });
 
-    it("keeps the draft above the toolbar when a question is attached and the keyboard opens", async () => {
+    it("keeps an attached Dashboard draft above the toolbar when the keyboard opens", async () => {
       await page.viewport(402, 742);
       const f = fixture();
+      container.closest(".chat")!.setAttribute("data-dashboard-dock", "");
       const attachment = createChatWorkContextAttachment({
         page: "switchboard",
         title: "Which day should I book our team lunch?",

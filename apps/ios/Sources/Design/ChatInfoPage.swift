@@ -23,7 +23,7 @@ struct ChatInfoPage: View {
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
-    @State private var panelVisit: UUID?
+    @State private var panelVisit: PanelLookup?
     @State private var scrolled = false
     @State private var avatarScroll = ChatInfoAvatarScroll()
     @State private var visibleHeight: CGFloat = 0
@@ -63,20 +63,33 @@ struct ChatInfoPage: View {
         return SessionPresentation.title(session, includesRoutingFallback: false) ?? self.visit.agentName
     }
 
+    private struct PanelLookup: Equatable {
+        let visitID: UUID
+        let gatewayID: String
+        let authority: UInt64
+    }
+
+    private var panelLookup: PanelLookup? {
+        guard self.isCurrent, self.session?.offersDashboardShortcut != true,
+              self.appModel.isOperatorGatewayConnected, let gatewayID = self.visit.catalogGatewayID else { return nil }
+        return PanelLookup(
+            visitID: self.visit.id, gatewayID: gatewayID, authority: self.appModel.operatorAuthorityGeneration)
+    }
+
     var body: some View {
         self.page
-            .task(id: self.visit.id) {
-                guard self.isCurrent, self.panelVisit != self.visit.id, self.session?.offersDashboardShortcut != true,
-                      let gatewayID = self.visit.catalogGatewayID else { return }
+            .task(id: self.panelLookup) {
+                guard let lookup = self.panelLookup, self.panelVisit != lookup else { return }
                 let gateway = self.appModel.operatorSession
-                guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
+                guard let route = await gateway.currentRoute(ifGatewayID: lookup.gatewayID),
                       await gateway.supportsServerMethod("plugins.controlUi.list", ifCurrentRoute: route) == true,
                       let data = try? await gateway.request(
                           method: "plugins.controlUi.list", paramsJSON: "{}", ifCurrentRoute: route),
                       let catalog = try? await GatewayPayloadDecoding.decode(PanelCatalog.self, from: data),
-                      !Task.isCancelled, await gateway.currentRoute() == route else { return }
-                if catalog.plugins.contains(where: { $0.uiCapabilities?.contains("panel") == true }) {
-                    self.panelVisit = self.visit.id
+                      await gateway.currentRoute() == route, !Task.isCancelled,
+                      self.panelLookup == lookup else { return }
+                if catalog.plugins.contains(where: { $0.uiCapabilities?.contains("panel") ?? true }) {
+                    self.panelVisit = lookup
                 }
             }
             .onChange(of: self.visit.model.contextUsage, initial: true) { _, usage in
@@ -244,7 +257,7 @@ struct ChatInfoPage: View {
                         })
                 }
             }
-            if self.isCurrent, self.session?.offersDashboardShortcut != true, self.panelVisit == self.visit.id {
+            if let panelVisit, panelVisit == self.panelLookup {
                 self.dashboardShortcut
             }
         }
