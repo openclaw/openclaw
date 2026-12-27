@@ -3,7 +3,7 @@ import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, readMemoryIndex, readMemoryIndexCutoff } from "./memory-index-hook.js";
+import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -26,7 +26,10 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   const saved = await f.save("Brightpath analysis playbook");
   const hook = f.hooks.before_prompt_build;
   const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
-  const first = await hook({ prompt: "hi", messages }, hookContext(f));
+  let oldest = messages;
+  const readPage = vi.fn(async () => ({ messages: oldest, totalMessages: 1 }));
+  const ctx = hookContext(f, { history: { available: true, readPage } });
+  const first = await hook({ prompt: "hi", messages }, ctx);
   expect(first.appendSystemContext).toContain("- note: Brightpath analysis playbook");
   await f.save("Saved during the session");
   const current = (await f.service.record_detail({ id: saved.id }, f.tool)).record!;
@@ -42,13 +45,18 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
     },
     f.tool,
   );
-  const second = await hook({ prompt: "again", messages }, hookContext(f));
+  const tail = [{ role: "user", timestamp: Date.now(), content: "again" }];
+  const second = await hook({ prompt: "again", messages: tail }, ctx);
   expect(second.appendSystemContext).toBe(first.appendSystemContext);
   const refreshed = await hook(
     { prompt: "new", messages: [{ role: "compactionSummary", timestamp: Date.now() + 1 }] },
-    hookContext(f),
+    ctx,
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
+  oldest = [{ role: "user", timestamp: Date.now(), content: "after reset" }];
+  const reset = await hook({ prompt: "after reset", messages: oldest }, ctx);
+  expect(reset.appendSystemContext).toContain("Saved during the session");
+  expect(readPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: 1, maxMessages: 1 }));
 });
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
@@ -276,9 +284,14 @@ it("skips an unpinned index at debug once the prompt budget is spent, and still 
   const hook = f.hooks.before_prompt_build;
   const pinned = { prompt: "hi", messages: [{ timestamp: Date.now() }] };
   expect((await hook(pinned, hookContext(f))).appendSystemContext).toContain("Private page title");
-  const cacheOnly = { hookInvocation: { cacheOnly: true, assertActive() {} } };
+  const readPage = vi.fn();
+  const cacheOnly = {
+    hookInvocation: { cacheOnly: true, assertActive() {} },
+    history: { available: true, readPage },
+  };
   const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
   await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
+  expect(readPage).not.toHaveBeenCalled();
   expect(debug).toHaveBeenCalledWith(
     "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",
   );
@@ -314,26 +327,4 @@ it("uses the first retained message timestamp, never a later one", () => {
   expect(memoryIndexCutoff([{ timestamp: "1970-01-01T00:00:00.007Z" }], 100)).toBe(7);
   expect(memoryIndexCutoff([{ role: "user" }], 100)).toBe(100);
   expect(memoryIndexCutoff([{ timestamp: 500 }], 100)).toBe(100);
-});
-
-it("reads the chat start through the history reader once per session", async () => {
-  const tail = Array.from({ length: 100 }, (_, index) => ({ timestamp: 50 + index }));
-  const readPage = vi.fn(async ({ before }: { before?: number }) =>
-    before === 1
-      ? { messages: [{ timestamp: 3 }], totalMessages: 500 }
-      : { messages: [], totalMessages: 500 },
-  );
-  const history = { available: true as const, readPage };
-  expect(await readMemoryIndexCutoff(tail, history, 1_000, "session-b", true)).toBe(50);
-  expect(readPage).not.toHaveBeenCalled();
-  expect(await readMemoryIndexCutoff(tail, history, 1_000, "session-a")).toBe(3);
-  expect(await readMemoryIndexCutoff(tail.slice(40), history, 1_000, "session-a")).toBe(3);
-  expect(
-    await readMemoryIndexCutoff(
-      [{ role: "compactionSummary", timestamp: 20 }, ...tail],
-      history,
-      1_000,
-    ),
-  ).toBe(20);
-  expect(readPage).toHaveBeenCalledOnce();
 });

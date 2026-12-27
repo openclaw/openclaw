@@ -171,8 +171,8 @@ even the newest one, and include earlier messages that fit.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
 The reader needs conversation access and a stored chat. Incognito sessions,
-`before_reset`, and the native Codex Stop hook don’t offer it. For resets, use
-`ctx.endedTranscript` in `session_end`.
+`before_reset`, and the native Codex Stop hook don’t offer it. To read the conversation
+that ended at a reset, use `ctx.endedTranscript` in `session_end`.
 
 ```ts
 api.on("before_compaction", async (_event, ctx) => {
@@ -180,16 +180,16 @@ api.on("before_compaction", async (_event, ctx) => {
   let before: number | undefined = 0;
   while (before !== undefined) {
     const page = await ctx.history.readPage({ before, maxMessages: 500, maxBytes: 4_000_000 });
-    // page.messages is oldest first; page.totalMessages counts the whole history.
     before = page.nextBefore;
   }
 });
 ```
 
 Start with `before: 0` for the newest page. Pass `nextBefore` back unchanged
-until it’s undefined. Each page lists messages oldest first. New messages
-appended during the read won’t shift earlier pages. The reader follows the
-active branch, so restart the read if the chat resets or changes branches.
+until it’s undefined. Each page lists messages oldest first. The pages and
+`totalMessages` cover only the active branch since the last clear reset, even
+when the session ID stays the same. New messages won’t shift earlier pages.
+Restart the read if the chat resets or changes branches.
 
 Each page accepts up to 10,000 messages and 8 MiB. If a single message exceeds
 `maxBytes`, the reader skips it and sets `skippedOversized: true` on that page.

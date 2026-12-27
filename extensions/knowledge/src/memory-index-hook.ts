@@ -45,48 +45,24 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
   return Number.isFinite(at) ? Math.min(at, now) : now;
 }
 
-const MAX_SESSION_STARTS = 512;
-const sessionStarts = new Map<string, number>();
-
-export async function readMemoryIndexCutoff(
-  messages: readonly unknown[],
-  history: HookHistory | undefined,
-  now: number,
-  sessionId?: string,
-  cacheOnly = false,
-): Promise<number> {
+async function readMemoryIndexCutoff(messages: readonly unknown[], ctx: HookContext) {
+  const now = Date.now();
   const first = messages[0];
   if (
-    !history?.available ||
+    !ctx.history?.available ||
+    ctx.hookInvocation?.cacheOnly ||
     (typeof first === "object" &&
       first !== null &&
       Reflect.get(first, "role") === "compactionSummary")
   ) {
     return memoryIndexCutoff(messages, now);
   }
-  const cached = sessionId ? sessionStarts.get(sessionId) : undefined;
-  if (cached !== undefined) {
-    return Math.min(cached, now);
-  }
-  if (cacheOnly) {
-    return memoryIndexCutoff(messages, now);
-  }
-  const { messages: oldest } = await history.readPage({
+  const { messages: oldest } = await ctx.history.readPage({
     before: 1,
     maxMessages: 1,
     maxBytes: 8 * 1024 * 1024,
   });
-  if (oldest.length === 0) {
-    return memoryIndexCutoff(messages, now);
-  }
-  const start = memoryIndexCutoff(oldest, Number.POSITIVE_INFINITY);
-  if (sessionId && Number.isFinite(start)) {
-    sessionStarts.set(sessionId, start);
-    if (sessionStarts.size > MAX_SESSION_STARTS) {
-      sessionStarts.delete(sessionStarts.keys().next().value!);
-    }
-  }
-  return Math.min(start, now);
+  return memoryIndexCutoff(oldest.length ? oldest : messages, now);
 }
 
 class IndexNotPinnedError extends Error {}
@@ -156,21 +132,21 @@ export async function openPrivatePartition(
 export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
-  asOf: number | (() => Promise<number>),
+  cutoff: number | readonly unknown[],
 ): Promise<string> {
   const opened = await openPrivatePartition(stores, ctx);
   if (!opened) {
     return "";
   }
   const { runtime, access, binding } = opened;
-  const at = typeof asOf === "number" ? asOf : await asOf();
+  const asOf = typeof cutoff === "number" ? cutoff : await readMemoryIndexCutoff(cutoff, ctx);
   const key = JSON.stringify([
     ctx.agentId,
     ctx.sessionKey,
     ctx.sessionId ?? null,
     binding,
     runtime.vaultId,
-    at,
+    asOf,
   ]);
   const pinned = pinnedIndexes.get(key);
   if (pinned !== undefined) {
@@ -180,7 +156,7 @@ export async function readMemoryIndex(
   if (ctx.hookInvocation?.cacheOnly) {
     throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
   }
-  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf: at });
+  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
   pinIndex(key, result.text);
   return result.text;
@@ -289,15 +265,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const text = await readMemoryIndex(stores, ctx, () =>
-          readMemoryIndexCutoff(
-            event.messages,
-            ctx.history,
-            Date.now(),
-            ctx.sessionId,
-            ctx.hookInvocation?.cacheOnly === true,
-          ),
-        );
+        const text = await readMemoryIndex(stores, ctx, event.messages);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
