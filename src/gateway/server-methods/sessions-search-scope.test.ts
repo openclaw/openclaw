@@ -1137,6 +1137,7 @@ test.each([
   ["replace", false],
   ["revoke", false],
   ["archive and revoke", false],
+  ["archive and move", false],
   ["archive hit", false],
 ] as const)(
   "scoped search handles a concurrent %s on every transcript read",
@@ -1166,6 +1167,7 @@ test.each([
         } else {
           await upsertSessionEntryCore(target, {
             ...(change === "update" && { label: "renamed" }),
+            ...(change === "archive and move" && { execNode: "other-device" }),
             ...(change !== "update" && change !== "revoke" && { archivedAt: Date.now() }),
             ...((change === "revoke" || change === "archive and revoke") && {
               visibility: "draft",
@@ -1177,7 +1179,12 @@ test.each([
       const result = await search(requestContext(cfg), identifiedClient(owner), {
         query: "needle",
         limit: 10,
-        scope: { agentId: "main", excludeDock: true, configuredAgentsOnly: true },
+        scope: {
+          agentId: "main",
+          excludeDock: true,
+          configuredAgentsOnly: true,
+          ...(change === "archive and move" && { environmentId: "gateway" }),
+        },
       });
       if (!succeeds) {
         expect(result).toMatchObject({

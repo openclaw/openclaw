@@ -46,10 +46,11 @@ export async function searchProjectedSessionTranscripts(params: {
     includeCatalog: true,
   };
   let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-  const select = (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
+  const select = (deviceFilter: SessionListFilterParams["deviceFilter"], archivedKey?: string) => {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
-      opts: params.scope,
+      opts: archivedKey ? { ...params.scope, archived: true } : params.scope,
+      key: archivedKey,
       deviceFilter,
       personalPins: params.personalPins,
       context: params.context,
@@ -78,17 +79,7 @@ export async function searchProjectedSessionTranscripts(params: {
       store.rows.set(row.key, row);
       stores.set(row.storeTarget.storePath, store);
     }
-    return {
-      stores,
-      presentation,
-      readableArchive(key: string) {
-        const row = prepared.getTarget(key);
-        return row?.entry.archivedAt !== undefined &&
-          filters.entryFilter?.(key, row.entry, row) !== false
-          ? row
-          : undefined;
-      },
-    };
+    return { stores, presentation };
   };
   const limit = params.limit ?? 10;
   const matchingHits = (
@@ -152,11 +143,10 @@ export async function searchProjectedSessionTranscripts(params: {
             const live =
               next?.rows.get(key) ??
               (!params.scope.archived && !page.hits.some((hit) => hit.sessionKey === key)
-                ? current.readableArchive(key)
+                ? select(deviceFilter, key).stores.get(path)?.rows.get(key)
                 : undefined);
             if (
               live?.generation !== row.generation ||
-              live.storeTarget.storePath !== path ||
               live.storeTarget.agentId !== target.agentId
             ) {
               return false;
