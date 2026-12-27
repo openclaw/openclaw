@@ -128,15 +128,26 @@ it.each([
     "Use docker compose with the guide (https://example.com/restic).",
   ],
   [
-    "docker-compose restic",
-    '[docker](https://example.com/restic "docker compose") compose [guide](https://example.org/restic)',
-    "docker compose guide (https://example.org/restic)",
-  ],
-  [
     "docker-compose red blue",
     '[docker](https://example.com/red/blue "docker compose") compose [guide](https://example.org/red/blue)',
     "docker compose guide (https://example.org/red/blue)",
   ],
+  [
+    "docker-compose red blue",
+    '[docker](https://example.com/red/blue "docker compose") compose',
+    "docker compose … docker (https://example.com/red/blue)",
+  ],
+  [
+    "docker-compose hub",
+    "Install [docker](https://hub.example.com/start) compose, then read the [notes](https://example.org/news).",
+    "Install docker compose, then read the notes. … docker (https://hub.example.com/start)",
+  ],
+  [
+    "docker-compose red blue",
+    "[docker](https://example.com/red/blue) compose [a](https://example.org/red) [b](https://example.org/blue)",
+    "docker compose a (https://example.org/red) b (https://example.org/blue)",
+  ],
+  ["docker-compose red-compose", "[docker](https://example.com/red) compose", "docker compose"],
   [
     "docker-compose x red blue green",
     `[docker](https://x.io/) compose ${["p1", "p2", "p3", "red", "blue", "green", "p4", "p5", "p6", "p7", "p8", "p9"].map((page) => `[a](https://x.io/${page})`).join(" ")}`,
@@ -147,11 +158,18 @@ it.each([
     "… doctor --fix` still works. Then run `openclaw status` again.",
     "… doctor --fix still works. Then run openclaw status again.",
   ],
+  ["restic", "… Path:`./restic` for backups.", "… Path:./restic for backups."],
+  ["restic", "… Path:`./restic` for daily `backup …", "… Path:./restic for daily `backup …"],
+  [
+    "ro host",
+    "… permissions`):** Mount host paths with plain `ro` and no `:Z`.",
+    "… permissions):** Mount host paths with plain ro and no :Z.",
+  ],
   ["codex", "… see [Codex speed](https://example.com/codex/spe…", "… see Codex speed"],
   [
     "photos backup",
     "[album](https://example.com/a)[photos](https://example.com/b)backup",
-    "album (https://example.com/a)photos (https://example.com/b)backup",
+    "albumphotosbackup … photos (https://example.com/b)",
   ],
 ])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
   const messageHit = {

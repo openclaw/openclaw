@@ -30,21 +30,22 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
-const MAX_ADDRESS_SETS = 100;
 const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
 function closeCutMarkup(text: string) {
-  return text
-    .replace(/^(… ?[^`]*[^\s`([{|])`(?=[\s.,;:!?)\]|]|$)/u, "$1")
-    .replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
+  const delimiters = text.match(/`+/gu)?.length ?? 0;
+  const unpaired = delimiters % 2 === 1 || text.endsWith("…");
+  return (
+    unpaired ? text.replace(/^(… ?[^`]*[^\s`([{|])`(?=[.,;:!?)\]|*_]*(?:\s|$))/u, "$1") : text
+  ).replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
 }
 
 function renderSnippet(
   text: string,
   query: string,
-  showsAddress: (address: string, labelMatched: boolean, offset: number) => boolean = (
+  showsAddress: (address: string, labelMatched: boolean, start: number, end: number) => boolean = (
     address,
     labelMatched,
   ) => !labelMatched && matchQuery(address, query) !== null,
@@ -61,6 +62,7 @@ function renderSnippet(
         break;
       }
       if (token.nesting === 1 || token.type === "image") {
+        const start = plain.length;
         const content = renderTokens(
           token.type === "image" ? (token.children ?? []).values() : tokens,
         );
@@ -81,7 +83,7 @@ function renderSnippet(
               token.attrGet(token.type === "image" ? "src" : "href") ?? "",
             );
             const suffix =
-              destination && showsAddress(destination, content.matched, plain.length)
+              destination && showsAddress(destination, content.matched, start, plain.length)
                 ? ` (${destination})`
                 : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
@@ -112,69 +114,58 @@ function renderSnippet(
 }
 
 function renderMessage(text: string, query: string, recovered?: boolean) {
-  const addresses: { offset: number; suffix: string }[] = [];
-  const labels = renderSnippet(text, query, (address, _labelMatched, offset) => {
-    addresses.push({ offset, suffix: ` (${address})` });
+  const addresses: { start: number; offset: number; suffix: string }[] = [];
+  const labels = renderSnippet(text, query, (address, _labelMatched, start, offset) => {
+    addresses.push({ start, offset, suffix: ` (${address})` });
     return false;
   });
-  const missingWith = (shown: readonly number[]) => {
-    let plain = "";
-    let end = 0;
-    for (const [index, { offset, suffix }] of addresses.entries()) {
-      plain += labels.plain.slice(end, offset) + (shown.includes(index) ? suffix : "");
-      end = offset;
-    }
-    return missingClauses(plain + labels.plain.slice(end), query, recovered);
-  };
-  const unexplained = missingWith([]);
+  const missingFrom = (plain: string) => missingClauses(plain, query, recovered);
+  const unexplained = missingFrom(labels.plain);
   if (!addresses.length || !unexplained.length) {
     return labels;
   }
-  const all = [...addresses.keys()];
-  const alone = all.map((address) => missingWith([address]));
-  const useful = all.filter((address) =>
-    unexplained.some((clause) => !alone[address]!.includes(clause)),
+  const missing = addresses.map(({ offset, suffix }) =>
+    missingFrom(labels.plain.slice(0, offset) + suffix + labels.plain.slice(offset)),
   );
-  const fewest = unexplained.filter((clause) =>
-    alone.every((left) => left.includes(clause)),
-  ).length;
-  let shown: number[] = [];
-  let missing = unexplained.length;
-  const consider = (set: number[]) => {
-    const left = missingWith(set).length;
-    if (left < missing) {
-      missing = left;
-      shown = set;
-    }
-  };
-  const trim = (set: number[]) =>
-    set.reduceRight((kept, address) => {
-      const rest = kept.filter((other) => other !== address);
-      return missingWith(rest).length <= missingWith(kept).length ? rest : kept;
-    }, set);
-  const sets = [shown];
-  for (const set of sets) {
-    consider(set);
-    if (missing <= fewest) {
-      break;
-    }
-    if (sets.length < MAX_ADDRESS_SETS) {
-      for (const address of useful.filter((next) => next > (set.at(-1) ?? -1))) {
-        sets.push(set.concat(address));
-      }
+  const breaksLabels = (address: number) =>
+    Number(missing[address]!.some((clause) => !unexplained.includes(clause)));
+  const shown = new Set(addresses.keys());
+  const leastUseful = [...shown]
+    .toReversed()
+    .toSorted(
+      (left, right) =>
+        breaksLabels(right) - breaksLabels(left) || missing[right]!.length - missing[left]!.length,
+    );
+  for (const address of leastUseful) {
+    shown.delete(address);
+    const needed = unexplained.some(
+      (clause) =>
+        !missing[address]!.includes(clause) &&
+        [...shown].every((other) => missing[other]!.includes(clause)),
+    );
+    if (needed) {
+      shown.add(address);
     }
   }
-  if (missing > fewest) {
-    for (const address of useful) {
-      consider(shown.concat(address));
-    }
-    shown = trim(shown);
-  }
-  if (missing) {
-    consider(trim(all));
+  if (!shown.size) {
+    return labels;
   }
   let index = 0;
-  return shown.length ? renderSnippet(text, query, () => shown.includes(index++)) : labels;
+  const inline = renderSnippet(text, query, () => shown.has(index++));
+  const suffixes = addresses
+    .map(({ start, offset, suffix }, address) =>
+      shown.has(address) ? ` … ${labels.plain.slice(start, offset)}`.trimEnd() + suffix : "",
+    )
+    .join("");
+  const appended = {
+    parts: [...labels.parts, highlightMatch(suffixes, query)],
+    plain: labels.plain + suffixes,
+  };
+  const missingAppended = missingFrom(appended.plain);
+  if (missingFrom(inline.plain).every((clause) => missingAppended.includes(clause))) {
+    return inline;
+  }
+  return missingAppended.length < unexplained.length ? appended : labels;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
