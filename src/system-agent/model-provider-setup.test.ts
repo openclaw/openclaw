@@ -131,7 +131,9 @@ it("keeps a different catalog API out of the parent account's sign-in", async ()
     const message = formatModelProviderSetup(alias);
     expect(message).toContain("endpoint");
     expect(message).not.toMatch(/paste-api-key|SecretRef|existing-key|ChatGPT|OpenAI API Key/u);
-    expect(formatModelProviderSetup("openai")).toContain("paste-api-key --provider openai ");
+    const parent = formatModelProviderSetup("openai");
+    expect(parent).toContain("sign-in method");
+    expect(parent).not.toMatch(/existing-key|paste-api-key/u);
     for (const [id, provider] of [
       ["fireworks-ai", "fireworks"],
       ["kilo", "kilocode"],
@@ -178,12 +180,46 @@ it("offers the saved manual token method without a provider auth setting", async
     expect(message).toContain("Find local models");
     expect(message).toContain("separate profile");
     expect(message).toContain("models auth list --provider anthropic --agent AGENT_ID --json");
+    expect(message).toMatch(/stop the Gateway.*paste-token.*start the Gateway again/u);
     expect(message).toContain(
       "models auth paste-token --provider anthropic --agent AGENT_ID --profile-id PROFILE_ID",
     );
     expect(message).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI|anthropic:manual/u);
   });
 });
+
+it.each([true, false])(
+  "checks a named token binding before key entry (listed: %s)",
+  async (listed) => {
+    await using cache = createPluginCache();
+    const provider = "anthropic";
+    const profileId = "anthropic:work";
+    const models = {
+      providers: {
+        [provider]: { baseUrl: "https://models.example.test/v1", models: [], apiKey: profileId },
+      },
+    };
+    const cfg = listed
+      ? applyAuthProfileConfig({ models }, { provider, profileId, mode: "token" })
+      : { models };
+    const selected = await resolveApiKeyForProviderCore({
+      cfg,
+      provider,
+      store: {
+        version: 1,
+        profiles: { [profileId]: { type: "token", provider, token: "synthetic-token" } },
+      },
+    });
+    expect(selected.profileId).toBe(profileId);
+    withPluginCache(cache, () => {
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const message = formatModelProviderSetup(provider);
+      expect(message).toContain("Settings → Models");
+      expect(message).toContain("sign-in method");
+      expect(message).not.toMatch(/paste-api-key|SecretRef|anthropic:work|synthetic-token/u);
+    });
+  },
+);
 
 it("does not assume a manual token wins over a bound account", async () => {
   await using cache = createPluginCache();
@@ -730,9 +766,13 @@ it.each([
   expect(message).not.toMatch(
     /select Connect|paste-api-key|SecretRef|SAVED_KEY|synthetic-shared-key/u,
   );
-  expect(guidance("fireworks", { models: { providers } })).toContain(
-    "paste-api-key --provider fireworks ",
-  );
+  const single = guidance("fireworks", { models: { providers } });
+  if (typeof apiKey === "string") {
+    expect(single).toContain("sign-in method");
+    expect(single).not.toMatch(/for all agents|paste-api-key|synthetic-shared-key/u);
+  } else {
+    expect(single).toContain("paste-api-key --provider fireworks ");
+  }
 });
 
 it("offers a saved key for a custom provider only after its endpoint exists", () => {
