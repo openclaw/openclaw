@@ -678,7 +678,10 @@ describe("runNodeDaemonInstall", () => {
     expect(installedCommand()).toContain("--tls");
   });
 
-  it("keeps the certificate pin when only the host's letter case changes", async () => {
+  it.each([
+    { host: "GW.EXAMPLE", port: "443", flags: ["--tls", "--tls-fingerprint", TLS_FINGERPRINT] },
+    { host: "gw.example", port: "80", flags: ["--no-tls"] },
+  ])("scopes the saved TLS pin to its endpoint on reinstall at $host:$port", async (target) => {
     mocks.loadNodeHostConfig.mockResolvedValue({
       gateway: {
         host: "gw.example",
@@ -688,34 +691,14 @@ describe("runNodeDaemonInstall", () => {
         tlsFingerprint: TLS_FINGERPRINT,
       },
     });
-    mocks.service.isLoaded.mockResolvedValue(true);
-    mocks.service.readCommand.mockResolvedValue({
-      programArguments: [
-        NODE_RUNTIME_PATH,
-        "/opt/openclaw/dist/index.js",
-        "node",
-        "run",
-        "--host",
-        "gw.example",
-        "--port",
-        "443",
-        "--tls",
-        "--tls-fingerprint",
-        TLS_FINGERPRINT,
-        "--context-path",
-        "/gw",
-      ],
-    });
-    await runNodeDaemonInstall({ host: "GW.EXAMPLE", port: "443", force: true });
+    await runNodeDaemonInstall({ host: target.host, port: target.port, force: true });
     const command = installedCommand();
     expect(command.slice(command.indexOf("run") + 1)).toEqual([
       "--host",
-      "GW.EXAMPLE",
+      target.host,
       "--port",
-      "443",
-      "--tls",
-      "--tls-fingerprint",
-      TLS_FINGERPRINT,
+      target.port,
+      ...target.flags,
     ]);
   });
 

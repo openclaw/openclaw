@@ -130,10 +130,9 @@ function readGatewayEndpoint(args: readonly string[]) {
   return endpoint.includes("--host") ? endpoint : undefined;
 }
 
-function dialedGatewayUrl(gateway: { host?: string; port?: number; contextPath?: string }) {
+function gatewayComparisonUrl(gateway: { host?: string; port?: number; contextPath?: string }) {
   try {
-    const url = new URL(formatGatewayCandidateUrl(gateway));
-    return { href: url.href, origin: url.host };
+    return new URL(formatGatewayCandidateUrl({ ...gateway, tls: false }));
   } catch {
     return undefined;
   }
@@ -157,7 +156,7 @@ function readInstalledGatewayEndpoint(installed: readonly string[] | undefined) 
   const tlsFingerprint = values.get("--tls-fingerprint");
   const tls = tlsFingerprint ? true : selection.length === 1 ? selection[0] : undefined;
   return {
-    url: dialedGatewayUrl({
+    url: gatewayComparisonUrl({
       host: values.get("--host"),
       port: Number(values.get("--port")),
       contextPath: values.get("--context-path"),
@@ -258,7 +257,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
-  const plannedUrl = gatewayTarget ? undefined : dialedGatewayUrl({ host, port, contextPath });
+  const plannedUrl = gatewayTarget ? undefined : gatewayComparisonUrl({ host, port, contextPath });
   const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
   const installedForTarget =
     plannedUrl && installedEndpoint?.url?.origin === plannedUrl.origin
@@ -266,7 +265,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       : undefined;
   const savedForTarget =
     plannedUrl && config?.gateway && config.gateway.kind !== "openclaw-id"
-      ? dialedGatewayUrl(config.gateway)?.origin === plannedUrl.origin
+      ? gatewayComparisonUrl(config.gateway)?.origin === plannedUrl.origin
         ? config.gateway
         : undefined
       : undefined;
