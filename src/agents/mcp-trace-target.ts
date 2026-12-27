@@ -13,6 +13,7 @@ import {
   resolveExecutableFromPathEnv,
 } from "../infra/executable-path.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
+import { unwrapKnownShellMultiplexerInvocation } from "../infra/shell-wrapper-resolution.js";
 import { hasUnixExecutableHeader } from "../infra/unix-executable-header.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { isWindowsBatchCommand, resolveWindowsChildCommand } from "../process/windows-command.js";
@@ -65,7 +66,8 @@ function isStdioDispatcher(program: string): boolean {
   const name = normalizeExecutableToken(program);
   return (
     isDispatchWrapperExecutable(name) ||
-    (name.startsWith("g") && isDispatchWrapperExecutable(name.slice(1)))
+    (name.startsWith("g") && isDispatchWrapperExecutable(name.slice(1))) ||
+    unwrapKnownShellMultiplexerInvocation([name]).kind !== "not-wrapper"
   );
 }
 

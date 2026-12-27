@@ -146,7 +146,7 @@ it.each(["replace", "remove", "remove last"] as const)(
   },
 );
 
-it.each(["root", "include"] as const)(
+it.each(["root", "include", "include with timeout override"] as const)(
   "respects a server declared in the %s when a root variable changes and returns",
   async (owner) => {
     const { listConfiguredMcpServers } = await import("./mcp-config.js");
@@ -157,11 +157,13 @@ it.each(["root", "include"] as const)(
       throw new Error("Expected a stdio launch");
     }
     const servers = { local: { ...local, args: ["${MCP_SERVER_SCRIPT}"] } };
-    const included = owner === "include";
+    const included = owner !== "root";
+    const mixed = owner === "include with timeout override";
+    const override = { $include: "./servers.json5", requestTimeoutMs: 4000 };
     const root = {
       env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
       mcp: {
-        servers: included ? { $include: "./servers.json5" } : servers,
+        servers: mixed ? { local: override } : included ? { $include: "./servers.json5" } : servers,
         traceContextTargets: { local: grant },
       },
       logging: { $include: "./logging.json5" },
@@ -169,7 +171,7 @@ it.each(["root", "include"] as const)(
     await withTempHomeConfig(root, async ({ configPath }) => {
       const dir = path.dirname(configPath);
       const file = path.join(dir, "servers.json5");
-      const bytes = JSON.stringify(servers);
+      const bytes = JSON.stringify(mixed ? servers.local : servers);
       await fs.writeFile(path.join(dir, "logging.json5"), "{}");
       if (included) {
         await fs.writeFile(file, bytes);
@@ -186,9 +188,18 @@ it.each(["root", "include"] as const)(
       expect(resolveMcpTraceTarget(saved.config.mcp, "local", local)?.target).toBe("stdio");
       for (const script of ["other.mjs", "first.mjs"]) {
         const { config, baseHash } = saved;
+        const requestTimeoutMs = script === "other.mjs" ? 6000 : 4000;
+        const sourceConfig = { ...config, env: { vars: { MCP_SERVER_SCRIPT: script } } };
+        if (mixed) {
+          const current = config.mcp?.servers?.local;
+          sourceConfig.mcp = {
+            ...config.mcp,
+            servers: { local: { ...current, requestTimeoutMs } },
+          };
+        }
         await withEnvAsync(cleanEnv, () =>
           replaceConfigFile({
-            sourceConfig: { ...config, env: { vars: { MCP_SERVER_SCRIPT: script } } },
+            sourceConfig,
             baseHash,
             writeOptions: { explicitSetPaths: [["env", "vars", "MCP_SERVER_SCRIPT"]] },
           }),
@@ -199,7 +210,9 @@ it.each(["root", "include"] as const)(
         saved = await read();
         const server = saved.config.mcp?.servers?.local;
         expect(server).toMatchObject({ args: [script] });
-        expect(mcp.servers).toEqual(root.mcp.servers);
+        expect(mcp.servers).toEqual(
+          mixed ? { local: { ...override, requestTimeoutMs } } : root.mcp.servers,
+        );
         if (included) {
           expect(await fs.readFile(file, "utf8")).toBe(bytes);
         }

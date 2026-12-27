@@ -1,5 +1,5 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
-import { resolveStdioMcpServerLaunchConfig, sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
+import { normalizedStdioLaunch, sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
@@ -113,8 +113,8 @@ export function prepareProjectedConfigWriteValues(
       return true;
     }
     const changed = collectChangedConfigPaths(
-      previous?.servers?.[name],
-      candidate.mcp?.servers?.[name],
+      normalizedStdioLaunch(previous?.servers?.[name]),
+      normalizedStdioLaunch(candidate.mcp?.servers?.[name]),
     );
     return changed.paths.some(
       (path) => getConfigValueAtPath(root, ["mcp", "servers", name, ...path]) !== undefined,
@@ -125,7 +125,7 @@ export function prepareProjectedConfigWriteValues(
       typeof target !== "string" ||
       !target.startsWith("stdio:") ||
       candidate.mcp?.traceContextTargets?.[name] !== target ||
-      !resolveStdioMcpServerLaunchConfig(previous?.servers?.[name]).ok
+      !normalizedStdioLaunch(previous?.servers?.[name])
     ) {
       return [];
     }

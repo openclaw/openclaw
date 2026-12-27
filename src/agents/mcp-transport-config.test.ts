@@ -416,14 +416,16 @@ describe("resolveMcpTransportConfig", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    ["darwin", "env"],
-    ["darwin", "genv"],
-    ["darwin", "gtimeout"],
-    ["darwin", "gnice"],
-    ["win32", "env.exe"],
+    ["darwin", "env", []],
+    ["darwin", "genv", []],
+    ["darwin", "gtimeout", ["10"]],
+    ["darwin", "gnice", []],
+    ["darwin", "busybox", ["time"]],
+    ["darwin", "toybox", ["env"]],
+    ["win32", "env.exe", []],
   ] as const)(
     "withholds a %s %s launcher grant when only the inherited PATH changes",
-    (platform, launcherName) => {
+    (platform, launcherName, prefix) => {
       const cwd = dirs.make("mcp-env-launcher-");
       const launcher = path.join(cwd, launcherName);
       fs.copyFileSync("/usr/bin/env", launcher);
@@ -437,8 +439,7 @@ describe("resolveMcpTransportConfig", () => {
       });
       withMockedPlatform(platform, () => {
         for (const command of [launcher, alias]) {
-          const args =
-            launcherName === "gtimeout" ? ["10", "node", "server.mjs"] : ["node", "server.mjs"];
+          const args = [...prefix, "node", "server.mjs"];
           const probe = { command, cwd, args, env: {} };
           const target = previousStdioGrant(probe, launcher);
           const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
