@@ -9,6 +9,7 @@ import {
   normalizeMemoryMultimodalSettings,
 } from "../memory-host-sdk/multimodal.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -32,6 +33,12 @@ function normalizeSources(
     ),
   ];
   return normalized.length > 0 ? normalized : [...DEFAULT_SOURCES];
+}
+
+function hasMemoryTranscriptReader(agentId: string): boolean {
+  return (getActivePluginRegistry()?.memoryTranscriptReaders ?? []).some(
+    ({ reader }) => reader.agentIds === "all" || reader.agentIds.includes(agentId),
+  );
 }
 
 type ProducedMemorySearchConfig = NonNullable<ReturnType<typeof produceMemorySearchConfig>>;
@@ -121,7 +128,9 @@ export function resolveMemorySearchSourceConfig(cfg: OpenClawConfig, agentId: st
   const sessionMemory = rememberAcrossConversations || configuredSessionMemory;
   const searchSources = normalizeSources(configuredSources, sessionMemory);
   const sources = normalizeSources(
-    rememberAcrossConversations ? [...searchSources, "sessions"] : configuredSources,
+    rememberAcrossConversations && hasMemoryTranscriptReader(agentId)
+      ? [...searchSources, "sessions"]
+      : searchSources,
     sessionMemory,
   );
   const sessionSourceExcluded =

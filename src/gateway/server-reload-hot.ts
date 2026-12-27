@@ -20,6 +20,7 @@ import { resetDirectoryCache } from "../infra/outbound/target-resolver.js";
 import { setGatewayRestartPolicy } from "../infra/restart.js";
 import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../plugins/lifecycle.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
 import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
@@ -181,9 +182,11 @@ export function createGatewayReloadHandlers(
       ]),
     );
     let remainingPlan = { ...plan, reloadPlugins: false };
+    let transcriptReadersBefore: string | undefined;
     const prepareConfigEffects: Parameters<
       GatewayReloadHandlerParams["reloadPlugins"]
     >[0]["prepareConfigEffects"] = ({ pluginIds, channels }) => {
+      transcriptReadersBefore = describeMemoryTranscriptReaders(params.getPluginRegistry());
       for (const channel of channels) {
         channelsToRestart.delete(channel);
         restartChannelAccounts.delete(channel);
@@ -448,14 +451,24 @@ export function createGatewayReloadHandlers(
       createReloadCancellationError(!runtimeCommitted && publication?.isCurrent() === false);
     const isReloadOwnerActive = () => !isPluginReloadAborted();
     const reloadRetainedPluginServices = async () => {
-      if (!remainingPlan.restartServices?.size || !isReloadOwnerActive()) {
+      const restartServices = new Set(remainingPlan.restartServices);
+      const registry =
+        transcriptReadersBefore === undefined ? undefined : params.getPluginRegistry();
+      if (registry && describeMemoryTranscriptReaders(registry) !== transcriptReadersBefore) {
+        for (const entry of registry.services) {
+          if (entry.service.reload?.memoryTranscriptReaders) {
+            restartServices.add(entry.id);
+          }
+        }
+      }
+      if (!restartServices.size || !isReloadOwnerActive()) {
         return;
       }
       try {
         if (!params.reloadPluginServices) {
           throw new Error("Plugin service reload owner is unavailable");
         }
-        await params.reloadPluginServices(nextConfig, remainingPlan.restartServices);
+        await params.reloadPluginServices(nextConfig, restartServices);
       } catch (err) {
         params.logReload.warn(`plugin services reload failed: ${formatErrorMessage(err)}`);
       }
@@ -710,4 +723,17 @@ export function createGatewayReloadHandlers(
     hasPendingModelRuntimeReload: modelRuntimeReload.hasPending,
     getDeferredChannelReloads,
   };
+}
+
+function describeMemoryTranscriptReaders(registry: PluginRegistry): string {
+  const agentIds = new Set<string>();
+  for (const { reader } of registry.memoryTranscriptReaders) {
+    if (reader.agentIds === "all") {
+      return "all";
+    }
+    for (const agentId of reader.agentIds) {
+      agentIds.add(agentId);
+    }
+  }
+  return JSON.stringify([...agentIds].toSorted());
 }

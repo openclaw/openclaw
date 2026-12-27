@@ -87,6 +87,7 @@ export const pluginApiDefaultHandlers = {
   registerMemoryPromptSupplement: () => {},
   registerMemoryPromptPreparation: () => {},
   registerMemoryCorpusSupplement: () => {},
+  registerMemoryTranscriptReader: () => {},
   on: () => {},
 } satisfies Partial<OpenClawPluginApiWithoutFacades>;
 const noopEntries = Object.entries(pluginApiDefaultHandlers);

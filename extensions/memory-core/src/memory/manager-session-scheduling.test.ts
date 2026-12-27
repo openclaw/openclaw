@@ -103,6 +103,24 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
+  it("still runs recovery when its timer fires early", async () => {
+    await upsertSessionEntry({
+      agentId: "main",
+      sessionKey: "agent:main:chat:unannounced",
+      entry: { sessionId: "unannounced", updatedAt: Date.now() },
+    });
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() - 0.3);
+    try {
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(harness.syncCalls).toEqual([]);
+      await advanceSessionTime(1);
+      expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps pending work when a new turn starts during the quiet period", async () => {
     const first = await append("before-turn");
     await vi.advanceTimersByTimeAsync(29_000);

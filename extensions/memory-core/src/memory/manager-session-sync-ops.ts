@@ -18,18 +18,20 @@ import {
   isFileMissingError,
   runWithConcurrency,
   type MemorySessionSyncTarget,
+  type MemorySource,
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.js";
+import { waitForMemoryReindexLock, type MemoryReindexLockHandle } from "./manager-reindex-lock.js";
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
   selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
-import { inspectMemorySourceState } from "./manager-source-state.js";
+import { inspectMemorySourceState, type MemorySourceFileStateRow } from "./manager-source-state.js";
 import {
   hasTargetedSessionSyncParams,
   MemoryBackgroundRebuildInterruptedError,
@@ -56,6 +58,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAt = 0;
   private sessionIndexRetryRequested = false;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+  protected abstract deleteStaleSourceFiles(
+    source: MemorySource,
+    rows: MemorySourceFileStateRow[],
+    activePaths: Set<string> | null,
+  ): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
     if (this.sources.has("memory")) {
@@ -209,10 +216,38 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected async ensureSessionStartupCatchup(): Promise<void> {
-    if (!this.sources.has("sessions") || this.closing || this.closed) {
+    if (this.closing || this.closed) {
       return;
     }
     await this.withManagerOperation(() => this.runSessionStartupCatchup());
+  }
+
+  protected async removeUnretainedSessionRows(lockHeld = false): Promise<void> {
+    if (this.sources.has("sessions")) {
+      return;
+    }
+    let lock: MemoryReindexLockHandle | undefined;
+    try {
+      const rows = await this.database.readSourceState({ source: "sessions" });
+      if (rows.length === 0) {
+        return;
+      }
+      if (!lockHeld) {
+        lock = await waitForMemoryReindexLock(this.settings.store.databasePath);
+      }
+      if (this.reindexProgress || this.closing || this.closed) {
+        return;
+      }
+      await this.ensureVectorReady();
+      const entries = await this.listSessionCorpusEntries();
+      const retainedPaths = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+      await this.deleteStaleSourceFiles("sessions", rows, retainedPaths);
+    } catch (error) {
+      this.cliSignal?.throwIfAborted();
+      log.warn(`memory cleanup of deleted chats skipped: ${formatErrorMessage(error)}`);
+    } finally {
+      await lock?.release();
+    }
   }
 
   protected async markSessionStartupCatchupDirtyFiles(
@@ -356,6 +391,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected async runSessionStartupCatchup(): Promise<string[]> {
+    await this.removeUnretainedSessionRows();
     const dirtyFiles = await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
     if (!this.sessionsDirty || this.closing || this.closed) {
       return dirtyFiles;
@@ -502,6 +538,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       this.sessionPendingFiles.size === 0 &&
       this.sessionPendingTargets.size === 0
     ) {
+      this.scheduleSessionIndexPass();
       return;
     }
     const fullSync = recovery || this.sessionFullSyncPending;
@@ -524,6 +561,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
+          await this.removeUnretainedSessionRows();
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });

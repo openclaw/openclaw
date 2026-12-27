@@ -599,11 +599,11 @@ export abstract class MemoryManagerSyncBase {
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
       providerRebuildFrom: initializedProviderIdentities.length
-        ? this.providerRuntime?.indexRebuildFrom
+        ? this.resolveIndexRebuildFrom(meta, this.providerRuntime)
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+      configuredSources: this.resolveIndexIdentitySources(meta),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
@@ -611,6 +611,27 @@ export abstract class MemoryManagerSyncBase {
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
+  }
+
+  protected resolveIndexRebuildFrom(
+    meta: MemoryIndexMeta | null,
+    runtime: MemoryEmbeddingProviderRuntime | undefined,
+  ): MemoryEmbeddingProviderRuntime["indexRebuildFrom"] {
+    return this.settings.searchSources.includes("sessions") && !meta?.sources?.includes("sessions")
+      ? undefined
+      : runtime?.indexRebuildFrom;
+  }
+
+  protected resolveIndexIdentitySources(meta: MemoryIndexMeta | null): MemorySource[] {
+    const sources = new Set(this.sources);
+    if (this.settings.rememberAcrossConversations && sources.has("memory")) {
+      if (meta?.sources?.includes("sessions")) {
+        sources.add("sessions");
+      } else {
+        sources.delete("sessions");
+      }
+    }
+    return resolveConfiguredSourcesForMeta(sources);
   }
 
   protected resetVectorState(vectorIndexComplete: boolean): void {

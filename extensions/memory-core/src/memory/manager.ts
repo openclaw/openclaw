@@ -275,6 +275,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     for (const memorySource of effectiveSettings.sources) {
       this.sources.add(memorySource);
     }
+    if (source?.sources.has("sessions")) {
+      this.sources.add("sessions");
+    }
     this.publishedDatabase = params.publishedDatabase;
     this.providerKey = this.computeProviderKey();
     this.cache = {
@@ -310,12 +313,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       markMemoryIndexingLive(this.agentId);
       this.runInBackgroundContext(() => {
         this.ensureWatcher();
-        this.ensureSessionListener();
-        void this.runInBackgroundContext(() => this.ensureSessionStartupCatchup()).catch(
-          (err: unknown) => {
-            log.warn("memory session startup catch-up failed: " + String(err));
-          },
-        );
+        this.startSessionIndexing();
       });
     }
   }
