@@ -673,7 +673,7 @@ it("keeps explicit Discord card text when a hook rewrites the message", async ()
         registry,
         pluginId: "discord",
         hookName: "message_sending",
-        handler: ({ content }) => {
+        handler: ({ content }: { content: string }) => {
           inputs.push(content);
           return { content: "Reviewed" };
         },
