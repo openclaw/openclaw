@@ -479,4 +479,51 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(resolved).toMatchObject({ profileId: claudeProfile, source: "user" });
     },
   );
+
+  it.each([
+    { job: claudeProfile, session: "anthropic:claude-cli", used: claudeProfile },
+    { job: "anthropic:claude-cli", session: claudeProfile, used: undefined },
+    { job: "anthropic:missing", session: claudeProfile, used: "refused" },
+  ])("uses the automation's account $job over its session's $session", async (accounts) => {
+    const cfg = await claudeCliConfig();
+    h.resolveEffectiveAgentRuntimeMock.mockReturnValue("claude-cli");
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+    const sessionEntry = h.makeCronSessionEntry({
+      authProfileOverride: accounts.session,
+      authProfileOverrideSource: "user",
+    });
+    h.resolveCronSessionMock.mockReturnValue(h.makeCronSession({ sessionEntry }));
+    h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
+
+    const run = runWithConfig(
+      cfg,
+      makeAuthJob({
+        payload: {
+          kind: "agentTurn",
+          message: "check status",
+          model: `${claudeRef}@${accounts.job}`,
+        },
+      }),
+    );
+
+    if (accounts.used === "refused") {
+      await expect(run).rejects.toMatchObject({
+        refusal: "automation-account-missing",
+        cause: { profileId: accounts.job },
+      });
+      expect(h.runCliAgentMock).not.toHaveBeenCalled();
+    } else {
+      const result = await run;
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+      expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).toBe(accounts.used);
+    }
+    expect(sessionEntry).toMatchObject({
+      authProfileOverride: accounts.session,
+      authProfileOverrideSource: "user",
+    });
+  });
 });

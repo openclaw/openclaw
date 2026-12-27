@@ -10,10 +10,13 @@ import {
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
+import { makeIsolatedAgentJobFixture } from "../../cron/isolated-agent/job-fixtures.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
 import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
@@ -410,4 +413,65 @@ describe("prepared reply transcript identity", () => {
       expect(entry.authProfileOverride).toBe("fixture:shared");
     },
   );
+
+  it.each([
+    { job: "anthropic:second", chat: "anthropic:claude-cli" },
+    { job: "anthropic:claude-cli", chat: "anthropic:second" },
+    { job: "anthropic:claude-cli", chat: "anthropic:claude-cli" },
+    { job: undefined, chat: "anthropic:second" },
+  ])("runs an automation on its account $job in a chat pinned to $chat", async ({ job, chat }) => {
+    await withOpenClawTestState({ label: "automation-account" }, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "anthropic:second": {
+            type: "token",
+            provider: "anthropic",
+            token: "synthetic-second-account",
+          },
+        },
+      });
+      const actual = await vi.importActual<
+        typeof import("../../agents/auth-profiles/session-override.js")
+      >("../../agents/auth-profiles/session-override.js");
+      vi.mocked(resolveSessionAuthSelection).mockImplementationOnce(
+        actual.resolveSessionAuthSelection,
+      );
+      const { context, entry } = await createAdmissionFixture();
+      entry.authProfileOverride = chat;
+      entry.authProfileOverrideSource = "user";
+
+      const result = await prepareReplyRunAdmission({
+        ...context,
+        thinkingRuntime: "claude-cli",
+        params: {
+          ...context.params,
+          agentDir: state.agentDir(),
+          configuredProfileId: job,
+          opts: {
+            scheduledAutomation: {
+              job: makeIsolatedAgentJobFixture({
+                sessionTarget: `session:${context.params.sessionKey}`,
+                payload: {
+                  kind: "agentTurn",
+                  message: "Summarize the report",
+                  model: job ? `anthropic/claude@${job}` : "anthropic/claude",
+                },
+              }),
+              occurrence: TEST_SCHEDULED_OCCURRENCE,
+              admissionSource: "operator-schedule",
+              assertCurrent: () => {},
+            },
+          },
+        },
+      });
+
+      expect(result).toMatchObject({
+        kind: "ready",
+        authProfileId: job ?? chat,
+        authProfileIdSource: "user",
+      });
+      expect(entry.authProfileOverride).toBe(chat);
+    });
+  });
 });

@@ -572,6 +572,7 @@ export async function resolveSessionAuthSelection(params: {
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
+  configuredProfileOverridesSession?: boolean;
   nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;
@@ -589,11 +590,14 @@ export async function resolveSessionAuthSelection(params: {
     provider: params.provider,
     modelId,
   });
-  const { profileId: rotatedProfileId, store } = await resolveSessionAuthProfileOverride({
-    ...params,
-    cfg,
-    modelId,
-  });
+  const { profileId: rotatedProfileId, store } =
+    params.configuredProfileOverridesSession && params.configuredProfileId?.trim()
+      ? { profileId: undefined, store: undefined }
+      : await resolveSessionAuthProfileOverride({
+          ...params,
+          cfg,
+          modelId,
+        });
   const rotatedSource = rotatedProfileId
     ? params.sessionEntry?.authProfileOverride?.trim() === rotatedProfileId
       ? (resolveSessionAuthProfileOverrideSource(params.sessionEntry) ?? "auto")

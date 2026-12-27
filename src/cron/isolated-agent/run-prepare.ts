@@ -609,6 +609,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             modelId: model,
             agentRuntime: effectiveAgentRuntime,
             ...(configuredProfileId ? { configuredProfileId } : {}),
+            configuredProfileOverridesSession: jobProfileId !== undefined,
             agentDir,
             cronSession,
             sessionKey: agentSessionKey,

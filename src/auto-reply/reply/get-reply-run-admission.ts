@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
+import { resolveBundledCliBackendAuthPolicy } from "../../agents/cli-runner/cli-backend-auth-policy.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { hasResolvedThinkingCatalogEntry } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -451,6 +452,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         modelId: model,
         agentId,
         configuredProfileId: selectedProfileId,
+        configuredProfileOverridesSession: jobPin !== undefined,
+        nativeAuthProfileIds:
+          resolveBundledCliBackendAuthPolicy(thinkingRuntime)?.nativeAuthProfileIds,
         agentDir,
         reader:
           providedReplyOperation?.key === authSessionKey
