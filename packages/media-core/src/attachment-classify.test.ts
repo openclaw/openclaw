@@ -60,14 +60,6 @@ describe("classifyAttachmentBytes", () => {
     expect(result).toEqual({ mime, class: kind });
   });
 
-  it("keeps unrecognized binary bytes named .patch binary", async () => {
-    const buffer = Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]);
-    await expect(classifyAttachmentBytes({ buffer, name: "binary.patch" })).resolves.toEqual({
-      mime: undefined,
-      class: "binary",
-    });
-  });
-
   it("keeps declared octet-stream content binary without a text extension", async () => {
     await expect(
       classifyAttachmentBytes({

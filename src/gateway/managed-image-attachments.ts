@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import timers from "node:timers/promises";
 import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constants";
-import { mimeRequiresTextBytes, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -25,6 +25,7 @@ import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js"
 import type { OutboundMediaAccess } from "../media/load-options.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
+import { confirmPatchMime, PATCH_MIME } from "../media/patch-media.js";
 import {
   PlaybackInspectionBusyError,
   replacePlaybackFileExtension,
@@ -1135,9 +1136,23 @@ export async function createManagedOutgoingMediaBlocks(params: {
               ),
             });
         savedOriginalPath = savedOriginal.path;
-        let savedOriginalContentType =
-          savedOriginal.contentType ??
-          (mimeRequiresTextBytes(item.mimeType) ? undefined : item.mimeType);
+        let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
+        if (normalizeMimeType(savedOriginalContentType) === PATCH_MIME) {
+          assertManagedMediaByteLimit(
+            savedOriginal.size,
+            "document",
+            label,
+            maxBytesForManagedMediaKind("document", limits.maxBytes, Boolean(localMediaPath)),
+          );
+          savedOriginalContentType = confirmPatchMime(
+            savedOriginal.path,
+            await fs.readFile(savedOriginal.path),
+          );
+          if (!savedOriginalContentType) {
+            failureCode = "unsupported-format";
+            throw new Error("Managed media attachment has an unsupported content type");
+          }
+        }
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }

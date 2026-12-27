@@ -133,8 +133,6 @@ it.each([
   ["config.yaml", "application/yaml", "service: openclaw\n", true],
   ["config.json", "application/json", '{"enabled":true}\n', true],
   ["vector.svg", "image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg"/>', false],
-  ["fix.diff", "text/x-diff", "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n", true],
-  ["binary.patch", "application/octet-stream", Buffer.from([0x00, 0xff, 0x10, 0x80, 0x00]), false],
 ] as const)("renders actual node %s by MIME", async (fileName, mimeType, contents, inline) => {
   const { payload, text } = await fetchFile(fileName, contents);
   expect(payload.mimeType).toBe(mimeType);

@@ -7,6 +7,7 @@ import {
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
 import { HostReadMediaTypeError } from "./local-media-access.js";
+import { PATCH_MIME } from "./patch-media.js";
 
 const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
@@ -31,7 +32,6 @@ const HOST_READ_ALLOWED_DOCUMENT_MIMES = new Set([
   ...HOST_READ_TEXT_PLAIN_ALIASES,
 ]);
 const HOST_READ_DECLARED_TEXT_MIMES = new Set([...HOST_READ_TEXT_PLAIN_ALIASES, "text/html"]);
-const HOST_READ_SNIFF_FIRST_TEXT_MIMES = new Set(["text/x-diff"]);
 export const HOST_READ_DECLARED_TEXT_ERROR =
   "hostReadCapability permits only validated plain-text documents " +
   "and validated HTML reports with generated provenance or explicit publication for local reads";
@@ -172,8 +172,7 @@ export function assertHostReadMediaAllowed(params: {
     throw new HostReadMediaTypeError(HOST_READ_DECLARED_TEXT_ERROR);
   }
   if (
-    normalizedMime &&
-    HOST_READ_SNIFF_FIRST_TEXT_MIMES.has(normalizedMime) &&
+    normalizedMime === PATCH_MIME &&
     !params.sniffedContentType &&
     params.buffer &&
     getValidatedHostReadText(params.buffer) !== undefined

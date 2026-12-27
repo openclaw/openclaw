@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import path from "node:path";
 import { type MediaKind, mediaKindFromMime } from "./constants.js";
 import { extnameFromAnyPath } from "./file-name.js";
@@ -68,7 +67,6 @@ const EXT_BY_MIME: Record<string, string> = {
   "text/csv": ".csv",
   "text/plain": ".txt",
   "text/markdown": ".md",
-  "text/x-diff": ".diff",
   "text/html": ".html",
   "text/xml": ".xml",
   "text/css": ".css",
@@ -100,28 +98,11 @@ const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".ini": "text/plain",
   ".js": "text/javascript",
   ".log": "text/plain",
-  ".patch": "text/x-diff",
   ".htm": "text/html",
   ".tsv": "text/tab-separated-values",
   ".xml": "text/xml",
   ".yml": "application/yaml",
 });
-
-const TEXT_BYTES_REQUIRED_MIMES = new Set(["text/x-diff"]);
-const TEXT_CONTROL_BYTES = new Set([0x09, 0x0a, 0x0c, 0x0d, 0x1b]);
-
-function isUtf8Text(buffer: Buffer): boolean {
-  return (
-    isUtf8(buffer) &&
-    !buffer.some((byte) => byte === 0x7f || (byte < 0x20 && !TEXT_CONTROL_BYTES.has(byte)))
-  );
-}
-
-/** True when a name or metadata hint alone may not grant this type: the bytes must prove it. */
-export function mimeRequiresTextBytes(mime?: string | null): boolean {
-  const normalized = normalizeMimeType(mime);
-  return normalized !== undefined && TEXT_BYTES_REQUIRED_MIMES.has(normalized);
-}
 
 const AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME: Readonly<Record<string, string>> = {
   "audio/mp4": "video/mp4",
@@ -264,13 +245,7 @@ export async function detectMime(opts: DetectMimeOptions): Promise<string | unde
 export async function detectMimeWithSniff(
   opts: DetectMimeOptions,
 ): Promise<{ mime?: string; sniffed?: string }> {
-  const nameMime = MIME_BY_EXT[getFileExtension(opts.filePath) ?? ""];
-  const extMime =
-    nameMime && TEXT_BYTES_REQUIRED_MIMES.has(nameMime) && opts.buffer
-      ? isUtf8Text(opts.buffer)
-        ? nameMime
-        : undefined
-      : nameMime;
+  const extMime = MIME_BY_EXT[getFileExtension(opts.filePath) ?? ""];
   const mimeHints = [opts.headerMime, ...(opts.additionalMimeHints ?? [])]
     .map((mime) => normalizeMimeType(mime))
     .filter((mime): mime is string => Boolean(mime));

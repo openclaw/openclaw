@@ -749,26 +749,59 @@ describe("createManagedOutgoingImageBlocks", () => {
     await expectPathMissing(originalsDir);
   });
 
-  it("publishes a text/x-diff hint only when the saved bytes are text", async () => {
-    const dir = path.join(stateDir, "workspace");
-    const binaryPath = path.join(dir, "cached.patch");
-    const textPath = path.join(dir, "fix.patch");
-    await writeSource(binaryPath, Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
-    await writeSource(textPath, Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"));
-    const create = (url: string) =>
-      createManagedOutgoingImageBlocksActual({
+  it.each([
+    ["cached.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), false],
+    ["tail.patch", Buffer.concat([Buffer.from("+".repeat(17_000)), Buffer.from([0xff])]), false],
+    ["split.patch", Buffer.from(`${"a".repeat(16_383)}\u00e9\n`), true],
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+  ] as const)(
+    "publishes %s with a text/x-diff hint only for complete UTF-8 text",
+    async (name, body, ok) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, name), body);
+      const blocks = await createManagedOutgoingImageBlocksActual({
         sessionKey: "agent:main:main",
-        items: [{ url, mimeType: "text/x-diff", trustedLocal: true }],
+        items: [{ url: path.join(dir, name), mimeType: "text/x-diff", trustedLocal: true }],
         stateDir,
         localRoots: [dir],
         continueOnPrepareError: true,
       });
 
-    expect(await create(binaryPath)).toMatchObject([{ type: "attachment_error" }]);
-    expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
-    expect(await create(textPath)).toMatchObject([
-      { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } },
-    ]);
+      expect(blocks).toMatchObject([
+        ok
+          ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+          : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+      ]);
+      expect(await listManagedImageRecordEntries({ stateDir })).toHaveLength(ok ? 1 : 0);
+    },
+  );
+
+  it("refuses a remote text/x-diff header on non-text bytes", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/x-diff");
+      res.end(Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
+    });
+    const origin = await listenLoopback(upstream);
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const sourceUrl = `${origin}/fix.patch`;
+        const blocks = await withStoreRemoteFixture({ url: sourceUrl }, () =>
+          createManagedOutgoingImageBlocksActual({
+            sessionKey: "agent:main:main",
+            items: [{ url: sourceUrl, trustedLocal: false }],
+            stateDir,
+            continueOnPrepareError: true,
+          }),
+        );
+        expect(blocks).toMatchObject([
+          { type: "attachment_error", attachment: { code: "unsupported-format" } },
+        ]);
+        expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+      });
+    } finally {
+      await closeHttpServer(upstream);
+    }
   });
 
   it("does not serve legacy SVG records over GET", async () => {

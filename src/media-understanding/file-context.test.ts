@@ -90,6 +90,21 @@ describe("remote document charset", () => {
 });
 
 describe("renderInboundDocumentContext", () => {
+  it("keeps extracting a text/plain .patch under a text/plain allowlist", async () => {
+    const diff = "diff --git a/a.ts b/a.ts\n-old\n+new\n";
+    const params = await localDocument(diff, "fix.patch", "text/plain", true);
+    const context = await renderInboundDocumentContext({
+      ...params,
+      cfg: {
+        gateway: {
+          http: { endpoints: { responses: { files: { allowedMimes: ["text/plain"] } } } },
+        },
+      },
+    });
+
+    expect(context.text).toContain(diff);
+  });
+
   it.each(["", " Application/Octet-Stream; charset=binary "])(
     "retains inferred legacy encoding through prepared content type %j",
     async (mime) => {
@@ -102,16 +117,6 @@ describe("renderInboundDocumentContext", () => {
       expect(context.text).toContain(legacyText);
     },
   );
-
-  it("does not decode unrecognized binary bytes named .patch", async () => {
-    const bytes = Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]);
-    const context = await renderInboundDocumentContext(
-      await localDocument(bytes, "binary.patch", "application/octet-stream", true),
-    );
-
-    expect(context.text).toContain("Unsupported document format");
-    expect(context.text).not.toContain('mime="text/x-diff"');
-  });
 
   it.each([
     ["utf8", ""],
