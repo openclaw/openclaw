@@ -38,7 +38,7 @@ const enAccess = {
     kitHelp:
       "Use your kit to add a device without waiting for approval. Replacing or clearing it stops the previous kit from working.",
     kitReplacesKeys:
-      "A recovery kit can add a browser, or replace the keys of one you already use. Replacing keys stops replies in progress, but schedules and saved publishing from that browser continue.",
+      "A recovery kit can add a browser, or replace the keys of one you already use. Replacing keys stops replies in progress, but background work, schedules and saved publishing from that browser continue.",
     kitMisuseOwner:
       "If someone else used your kit, reset remote access on the computer that runs this claw. Removing the device isn’t enough, because the kit still works.",
     kitMisuseMember:

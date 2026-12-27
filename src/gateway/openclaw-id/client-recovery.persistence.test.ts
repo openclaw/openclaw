@@ -3190,7 +3190,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await live.commitDevice(connection, again.operationId, replacement)).toBe(true);
     expect(replacedSession.isCurrent()).toBe(false);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
-    expect(close).toHaveBeenCalledExactlyOnceWith(["browser"], "keys-replaced");
+    expect(close).toHaveBeenCalledExactlyOnceWith(["browser"]);
     await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["browser"]));
     await vi.waitFor(async () => {
       await service.publish();
@@ -3552,6 +3552,17 @@ async function checkMemberAndNodeGrants(
         session = await admit({ ...member, signer });
       }
       expect(session.isCurrent()).toBe(true);
+      const captureConnections = vi.fn((peers: readonly string[]) =>
+        peers.includes(peer(20)) ? ["member-run"] : [],
+      );
+      const closeConnections = vi.fn();
+      const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      service.bindEffects(async () => ({
+        captureConnections,
+        closeConnections,
+        cancelRuns,
+        revokeDeviceTokens: async (tokens) => [...tokens],
+      }));
       await service.reconcileRuntimePolicy();
       const saved = {
         ...alice,
@@ -3568,6 +3579,8 @@ async function checkMemberAndNodeGrants(
       const { membership } = (await service.liveAuthority())!;
       // Reconciliation can still be saving the claw, which makes a concurrent read ask for a retry.
       const head = await vi.waitFor(() => membership.list(owner, guard));
+      closeConnections.mockClear();
+      cancelRuns.mockClear();
       await membership.mutate(
         owner,
         {
@@ -3580,6 +3593,8 @@ async function checkMemberAndNodeGrants(
         guard,
       );
       expect(session.isCurrent()).toBe(false);
+      await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
+      expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",
