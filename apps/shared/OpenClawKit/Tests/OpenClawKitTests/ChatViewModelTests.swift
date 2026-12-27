@@ -873,6 +873,7 @@ private struct ChatTransportRecords: Sendable {
     var commandSessionKeys: [String] = []
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
+    var historyInputRunIDs: [[String]] = []
     var waitCompletionRunIds: [String] = []
     var patchedModels: [String?] = []
     var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
@@ -918,6 +919,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
+    private let liveConnection: Bool?
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -966,6 +968,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         thinkingPatchResults: [OpenClawChatModelPatchResult?] = [],
         commandResponses: [[OpenClawChatCommandChoice]] = [],
         requestHistoryHook: (@Sendable (String) async throws -> Void)? = nil,
+        liveConnection: Bool? = nil,
         historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)? = nil,
         fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)? = nil,
         advertisedMethodHook: (@Sendable (String) async -> Bool?)? = nil,
@@ -1008,6 +1011,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
+        self.liveConnection = liveConnection
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1065,6 +1069,18 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.record { $0.createdSessionKeys.append(key) }
         await self.state.record { $0.createdParentSessionKeys.append(parentSessionKey) }
         return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: "created-\(key)")
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        self.liveConnection
+    }
+
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        await self.state.record { $0.historyInputRunIDs.append(inputRunIDs) }
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
@@ -13330,6 +13346,48 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
+    @Test(arguments: ["followed", "started", "snapshot", "queue", "off page", "alone"])
+    func `stop leaves the messages waiting behind the reply`(known: String) async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        // A chat just opened knows the runs only from the session list, until its history arrives.
+        var busyResponse: [String: Any] = [
+            "sessionKey": "main",
+            "sessionId": sessionId,
+            "messages": [Any](),
+            "pendingInputs": ["items": [["runId": "a-waiting", "state": "queued"]]],
+        ]
+        if known == "off page" {
+            busyResponse["pendingInputs"] = nil
+            busyResponse["inputReceipts"] = [["runId": "a-waiting", "state": "pending", "queued": true]]
+        }
+        if known == "snapshot" { busyResponse["inFlightRun"] = ["runId": "z-reply", "text": ""] }
+        let busy = try JSONDecoder().decode(
+            OpenClawChatHistoryPayload.self,
+            from: JSONSerialization.data(withJSONObject: busyResponse))
+        let stopping = AsyncCounter()
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(
+                historyResponses: [history],
+                historyResponseHook: { _, _, _ in await stopping.current() > 0 ? busy : nil }),
+            sessionId: sessionId)
+
+        _ = await stopping.increment()
+        await MainActor.run {
+            // The Gateway lists queued inputs with the reply, in ID order.
+            vm.updateActiveSessionRunIDs(known == "alone" ? ["a-waiting"] : ["a-waiting", "z-reply"])
+            if known == "followed" { vm.pendingRuns = ["z-reply"] }
+            if known == "started" { vm.acceptLiveRunSequence(runID: "z-reply", sequence: 1) }
+            vm.abort()
+        }
+        await waitForObservedState { !vm.isAborting }
+
+        #expect(await transport.calls.abortedRunIds == (known == "alone" ? [] : ["z-reply"]))
+        if known == "off page" {
+            #expect(await transport.calls.historyInputRunIDs.last == ["a-waiting", "z-reply"])
+        }
+    }
+
     @Test func `abort requests do not clear pending until aborted event`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
@@ -14712,6 +14770,38 @@ struct ChatHistoryCoalescingTests {
         await disconnected.bootstrapTask?.value
         #expect(disconnected.errorText == "not connected")
         #expect(disconnected.chatLoadFailure == nil)
+    }
+
+    @Test(arguments: [
+        (URLError(.cannotConnectToHost) as any Error, false, "not connected"),
+        (CancellationError(), false, "not connected"),
+        (CancellationError(), true, nil),
+        (
+            GatewayResponseError(
+                method: "chat.history", code: "INVALID_REQUEST", message: "Rejected", details: nil),
+            true,
+            "Couldn’t load this chat."),
+    ] as [(any Error, Bool, String?)])
+    @MainActor func `a chat blames its load only while its connection is up`(
+        error: any Error, connected: Bool, expected: String?) async
+    {
+        let refused = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [assistantText("Saved reply", at: 1)])],
+            requestHistoryHook: { _ in if await refused.increment() > 1 { throw error } },
+            liveConnection: connected)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        let rows = model.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        model.refresh()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == expected)
+        #expect(model.messages.map(\.id) == rows)
+        #expect(!model.isLoading)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {

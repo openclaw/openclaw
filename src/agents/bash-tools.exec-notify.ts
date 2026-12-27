@@ -25,6 +25,7 @@ import type {
 } from "../gateway/server-methods/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -160,6 +161,13 @@ export async function awaitExecsForYield(
   for (const session of sessions) {
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
+    }
+    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    if (
+      runId &&
+      (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
+    ) {
+      session.resumeOwnerRunId = runId;
     }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
@@ -384,12 +392,23 @@ export function captureExecRequesterSource(target: SessionEventTarget | undefine
   );
 }
 
+type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
+
+/** Returns nothing once the permission has ended. */
+function holdRequester(requester: Requester) {
+  try {
+    return requester?.retain?.();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function captureOwedRequesterTarget(
   to: ChatRef,
   source: unknown,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
-  requester?: ReturnType<typeof readSessionEventTargetOperatorAuthority>,
+  requester?: Requester,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -401,43 +420,48 @@ export async function captureOwedRequesterTarget(
   const restore = scheduled
     ? restoreScheduledAutomationOperator
     : restoreGatewayQueuedOperatorRecovery;
-  const admitted = await restore({
+  const releaseHeld = holdRequester(requester);
+  const checked = await restore({
     agentId: to.agentId,
     context,
-    source,
-    liveAuthority: requester?.retain ? undefined : requester,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
+    liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
+    held: releaseHeld !== undefined,
     assertCurrent,
+  }).catch((error: unknown) => {
+    releaseHeld?.();
+    throw error;
   });
-  let assertAuthorized = () => {};
-  let target: SessionEventTarget;
+  const admitted = {
+    authority: checked.authority,
+    release: () => {
+      releaseHeld?.();
+      checked.release();
+    },
+  };
+  const authorized = scheduled
+    ? { ...admitted, assertCurrent }
+    : await prepareSessionPrincipalRunAuthority({
+        ...to,
+        profileId: admitted.authority.profileId,
+        preserveRecordedSource: true,
+        retainForRun: true,
+        participationCeiling: admitted.authority.participationCeiling,
+        restored: admitted,
+        context,
+        assertCurrent,
+      });
   try {
-    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-      operatorAuthority: admitted.authority,
-      assertCurrent: () => {
-        assertCurrent();
-        assertAuthorized();
-      },
+    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: authorized.authority,
+      assertCurrent: authorized.assertCurrent,
     });
+    bindGatewayContextResolver(target, context.resolveGatewayContext);
+    return { target, release: authorized.release };
   } catch (error) {
-    admitted.release();
+    authorized.release();
     throw error;
   }
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
-  if (scheduled) {
-    return { target, release: admitted.release };
-  }
-  const authorized = await prepareSessionPrincipalRunAuthority({
-    ...to,
-    sessionId: target.sessionId,
-    profileId: admitted.authority.profileId,
-    preserveRecordedSource: true,
-    participationCeiling: admitted.authority.participationCeiling,
-    restored: admitted,
-    context,
-    assertCurrent,
-  });
-  assertAuthorized = authorized.assertCurrent;
-  return { target, release: authorized.release };
 }
 
 const CRON_RETRY_MS = 1_000;
@@ -558,6 +582,9 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
+      ...(session.resumesYieldedRun && session.resumeOwnerRunId
+        ? { resumesRunId: session.resumeOwnerRunId }
+        : {}),
     },
     notificationOwners(session),
   );
@@ -615,13 +642,6 @@ async function notifyOnExit(
           }
           const { operatorSource: savedSource } = session;
           const authority = readSessionEventTargetOperatorAuthority(target);
-          const holdRequester = () => {
-            try {
-              return authority?.retain?.();
-            } catch {
-              return undefined;
-            }
-          };
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
           const findGateway = () =>
             resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
@@ -645,9 +665,8 @@ async function notifyOnExit(
             admit: savedSource
               ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
-                  const release = holdRequester();
-                  if (!authority || release || neverHadSource) {
-                    return { target, release };
+                  if (!authority || neverHadSource) {
+                    return { target };
                   }
                   const requester = await share(authority, () =>
                     admitRequester(operatorSource, undefined, authority),
@@ -656,7 +675,7 @@ async function notifyOnExit(
                 },
             options: eventOptions,
           };
-          const release = holdRequester();
+          const release = holdRequester(authority);
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {

@@ -48,6 +48,20 @@ describe("enqueueStoppedSubagentsNotice", () => {
     expect(peekSystemEvents(sessionKey)).toEqual([text]);
   });
 
+  it("tells the agent how many finished results were left out, even if nothing was running", () => {
+    enqueueStoppedSubagentsNotice({
+      source: "client-session",
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      killed: 0,
+      labels: [],
+      unaddedResults: 2,
+    });
+    expect(peekSystemEvents(sessionKey)).toEqual([
+      expect.stringContaining("left out results of 2 finished sub-agents. Tell the user."),
+    ]);
+  });
+
   it("drops a label character instead of splitting an astral character at the limit", () => {
     enqueueStoppedSubagentsNotice({
       source: "channel-user",

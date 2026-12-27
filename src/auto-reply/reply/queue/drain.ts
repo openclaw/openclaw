@@ -302,8 +302,9 @@ async function executeClaim(
       }
     }
     cancellation.dispose();
-    if (!waitForFreshKick && queue.abortController === generation) {
-      queue.dispatchEnabled = true;
+    if (queue.abortController === generation) {
+      queue.stalled = waitForFreshKick;
+      queue.dispatchEnabled ||= !waitForFreshKick;
     }
     releaseSessionControllerClaim(claim);
   }

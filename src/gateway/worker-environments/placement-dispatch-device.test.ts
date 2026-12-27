@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import { NODE_RUNNER_UPDATE_REQUIRED_ISSUE } from "../../infra/node-runner-inventory.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -13,11 +15,14 @@ import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js"
 import { resolveDevicePlacementEligibility } from "./device-placement-eligibility.js";
 import { bindDeviceWorkerAvailability } from "./device-provider.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import * as startupModule from "./placement-dispatch-startup.js";
 import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
 const runtimeNodeCommandPolicy = vi.hoisted(() => ({
   commands: { allow: ["codex.exec-server.stdio.v1"] } as {
@@ -111,6 +116,52 @@ function prepareCloudNodeDispatch(
     profileId: ready.profileId,
     executionMode: "remote-exec" as const,
     devicePlacement,
+  };
+}
+
+function preparePairedDeviceDispatch(harness: Awaited<ReturnType<typeof createHarness>>) {
+  const nodeEnvironment = {
+    ...harness.ready,
+    providerId: "device",
+    profileId: "device:device-1",
+    profileSnapshot: { install: "bundle", settings: { device: "device-1" } },
+    nodeDeviceId: "device-1",
+    sshEndpoint: null,
+    sharedHost: true,
+    bootstrapReceipt: {
+      bundleHash: "a".repeat(64),
+      openclawVersion: VERSION,
+      protocolFeatures: [] as string[],
+      installKind: "bundle",
+    },
+  } as const;
+  vi.mocked(harness.environments.createWithRequest).mockResolvedValue(nodeEnvironment);
+  vi.mocked(harness.environments.get).mockImplementation((environmentId) => {
+    if (environmentId !== nodeEnvironment.environmentId) {
+      return undefined;
+    }
+    return vi.mocked(harness.environments.attachSession).mock.calls.length > 0
+      ? {
+          ...harness.attached,
+          bootstrapReceipt: nodeEnvironment.bootstrapReceipt,
+          providerId: "device",
+          profileId: "device:device-1",
+          nodeDeviceId: "device-1",
+          sshEndpoint: null,
+          sharedHost: true,
+        }
+      : nodeEnvironment;
+  });
+  return {
+    ...REQUEST,
+    executionMode: "remote-exec" as const,
+    profileId: "device:device-1",
+    deviceId: "device-1",
+    devicePlacement: CODEX_DEVICE_REQUIREMENT,
+    inheritedProfile: {
+      providerId: "device",
+      profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
+    },
   };
 }
 
@@ -322,49 +373,7 @@ describe("device worker placement dispatch", () => {
       available: true,
       node,
     }));
-    const nodeEnvironment = {
-      ...harness.ready,
-      providerId: "device",
-      profileId: "device:device-1",
-      profileSnapshot: { install: "bundle", settings: { device: "device-1" } },
-      nodeDeviceId: "device-1",
-      sshEndpoint: null,
-      sharedHost: true,
-      bootstrapReceipt: {
-        bundleHash: "a".repeat(64),
-        openclawVersion: VERSION,
-        protocolFeatures: [] as string[],
-        installKind: "bundle",
-      },
-    } as const;
-    vi.mocked(harness.environments.createWithRequest).mockResolvedValue(nodeEnvironment);
-    vi.mocked(harness.environments.get).mockImplementation((environmentId) => {
-      if (environmentId !== nodeEnvironment.environmentId) {
-        return undefined;
-      }
-      return vi.mocked(harness.environments.attachSession).mock.calls.length > 0
-        ? {
-            ...harness.attached,
-            bootstrapReceipt: nodeEnvironment.bootstrapReceipt,
-            providerId: "device",
-            profileId: "device:device-1",
-            nodeDeviceId: "device-1",
-            sshEndpoint: null,
-            sharedHost: true,
-          }
-        : nodeEnvironment;
-    });
-    const request = {
-      ...REQUEST,
-      executionMode: "remote-exec" as const,
-      profileId: "device:device-1",
-      deviceId: "device-1",
-      devicePlacement: CODEX_DEVICE_REQUIREMENT,
-      inheritedProfile: {
-        providerId: "device",
-        profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
-      },
-    };
+    const request = preparePairedDeviceDispatch(harness);
 
     await expect(harness.service.dispatch(request)).resolves.toMatchObject({
       state: "active",
@@ -389,6 +398,140 @@ describe("device worker placement dispatch", () => {
         generation: expect.any(Number),
       }),
     );
+  });
+
+  it.each([
+    { outcome: "copies again once the device is back", state: "active", copies: 2, waits: 1 },
+    { outcome: "keeps a failure on a connected device", state: "failed", copies: 1, waits: 0 },
+    { outcome: "refuses a device paired again", state: "failed", copies: 1, waits: 1 },
+    { outcome: "refuses a device no longer paired", state: "failed", copies: 1, waits: 0 },
+    { outcome: "stops waiting when cancelled", state: "failed", copies: 1, waits: 1 },
+    { outcome: "stops waiting when the turn is stopped", state: "failed", copies: 1, waits: 1 },
+    { outcome: "fails a move at once", state: "failed", copies: 1, waits: 0 },
+  ] as const)("$outcome after an interrupted workspace copy", async (scenario) => {
+    let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
+    const controller = new AbortController();
+    const cancellation =
+      scenario.outcome === "stops waiting when cancelled"
+        ? new Error("setup cancelled")
+        : scenario.outcome === "stops waiting when the turn is stopped"
+          ? createAgentRunDirectAbortError("user-stop")
+          : undefined;
+    const waitForDevice = vi.fn(async () => {
+      expect(harness.placements.current()).toMatchObject({ state: "syncing" });
+      if (cancellation) {
+        vi.mocked(harness.environments.stopTunnel).mockRejectedValue(
+          new WorkerTunnelOwnerDisconnectedError("device is offline"),
+        );
+        controller.abort(cancellation);
+        throw createAbortError("Operation aborted", { cause: cancellation });
+      }
+      node = {
+        ...deviceProof(),
+        connId: "conn-device-2",
+        ...(scenario.outcome === "refuses a device paired again"
+          ? { pairingGeneration: "generation-device-2" }
+          : {}),
+      };
+    });
+    const harness = await createHarness(database, placementStore, {
+      isCurrentNodePlacement: (proof) => proof.connId === node?.connId,
+      waitForDevice,
+    });
+    bindDeviceWorkerAvailability(harness.environments, async () =>
+      node
+        ? { available: true, node }
+        : {
+            available: false,
+            unavailableReason:
+              scenario.outcome === "refuses a device no longer paired"
+                ? "unpaired"
+                : "disconnected",
+          },
+    );
+    const request = preparePairedDeviceDispatch(harness);
+    const startTunnel = vi.mocked(harness.environments.startTunnel).getMockImplementation()!;
+    let copies = 0;
+    vi.mocked(harness.environments.startTunnel).mockImplementation(async (tunnelRequest) => {
+      const tunnel = await startTunnel(tunnelRequest);
+      const { syncWorkspace } = tunnel;
+      return Object.assign(tunnel, {
+        syncWorkspace: async (syncRequest: Parameters<typeof syncWorkspace>[0]) => {
+          copies += 1;
+          if (copies === 1) {
+            if (scenario.outcome !== "keeps a failure on a connected device") {
+              node = undefined;
+            }
+            throw new Error("copy interrupted");
+          }
+          return await syncWorkspace(syncRequest);
+        },
+      });
+    });
+
+    const [result] = await Promise.allSettled([
+      harness.service.dispatch(
+        request,
+        undefined,
+        undefined,
+        controller.signal,
+        undefined,
+        scenario.outcome !== "fails a move at once",
+      ),
+    ]);
+
+    expect(harness.placements.current()).toMatchObject({ state: scenario.state });
+    if (scenario.state === "failed") {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: {
+          message:
+            scenario.outcome === "stops waiting when cancelled"
+              ? "setup cancelled"
+              : scenario.outcome === "stops waiting when the turn is stopped"
+                ? "Setup was stopped while waiting for the device to reconnect."
+                : scenario.outcome === "refuses a device no longer paired"
+                  ? expect.stringContaining("is not a paired node host")
+                  : "copy interrupted",
+        },
+      });
+    }
+    expect(copies).toBe(scenario.copies);
+    expect(waitForDevice).toHaveBeenCalledTimes(scenario.waits);
+    expect(harness.environments.createWithRequest).toHaveBeenCalledOnce();
+    expect(harness.environments.attachSession).toHaveBeenCalledOnce();
+  });
+
+  it("tells a move's setup not to wait for its device", async () => {
+    const createStartup = startupModule.createWorkerPlacementDispatchStartup;
+    const waits = vi.fn();
+    using _ = vi
+      .spyOn(startupModule, "createWorkerPlacementDispatchStartup")
+      .mockImplementation((options) => {
+        const startup = createStartup(options);
+        return {
+          ...startup,
+          continueProvisionedDispatch: async (params) => {
+            waits(params.waitForLostDevice);
+            return await startup.continueProvisionedDispatch(params);
+          },
+        };
+      });
+    const harness = await createHarness(database, placementStore, {
+      reconcileChanged: false,
+      reconcileCommitsManifest: false,
+    });
+    const active = await harness.service.dispatch(REQUEST);
+
+    await harness.service
+      .move({
+        ...REQUEST,
+        source: placementSource(active),
+        target: { kind: "profile", profileId: "destination-profile" },
+      })
+      .catch(() => undefined);
+
+    expect(waits.mock.calls).toEqual([[true], [false]]);
   });
 
   it("activates non-device node remote-exec without a worker slot or worker child", async () => {

@@ -507,6 +507,7 @@ export type ForkSessionFromParentTranscriptParams = {
   sessionKey: string;
   storePath: string;
   forkFrom?: "last-completed";
+  contextOnly?: boolean;
   enforceTokenLimit?: boolean;
   maxTokens?: number;
   targetSessionId?: string;

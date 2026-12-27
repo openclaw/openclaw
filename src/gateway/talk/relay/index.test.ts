@@ -17,7 +17,7 @@ import {
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   clearAgentRunContext,
   registerAgentRunContext,
@@ -31,6 +31,7 @@ import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events
 import { drainGlobalSingletonLifecycleState } from "../../../shared/global-singleton.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
+import { REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION as PROGRESS_INSTRUCTION } from "../../../talk/agent-consult-tool.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
 import { resolveRealtimeVoiceProviderCapabilitiesAsync } from "../../../talk/provider-resolver.js";
@@ -77,6 +78,7 @@ import {
 import { createTalkRealtimeRelaySession as createRelayRaw } from "./session-create.js";
 import { usePersistentRelayTestState } from "./session-state.test-support.js";
 import { drainingRelaySessions, relaySessions, type RelayAgentRun } from "./state.js";
+import { followSteeredRelayRun } from "./steered-replies.js";
 import { MAX_RELAY_TOOL_CALL_IDENTITIES } from "./tool-call-ledger.js";
 
 const activeRelaySessions = new Map<string, string>();
@@ -1628,6 +1630,339 @@ describe("talk realtime gateway relay", () => {
     void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
   });
 
+  describe("spoken follow-ups during a running consult", () => {
+    async function createSteered(
+      start: "forced" | "native",
+      overrides: Partial<RealtimeVoiceBridge> = {},
+    ) {
+      vi.useFakeTimers();
+      const spoken: string[] = [];
+      const cutOff: string[] = [];
+      let speaking: string | undefined;
+      const say = (text: string) => {
+        if (speaking) {
+          cutOff.push(speaking);
+        }
+        speaking = text;
+      };
+      const sendUserMessage = vi.fn((text: string) => {
+        if (fixture.bridge.isConnected()) {
+          say(text.split("\n").at(-1)!);
+        }
+      });
+      const fixture = await createRunRelay(
+        {
+          supportsToolResultSuppression: false,
+          supportsToolResultContinuation: start === "native",
+          sendUserMessage,
+          ...overrides,
+        },
+        { register: false, forceAgentConsult: true },
+      );
+      const request = fixture.captured.request;
+      request?.onTranscript?.("user", "Start the original task", true);
+      if (start === "native") {
+        consultCall(request, "native", "native", "Start the original task");
+        request?.onResponseDone?.({ status: "completed" });
+      }
+      await vi.advanceTimersByTimeAsync(250);
+      const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
+      await registerRun(fixture.session, callId);
+      return {
+        ...fixture,
+        request,
+        sendUserMessage,
+        spoken,
+        cutOff,
+        followUp: () => {
+          request?.onTranscript?.("user", "What is the number?", true);
+          followSteeredRelayRun(
+            expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
+          );
+        },
+        reply: (progressText: string) =>
+          emitAgentEvent({
+            runId: "run-1",
+            stream: "item",
+            data: { kind: "preamble", phase: "end", itemId: progressText, progressText },
+          }),
+        finishSpeaking: async (
+          status: "completed" | "cancelled" = "completed",
+          responseId?: string,
+        ) => {
+          if (speaking && status === "completed") {
+            spoken.push(speaking);
+          }
+          speaking = undefined;
+          request?.onResponseDone?.({ status, ...(responseId ? { responseId } : {}) });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        loseSpeech: () => {
+          request?.onTranscript?.("assistant", "Check", false);
+          speaking = undefined;
+        },
+        checking: () =>
+          submitResult(fixture.session, callId, WORKING_RESULT, { willContinue: true }),
+        timeOut: () =>
+          submitResult(fixture.session, callId, { error: "OpenClaw tool call timed out" }),
+        finalAnswer: (result = "Original done") =>
+          submitResult(fixture.session, callId, { result }),
+      };
+    }
+
+    it("keeps a queued message-tool answer while newer progress lines replace each other", async () => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("First wait.");
+      emitSessionTranscriptUpdate({
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "run-1",
+        runId: "run-1",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "The guest Wi-Fi is Blue Pelican." }],
+          openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+        },
+      });
+      fixture.reply("Second wait.");
+      fixture.reply("Third wait.");
+      await fixture.finalAnswer("All done");
+      for (let i = 0; i < 4; i += 1) {
+        await fixture.finishSpeaking();
+      }
+      expect(fixture.spoken).toEqual([
+        "First wait.",
+        "The guest Wi-Fi is Blue Pelican.",
+        "Third wait.",
+        "All done",
+      ]);
+    });
+
+    it.each([
+      { label: "in its chat", sessionKey: "agent:main:main", wholeChat: true, spoken: false },
+      { label: "in another chat", sessionKey: "agent:main:other", wholeChat: true, spoken: true },
+    ])("drops an answer queued to be spoken after Stop $label", async (stop) => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("Checking the notes");
+      fixture.reply("The guest Wi-Fi is Blue Pelican");
+      notifySessionRunStopped({
+        source: "client-session",
+        sessions: [{ agentId: "main", sessionKey: stop.sessionKey }],
+        runIds: ["run-1"],
+        wholeChat: stop.wholeChat,
+      });
+      await fixture.finishSpeaking();
+      await fixture.finishSpeaking();
+      expect(fixture.spoken.includes("The guest Wi-Fi is Blue Pelican")).toBe(stop.spoken);
+    });
+
+    it.each(["forced"] as const)(
+      "speaks a followed-up result once after the voice time limit (%s)",
+      async (start) => {
+        const fixture = await createSteered(start);
+        fixture.followUp();
+        fixture.reply("Checking");
+        await fixture.timeOut();
+        commitAnswer("run-1", "All done");
+        commitAnswer("run-1", "All done");
+        for (let i = 0; i < 5; i += 1) {
+          await fixture.finishSpeaking();
+        }
+        expect(fixture.cutOff).toEqual([]);
+        expect(fixture.spoken.filter((text) => text === "Checking")).toHaveLength(
+          start === "forced" ? 1 : 0,
+        );
+        expect(fixture.spoken.filter((text) => text === "All done")).toHaveLength(1);
+        expect(fixture.spoken.at(-1)).toBe("All done");
+      },
+    );
+
+    it.each(["online", "reconnecting", "refused"] as const)(
+      "speaks each answer in full and in order (%s)",
+      async (mode) => {
+        const fixture = await createSteered("forced");
+        fixture.reply("Before the follow-up");
+        fixture.followUp();
+        fixture.reply("Checking");
+        if (mode === "reconnecting") {
+          fixture.bridge.isConnected.mockReturnValue(false);
+        }
+        if (mode === "refused") {
+          const send = fixture.sendUserMessage.getMockImplementation()!;
+          fixture.sendUserMessage.mockImplementation((text: string) => {
+            if (text.includes("forty-two")) {
+              throw new Error("send rejected");
+            }
+            send(text);
+          });
+        }
+        fixture.reply("forty-two");
+        await fixture.finalAnswer();
+        await fixture.finishSpeaking();
+        if (mode === "reconnecting") {
+          fixture.bridge.isConnected.mockReturnValue(true);
+          fixture.request?.onReady?.();
+        }
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        expect(fixture.cutOff).toEqual([]);
+        expect(fixture.spoken).toEqual([
+          "Checking",
+          ...(mode === "refused" ? [] : ["forty-two"]),
+          "Original done",
+        ]);
+        expect(fixture.eventsOf("error")).toHaveLength(0);
+        expect(fixture.bridge.close).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { start: "forced", cancel: "user", interrupted: false },
+      { start: "native", cancel: "user", interrupted: false },
+      { start: "forced", cancel: "provider", interrupted: true },
+    ] as const)(
+      "drops waiting answers after cancellation ($start, $cancel, interrupted=$interrupted)",
+      async ({ start, cancel, interrupted }) => {
+        const fixture = await createSteered(start, {
+          supportsToolResultSuppression: start === "native",
+          supportsToolResultContinuation: start === "native" || cancel === "provider",
+        });
+        fixture.followUp();
+        fixture.reply("Checking");
+        fixture.reply("forty-two");
+        if (cancel === "provider") {
+          consultCall(fixture.request, "matched", "matched", "Start the original task");
+          await vi.advanceTimersByTimeAsync(0);
+          if (interrupted) {
+            fixture.request?.onClearAudio("barge-in");
+          }
+          providerEvent(fixture.request, "tool.call.cancelled", { itemId: "matched" });
+        }
+        const cancelled = cancel === "user" ? fixture.cancel("user") : undefined;
+        await vi.advanceTimersByTimeAsync(2501);
+        await fixture.finishSpeaking(cancel === "user" || interrupted ? "cancelled" : "completed");
+        await cancelled;
+        fixture.reply("Too late");
+        await fixture.finishSpeaking();
+        expect(fixture.abortController.signal.aborted).toBe(true);
+        if (cancel === "user") {
+          expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("Checking"),
+          );
+        } else {
+          expect(fixture.sendUserMessage.mock.calls.map(([text]) => text).join(" ")).not.toMatch(
+            /forty-two|Too late/,
+          );
+        }
+      },
+    );
+
+    it.each([false, true])(
+      "answers through a provider-started consult (suppression=%s)",
+      async (suppression) => {
+        const fixture = await createSteered("native", {
+          supportsToolResultSuppression: suppression,
+        });
+        const finalText = suppression ? "Detail. ".repeat(250) + "Original done" : "Original done";
+        fixture.followUp();
+        fixture.reply("forty-two");
+        await fixture.finalAnswer(finalText);
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        expect(fixture.bridge.submitToolResult.mock.calls).toEqual([
+          ["native", WORKING_RESULT, { willContinue: true }],
+          [
+            "native",
+            suppression
+              ? DELIVERED_RESULT
+              : { result: "forty-two", instruction: PROGRESS_INSTRUCTION },
+            { willContinue: true, ...(suppression ? { suppressResponse: true } : {}) },
+          ],
+          [
+            "native",
+            suppression ? DELIVERED_RESULT : { result: finalText },
+            suppression ? { suppressResponse: true } : undefined,
+          ],
+        ]);
+        if (suppression) {
+          expect(fixture.spoken).toEqual(["forty-two", finalText]);
+          expect(fixture.cutOff).toEqual([]);
+        } else {
+          expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each([true])(
+      "speaks the final after a matching provider call carried the first answer (held acceptance=%s)",
+      async (held) => {
+        const accepted = createDeferred();
+        const submitToolResult = vi.fn(() => (held ? accepted.promise : undefined));
+        const fixture = await createSteered("forced", { submitToolResult });
+        consultCall(fixture.request, "matched", "matched", "Start the original task");
+        fixture.followUp();
+        fixture.reply("forty-two");
+        const final = fixture.finalAnswer();
+        accepted.resolve();
+        await final;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        expect(submitToolResult.mock.calls).toEqual([
+          ["matched", { result: "forty-two", instruction: PROGRESS_INSTRUCTION }, undefined],
+        ]);
+        expect(fixture.spoken).toEqual(["Original done"]);
+      },
+    );
+
+    it.each(["forced", "native"] as const)(
+      "passes each progress line on once, answer-only, and keeps it in the final answer (%s)",
+      async (start) => {
+        const fixture = await createSteered(start);
+        const final = "Starting\n\nChecking\n\nAll done";
+        fixture.followUp();
+        fixture.reply("Checking");
+        fixture.reply("Checking");
+        await fixture.finalAnswer(final);
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        if (start === "native") {
+          expect(fixture.bridge.submitToolResult.mock.calls.slice(1).map(([, r]) => r)).toEqual([
+            { result: "Checking", instruction: PROGRESS_INSTRUCTION },
+            { result: final },
+          ]);
+          return;
+        }
+        const [progress, closing] = fixture.sendUserMessage.mock.calls.map(([text]) => text);
+        expect(fixture.sendUserMessage).toHaveBeenCalledTimes(2);
+        expect(progress).toMatch(
+          /^OpenClaw is still working\. Speak this update only if[\s\S]*\n\nChecking$/,
+        );
+        expect(closing).toMatch(
+          /^OpenClaw finished checking\.[\s\S]*\n\nStarting\n\nChecking\n\nAll done$/,
+        );
+      },
+    );
+
+    it("keeps streamed reply boundaries across tool calls and cumulative snapshots", async () => {
+      const fixture = await createSteered("forced");
+      const emit = (stream: string, data: Record<string, unknown>) =>
+        emitAgentEvent({ runId: "run-1", stream, data });
+      const stream = (text: string) => emit("assistant", { itemId: "source", text, delta: text });
+      fixture.followUp();
+      stream("forty-two");
+      emit("assistant", { completedText: "forty-two" });
+      stream("forty-two\nStill checking");
+      emit("item", { kind: "tool", phase: "start", itemId: "tool" });
+      await fixture.finishSpeaking();
+      await fixture.finishSpeaking();
+      expect(fixture.spoken).toEqual(["forty-two", "Still checking"]);
+    });
+  });
+
   it.each([
     { label: "without native calls", nativeCallIds: [] },
     { label: "with a matching native call", nativeCallIds: ["native-call"] },
@@ -3064,6 +3399,19 @@ describe("talk realtime gateway relay", () => {
     });
   }
 
+  function stopChat(
+    sessionKey = "agent:main:main",
+    stop?: { runId?: string; participant?: true; keptQueued?: true },
+  ) {
+    notifySessionRunStopped({
+      source: stop?.runId && !stop.participant ? "client-run" : "client-session",
+      sessions: [{ agentId: "main", sessionKey }],
+      runIds: [stop?.runId ?? "run-1"],
+      ...(stop?.participant ? { wholeChat: false } : {}),
+      ...(stop?.keptQueued ? { keptQueued: true } : {}),
+    });
+  }
+
   function resetChat(sessionKey: string) {
     const identity = { sessionId: "session-1", sessionKeys: [sessionKey] };
     emitSessionIdentityMutation({
@@ -3121,11 +3469,7 @@ describe("talk realtime gateway relay", () => {
       { sendUserMessage, submitToolResult },
       { register: false },
     );
-    notifySessionRunStopped({
-      source: "client-session",
-      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
-      runIds: [],
-    });
+    stopChat();
     askForTests(captured.request);
     await registerRun(fixture.session, "call-1");
     if (speaks) {
@@ -3146,6 +3490,220 @@ describe("talk realtime gateway relay", () => {
       expect(sendUserMessage).toHaveBeenCalledTimes(spoken);
     } finally {
       deleteSession(command.id);
+      clearAgentRunContext("wake-1");
+    }
+  });
+
+  it.each([
+    { label: "ends a running lookup quietly", stage: "running", quiet: true },
+    { label: "refuses a lookup asked just before it", stage: "asked", quiet: true },
+    { label: "refuses a lookup the voice was still asking for", stage: "asking", quiet: true },
+    {
+      label: "for its run ends that lookup quietly",
+      stage: "running",
+      stop: { runId: "run-1" },
+      quiet: true,
+    },
+    {
+      label: "for another run leaves a running lookup alone",
+      stage: "running",
+      stop: { runId: "run-0" },
+    },
+    {
+      label: "for the run its call waits on refuses a lookup asked just before it",
+      stage: "asked",
+      stop: { runId: "run-1" },
+      quiet: true,
+    },
+    {
+      label: "for a run its call does not wait on leaves a lookup not yet started alone",
+      stage: "asked",
+      stop: { runId: "run-0" },
+    },
+    {
+      label: "by a participant limited to their own run leaves another person's call alone",
+      stage: "asked",
+      stop: { runId: "run-0", participant: true as const },
+    },
+  ])("Stop in its chat $label and takes new requests", async ({ stage, stop, quiet }) => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay(
+      { sendUserMessage: vi.fn(), submitToolResult, supportsToolResultContinuation: true },
+      { register: false },
+    );
+    if (stage === "asking") {
+      providerEvent(captured.request, "response.created", { responseId: "ask-1" });
+      stopChat();
+      consultCall(captured.request, "call-1", "call-1", "run the tests");
+      captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-1" });
+      expect(submitToolResult).not.toHaveBeenCalled();
+    } else {
+      if (stop && stage === "asked") {
+        await registerRun(fixture.session, "call-0");
+      }
+      askForTests(captured.request);
+      if (stage === "running") {
+        await registerRun(fixture.session, "call-1");
+      }
+      stopChat("agent:main:main", stop);
+    }
+    if (stage !== "running") {
+      const registering = registerRun(fixture.session, "call-1");
+      await (quiet
+        ? expect(registering).rejects.toThrow(
+            "The chat was stopped before this voice request started",
+          )
+        : expect(registering).resolves.toBeDefined());
+    }
+    await fixture.submit({ text: "42 tests passed" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { text: "42 tests passed" },
+      quiet ? { suppressResponse: true } : undefined,
+    );
+
+    captured.request?.onTranscript?.("user", "run the lint", true);
+    providerEvent(captured.request, "response.created", { responseId: "ask-2" });
+    consultCall(captured.request, "call-2", "call-2", "run the lint");
+    await registerRun(fixture.session, "call-2");
+    await submitResult(fixture.session, "call-2", { text: "Lint is clean" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-2",
+      { text: "Lint is clean" },
+      undefined,
+    );
+  });
+
+  it.each([
+    { label: "keeps queued work", stop: { keptQueued: true as const } },
+    { label: "is for the run its call waits on", stop: { runId: "run-1" }, waitsOnRun: true },
+  ])(
+    "after a Stop that $label, runs and speaks a queued lookup but refuses one not yet sent",
+    async ({ stop, waitsOnRun }) => {
+      const submitToolResult = vi.fn();
+      const { captured, ...fixture } = await createRunRelay(
+        { sendUserMessage: vi.fn(), submitToolResult },
+        { register: false },
+      );
+      const target = await prepareTalkSessionTarget({}, "main");
+      const queued = createRpcSourceForTest(
+        {
+          requester: { connectionId: "conn-1" },
+          lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        },
+        {
+          runId: "run-2",
+          sessionId: "run-1",
+          sessionKey: target.canonicalKey,
+          agentId: "main",
+          storeScope: target.storePath,
+          phase: "waiting",
+        },
+      );
+      rpcSourceTesting.set("run-2", queued);
+      if (waitsOnRun) {
+        await registerRun(fixture.session, "call-0");
+      }
+      askForTests(captured.request);
+      providerEvent(captured.request, "response.created", { responseId: "ask-2" });
+      consultCall(captured.request, "call-2", "call-2", "run the lint");
+      captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-2" });
+      stopChat("agent:main:main", stop);
+      await relayRunSettlements.at(-1)?.();
+      await claimRelayRunForTest(queued);
+      await registerRun(fixture.session, "call-1", "run-2");
+      await expect(registerRun(fixture.session, "call-2")).rejects.toThrow(
+        "The chat was stopped before this voice request started",
+      );
+      await fixture.submit({ text: "42 tests passed" });
+      expect(submitToolResult).toHaveBeenLastCalledWith(
+        "call-1",
+        { text: "42 tests passed" },
+        undefined,
+      );
+    },
+  );
+
+  it.each([
+    { label: "its chat cuts off the answer the voice is speaking", interrupts: true },
+    { label: "another chat lets the voice finish", chat: "agent:main:other", interrupts: false },
+    {
+      label: "its chat cuts off a finished answer the browser is still playing",
+      generated: true,
+      interrupts: true,
+    },
+    {
+      label: "its chat leaves a finished answer alone once the browser has played it",
+      generated: true,
+      played: true,
+      interrupts: false,
+    },
+  ])("Stop in $label", async ({ chat = "agent:main:main", generated, played, interrupts }) => {
+    const { captured, bridge, session } = await createRunRelay({}, { register: false });
+    providerEvent(captured.request, "response.created", { responseId: "answer-1" });
+    captured.request?.onAudio(Buffer.from("the first of many sentences"));
+    captured.request?.onMark?.("answer-1-mark");
+    if (generated) {
+      captured.request?.onResponseDone?.({ status: "completed", responseId: "answer-1" });
+    }
+    if (played) {
+      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName: "answer-1-mark" });
+    }
+    stopChat(chat);
+    expect(bridge.handleBargeIn.mock.calls).toEqual(
+      interrupts ? [[{ audioPlaybackActive: true, force: true }]] : [],
+    );
+  });
+
+  it("after Stop in its chat, settles a lookup as cancelled when the provider cannot stay silent", async () => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({
+      submitToolResult,
+      supportsToolResultSuppression: false,
+    });
+    askForTests(captured.request);
+    stopChat();
+    await fixture.submit({ text: "42 tests passed" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      {
+        status: "cancelled",
+        message: "The person stopped this request in the chat. Do not restart it.",
+      },
+      undefined,
+    );
+  });
+
+  it("after Stop in its chat, does not announce or speak a forced lookup", async () => {
+    const { session, callId, sendUserMessage, submit } = await createForcedConsultFixture([], {
+      supportsToolResultContinuation: true,
+      supportsToolResultSuppression: true,
+    });
+    stopChat();
+    await submit({ status: "working" }, { willContinue: true });
+    await expect(registerRun(session, callId)).rejects.toThrow(
+      "The chat was stopped before this voice request started",
+    );
+    await submit({ result: "Here is the checked answer." });
+    expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("speaks the next late result after sending the previous one failed", async () => {
+    const sendUserMessage = vi.fn((text: string) => {
+      if (text.includes("first answer")) {
+        throw new Error("send rejected");
+      }
+    });
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    registerAgentRunContext("wake-1", { sessionKey: "agent:main:main", execSourceRunId: "run-1" });
+    try {
+      commitAnswer("run-1", "first answer");
+      commitAnswer("wake-1", "second answer");
+      await nextEventLoopTurn();
+      expect(sendUserMessage).toHaveBeenLastCalledWith(expect.stringContaining("second answer"));
+    } finally {
       clearAgentRunContext("wake-1");
     }
   });
@@ -3175,6 +3733,8 @@ describe("talk realtime gateway relay", () => {
     { label: "after a Stop for an older turn", action: "stale-stop", spoken: 1 },
     { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
     { label: "after Stop in another chat", action: "other-chat-stop", spoken: 1 },
+    { label: "never after Stop for its run", action: "own-run-stop", spoken: 0 },
+    { label: "after Stop for another person's run", action: "other-run-stop", spoken: 1 },
     { label: "never after a voice cancel", action: "voice-cancel", spoken: 0 },
     { label: "never after a spoken cancel", action: "spoken-cancel", spoken: 0 },
     { label: "after a question that mentions stopping", action: "stop-question", spoken: 1 },
@@ -3216,12 +3776,9 @@ describe("talk realtime gateway relay", () => {
       } else if (action === "chat-reset" || action === "other-chat-reset") {
         resetChat(action === "chat-reset" ? "agent:main:main" : "agent:main:other");
       } else if (action === "chat-stop" || action === "other-chat-stop") {
-        const sessionKey = action === "chat-stop" ? "agent:main:main" : "agent:main:other";
-        notifySessionRunStopped({
-          source: "client-session",
-          sessions: [{ agentId: "main", sessionKey }],
-          runIds: ["run-1"],
-        });
+        stopChat(action === "chat-stop" ? "agent:main:main" : "agent:main:other");
+      } else if (action === "own-run-stop" || action === "other-run-stop") {
+        stopChat("agent:main:main", { runId: action === "own-run-stop" ? "run-1" : "run-0" });
       } else if (action) {
         cancelled = fixture.cancel(action);
       }
@@ -3239,6 +3796,44 @@ describe("talk realtime gateway relay", () => {
     const results = sendUserMessage.mock.calls.filter(([text]) => text.includes("42 tests passed"));
     expect(results).toHaveLength(spoken);
   });
+
+  it.each([
+    { label: "after reconnecting", action: undefined, spoken: 1 },
+    { label: "never once its chat is reset", action: "chat-reset", spoken: 0 },
+    { label: "after the person talks over the voice", action: "barge-in", spoken: 1 },
+  ])(
+    "handles a late result that waits for the voice to reconnect: $label",
+    async ({ action, spoken }) => {
+      const sendUserMessage = vi.fn();
+      const { captured, bridge, ...fixture } = await createRunRelay({ sendUserMessage });
+      relaySessions.get(fixture.session.relaySessionId)?.outputOwnership.orderSpeech();
+      askForTests(captured.request);
+      await fixture.submit({ error: "OpenClaw tool call timed out" });
+      bridge.isConnected.mockReturnValue(false);
+      commitAnswer("run-1", "42 tests passed");
+      if (action === "chat-reset") {
+        resetChat("agent:main:main");
+      } else if (action === "chat-stop") {
+        notifySessionRunStopped({
+          source: "client-session",
+          sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
+          runIds: ["run-1"],
+        });
+      } else if (action) {
+        providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+        const cancelled = fixture.cancel(action);
+        captured.request?.onResponseDone?.({ status: "cancelled", responseId: "speech-1" });
+        await cancelled;
+      }
+      bridge.isConnected.mockReturnValue(true);
+      captured.request?.onReady?.();
+      await nextEventLoopTurn();
+      const results = sendUserMessage.mock.calls.filter(([text]) =>
+        text.includes("42 tests passed"),
+      );
+      expect(results).toHaveLength(spoken);
+    },
+  );
 
   it("says so when work past the voice time limit ends without an answer", async () => {
     const sendUserMessage = vi.fn();

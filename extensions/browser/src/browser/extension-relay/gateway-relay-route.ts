@@ -120,6 +120,7 @@ export async function handleGatewayExtensionUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
+  onAccepted?: () => void,
 ): Promise<boolean> {
   const resource = parseExtensionRelayResource(req.url ?? "/", GATEWAY_EXTENSION_RELAY_PATH);
   if (!resource) {
@@ -168,6 +169,7 @@ export async function handleGatewayExtensionUpgrade(
         socket,
         head,
         onUpgrade: (ws, removePreAuthGuard) => {
+          onAccepted?.();
           authenticateExtensionWebSocket({
             ws,
             authority,
@@ -218,6 +220,7 @@ export async function handleGatewayExtensionUpgrade(
   }
   const authority = getBrowserRelayAuthAuthority(token);
   getWss().handleUpgrade(req, socket, head, (ws) => {
+    onAccepted?.();
     ws.pause();
     ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
     if (!trackAuthenticatedRelaySocket(authority, ws)) {
