@@ -80,7 +80,8 @@ actor IOSChatMessageSubscriptions {
             }
             var openingRead: OpeningRead?
             // Attach before retiring: the visible chat must receive its events even if release fails.
-            for scope in Set(self.owners.values).subtracting(self.subscribed)
+            let missing = Set(self.owners.values).subtracting(self.subscribed)
+            for scope in missing.sorted(by: { first, _ in first == target })
                 where scope == target || !self.openingReads.values.contains(where: { $0.target == scope })
             {
                 let request = OpenClawChatGatewayRequests.subscribeSessionMessages(
@@ -129,12 +130,19 @@ actor IOSChatMessageSubscriptions {
             try await self.retireUnused(gateway: gateway)
         }
         self.tail = release
+        if openingPage == nil {
+            do {
+                try await release.value
+            } catch {
+                guard let target, self.subscribed.contains(target) else { throw error }
+            }
+            return nil
+        }
         if let read = try await attach.value {
             return try await Task {
                 try await self.finishOpeningRead(read, owner: owner, gateway: gateway, openingPage: openingPage)
             }.value
         }
-        if openingPage == nil { try await release.value }
         return nil
     }
 

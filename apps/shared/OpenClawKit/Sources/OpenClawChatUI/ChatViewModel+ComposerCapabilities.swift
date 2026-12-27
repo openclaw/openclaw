@@ -71,21 +71,33 @@ extension OpenClawChatViewModel {
         self.composerCapabilityCatalog.sessionSettingsAvailable
     }
 
-    var composerModelMutationAvailable: Bool {
+    var composerAccessRefreshing: Bool {
+        self.composerCapabilityState.missedChanges && self.composerCapabilityOwnerMatches
+    }
+
+    private func composerMutationAllowed(_ granted: Bool) -> Bool {
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
-        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.modelMutationAvailable
+        return !self.supportsComposerCapabilities || granted
+    }
+
+    var composerModelMutationAvailable: Bool {
+        !self.composerAccessRefreshing &&
+            self.composerMutationAllowed(self.composerCapabilityCatalog.modelMutationAvailable)
+    }
+
+    private var composerEffortGranted: Bool {
+        self.composerMutationAllowed(self.composerCapabilityCatalog.effortMutationAvailable)
     }
 
     var composerEffortMutationAvailable: Bool {
-        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
-        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.effortMutationAvailable
+        !self.composerAccessRefreshing && self.composerEffortGranted
     }
 
     /// Why the phone's effort controls are locked: shown under them in the bar and read as the chip's hint.
     /// Nil while they can change, including the moment a change saves, so the bar does not grow and shrink
     /// on every pick. A running reply does not lock them: a change applies from the next message.
     var composerPhoneEffortLockReason: String? {
-        if !self.composerEffortMutationAvailable {
+        if !self.composerEffortGranted {
             return String(localized: "You don’t have permission to change this.")
         }
         return nil
@@ -97,8 +109,8 @@ extension OpenClawChatViewModel {
     }
 
     public var composerVerboseMutationAvailable: Bool {
-        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
-        return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.verboseMutationAvailable
+        !self.composerAccessRefreshing &&
+            self.composerMutationAllowed(self.composerCapabilityCatalog.verboseMutationAvailable)
     }
 
     var composerCapabilitiesLoading: Bool {

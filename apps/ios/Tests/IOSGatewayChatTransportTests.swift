@@ -355,6 +355,7 @@ struct IOSGatewayChatTransportTests {
         config: String? = nil,
         mainSessionKey: String? = nil,
         beforeReply: @escaping @Sendable (RecordedRequest) async -> Void = { _ in },
+        refuses: @escaping @Sendable (RecordedRequest) -> Bool = { _ in false },
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -368,6 +369,13 @@ struct IOSGatewayChatTransportTests {
                 }
                 let request = try await recorder.record(data)
                 await beforeReply(request)
+                if refuses(request) {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": "UNAVAILABLE", "message": "try later"],
+                    ])))
+                    return
+                }
                 if request.method == "chat.send" {
                     // A run can end before its chat.send acknowledgement reaches the client.
                     let runId = try #require(request.params["idempotencyKey"]?.value as? String)
@@ -703,6 +711,36 @@ struct IOSGatewayChatTransportTests {
             }
             try await other.setActiveSessionKey(next)
             #expect(observed.withLock { $0 } == (inSideChat ? [slow, next] : [next]))
+        })
+    }
+
+    @Test(arguments: ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
+    func `another chat's refusal is retried without failing the chat on screen`(method: String) async throws {
+        let previous = "agent:reviewer:previous"
+        let next = "agent:reviewer:next"
+        let refusing = Mutex(true)
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let refused: @Sendable (RecordedRequest) -> Bool = {
+            $0.method == method && $0.params["key"]?.value as? String == previous
+        }
+        try await self.withSessionTransport(gateway: gateway, refuses: { request in
+            refused(request) && refusing.withLock { $0 }
+        }, { _, recorder in
+            if method == "sessions.messages.subscribe" {
+                let other = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+                await #expect(throws: GatewayResponseError.self) { try await other.setActiveSessionKey(previous) }
+            } else {
+                try await visible.setActiveSessionKey(previous)
+            }
+            try await visible.setActiveSessionKey(next)
+            #expect(await visible.subscriptionCanReturnHistory(sessionKey: next) == false)
+
+            let attempts = await recorder.all().filter(refused).count
+            refusing.withLock { $0 = false }
+            try await visible.setActiveSessionKey(next)
+            #expect(await recorder.all().filter(refused).count == attempts + 1)
         })
     }
 

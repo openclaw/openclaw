@@ -4152,36 +4152,48 @@ struct ChatViewModelTests {
         #expect(vm.composerToolOverrides.webSearch == true)
     }
 
-    @Test @MainActor func `reconnecting refreshes model access without opening the add sheet`() async {
+    @Test(arguments: [true, false])
+    @MainActor func `reconnecting refreshes model access without opening the add sheet`(writableBefore: Bool) async {
         let loads = AsyncCounter()
         let refresh = SessionSubscribeGate()
         let (_, vm) = await makeViewModel(
             historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
             composerCapabilityCatalogHook: { _, _ in
-                let writable = await loads.increment() > 1
-                if writable { await refresh.wait() }
+                let refreshing = await loads.increment() > 1
+                if refreshing { await refresh.wait() }
+                let writable = refreshing != writableBefore
                 return OpenClawChatComposerCapabilityCatalog(
                     sessionSettingsAvailable: true,
                     modelMutationAvailable: writable,
                     effortMutationAvailable: writable,
+                    verboseMutationAvailable: writable,
                     permissionMutationAvailable: true)
             })
         vm.load()
         await vm.bootstrapTask?.value
         await vm.loadComposerCapabilities()
         #expect(await loads.current() == 1)
-        #expect(!vm.composerModelMutationAvailable)
+        #expect(vm.composerModelMutationAvailable == writableBefore)
+        let level = vm.thinkingLevel
+        let lockReason = vm.composerPhoneEffortLockReason
+        #expect((lockReason == nil) == writableBefore)
 
         let recovery = vm.handleTransportEvent(.seqGap)
         await refresh.waitUntilBlocked()
         #expect(vm.composerCapabilityControlsAvailable)
         #expect(vm.composerCapabilityMutationDisabled)
+        #expect(!vm.composerModelMutationAvailable)
+        #expect(!vm.composerVerboseMutationAvailable)
+        vm.selectThinkingLevel("high")
+        #expect(vm.thinkingLevel == level)
+        #expect(vm.composerPhoneEffortLockReason == lockReason)
         await refresh.release()
         await recovery?.value
         #expect(await loads.current() == 2)
         #expect(!vm.composerCapabilityMutationDisabled)
-        #expect(vm.composerModelMutationAvailable)
-        #expect(vm.composerEffortMutationAvailable)
+        #expect(vm.composerModelMutationAvailable != writableBefore)
+        #expect(vm.composerEffortMutationAvailable != writableBefore)
+        #expect(vm.composerVerboseMutationAvailable != writableBefore)
     }
 
     @Test(arguments: [true, false])
