@@ -33,6 +33,7 @@ import { resolveFreshSessionTotalTokens, type SessionEntry } from "../config/ses
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -95,6 +96,7 @@ import {
   promptCacheKeepWarmCandidateKey as candidateKey,
   promptCacheKeepWarmState as state,
   resolvePromptCacheKeepWarmLeadMs,
+  trackSummaryRequest,
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
   type EarlySummary,
@@ -1114,7 +1116,7 @@ async function processCandidate(
     return undefined;
   }
   const { key, entry, target } = session;
-  if (state.early.get(key)?.sentThroughEntryId) {
+  if (state.early.get(key)?.sent) {
     return Date.now() + EARLY_SUMMARY_RECHECK_MS;
   }
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1216,12 +1218,13 @@ async function processCandidate(
     return undefined;
   }
   const early = state.early.get(key);
-  if (early?.sentThroughEntryId) {
+  if (early?.sent) {
     return now + EARLY_SUMMARY_RECHECK_MS;
   }
   // The cache would expire before a queued summary starts.
   early?.cancel();
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
+  using writing = summarize ? trackIdleSummary(key) : undefined;
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   const heldNow = state.held.get(key, target);
   if (!fork || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
@@ -1272,6 +1275,7 @@ async function processCandidate(
         series,
         expiresAt,
         signal,
+        onAttempt: (sent) => writing?.onAttempt(sent ? source.entryId : undefined),
       })
     : await ping();
   if (
@@ -1359,8 +1363,17 @@ async function processCandidate(
         !signal.aborted &&
         latest &&
         sameSessionTranscriptStorePath(latest.storePath, current.storePath) &&
-        matchesIdleCompactionHistory(idle, source, manager, manager.getBranch())
+        matchesIdleCompactionHistory(
+          idle,
+          source,
+          manager,
+          manager.getBranch(),
+          Boolean(writing?.summary.early),
+        )
       ) {
+        if (writing?.summary.early) {
+          idle.notesDue = true;
+        }
         await hold();
       }
     }
@@ -1426,6 +1439,25 @@ async function recordCacheTouch(
 /** A reset chat keeps its session key and gets a new lifecycle revision. */
 const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>) =>
   `${session.key}\0${session.entry.lifecycleRevision ?? ""}`;
+
+function trackIdleSummary(key: string) {
+  const { promise: done, resolve } = Promise.withResolvers<void>();
+  const summary: NonNullable<ReturnType<typeof state.idleSummaries.get>> = { done };
+  state.idleSummaries.set(key, summary);
+  return {
+    summary,
+    onAttempt: (throughEntryId: string | undefined) => {
+      trackSummaryRequest(summary, throughEntryId);
+      if (summary.early) {
+        trackSummaryRequest(summary.early, throughEntryId);
+      }
+    },
+    [Symbol.dispose]: () => {
+      state.idleSummaries.delete(key);
+      resolve();
+    },
+  };
+}
 
 async function writeEarlySummary(
   cfg: OpenClawConfig,
@@ -1604,11 +1636,22 @@ export async function startEarlySummary(
   }
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
+  const idleSummary = state.idleSummaries.get(key);
   const done = runWithGatewayIndependentRootWorkAdmission(
-    () =>
-      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, work, (throughEntryId) => {
-        early.sentThroughEntryId = throughEntryId;
-      }),
+    async () => {
+      const source = { ...candidate, dueAtMs: 0 };
+      let latest: typeof session | undefined = session;
+      if (idleSummary) {
+        await racePromiseWithAbortSignal(idleSummary.done, work);
+        trackSummaryRequest(early);
+        latest = await readCandidateSession(source, work);
+      }
+      return latest
+        ? await writeEarlySummary(cfg, source, latest, work, (throughEntryId) =>
+            trackSummaryRequest(early, throughEntryId),
+          )
+        : false;
+    },
     "early-compaction-summary",
     work,
   )
@@ -1628,6 +1671,10 @@ export async function startEarlySummary(
     cancel: () => cancelled.abort(),
     done,
   };
+  if (idleSummary) {
+    idleSummary.early = early;
+    trackSummaryRequest(early, idleSummary.sent?.throughEntryId);
+  }
   state.early.set(key, early);
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }

@@ -1745,7 +1745,9 @@ describe("keep-warm eligibility", () => {
         if ("early" in row) {
           promptCacheKeepWarmState.early.set(key, {
             route: { provider: "openai", model: "gpt-5.6" },
-            ...(row.early === "sent" ? { sentThroughEntryId: anchorEntryId } : {}),
+            ...(row.early === "sent"
+              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+              : {}),
             cancel: cancelEarly,
             done: Promise.resolve(false),
           });

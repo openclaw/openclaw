@@ -135,7 +135,7 @@ export async function runEmbeddedFallbackCandidate(
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
         beforeRecoveryCompaction: async (recovery) => {
-          if (turn.recoveryMemoryFlushAttempted) {
+          if (turn.recoveryMemoryFlushAttempted && !recovery.refreshNotes) {
             return "skipped: already attempted this turn";
           }
           turn.recoveryMemoryFlushAttempted = true;
@@ -157,6 +157,7 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            refreshNotes: recovery.refreshNotes,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,

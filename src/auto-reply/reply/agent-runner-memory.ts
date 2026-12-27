@@ -125,7 +125,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  if (!entry || (!params.refreshNotes && hasAlreadyFlushedForCurrentCompaction(entry))) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }

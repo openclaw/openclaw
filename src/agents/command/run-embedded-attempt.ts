@@ -270,7 +270,7 @@ async function runCommandAttempts(
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
-    if (boundaryMemoryFlushAttempted) {
+    if (boundaryMemoryFlushAttempted && !recovery.refreshNotes) {
       return "skipped: already attempted this turn";
     }
     boundaryMemoryFlushAttempted = true;
@@ -309,6 +309,7 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      refreshNotes: recovery.refreshNotes,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,

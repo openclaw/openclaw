@@ -2772,7 +2772,11 @@ describe("idle summary held by keep-warm", () => {
     const cancel = vi.fn();
     promptCacheKeepWarmState.early.set(idleKey, {
       route: { provider: model.provider, model: model.id },
-      sentThroughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
       cancel,
       done: new Promise<boolean>(() => {}),
     });
@@ -2820,7 +2824,11 @@ describe("idle summary held by keep-warm", () => {
     });
     promptCacheKeepWarmState.early.set(idleKey, {
       route: { provider: model.provider, model: model.id },
-      sentThroughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
       cancel: vi.fn(),
       done: new Promise<boolean>(() => {}),
     });

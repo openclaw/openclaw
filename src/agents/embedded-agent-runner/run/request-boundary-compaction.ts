@@ -146,7 +146,7 @@ export function createRequestBoundaryCompaction(params: {
   onCompacted: () => void;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: () => Promise<string>;
+  beforeBoundaryCompaction?: (refreshNotes?: boolean) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -359,29 +359,41 @@ export function createRequestBoundaryCompaction(params: {
       await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
     };
-    let memoryCheckpoint: Promise<void> | undefined;
-    const runBoundaryMemoryCheckpoint = () => {
+    let memoryCheckpoint: string | undefined;
+    // A held summary's notes can predate the history an inline summary replaces.
+    let refreshNotes = false;
+    const runBoundaryMemoryCheckpoint = async (inline: boolean) => {
+      const refresh = inline && refreshNotes;
       const checkpoint = params.beforeBoundaryCompaction;
-      memoryCheckpoint ??= runCompactionMemoryCheckpoint({
-        ...(checkpoint
-          ? { checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint()) }
-          : {}),
-        assertActive,
-      });
-      return memoryCheckpoint;
+      if (checkpoint && (!memoryCheckpoint || (refresh && memoryCheckpoint === "skipped"))) {
+        memoryCheckpoint = await runCompactionMemoryCheckpoint({
+          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(refresh)),
+          assertActive,
+        });
+      }
     };
     const manager = params.session.sessionManager;
     const settleEarlySummary = async () => {
       const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
       if (early && early.route.provider === model.provider && early.route.model === model.id) {
         if (
-          early.sentThroughEntryId &&
-          manager[sessionManagerReadTranscriptEntry](early.sentThroughEntryId) &&
+          early.sent &&
+          manager[sessionManagerReadTranscriptEntry](early.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
           const waitedFrom = Date.now();
-          await racePromiseWithAbortSignal(early.done, requestOptions.signal);
-          assertActive();
+          let settled = false;
+          while (early.sent && !settled) {
+            settled = await racePromiseWithAbortSignal(
+              Promise.race([early.done.then(() => true), early.sent.ended.then(() => false)]),
+              requestOptions.signal,
+            );
+            assertActive();
+          }
+          // A rewrite can queue behind another chat's summary, so this request writes its own.
+          if (!settled) {
+            early.cancel();
+          }
           log.info("Waited for the early compaction summary", {
             sessionKeyHash: redactIdentifier(sessionKey),
             waitMs: Date.now() - waitedFrom,
@@ -397,6 +409,7 @@ export function createRequestBoundaryCompaction(params: {
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
       if (idleKey && idle) {
+        refreshNotes = true;
         const requestView = captureSessionModelContextView(manager);
         const isAssembledHistoryCurrent = () =>
           assembledView?.isCurrent(manager, (id) => {
@@ -508,7 +521,7 @@ export function createRequestBoundaryCompaction(params: {
             getMemoryProviderRuntime() ||
             idle.result.tokensBefore < IDLE_COMPACTION_MIN_PROMPT_TOKENS
           ) {
-            await runBoundaryMemoryCheckpoint();
+            await runBoundaryMemoryCheckpoint(false);
           }
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {
@@ -649,7 +662,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
-    await runBoundaryMemoryCheckpoint();
+    await runBoundaryMemoryCheckpoint(true);
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;

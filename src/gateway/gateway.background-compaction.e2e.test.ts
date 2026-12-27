@@ -3,14 +3,14 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
+import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
@@ -179,8 +179,10 @@ const stored = (sessionKey: string) =>
     storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
   });
 const compactions = (sessionKey: string) => stored(sessionKey)?.compactionCount ?? 0;
+const chats = new Set<string>();
 const send = (sessionKey: string, text: string, size: number) => {
   measured = size;
+  chats.add(sessionKey);
   return sendChatAndWait(
     chat.client,
     sessionKey,
@@ -211,17 +213,37 @@ beforeEach(async () => {
   answers.length = 0;
   held.length = 0;
 }, 120_000);
+let running: string | undefined;
+const stop = async () => {
+  if (running) {
+    running = undefined;
+    await chat.close();
+  }
+};
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const finish of held.splice(0)) {
-    finish();
-  }
-  await chat.close();
+  summaries = "write";
+  notes = "write";
+  await until(() => {
+    for (const finish of held.splice(0)) {
+      finish();
+    }
+    expect(promptCacheKeepWarmState.early.size).toBe(0);
+  });
+  await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
+  chats.clear();
 }, 120_000);
+afterAll(stop, 120_000);
 
+/** Cases with the same configuration share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  await chat.start();
+  const wanted = `${plugins ?? "none"}/${retention}`;
+  if (running !== wanted) {
+    await stop();
+    await chat.start();
+    running = wanted;
+  }
   const agentDir = resolveAgentDir({}, "main");
   await fs.mkdir(agentDir, { recursive: true });
   await fs.writeFile(
@@ -679,6 +701,104 @@ it("summarizes in front of the request when a second attempt is queued", async (
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("summarizes in front of a waiting request when the rewrite queues behind another chat", async () => {
+  await start();
+  const other = "agent:main:rewrite-first";
+  const key = "agent:main:rewrite-queued";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(held).toHaveLength(1));
+  await fill(other, ABOVE_EARLY_MARK);
+  await until(() => expect(getBackgroundWorkSnapshot().queuedCount).toBe(1));
+  requests.length = 0;
+  const next = send(key, "Asked at the trigger", 5_000);
+  await sleep(1_000);
+  expect(requests).toEqual([]);
+  summaries = "unusable";
+  held.shift()?.();
+  summaries = "hold";
+  await until(() => expect(held).toHaveLength(2));
+  for (const finish of held.splice(0)) {
+    finish();
+  }
+  await next;
+  expect(requests).toEqual(["summary", "summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("uses an idle summary that a new message arrived beside", async () => {
+  await start("memory");
+  const key = "agent:main:idle-overlap";
+  await fill(key, BELOW_EARLY_MARK);
+  const candidate = await vi.waitFor(() => {
+    const found = promptCacheKeepWarmState.candidates.get(`main\0${key}`);
+    expect(found).toBeDefined();
+    return found!;
+  });
+  const { sessionId } = stored(key)!;
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const reply = (
+    await SessionManager.openAsync({ agentId: "main", sessionKey: key, sessionId, storePath })
+  )
+    .getEntries()
+    .findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+  if (reply?.type !== "message" || reply.message.role !== "assistant") {
+    throw new Error("The chat has no reply");
+  }
+  const { provider, model } = reply.message;
+  await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
+    promptCacheKeepWarm: {
+      anchorEntryId: reply.id,
+      provider,
+      model,
+      lastPingAt: Date.now(),
+      pings: 2,
+    },
+  }));
+  const signal = AbortSignal.timeout(120_000);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
+  try {
+    promptCacheKeepWarmState.candidates.set(`main\0${key}`, { ...candidate, dueAtMs: 0 });
+    const idle = runPromptCacheKeepWarm(signal);
+    await until(() => expect(held).toHaveLength(1));
+    await send(key, "Asked during the idle summary", ABOVE_EARLY_MARK);
+    await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
+    held.shift()?.();
+    await idle;
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    expect(requests.toSorted()).toEqual(["answer", "answer", "notes", "summary"]);
+    expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+    await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+    requests.length = 0;
+    await send(key, "Asked at the trigger", 5_000);
+    expect(requests).toEqual(["answer"]);
+    expect(answers.at(-1)).toContain("Asked during the idle summary");
+    expect(compactions(key)).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await stop();
+  }
+}, 180_000);
+
+it("saves notes again when the ready summary no longer matches the history", async () => {
+  await start("memory");
+  const key = "agent:main:notes-again";
+  const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  await settled();
+  await waitForSessionMaintenance(key);
+  const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
+    | PromptCacheIdleCompaction
+    | undefined;
+  idle!.result.firstKeptEntryId = "not-in-this-history";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["notes", "summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
 it("sends no more pings after a summary that missed the cache", async () => {
   await start();
   const key = "agent:main:cache-miss";
@@ -759,6 +879,7 @@ it("sends no queued summary after background summaries are turned off", async ()
   await settled();
   expect(requests).toEqual([]);
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  setRuntimeConfigSnapshot(config);
 }, 180_000);
 
 it("saves notes once when the chat reaches the trigger during the summary", async () => {

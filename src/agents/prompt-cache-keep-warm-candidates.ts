@@ -36,13 +36,35 @@ export type PromptCacheIdleCompaction = {
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
+/** One summary request at the provider: the last message it covers and when it ended. */
+type SummaryRequest = { throughEntryId: string; ended: Promise<void>; end: () => void };
+
 export type EarlySummary = {
   route: { provider: string; model: string };
-  /** Last message in a summary already sent to the provider; absent while it is queued. */
-  sentThroughEntryId?: string;
+  /** The summary request now at the provider; absent while one is queued. */
+  sent?: SummaryRequest;
   cancel: () => void;
   done: Promise<boolean>;
 };
+
+/** An idle summary being written, and the early summary that waits to use it. */
+type RunningIdleSummary = {
+  sent?: SummaryRequest;
+  early?: EarlySummary;
+  done: Promise<void>;
+};
+
+/** Records that a summary request reached the provider, or without an entry that the last one ended. */
+export function trackSummaryRequest(owner: { sent?: SummaryRequest }, throughEntryId?: string) {
+  const previous = owner.sent;
+  if (throughEntryId) {
+    const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+    owner.sent = { throughEntryId, ended, end };
+  } else {
+    delete owner.sent;
+  }
+  previous?.end();
+}
 
 type PreparedSlot = {
   target: SessionTranscriptTargetBinding;
@@ -188,6 +210,8 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
     early: new Map<string, EarlySummary>(),
+    /** An early summary waits for its chat's idle summary instead of sending a second request. */
+    idleSummaries: new Map<string, RunningIdleSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),

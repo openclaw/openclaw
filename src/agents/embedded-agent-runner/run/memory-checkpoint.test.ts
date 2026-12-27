@@ -106,12 +106,6 @@ describe("runCompactionMemoryCheckpoint", () => {
     expect(flushed).toBe(true);
   });
 
-  it("stays silent without a checkpoint", async () => {
-    await expect(
-      runCompactionMemoryCheckpoint({ assertActive: () => {} }),
-    ).resolves.toBeUndefined();
-  });
-
   it("continues after a failed checkpoint while the caller is still active", async () => {
     await expect(
       runCompactionMemoryCheckpoint({
@@ -120,7 +114,7 @@ describe("runCompactionMemoryCheckpoint", () => {
         },
         assertActive: () => {},
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe("failed");
   });
 
   it("stops on a failed checkpoint when the caller is no longer active", async () => {

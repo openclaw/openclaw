@@ -325,10 +325,12 @@ describeLive("background compaction with a real model", () => {
         () => `Inventory. Answer only with OK.\n${inventory(Math.ceil(WINDOW * 0.0015))}`,
         true,
       );
+      const beforeSwap = sent.length;
       const swap = await say(
         key,
         "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
       );
+      const crossingKinds = sent.slice(beforeSwap).map(({ kind }) => kind);
       report("swap", { ...swap, knows: (await reply(key)).includes(OLD_FACT) });
       const facts = await say(key, FACTS_QUESTION);
       const factsAnswer = await reply(key);
@@ -342,6 +344,7 @@ describeLive("background compaction with a real model", () => {
       expect(compactions(key)).toBe(1);
       const answer = await reply(key);
       expect(answer).toContain(OLD_FACT);
+      expect(crossingKinds.includes("summary")).toBe(!on);
       if (on) {
         expect(sent.filter(({ kind }) => kind === "summary")).toHaveLength(1);
       }
