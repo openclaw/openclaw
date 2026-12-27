@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
-import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import { mcpOAuthLoginCommand, operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import {
   McpOAuthClientConfigError,
   type McpOAuthLoginLifecycle,
@@ -83,7 +83,9 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           } else if (result.status === "authorized") {
             defaultRuntime.log(terminalText`MCP OAuth credentials saved for "${name}".`);
           } else {
-            fail("This MCP sign-in link expired or was already used. Run login again.");
+            fail(
+              terminalText`This MCP sign-in link expired or was already used. Run ${mcpOAuthLoginCommand(name)} for a new link. If the server is off in Settings → MCP, turn it on there first. If you started in a chat, you can instead turn it on in that chat and ask there for a new link.`,
+            );
           }
         },
         runLocal: async (owner) => {

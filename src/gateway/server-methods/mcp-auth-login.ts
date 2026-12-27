@@ -6,6 +6,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   mcpOAuthCliLoginSteps,
+  mcpOAuthLoginCommand,
   operatorMcpOAuthIdentity,
 } from "../../agents/mcp-oauth-identity.js";
 import {
@@ -51,18 +52,25 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     }
     const metadata = getGatewayPluginMetadataSnapshot();
     const settlesPastedCallback = !("sessionId" in params) && params.callbackUrl !== undefined;
-    const resolveConnection = () =>
+    const resolveConnection = (serverEnabled?: boolean) =>
       resolveOperatorMcpOAuthConnection({
         config: context.getRuntimeConfig(),
         metadata,
         serverName: params.serverName,
-        serverEnabled: settlesPastedCallback ? true : undefined,
+        serverEnabled,
       });
-    const connection = resolveConnection();
+    const connection = resolveConnection(settlesPastedCallback ? true : undefined);
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const isOperatorOwned = () =>
       getGatewayPluginMetadataSnapshot() === metadata &&
       getPluginRuntimeGatewayRequestScope()?.pluginRegistry === methodRegistry?.pluginRegistry;
+    if (!connection && !("sessionId" in params) && isOperatorOwned() && resolveConnection(true)) {
+      reject(
+        `This MCP server is turned off in Settings → MCP. Turn it on there, then run ${mcpOAuthLoginCommand(params.serverName)}. ` +
+          "To use it in only one chat, turn it on in that chat and ask there for a new link.",
+      );
+      return;
+    }
     if (!connection || !isOperatorOwned()) {
       reject(
         "sessionId" in params

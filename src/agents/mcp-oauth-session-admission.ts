@@ -44,7 +44,7 @@ export function resolveMcpOAuthSession(
   }
   throw new McpOAuthClientConfigError(
     `MCP server "${serverName}" is on only in this Incognito chat, so you cannot sign in from here. ` +
-      "Sign in from an ordinary chat that has the server on, or turn the server on in the MCP settings and sign in there. Then use it in this chat.",
+      "Sign in from an ordinary chat that has the server on, or turn the server on in Settings → MCP and sign in there. Then use it in this chat.",
   );
 }
 

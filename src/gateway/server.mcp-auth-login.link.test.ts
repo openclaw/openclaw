@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeAll, describe, expect, it } from "vitest";
+import { Command } from "commander";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   McpAuthLoginLinkResult,
   McpAuthStatusResult,
@@ -17,11 +18,13 @@ import {
   resolveMcpOAuthAccessToken,
 } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { registerMcpCli } from "../cli/mcp-cli.js";
 import { getRuntimeConfigSnapshot, writeConfigFile } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import {
   clearCurrentPluginMetadataSnapshot,
@@ -32,7 +35,10 @@ import { projectPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapsh
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { defaultRuntime } from "../runtime.js";
 import { prepareSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import * as gatewayCall from "./call.js";
 import { mcpOAuthMetadata } from "./server.mcp-auth-login.forced-effects.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { requireSessionRowProjection } from "./session-row-projection-access.js";
@@ -370,26 +376,75 @@ describe("registered mcp.authLogin shared links", () => {
     },
   );
 
-  it("settles a pasted callback for a server that is off for everyone", async () => {
-    const session = { agentId: "main", sessionKey: "agent:main:pasting-chat" };
-    const select = (enabled: boolean) =>
-      replaceSessionEntrySync(session, {
-        sessionId: "pasting-chat",
-        updatedAt: Date.now(),
-        toolOverrides: { mcpServers: { docs: enabled } },
-      });
-    const disabled = { ...suite.config, enabled: false };
-    const approveInChat = async () => {
-      const link = await startOperatorMcpOAuthLink({
-        cfg: expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config"),
-        serverName: "docs",
-        serverEnabled: true,
-        session,
-      });
-      return approvedRedirect(link.status === "redirect" ? link.authorizationUrl : link.status);
+  function chat(sessionId: string) {
+    const session = { agentId: "main", sessionKey: `agent:main:${sessionId}` };
+    return {
+      select: (enabled: boolean) =>
+        replaceSessionEntrySync(session, {
+          sessionId,
+          updatedAt: Date.now(),
+          toolOverrides: { mcpServers: { docs: enabled } },
+        }),
+      approve: async () => {
+        const link = await startOperatorMcpOAuthLink({
+          cfg: expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config"),
+          serverName: "docs",
+          serverEnabled: true,
+          session,
+        });
+        return approvedRedirect(link.status === "redirect" ? link.authorizationUrl : link.status);
+      },
     };
+  }
+
+  async function runInTerminal(...args: string[]) {
+    const lock = {
+      pid: process.pid,
+      ownerId: "fixture-gateway-owner",
+      createdAt: new Date(0).toISOString(),
+      port: gateway.port,
+      configPath: process.env.OPENCLAW_CONFIG_PATH ?? "",
+    };
+    const lines: string[] = [];
+    const print = (line: unknown) => void lines.push(String(line));
+    const { callGateway } = gatewayCall;
+    const spies = [
+      vi.spyOn(gatewayCall, "callGateway").mockImplementation((options) =>
+        callGateway({
+          ...options,
+          config: { gateway: { auth: { mode: "none" } } },
+          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+          mode: GATEWAY_CLIENT_MODES.BACKEND,
+          requireLocalBackendSharedAuth: true,
+          allowLocalBackendAuthNone: true,
+        }),
+      ),
+      vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue(lock),
+      vi.spyOn(gatewayLock, "readLockPayloadSync").mockReturnValue(lock),
+      vi.spyOn(defaultRuntime, "log").mockImplementation(print),
+      vi.spyOn(defaultRuntime, "error").mockImplementation(print),
+    ];
+    const program = new Command().exitOverride();
+    registerMcpCli(program);
+    try {
+      await program.parseAsync(args, { from: "user" });
+      return { ok: true, text: lines.join("\n") };
+    } catch (error) {
+      return { ok: false, text: [...lines, String(error)].join("\n") };
+    } finally {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    }
+  }
+
+  it("settles a pasted callback for a server that is off for everyone", async () => {
+    const { select, approve: approveInChat } = chat("pasting-chat");
+    const disabled = { ...suite.config, enabled: false };
     const paste = (redirect: URL, client = owner) =>
       rpcReq(client, "mcp.authLogin", { serverName: "docs", callbackUrl: redirect.href });
+    const start = (client = owner, serverName = "docs") =>
+      rpcReq(client, "mcp.authLogin", { serverName });
     const expired = { ok: true, payload: { status: "expired", serverName: "docs" } };
     const unsupported = { message: expect.stringContaining("has no shared OAuth sign-in") };
     await clearMcpOAuthCredentials(identity());
@@ -422,11 +477,17 @@ describe("registered mcp.authLogin shared links", () => {
       ]) {
         await suite.configure({ ...disabled, oauth });
         expect(await paste(admitted)).toMatchObject({ ok: false, error: unsupported });
+        expect(await start()).toMatchObject({ ok: false, error: unsupported });
       }
       await suite.configure(disabled);
-      expect(await rpcReq(owner, "mcp.authLogin", { serverName: "docs" })).toMatchObject({
+      expect(await start(owner, "unknown")).toMatchObject({ ok: false, error: unsupported });
+      expect(await start()).toMatchObject({
         ok: false,
-        error: unsupported,
+        error: { message: expect.stringContaining("is turned off in Settings → MCP") },
+      });
+      expect(await start(readOnly)).toMatchObject({
+        ok: false,
+        error: { message: expect.not.stringMatching(/turned off|no shared OAuth sign-in/) },
       });
       const settings = { serverName: "docs", sessionId: randomUUID() };
       expect(await rpcReq(owner, "mcp.authLogin", settings)).toMatchObject({
@@ -437,6 +498,60 @@ describe("registered mcp.authLogin shared links", () => {
 
       expect(await paste(admitted)).toMatchObject({ ok: true, payload: { status: "authorized" } });
       expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("tells the operator in the terminal how to finish after a chat turned the server off", async () => {
+    const { select, approve } = chat("withdrawn-chat");
+    const disabled = { ...suite.config, enabled: false };
+    const paste = (redirect: URL) =>
+      runInTerminal("mcp", "login", "docs", "--callback-url", redirect.href);
+    await clearMcpOAuthCredentials(identity());
+    try {
+      await suite.configure(disabled);
+      select(true);
+      const withdrawn = await approve();
+      select(false);
+      const expired = await paste(withdrawn);
+      expect(expired.ok).toBe(false);
+      expect(expired.text).toContain("expired or was already used");
+      const [, command] = expired.text.match(/Run openclaw (mcp login \S+) for a new link\./) ?? [];
+      const login = expectDefined(command, "command in the expired message").split(" ");
+      const ways = [
+        /off in Settings → MCP, turn it on there/,
+        /turn it on in that chat .* new link/,
+      ];
+      for (const way of ways) {
+        expect(expired.text).toMatch(way);
+      }
+
+      const refused = await runInTerminal(...login);
+      expect(refused.ok).toBe(false);
+      expect(refused.text).toMatch(
+        /turned off in Settings → MCP\. Turn it on there, then run openclaw mcp login docs\. .* turn it on in that chat .* new link/,
+      );
+      suite.expectPendingCleared(await store());
+
+      select(true);
+      expect(await paste(await approve())).toMatchObject({ ok: true });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+
+      await clearMcpOAuthCredentials(identity());
+      select(false);
+      await suite.configure();
+      const started = await runInTerminal(...login);
+      expect(started.ok, started.text).toBe(true);
+      const link = expectDefined(started.text.match(/^https:\S+$/m)?.[0], "sign-in URL");
+      const redirect = approvedRedirect(link);
+      expect(await paste(redirect)).toMatchObject({ ok: true });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+      const used = await paste(redirect);
+      expect(used.text).toContain("Run openclaw mcp login docs for a new link.");
+      await clearMcpOAuthCredentials(identity());
+      expect(await runInTerminal(...login)).toMatchObject({ ok: true });
     } finally {
       await suite.configure();
       await clearMcpOAuthCredentials(identity());
