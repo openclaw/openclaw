@@ -336,6 +336,15 @@ export function registerCronEditCommand(cron: Command) {
                 patch.schedule = scheduleRequest.schedule;
               }
             } else if (
+              scheduleRequest.schedule.kind === "on-exit" &&
+              opts.onExitCwd === undefined
+            ) {
+              const existing = await readExistingCronJob();
+              patch.schedule =
+                existing.schedule.kind === "on-exit" && existing.schedule.cwd !== undefined
+                  ? { ...scheduleRequest.schedule, cwd: existing.schedule.cwd }
+                  : scheduleRequest.schedule;
+            } else if (
               scheduleRequest.schedule.kind === "cron" &&
               scheduleRequest.schedule.tz === undefined
             ) {

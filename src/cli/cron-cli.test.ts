@@ -770,6 +770,30 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
   ).toEqual({ schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 30_000 } });
 });
 
+it("does not inherit a stream working directory when switching to on-exit", async () => {
+  expect(
+    await editSchedule(
+      { kind: "stream", command: ["watch"], cwd: "/srv/project", mode: "line" },
+      "--on-exit",
+      "./watch.sh",
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch.sh" } });
+});
+
+it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
+});
+
 it.each([
   { args: ["--stream-match", "^updated:"], match: "^updated:" },
   { args: ["--stream-mode", "match"], match: "^ready:" },
