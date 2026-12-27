@@ -61,25 +61,55 @@ describe("resolveMcpTransportConfig", () => {
     expect(afterRestart("replacement.mjs")).toBeUndefined();
   });
 
-  it.each(["relative", "absolute"] as const)(
-    "resolves Windows executables against the child directory (%s)",
-    (kind) => {
-      const cwd = dirs.make("mcp-child-bin-");
-      const file = path.join(cwd, "server.exe");
-      fs.writeFileSync(file, "", { mode: 0o755 });
-      const probe = { cwd, command: kind === "relative" ? "." + path.sep + "server.exe" : file };
-      withMockedWindowsPlatform(() => {
-        const grant = mcpStdioTraceTarget("probe", probe);
-        if (!grant) {
-          throw new Error("Expected a trace target for the child executable");
-        }
-        const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+  it.each([
+    ["relative", "server.exe"],
+    ["absolute", "server.exe"],
+    ["relative", "server"],
+    ["absolute", "server"],
+  ] as const)("resolves Windows executables against the child directory (%s, %s)", (kind, name) => {
+    const cwd = dirs.make("mcp-child-bin-");
+    const file = path.join(cwd, "server.exe");
+    fs.writeFileSync(file, "", { mode: 0o755 });
+    const probe = {
+      cwd,
+      command: kind === "relative" ? "." + path.sep + name : path.join(cwd, name),
+    };
+    withMockedWindowsPlatform(() => {
+      const grant = mcpStdioTraceTarget("probe", probe);
+      if (!grant) {
+        throw new Error("Expected a trace target for the child executable");
+      }
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+      const com = path.join(cwd, "server.com");
+      fs.writeFileSync(com, "", { mode: 0o755 });
+      if (name === "server") {
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+        const preferred = mcpStdioTraceTarget("probe", probe);
+        expect(preferred).toMatch(/^stdio:/);
+        fs.unlinkSync(file);
+        expect(mcpStdioTraceTarget("probe", probe)).toBe(preferred);
+        fs.unlinkSync(com);
+      } else {
         expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
         fs.unlinkSync(file);
-        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
-      });
-    },
-  );
+      }
+      expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+    });
+  });
+
+  it("keeps a Windows package manager shim ineligible even with a sibling executable", () => {
+    const cwd = dirs.make("mcp-shim-");
+    for (const name of ["npm.exe", "npm.cmd"]) {
+      fs.writeFileSync(path.join(cwd, name), "", { mode: 0o755 });
+    }
+    withMockedWindowsPlatform(() => {
+      expect(
+        mcpStdioTraceTarget("probe", { cwd, command: "." + path.sep + "npm" }),
+      ).toBeUndefined();
+    });
+  });
 
   it.each(["\\tools\\server.exe", "D:tools\\server.exe"])(
     "does not authorize ambiguous Windows command %s",

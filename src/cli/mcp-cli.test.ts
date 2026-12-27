@@ -263,6 +263,16 @@ it("prints only the resolved launch fingerprint or HTTP origin for trace opt-in"
   expect(await readJson("show", "remote", "--trace-target")).toBe("https://mcp.example.test");
 });
 
+it("prints a trace target for an extensionless Windows command in the child directory", async () => {
+  const cwd = path.dirname(configPath);
+  await fs.writeFile(path.join(cwd, "probe.exe"), "", { mode: 0o755 });
+  await writeMcpServers({ local: { cwd, command: "." + path.sep + "probe" } });
+  const target = await withMockedPlatform("win32", () =>
+    readJson("show", "local", "--trace-target"),
+  );
+  expect(target).toMatch(/^stdio:[a-f0-9]{64}$/);
+});
+
 it("redacts MCP registry inspection without changing saved credentials", async () => {
   vi.stubEnv("MCP_DISPLAY_TOKEN", "example-resolved-token-not-real");
   vi.stubEnv("MCP_DISPLAY_HEADER", "example-header-token-not-real");

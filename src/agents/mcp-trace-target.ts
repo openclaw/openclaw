@@ -7,9 +7,27 @@ import type { McpConfig } from "../config/types.mcp.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
+import { resolveWindowsChildCommand } from "../process/windows-command.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+
+function resolveWindowsTraceExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string) {
+  const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+  if (candidate.resolution !== "direct") {
+    return undefined;
+  }
+  const program = resolveWindowsChildCommand(command, candidate);
+  const { root, dir, base } = path.win32.parse(program);
+  if (!dir || (root && root !== path.parse(cwd).root && root.length < 3)) {
+    return undefined;
+  }
+  const file = path.isAbsolute(program) ? program : path.resolve(cwd, program);
+  if (base.includes(".")) {
+    return /\.(exe|com)$/iu.test(base) ? file : undefined;
+  }
+  return isExecutableFile(file + ".com") ? file + ".com" : file + ".exe";
+}
 
 export function mcpStdioTraceTarget(
   ...args: Parameters<typeof resolveStdioTraceTarget>
@@ -39,19 +57,7 @@ export function resolveStdioTraceTarget(
       mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
-      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
-      if (candidate.resolution !== "direct" || !/\.(exe|com)$/iu.test(candidate.command)) {
-        return undefined;
-      }
-      const { root } = path.win32.parse(candidate.command);
-      if (root && root !== path.parse(cwd).root && root.length < 3) {
-        return undefined;
-      }
-      if (path.isAbsolute(candidate.command)) {
-        executable = candidate.command;
-      } else if (candidate.command.includes("/") || candidate.command.includes("\\")) {
-        executable = path.resolve(cwd, candidate.command);
-      }
+      executable = resolveWindowsTraceExecutable(command, env, cwd);
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {
