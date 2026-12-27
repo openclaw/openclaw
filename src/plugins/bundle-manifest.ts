@@ -170,7 +170,7 @@ function resolveBundleCommandPaths(
 export function readBundleComponentPaths(
   rootDir: string,
   format: "claude" | "cursor",
-  component: "commands" | "agents" | "outputStyles",
+  component: "commands" | "agents",
 ): string[] {
   const manifest = loadBundleManifestFile({
     rootDir,
@@ -183,9 +183,7 @@ export function readBundleComponentPaths(
   }
   return component === "commands"
     ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format)
-    : resolveBundleComponentPaths(manifest.raw[component], rootDir, [
-        component === "outputStyles" ? "output-styles" : component,
-      ]);
+    : resolveBundleComponentPaths(manifest.raw[component], rootDir, [component]);
 }
 
 function resolveCursorComponents(

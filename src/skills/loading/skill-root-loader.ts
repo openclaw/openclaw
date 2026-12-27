@@ -225,7 +225,6 @@ export function loadSkillRootRecords(
       skillDir: candidate.skillDir,
       fileName: candidate.fileName,
       fallbackName: candidate.fileName ? candidate.name : undefined,
-      fallbackDescription: params.markdown && candidate.fileName ? candidate.name : undefined,
       rootRealPath: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,

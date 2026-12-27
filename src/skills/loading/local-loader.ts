@@ -205,7 +205,6 @@ export function loadSingleSkillDirectory(params: {
   skillDir: string;
   fileName?: string;
   fallbackName?: string;
-  fallbackDescription?: string;
   source: string;
   rootRealPath: string;
   maxBytes?: number;
@@ -233,12 +232,7 @@ export function loadSingleSkillDirectory(params: {
   const filePath = path.resolve(skillFilePath);
   const baseDir = path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);
-  if (
-    loaded &&
-    ((!loaded.frontmatter.name?.trim() && loaded.skill.name !== fallbackName) ||
-      (!loaded.frontmatter.description?.trim() &&
-        loaded.skill.description !== params.fallbackDescription))
-  ) {
+  if (loaded && !loaded.frontmatter.name?.trim() && loaded.skill.name !== fallbackName) {
     loaded = undefined;
   }
   if (!loaded) {
@@ -251,7 +245,7 @@ export function loadSingleSkillDirectory(params: {
       return null;
     }
     const name = frontmatter.name?.trim() || fallbackName;
-    const description = frontmatter.description?.trim() || params.fallbackDescription;
+    const description = frontmatter.description?.trim();
     if (!name || !description) {
       params.onDiagnostic?.({
         kind: "invalid",

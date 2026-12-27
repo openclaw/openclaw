@@ -123,9 +123,14 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
         "\n---\nReview the code.\n",
     ],
     ["tester.md", "---\nname: tester\ndescription: Review tests\n---\nReview the tests.\n"],
-    ["brief.md", "Keep responses brief.\n"],
   ]);
   await fs.writeFile(path.join(directory, "SKILL.md"), markdown);
+  await fs.writeFile(path.join(directory, "unrelated.bin"), Buffer.alloc(1024 * 1024 + 1));
+  await Promise.all(
+    Array.from({ length: 512 }, (_, index) =>
+      fs.writeFile(path.join(directory, ".unrelated-" + index), ""),
+    ),
+  );
   for (const [file, content] of files) {
     await fs.writeFile(path.join(directory, file), content);
   }
@@ -136,7 +141,7 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
       markdown: true,
     }),
   );
-  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester", "brief"]);
+  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester"]);
   const snapshot = await buildSkillSnapshot(workspace, { entries });
   const delivery = (await prepare(snapshot))!;
   const worker = await materialize(delivery);
@@ -147,6 +152,9 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
     expect(explicit?.filePath).toBe(path.join(directory, file));
     const skill = worker.snapshot.resolvedSkills.find((entry) => entry.name === name)!;
     await expectFile(skill.baseDir, "SKILL.md", content);
+    expect(
+      delivery.skills.find((entry) => entry.name === name)?.files.map((entry) => entry.path),
+    ).toEqual(["SKILL.md"]);
   }
 });
 

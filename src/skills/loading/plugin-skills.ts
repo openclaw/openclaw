@@ -219,10 +219,8 @@ function* resolveDeclaredPluginSkillRoots(
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
   const markdownRoots = new Set(
     record.bundleFormat === "claude"
-      ? (["agents", "outputStyles"] as const).flatMap((component) =>
-          readBundleComponentPaths(record.rootDir, "claude", component).map((root) =>
-            path.resolve(record.rootDir, root),
-          ),
+      ? readBundleComponentPaths(record.rootDir, "claude", "agents").map((root) =>
+          path.resolve(record.rootDir, root),
         )
       : [],
   );
