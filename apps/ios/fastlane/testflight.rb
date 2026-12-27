@@ -40,11 +40,22 @@ def preflight_testflight!(app:, expected_group_id: nil)
   group
 end
 
-def testflight_train_builds(app:, short_version:)
+def testflight_train_builds(app:, short_version: nil)
   Spaceship::ConnectAPI::Build.all(
     app_id: app.id, version: short_version, platform: Spaceship::ConnectAPI::Platform::IOS,
     includes: "preReleaseVersion,buildBetaDetail", limit: 200
   ).select { |build| build.processing_state == "VALID" && build.expired == false }
+end
+
+def saved_testflight_version
+  path = ENV["OPENCLAW_IOS_RELEASE_PLAN"].to_s
+  JSON.parse(File.read(path)).fetch("appStoreVersion") unless path.empty?
+end
+
+def testflight_review_facts(app:)
+  testflight_train_builds(app: app).map do |build|
+    { shortVersion: build.app_version, externalState: build.build_beta_detail&.external_build_state }
+  end.uniq
 end
 
 def testflight_build_facts(build, group_build_ids, store_build_ids)
