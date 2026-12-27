@@ -588,6 +588,12 @@ it("offline allowlist diagnostic uses setup eligibility for workspace plugins", 
         ? {
             providerAuthChoices: [
               { provider, method: "api-key", choiceId: `${id}-key`, appGuidedSecret: true },
+              {
+                provider,
+                method: "device",
+                choiceId: `${id}-device`,
+                appGuidedAuth: "device-code",
+              },
             ],
           }
         : {}),
@@ -604,6 +610,9 @@ it("offline allowlist diagnostic uses setup eligibility for workspace plugins", 
             auth: [{
               id: "api-key", label: "API key", kind: "custom",
               async run() { throw new Error("started " + ${JSON.stringify(id)}); }
+            }, {
+              id: "device", label: "Device login", kind: "device_code",
+              async run() { throw new Error("started device " + ${JSON.stringify(id)}); }
             }]
           });
         }
@@ -624,10 +633,10 @@ it("offline allowlist diagnostic uses setup eligibility for workspace plugins", 
     agents: { defaults: { workspace: root } },
     plugins: { allow: ["some-other-plugin"], load: { paths: [installedDir] }, ...plugins },
   });
-  const login = (provider: string, plugins = {}) =>
+  const login = (provider: string, plugins = {}, method = "api-key") =>
     runModelsAuthLoginFlowCore({
       provider,
-      method: "api-key",
+      method,
       agent: "main",
       config: configWith(plugins),
       runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
@@ -648,6 +657,12 @@ it("offline allowlist diagnostic uses setup eligibility for workspace plugins", 
       `started ${id}`,
     );
   }
+  await expect(login("ws-provider", {}, "device-code")).rejects.toThrow(
+    "then sign in with `--provider ws-provider --method device`.",
+  );
+  await expect(login("ws-provider", { allow: ["fixture-ws"] }, "device")).rejects.toThrow(
+    "started device fixture-ws",
+  );
   for (const plugins of [{ deny: ["fixture-ws"] }, { enabled: false }]) {
     await expect(login("ws-provider", plugins)).rejects.toThrow("No provider plugins found");
   }

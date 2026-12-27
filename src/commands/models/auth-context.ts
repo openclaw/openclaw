@@ -253,7 +253,7 @@ export function resolveAllowlistBlockedProviderHint(params: {
     const confirmed = method
       ? methodFlags(providerChoices.filter((choice) => matchesProviderLoginMethod(choice, method)))
       : [];
-    if (canSignInAsRequested && (!method || confirmed.length === 1)) {
+    if (canSignInAsRequested && (!method || confirmed.includes(`--method ${method}`))) {
       return hint;
     }
     if (method && confirmed.length === 0) {
