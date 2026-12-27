@@ -486,6 +486,57 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       },
     );
 
+  addSessionsGatewayOptions(sessionsCmd.command("force-kill <key>"))
+    .description("Emergency: end a stuck session, its subagents and queued work at once")
+    .addHelpText(
+      "after",
+      () =>
+        `\n${theme.heading("Examples:")}\n${formatHelpExamples([
+          ['openclaw sessions force-kill "agent:main:main"', "End a session that Stop cannot end."],
+        ])}\n\n${theme.muted(
+          "For emergencies only; use Stop first. Requires operator.admin. Saved history stays readable. Harness-run subagents and restart-waiting turns are left to Stop.",
+        )}`,
+    )
+    .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
+    .action(
+      async (
+        key: string,
+        opts: {
+          agent?: string;
+          timeout?: string;
+          url?: string;
+          token?: string;
+          password?: string;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const parentOpts = command.parent?.opts<SessionsListCliOptions>();
+        rejectUnsupportedSessionsParentOptions(
+          "force-kill",
+          parentOpts,
+          ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
+          "the gateway resolves the target session from <key> and --agent",
+        );
+        await runCommandWithRuntime(defaultRuntime, async () => {
+          const { sessionsForceKillCommand } =
+            await import("../../commands/sessions-force-kill.js");
+          await sessionsForceKillCommand(
+            {
+              key,
+              agent: opts.agent ?? parentOpts?.agent,
+              timeout: opts.timeout,
+              url: opts.url,
+              token: opts.token,
+              password: opts.password,
+              json: Boolean(opts.json || parentOpts?.json),
+            },
+            defaultRuntime,
+          );
+        });
+      },
+    );
+
   addSessionsGatewayOptions(sessionsCmd.command("compact <key>"))
     .description("Compact a stored session transcript via the running gateway")
     .option(

@@ -1,0 +1,395 @@
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
+import {
+  holdWaitingSubagentResults,
+  isUndeliveredSubagentResult,
+  listUndeliveredSubagentResults,
+} from "../agents/subagents/registry/subagent-control-drop-results.js";
+import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
+import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
+import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { normalizeAgentId } from "../routing/session-key.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import {
+  findSessionControllerEntries,
+  isCurrentSessionControllerOperation,
+} from "../sessions/session-controller.state.js";
+import {
+  captureSessionControllerStop,
+  stopSession,
+  type SessionControllerStopCapture,
+} from "../sessions/session-controller.stop.js";
+import { captureWorkerInferenceForSession, createChatAbortOps } from "./chat-abort-ops.js";
+import { prepareChatSessionAbort } from "./server-methods/chat-abort-session-plan.js";
+import {
+  prepareChatAbortSessionSnapshot,
+  type ChatAbortSessionSnapshot,
+} from "./server-methods/chat-aborted-partial.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
+
+const log = createSubsystemLogger("gateway/force-kill");
+
+export type SessionForceKillReceipt =
+  | { found: false; sessionKey: string }
+  | {
+      found: true;
+      sessionKey: string;
+      subagentsSignalled: number;
+      subagentsPending: number;
+      turnsSignalled: number;
+      turnsFinishing: number;
+      turnsReleasing: number;
+      runsStopped: number;
+      queuedCancelled: number;
+      resultsPending: number;
+      failures: string[];
+    };
+
+export class SessionForceKillReadError extends Error {
+  constructor(sessionKey: string, cause: unknown) {
+    super(
+      `Couldn't read session ${sessionKey}, so nothing was stopped: ${formatErrorMessage(cause)}. Try again, or restart the Gateway.`,
+      { cause },
+    );
+    this.name = "SessionForceKillReadError";
+  }
+}
+
+export type SessionForceKillResult = {
+  receipt: SessionForceKillReceipt;
+  cleanup: Promise<void>;
+};
+
+export const FORCE_KILL_SESSION_READ_TIMEOUT_MS = 2_000;
+
+export async function forceKillSession(params: {
+  context: GatewayRequestContext;
+  sessionKey: string;
+  agentId?: string;
+  assertCurrent?: () => void;
+}): Promise<SessionForceKillResult> {
+  const cfg = params.context.getRuntimeConfig();
+  const read = prepareChatAbortSessionSnapshot({
+    cfg,
+    key: params.sessionKey,
+    agentId: params.agentId,
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, FORCE_KILL_SESSION_READ_TIMEOUT_MS, undefined);
+    timer.unref?.();
+  });
+  const snapshot = await Promise.race([read, timedOut]).finally(() => clearTimeout(timer));
+  params.assertCurrent?.();
+  if (snapshot) {
+    return forceKillAdmittedSession({
+      context: params.context,
+      sessionKey: params.sessionKey,
+      snapshot,
+    });
+  }
+  const live = captureLiveSessionSnapshot({
+    cfg,
+    sessionKey: params.sessionKey,
+    agentId: params.agentId,
+  });
+  if (!live) {
+    throw new SessionForceKillReadError(
+      params.sessionKey,
+      new Error(
+        `the session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s and no single running turn was found to act on`,
+      ),
+    );
+  }
+  const result = forceKillAdmittedSession({
+    context: params.context,
+    sessionKey: params.sessionKey,
+    snapshot: live,
+  });
+  if (!result.receipt.found) {
+    throw new SessionForceKillReadError(
+      params.sessionKey,
+      new Error(
+        `the session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s and the session had nothing running`,
+      ),
+    );
+  }
+  result.receipt.failures.unshift(
+    `The session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s, so force-kill acted on the session's running turn instead.`,
+  );
+  return result;
+}
+
+function captureLiveSessionSnapshot(params: {
+  cfg: ReturnType<GatewayRequestContext["getRuntimeConfig"]>;
+  sessionKey: string;
+  agentId?: string;
+}): ChatAbortSessionSnapshot | undefined {
+  const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
+  const owners = findSessionControllerEntries(params.sessionKey).filter(
+    (entry) =>
+      entry.target !== undefined &&
+      (!agentId || !entry.target.agentId || normalizeAgentId(entry.target.agentId) === agentId),
+  );
+  const target = owners[0]?.target;
+  const sessionId = target?.incarnation ?? owners[0]?.active?.sessionId;
+  const ownerAgentId = target?.agentId ?? agentId;
+  if (owners.length !== 1 || !target || !sessionId || !ownerAgentId) {
+    return undefined;
+  }
+  return {
+    ok: true,
+    value: {
+      cfg: params.cfg,
+      storePath: target.storeScope,
+      ...(target.physicalStorePath
+        ? {
+            readSource: {
+              agentId: ownerAgentId,
+              path: target.physicalStorePath,
+            },
+          }
+        : {}),
+      entry: { sessionId, updatedAt: Date.now() },
+      canonicalKey: target.sessionKey,
+      agentId: ownerAgentId,
+    },
+  };
+}
+
+export function forceKillAdmittedSession(params: {
+  context: GatewayRequestContext;
+  sessionKey: string;
+  snapshot: ChatAbortSessionSnapshot;
+}): SessionForceKillResult {
+  const { context, snapshot } = params;
+  if (!snapshot.ok) {
+    throw new SessionForceKillReadError(params.sessionKey, snapshot.error);
+  }
+  const session = snapshot.value;
+  const entry = session.entry;
+  if (!entry) {
+    return {
+      receipt: { found: false, sessionKey: session.canonicalKey },
+      cleanup: Promise.resolve(),
+    };
+  }
+  const sessionKey = session.canonicalKey;
+  const agentId = normalizeAgentId(session.agentId);
+  const sessionId = entry.sessionId;
+  const physicalStorePath = session.readSource?.path;
+  const target = captureSessionTarget({
+    storeScope: session.storePath,
+    ...(physicalStorePath ? { physicalStorePath } : {}),
+    sessionKey,
+    agentId,
+    incarnation: sessionId,
+  });
+  const owner = {
+    key: sessionKey,
+    agentId,
+    sessionId,
+    storePaths: [session.storePath, ...(physicalStorePath ? [physicalStorePath] : [])],
+  };
+  const tree = collectSessionSubagentTree(owner);
+  const before = captureSessionControllerStop({ targets: [target] });
+  const rootOperations = operationsOf(before);
+  const plan = prepareChatSessionAbort(
+    {
+      context,
+      ops: createChatAbortOps(context),
+      sessionKey,
+      agentId,
+      sessionId,
+      requiredSessionId: sessionId,
+      session: snapshot,
+      controllerTargets: [target],
+      stopReason: "force-kill",
+      diagnosticReason: "force-kill",
+      stopSource: "force-kill",
+      requester: { isAdmin: true },
+      cascadeDescendants: true,
+      includeProtectedRuns: true,
+    },
+    captureWorkerInferenceForSession({ context, sessionId }),
+  );
+
+  log.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
+  const failures: string[] = [];
+  const mark = markSubagentsStopping(tree.roots, {
+    includeInteractive: "root",
+    rootSession: owner,
+  });
+  mark.accept();
+  const held = holdWaitingSubagentResults({
+    mark,
+    dropErrors: new Map(),
+    unstoppable: new Set(),
+  });
+  const resultsPending = listUndeliveredSubagentResults(mark).length;
+
+  const turnsReleasing = rootOperations.filter(
+    (operation) => operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
+  ).length;
+  const signalledBefore = new Set(
+    rootOperations.filter((operation) => operation.abortSignal.aborted),
+  );
+  const queuedBefore = new Set(before.queuedInputs.filter((input) => input.abortSignal.aborted));
+  try {
+    const result = plan.abort();
+    if (result.unauthorized || result.error) {
+      failures.push(result.error?.message ?? "Some of the session's work could not be stopped.");
+    }
+  } catch (error) {
+    failures.push(formatErrorMessage(error));
+  }
+  const turnsSignalled = rootOperations.filter(
+    (operation) => operation.abortSignal.aborted && !signalledBefore.has(operation),
+  ).length;
+  const turnsFinishing = rootOperations.filter(
+    (operation) => !operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
+  ).length;
+  const queuedCancelled = before.queuedInputs.filter(
+    (input) => input.abortSignal.aborted && !queuedBefore.has(input),
+  ).length;
+
+  let subagentsSignalled = 0;
+  for (const entry of tree.live) {
+    try {
+      captureExecRequestCancellation({
+        runId: entry.runId,
+        sessionKey: entry.childSessionKey,
+      }).cancel();
+      const source = getRpcSource(entry.runId);
+      if (!source) {
+        continue;
+      }
+      const stopped = stopSession({
+        source: "force-kill",
+        capture: captureSessionControllerStop({ inputs: [source.input] }),
+        onError: (_target, error) => {
+          failures.push(formatErrorMessage(error));
+          return "continue";
+        },
+      });
+      void stopped.completed.catch((error: unknown) => {
+        log.warn(`force-kill cancellation failed for ${sessionKey}: ${formatErrorMessage(error)}`);
+      });
+      if (stopped.activeCancelled + stopped.queuedCancelled > 0) {
+        subagentsSignalled += 1;
+      }
+    } catch (error) {
+      failures.push(formatErrorMessage(error));
+    }
+  }
+
+  if (
+    rootOperations.length === 0 &&
+    before.inputs.length === 0 &&
+    plan.result.runIds.length === 0 &&
+    tree.live.length === 0 &&
+    ![...tree.runs].some(isUndeliveredSubagentResult)
+  ) {
+    mark.lift();
+    held.release();
+    return { receipt: { found: false, sessionKey }, cleanup: Promise.resolve() };
+  }
+
+  const cleanup = reap({
+    context,
+    sessionKey,
+    agentId,
+    sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    plan,
+    mark,
+    held,
+  });
+
+  return {
+    receipt: {
+      found: true,
+      sessionKey,
+      subagentsSignalled,
+      subagentsPending: tree.live.length - subagentsSignalled,
+      turnsSignalled,
+      turnsFinishing,
+      turnsReleasing,
+      runsStopped: plan.result.runIds.length,
+      queuedCancelled,
+      resultsPending,
+      failures,
+    },
+    cleanup,
+  };
+}
+
+function operationsOf(capture: SessionControllerStopCapture): ReplyOperation[] {
+  const operations = [...capture.operations];
+  for (const input of capture.activeInputs) {
+    if (input.claim?.operation && !operations.includes(input.claim.operation)) {
+      operations.push(input.claim.operation);
+    }
+  }
+  return operations;
+}
+
+async function reap(params: {
+  context: GatewayRequestContext;
+  sessionKey: string;
+  agentId: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+  plan: ReturnType<typeof prepareChatSessionAbort>;
+  mark: ReturnType<typeof markSubagentsStopping>;
+  held: ReturnType<typeof holdWaitingSubagentResults>;
+}) {
+  const startedAt = Date.now();
+  try {
+    try {
+      const dropped = await params.held.drop();
+      params.held.release();
+      if (dropped > 0) {
+        enqueueStoppedSubagentsNotice({
+          source: "client-session",
+          requesterSessionKey: params.sessionKey,
+          requesterAgentId: params.agentId,
+          killed: 0,
+          labels: [],
+          unaddedResults: dropped,
+        });
+      }
+    } catch (error) {
+      log.warn(
+        `force-kill could not drop held subagent results for ${params.sessionKey}; they stay held until restart: ${formatErrorMessage(error)}`,
+      );
+    }
+    const cleanup = await abortControlledSubagents({
+      cfg: params.context.getRuntimeConfig(),
+      sessionKey: params.sessionKey,
+      agentId: params.agentId,
+      sessionId: params.sessionId,
+      lifecycleRevision: params.lifecycleRevision,
+      execCancellation: params.plan.commands,
+      sessionOrigin: params.plan.sessionOrigin,
+      stopSource: "client-session",
+    });
+    if (cleanup?.status === "error") {
+      log.warn(
+        `force-kill cleanup for ${params.sessionKey} left ${cleanup.failed} subagents running: ${cleanup.error}`,
+      );
+    }
+    await params.plan.finish();
+    log.info(`force-kill cleanup for ${params.sessionKey} finished in ${Date.now() - startedAt}ms`);
+  } catch (error) {
+    log.warn(
+      `force-kill cleanup for ${params.sessionKey} is incomplete: ${formatErrorMessage(error)}`,
+    );
+  } finally {
+    params.mark.lift();
+  }
+}

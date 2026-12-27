@@ -175,6 +175,7 @@ export {
   SessionsGroupsDeleteParamsSchema,
   SessionsGroupsMutationResultSchema,
   SessionsCompactParamsSchema,
+  SessionsForceKillParamsSchema,
   SessionsUsageParamsSchema,
   SessionDiscussionStateSchema,
   SessionDiscussionInfoSchema,

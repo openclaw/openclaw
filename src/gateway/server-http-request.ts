@@ -89,6 +89,7 @@ import {
   getOpenResponsesHttpModule,
   getSessionHistoryHttpModule,
   getSessionKillHttpModule,
+  getSessionForceKillHttpModule,
   getToolsInvokeHttpModule,
   getBrowserPairHttpModule,
   getDevicePairingJoinHttpModule,
@@ -501,6 +502,12 @@ export function createGatewayHttpRequestHandler(
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
+      );
+      addAdmittedStage(/^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath), async () =>
+        (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
+          ...routeAuth,
+          getGatewayRequestContext: opts.getGatewayRequestContext,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/history$/.test(scopedRequestPath), async () =>
         (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {

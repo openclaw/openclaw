@@ -26,10 +26,16 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { forceKillAdmittedSession } from "../../../gateway/session-force-kill.js";
+import {
+  admittedSessionSnapshot,
+  forceKillTestContext,
+} from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
+import { peekSystemEvents } from "../../../infra/system-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -50,6 +56,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -2431,6 +2438,82 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
     await reset(run.requesterStorePath!);
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+  });
+
+  it("force-kill leaves results recorded in an earlier store alone", async () => {
+    const owner = runOwner("agent:main:force-kill-requester");
+    const { run, storePath } = await storedRun("force-kill-current-store", {
+      ...owner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    publishSystemEventStoreResolver(
+      () => run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+    );
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const earlierStore = await addRun(
+      runFixture("force-kill-earlier-store", {
+        ...owner,
+        ...pendingCompletion(Date.now() - 1_000),
+        requesterStorePath: "/other/store.sqlite",
+        controllerStorePath: "/other/store.sqlite",
+      }),
+    );
+
+    const cfg = cfgWithSessionStore(storePath);
+    const { cleanup } = forceKillAdmittedSession({
+      context: forceKillTestContext(cfg),
+      sessionKey: owner.controllerSessionKey,
+      snapshot: admittedSessionSnapshot({
+        sessionKey: owner.controllerSessionKey,
+        sessionId: "force-kill-parent",
+        storePath: run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+        cfg,
+      }),
+    });
+    await cleanup;
+
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
+    expect(peekSystemEvents(owner.controllerSessionKey)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("left out results of 1 finished sub-agent."),
+      ]),
+    );
+  });
+
+  it("force-kill leaves a replaced subagent session's turn alone", async () => {
+    const owner = runOwner("agent:main:force-kill-replaced-parent");
+    const run = await addRun(runFixture("force-kill-replaced-child", owner));
+    const replacement = createReplyOperation({
+      sessionKey: run.childSessionKey,
+      sessionId: "replacement-session",
+      resetTriggered: false,
+      target: captureSessionTarget({
+        storeScope: "/synthetic/force-kill-replaced",
+        sessionKey: run.childSessionKey,
+        incarnation: "replacement-session",
+        agentId: "main",
+      }),
+    });
+    onTestFinished(async () => {
+      replacement.complete();
+      await replacement.ownerSettlement;
+    });
+
+    const cfg = cfgWithSessionStore();
+    const { cleanup } = forceKillAdmittedSession({
+      context: forceKillTestContext(cfg),
+      sessionKey: owner.controllerSessionKey,
+      snapshot: admittedSessionSnapshot({
+        sessionKey: owner.controllerSessionKey,
+        sessionId: "force-kill-replaced-parent",
+        storePath: run.controllerStorePath ?? run.requesterStorePath ?? "/synthetic/parent.json",
+        cfg,
+      }),
+    });
+    await cleanup;
+
+    expect(replacement.abortSignal.aborted).toBe(false);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

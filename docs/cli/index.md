@@ -317,6 +317,7 @@ openclaw [--dev] [--profile <name>] <command>
     archive <keys...>
     delete <keys...>
     import [catalogId] [threadId]
+    force-kill <key>
     compact <key>
   audit
   tasks

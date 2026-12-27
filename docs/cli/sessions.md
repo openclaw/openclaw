@@ -430,6 +430,86 @@ Summarizing returns:
 
 Truncating returns `"kept": 200` in place of `result`.
 
+<a id="force-kill" />
+
+## Force-kill a stuck session
+
+For emergencies only. Use Stop first. When a session keeps running after Stop, for
+example with hundreds of subagents or saves that have slowed down, force-kill ends it
+at once:
+
+```bash
+openclaw sessions force-kill "agent:main:main"
+openclaw sessions force-kill "agent:work:main" --agent work --json
+```
+
+It tells the session's turn, the subagents it started with their own subagents, and
+their commands to stop, drops its queued messages, and keeps finished subagent results
+out of the chat. It answers without waiting for any of them, and cleanup continues in
+the background. History that was already saved stays readable.
+
+Unlike Stop, force-kill doesn't wait for saves that are still being written. They
+finish on their own. The session can't start new subagents until the background
+cleanup has finished. Subagents that you opened as their own chat keep running. Like
+Stop, the cleanup tells the agent on its next turn how many subagents were stopped.
+
+| Flag                             | Description                                              |
+| -------------------------------- | -------------------------------------------------------- |
+| `--agent <id>`                   | Agent that owns the session. Required for `global` keys. |
+| `--url`, `--token`, `--password` | Gateway connection overrides.                            |
+| `--timeout <ms>`                 | Client timeout.                                          |
+| `--json`                         | Print the raw RPC payload.                               |
+
+Force-kill requires `operator.admin`. The command exits non-zero when the session isn't
+running on that Gateway. The session takes new messages once its turns let go. A turn
+that is already finishing can't be stopped and is counted in `turnsFinishing`; one that
+was already told to stop but still holds the session is counted in `turnsReleasing`.
+Subagents it couldn't reach directly are counted in `subagentsPending` and left to the
+background cleanup. If the session stays stuck, restart the Gateway.
+
+Force-kill reads the session's store entry first and then targets the same turns,
+queued messages and commands that Stop would, bound to that session's store and ID.
+If the session store doesn't answer within 2 seconds, for example because saves are
+stuck, force-kill acts on the session's running turn instead and says so. If it can't
+read the entry and finds no single running turn, it stops nothing and says so. It doesn't cover everything Stop does. Use
+Stop, or restart the Gateway, for:
+
+- subagents run by an external harness such as Codex. Force-kill asks them to stop only
+  after slow saves have finished, and can miss them when the session has no turn
+  running;
+- a turn that is waiting to resume after a Gateway restart.
+
+### Force-kill without the CLI
+
+The CLI uses the `sessions.forceKill` RPC with `key` and optional `agentId`. On the
+Gateway machine, the CLI connects with the Gateway token or password from the config,
+which has `operator.admin`. With `--url` and no `--token` or `--password`, it uses this
+device's stored pairing, which needs `operator.admin`.
+
+Scripts behind a [trusted proxy](/gateway/trusted-proxy-auth) can also call
+`POST /sessions/<key>/force-kill`, with an optional `agentId` query parameter. It needs
+`operator.admin` and refuses the Gateway token or password and device tokens, like the
+other session-kill HTTP route. Use the CLI or RPC with those credentials instead.
+
+Both return:
+
+```json
+{
+  "ok": true,
+  "found": true,
+  "sessionKey": "agent:main:main",
+  "subagentsSignalled": 200,
+  "subagentsPending": 0,
+  "turnsSignalled": 1,
+  "turnsFinishing": 0,
+  "turnsReleasing": 0,
+  "runsStopped": 1,
+  "queuedCancelled": 0,
+  "resultsPending": 181,
+  "failures": []
+}
+```
+
 ## Related
 
 - [Session config](/gateway/config-agents/sessions#session)

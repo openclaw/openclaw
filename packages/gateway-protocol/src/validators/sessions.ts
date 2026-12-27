@@ -338,6 +338,10 @@ export const validateSessionsCompactParams = createProtocolValidator(
   S.SessionsCompactParamsSchema,
   Checks.isSessionsCompactParams,
 );
+export const validateSessionsForceKillParams = createProtocolValidator(
+  S.SessionsForceKillParamsSchema,
+  Checks.isSessionsForceKillParams,
+);
 export const validateSessionsBranchesListParams = createProtocolValidator(
   S.SessionsBranchesListParamsSchema,
   Checks.isSessionsBranchesListParams,

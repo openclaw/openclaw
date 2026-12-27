@@ -70,7 +70,8 @@ export type SessionStopSource =
   | "restart"
   | "watchdog"
   | "operator-revocation"
-  | "supersede";
+  | "supersede"
+  | "force-kill";
 
 const STOP_SOURCE_CAUSE = {
   "channel-user": "user-stop",
@@ -83,6 +84,7 @@ const STOP_SOURCE_CAUSE = {
   watchdog: "watchdog",
   "operator-revocation": "authority-revoked",
   supersede: "superseded",
+  "force-kill": "force-kill",
 } as const satisfies Record<Exclude<SessionStopSource, "mutation">, ChatAbortDiagnosticReason>;
 
 type SessionStopPolicy = Readonly<{
@@ -116,6 +118,7 @@ const SESSION_STOP_POLICY = {
   watchdog: ownerStop,
   "operator-revocation": { ...ownerStop, cancelQueued: true },
   supersede: ownerStop,
+  "force-kill": { ...ownerStop, cancelQueued: true },
 } as const satisfies Record<SessionStopSource, SessionStopPolicy>;
 
 export type SessionStopHookContext = Readonly<{
