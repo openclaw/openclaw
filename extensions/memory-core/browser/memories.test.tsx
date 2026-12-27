@@ -509,6 +509,76 @@ it.each(["load-more", "search-again"] as const)(
   },
 );
 
+it("gates uncached provider opens while disconnected and keeps cached details usable", async () => {
+  const references = [
+    { providerId: "knowledge", id: "record-a" },
+    { providerId: "knowledge", id: "record-b" },
+  ];
+  providerSearchMock(
+    references.map((reference, index) => ({ reference, excerpt: `Hit ${index}` })),
+    (params) =>
+      (params.reference as { id?: string }).id === "record-a"
+        ? { version: 2, status: "ok", text: "Cached record A", truncated: false }
+        : { version: 2, status: "ok", text: "Fresh record B", truncated: false },
+  );
+  const detailCalls = () => request.mock.calls.filter(([method]) => method === "memory.get");
+  search("Ada");
+  await waitForSolid(() => expect(rows()).toHaveLength(2));
+  clickRow(0);
+  await waitText("Cached record A");
+  expect(detailCalls()).toHaveLength(1);
+
+  update({ connected: false, connectionEpoch: 2 });
+  clickRow(1);
+  expect(rows()[1]?.getAttribute("aria-expanded")).toBe("false");
+  expect(element.querySelector("#memory-detail-1")).toBeNull();
+  expect(element.textContent).not.toContain("Loading the memory record");
+  expect(detailCalls()).toHaveLength(1);
+  expect(element.textContent).toContain("Cached record A");
+
+  clickRow(0);
+  expect(element.querySelector("#memory-detail-0")).toBeNull();
+  clickRow(0);
+  await waitText("Cached record A");
+  expect(detailCalls()).toHaveLength(1);
+
+  update({ connected: true, connectionEpoch: 3 });
+  clickRow(1);
+  await waitText("Fresh record B");
+  expect(detailCalls()).toHaveLength(2);
+});
+
+it.each(["open", "load-more"] as const)(
+  "shows administrator guidance when a provider record read is denied (%s)",
+  async (kind) => {
+    const reference = { providerId: "knowledge", id: `record-denied-${kind}` };
+    const deniedError = Object.assign(
+      new Error(
+        "On a shared Gateway, reading an agent's private memory requires an administrator.",
+      ),
+      { code: "UNAVAILABLE" },
+    );
+    providerSearchMock([{ reference, excerpt: "Denied record hit" }], (params) => {
+      if (kind === "open" || params.from !== undefined) {
+        throw deniedError;
+      }
+      return { version: 2, status: "ok", text: "first page", truncated: true, nextFrom: 2 };
+    });
+    search("Ada");
+    await openResult();
+    if (kind === "load-more") {
+      await waitText("first page");
+      findButton(element, /^Load more$/)?.click();
+    }
+    await waitText("requires a Gateway administrator");
+    expect(element.textContent).toContain("Ask a Gateway administrator for access.");
+    expect(element.textContent).not.toContain("Couldn’t open this memory record.");
+    expect(element.textContent).not.toContain("Couldn’t load more of this record.");
+    expect(findButton(element, /^Retry$/)).toBeUndefined();
+    expect(findButton(element, /^Load more$/)).toBeUndefined();
+  },
+);
+
 it.each(["search", "detail", "resolve", "reject"])(
   "ignores retired/replaced %s completions",
   async (kind) => {

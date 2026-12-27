@@ -46,7 +46,7 @@ type SearchResponseData = {
 };
 type SearchResultPage = SearchResponseData & { query: string };
 type DetailPage = {
-  status: "ok" | "not_found" | "stale" | "unsupported" | "error";
+  status: "ok" | "not_found" | "stale" | "unsupported" | "error" | "admin";
   text?: string;
   truncated?: boolean;
   nextFrom?: number;
@@ -359,10 +359,20 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   function toggleResult(result: SearchResult, index: number) {
     const key = resultKey(result, index);
     const opening = openResultKey() !== key;
-    setOpenResultKey(opening ? key : null);
     if (opening && !detailRequests.has(detailCacheKey(result))) {
+      if (
+        !props.snapshot.connected ||
+        !props.snapshot.agentId ||
+        !methodAdvertised() ||
+        props.context.signal.aborted
+      ) {
+        return;
+      }
+      setOpenResultKey(key);
       loadDetail(result);
+      return;
     }
+    setOpenResultKey(opening ? key : null);
   }
 
   function requestDetailPage(
@@ -412,6 +422,12 @@ function MemoryMemories(props: MemoryMemoriesProps) {
       .catch((error: unknown) => {
         if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
           return undefined;
+        }
+        if (isSharedGatewayAdminRequiredError(error)) {
+          const adminPage: DetailPage = { status: "admin" };
+          detailRequests.set(detailKey, adminPage);
+          setDetailRevision((revision) => revision + 1);
+          return adminPage;
         }
         if (requiresFreshProviderSearchError(error)) {
           const stalePage: DetailPage = { status: "stale" };
@@ -488,9 +504,11 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         }
         detailRequests.set(
           detailKey,
-          requiresFreshProviderSearchError(error)
-            ? { status: "stale" }
-            : { ...currentEntry, loadingMore: false, loadMoreFailed: true },
+          isSharedGatewayAdminRequiredError(error)
+            ? { status: "admin" }
+            : requiresFreshProviderSearchError(error)
+              ? { status: "stale" }
+              : { ...currentEntry, loadingMore: false, loadMoreFailed: true },
         );
         setDetailRevision((revision) => revision + 1);
       });
@@ -527,6 +545,13 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             >
               {t("memoryPage.memories.searchAgain")}
             </button>
+          </div>
+        </Match>
+        <Match when={detailBodyProps.state.status === "admin"}>
+          <div class="memory-memories__detail-missing">
+            <p class="memory-memories__detail-error" role="alert">
+              {t("memoryPage.memories.recordRequiresAdmin")}
+            </p>
           </div>
         </Match>
         <Match when={detailBodyProps.state.status === "error"}>

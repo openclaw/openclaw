@@ -39,6 +39,8 @@ const en = {
       recordMoreAvailable: "More of this record is available.",
       recordLoadMore: "Load more",
       recordLoadFailed: "Couldn’t load more of this record.",
+      recordRequiresAdmin:
+        "Reading memory records for this provider requires a Gateway administrator. Ask a Gateway administrator for access.",
       searchAgain: "Search again",
     },
     overview: {
