@@ -207,9 +207,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
         ],
         { cwd: sandbox.workspaceDir },
       );
-    // This is the actual sandbox repository. Its working copy is clean relative to HEAD; only the index contains the regression.
     await git("init", "--template=", "-b", "main");
-    // MXC also materializes the installed skills in this directory. They are outside the review target.
     await fs.mkdir(path.join(sandbox.workspaceDir, ".git", "info"), { recursive: true });
     await fs.writeFile(
       path.join(sandbox.workspaceDir, ".git", "info", "exclude"),
@@ -236,6 +234,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
           agentSessionKey: sessionKey,
           sessionId: sessionKey,
           runId: "mxc-review",
+          modelContextWindowTokens: provider.config.models[0]!.contextWindow,
           sandbox,
           sandboxed: true,
           pluginToolAllowlist: ["autoreview"],

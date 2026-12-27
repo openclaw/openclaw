@@ -75,15 +75,30 @@ type RunExchange = NonNullable<
 >;
 type Exchange = Parameters<Parameters<RunExchange>[1]>[0];
 
-function matchesStreamStatus(value: unknown, code: number, model?: string): boolean {
+function matchesStreamStatus(
+  value: unknown,
+  report: unknown,
+  code: number,
+  model?: string,
+): boolean {
   if (
     !isRecord(value) ||
     value.report_produced !== true ||
     value.exit_code !== code ||
-    value.status === "incomplete"
+    !isRecord(report) ||
+    typeof value.status !== "string" ||
+    !["scoped-clean", "findings", "filtered", "incorrect"].includes(value.status) ||
+    value.status !== report.review_status ||
+    (report.overall_correctness !== "patch is correct" &&
+      report.overall_correctness !== "patch is incorrect")
   ) {
     return false;
   }
+  const expectedCode =
+    value.status === "filtered"
+      ? Number(report.overall_correctness === "patch is incorrect")
+      : Number(value.status !== "scoped-clean");
+  if (code !== expectedCode) return false;
   const models = value.effective_models;
   return model === undefined
     ? models === undefined || (Array.isArray(models) && models.length === 0)
@@ -384,7 +399,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           if (
             result.code !== completed.code ||
             !result.report ||
-            (windows && !matchesStreamStatus(result.status, completed.code, model))
+            (windows && !matchesStreamStatus(result.status, result.report, completed.code, model))
           ) {
             throw new Error(failureMessage);
           }
@@ -742,7 +757,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           }
         } finally {
           operation.abort();
-          // The supervisor can revoke the exchange before the nested reviewer finishes exiting.
           await activeReview?.catch(() => {});
           await fs.rm(hostDirectory, { recursive: true, force: true });
         }
@@ -750,14 +764,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
       if (!budgetExceeded) {
         return await work();
       }
-      const pending = work();
       try {
-        return await Promise.race([pending, budgetExceeded]);
+        return await Promise.race([work(), budgetExceeded]);
       } finally {
         clearTimeout(budgetTimer);
-        if (windows) {
-          await pending.catch(() => {});
-        }
       }
     },
   };

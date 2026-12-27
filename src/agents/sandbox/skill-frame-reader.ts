@@ -1,7 +1,6 @@
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 
-/** One request can wait for delivery. A second frame before the reader advances is a protocol error. */
 export class SkillFrameReader {
   private buffer = Buffer.alloc(0);
   private used = 0;
@@ -91,7 +90,6 @@ export class SkillFrameReader {
 
   fail(error: Error) {
     this.error ??= error;
-    // A plugin can retain the expired methods. Release the captured bytes and any queued record immediately.
     this.buffer = Buffer.alloc(0);
     this.used = 0;
     this.ready = undefined;

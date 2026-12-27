@@ -36,7 +36,6 @@ export function installedSkillCallSignal(owner: object): AbortSignal {
   if (!call?.active || call.owner !== owner) {
     throw new Error("An installed skill exchange requires its own active tool call.");
   }
-  // The factory and turn can outlive execute(). A detached exchange must settle when its tool returns.
   const exchange = (call.exchange ??= new AbortController());
   return call.signal ? AbortSignal.any([call.signal, exchange.signal]) : exchange.signal;
 }

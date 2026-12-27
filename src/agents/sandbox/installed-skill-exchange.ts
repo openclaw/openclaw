@@ -99,7 +99,6 @@ export function bindInstalledSkillExchange(
     let cleanup: Promise<void> | undefined;
     const settle = (completed: boolean) =>
       (cleanup ??= (async () => {
-        // The token owns the command's private TEMP. Release it only after every process is gone.
         await finishScope();
         await backend.finalizeExec?.({
           status: completed ? "completed" : "failed",
@@ -121,8 +120,11 @@ export function bindInstalledSkillExchange(
       if (spec.launch || spec.stdinMode !== "pipe-open") {
         throw new Error("This sandbox cannot supervise an installed skill exchange.");
       }
-      await spec.prepareCurrent?.();
-      await assertInstallation(spec);
+      await untilClosed(async () => {
+        await spec.prepareCurrent?.();
+        assertCurrent();
+        await assertInstallation(spec);
+      });
       const assertLaunch = () => {
         assertCurrent();
         spec.assertCurrent?.();
@@ -281,7 +283,6 @@ export function bindInstalledSkillExchange(
       ) {
         throw new Error("Expected a bounded installed skill verification token.");
       }
-      // A verifier prints a bare token and exits. Its process needs the same cancellation owner as the review.
       await run(
         { ...command, args: [...verification.args] },
         ({ finish }) => finish(),

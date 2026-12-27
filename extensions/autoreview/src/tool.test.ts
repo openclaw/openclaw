@@ -20,7 +20,12 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const admitted = vi.fn<(selection: { model: string | null; explicit: boolean }) => void>();
 const params = { mode: "local" as const };
 const prompt = "Review the frozen shipping change.";
-const report = { findings: [{ title: "[P2] Finding" }], verdict: "request_changes" };
+const report = {
+  findings: [{ title: "[P2] Finding" }],
+  verdict: "request_changes",
+  overall_correctness: "patch is incorrect",
+  review_status: "findings",
+};
 const reportDetails = (model: string) => ({ report, status: { effective_models: [model] } });
 const toolPolicy = (provider: string, allow: string[] = [], alsoAllow: string[] = []) => {
   const grants = { allow, alsoAllow };
@@ -544,6 +549,98 @@ it.each([
   windowsExchange([...records], code);
   await expect(execute({})).rejects.toThrow(message);
   expect(command).not.toHaveBeenCalled();
+});
+
+it.each(["scoped-clean", "filtered", "incorrect"])(
+  "accepts the completed Rust verdict %s with its matching status",
+  async (verdict) => {
+    const finalReport = {
+      findings: [],
+      overall_correctness: verdict === "incorrect" ? "patch is incorrect" : "patch is correct",
+      review_status: verdict,
+    };
+    const code = verdict === "incorrect" ? 1 : 0;
+    const status = {
+      report_produced: true,
+      exit_code: code,
+      status: verdict,
+      effective_models: ["fixture/preferred"],
+    };
+    windowsExchange([request, { code, report: finalReport, status }], code);
+    expect((await execute({})).details).toEqual({ report: finalReport, status });
+  },
+);
+
+it.each([
+  { finalReport: "findings", label: "findings" },
+  { finalReport: report, label: undefined },
+  { finalReport: report, label: "scoped-clean" },
+  {
+    finalReport: { ...report, review_status: "reviewer_unavailable" },
+    label: "reviewer_unavailable",
+  },
+])("requires a completed Rust report and its matching status", async ({ finalReport, label }) => {
+  windowsExchange(
+    [
+      request,
+      {
+        code: 1,
+        report: finalReport,
+        status: {
+          report_produced: true,
+          exit_code: 1,
+          status: label,
+          effective_models: ["fixture/preferred"],
+        },
+      },
+    ],
+    1,
+  );
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+});
+
+it("rejects a findings report carrying a clean process exit", async () => {
+  const status = {
+    report_produced: true,
+    exit_code: 0,
+    status: "findings",
+    effective_models: ["fixture/preferred"],
+  };
+  windowsExchange([request, { code: 0, report, status }], 0);
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+});
+
+it("returns the Windows timeout while command cleanup is still pending", async () => {
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const left = Promise.withResolvers<void>();
+  windowsExchange([], 0);
+  context.sandbox!.runInstalledSkillExchange = async ({ signal }) => {
+    assert(signal);
+    entered.resolve(signal);
+    await release.promise;
+    left.resolve();
+    throw signal.reason;
+  };
+  let forced = false;
+  const rescue = setTimeout(() => {
+    forced = true;
+    release.resolve();
+  }, 3000);
+  try {
+    const rejected = expect(execute({ timeoutSeconds: 1 })).rejects.toThrow(
+      /timeoutSeconds budget while verifying/,
+    );
+    const signal = await entered.promise;
+    await rejected;
+    expect(signal.aborted).toBe(true);
+    expect(forced).toBe(false);
+    expect(command).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(rescue);
+    release.resolve();
+    await left.promise;
+  }
 });
 
 it("requires the stream receipt before model admission and launch", async () => {

@@ -71,7 +71,6 @@ export type SandboxBackendHandle = {
   capabilities?: {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
-    /** This backend can supervise a duplex process at an attested installation. */
     installedSkillExchange?: boolean;
   };
   attestInstalledSkill?: (installation: {

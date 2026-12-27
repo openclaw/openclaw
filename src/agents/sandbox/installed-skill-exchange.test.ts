@@ -228,6 +228,35 @@ it.each([
   },
 );
 
+it("settles an interrupted installation check before an unresponsive read finishes", async () => {
+  const authority = new AbortController();
+  const { run, attest, buildExecSpec, finalizeExec } = fixture("", authority);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  attest.mockImplementationOnce(() => {
+    started.resolve();
+    return release.promise;
+  });
+  const callback = vi.fn();
+  const pending = run(verifiedOptions, callback);
+  try {
+    await started.promise;
+    authority.abort(new Error("Verification deadline expired"));
+    await expect(pending).rejects.toThrow("Verification deadline expired");
+    expect(finalizeExec).toHaveBeenCalledExactlyOnceWith({
+      status: "failed",
+      exitCode: null,
+      timedOut: false,
+      token: 1,
+    });
+  } finally {
+    release.resolve();
+    await pending.catch(() => {});
+  }
+  expect(buildExecSpec).toHaveBeenCalledOnce();
+  expect(callback).not.toHaveBeenCalled();
+});
+
 it("cancels a live finite verifier that has emitted its token and remains alive on EOF", async () => {
   const marker = path.join(tempDirs.make("skill-verifier-"), "pid");
   const source =
