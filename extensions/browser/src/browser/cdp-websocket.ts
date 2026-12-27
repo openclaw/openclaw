@@ -342,15 +342,38 @@ function shouldRetryCdpHandshakeError(err: unknown): boolean {
   );
 }
 
+function isCdpHttp500HandshakeError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  return /(?:unexpected server response|response):\s*500\b/i.test(err.message);
+}
+
+function stripNativePageCdpWsQuery(wsUrl: string): string | undefined {
+  const parsed = URL.parse(wsUrl);
+  if (
+    !parsed ||
+    (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") ||
+    !parsed.search ||
+    !/^\/devtools\/page\/[^/]+$/i.test(parsed.pathname)
+  ) {
+    return undefined;
+  }
+  parsed.search = "";
+  return parsed.toString();
+}
+
 export async function withCdpSocket<T>(
   wsUrl: string,
   fn: (send: CdpSendFn) => Promise<T>,
   opts?: CdpSocketOptions,
 ): Promise<T> {
   const maxHandshakeRetries = opts?.handshakeRetries ?? 2;
+  let activeWsUrl = wsUrl;
+  let strippedPageQuery = false;
   for (let attempt = 0; ; attempt += 1) {
     opts?.signal?.throwIfAborted();
-    const ws = openCdpWebSocket(wsUrl, opts);
+    const ws = openCdpWebSocket(activeWsUrl, opts);
     const { send, closeWithError } = createCdpSender(ws, opts);
 
     const openPromise = new Promise<void>((resolve, reject) => {
@@ -373,6 +396,15 @@ export async function withCdpSocket<T>(
       } catch (err) {
         closeWithError(toStringifiedError(err));
         opts?.signal?.throwIfAborted();
+        if (!strippedPageQuery && isCdpHttp500HandshakeError(err)) {
+          const fallbackWsUrl = stripNativePageCdpWsQuery(activeWsUrl);
+          if (fallbackWsUrl) {
+            strippedPageQuery = true;
+            activeWsUrl = fallbackWsUrl;
+            attempt -= 1;
+            continue;
+          }
+        }
         if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(err)) {
           throw err;
         }
