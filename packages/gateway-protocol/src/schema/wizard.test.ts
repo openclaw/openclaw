@@ -16,6 +16,19 @@ describe("WizardNextResultSchema", () => {
         gatewayRestartRequired: true,
       },
     },
+    {
+      modelActivation: {
+        modelRef: "meta/muse-spark-1.3",
+        verificationMethod: "native-harness",
+      },
+    },
+    {
+      modelActivation: {
+        modelRef: "openai/gpt-5.6-luna",
+        modelTarget: "utility",
+        verificationMethod: "inference-turn",
+      },
+    },
   ])("accepts an exact model outcome on a terminal result (%j)", (outcome) => {
     expect(
       validate.Check({
@@ -58,6 +71,7 @@ describe("WizardNextResultSchema", () => {
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", gatewayRestartRequired: false } },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", gatewayRestartRequired: "true" } },
     { modelActivation: { modelRef: "openai/gpt-5.6-luna", apiKey: "not-a-wire-field" } },
+    { modelActivation: { modelRef: "openai/gpt-5.6-luna", verificationMethod: "catalog-only" } },
   ])("rejects malformed model outcomes (%j)", (outcome) => {
     expect(validate.Check({ done: true, status: "done", ...outcome })).toBe(false);
   });

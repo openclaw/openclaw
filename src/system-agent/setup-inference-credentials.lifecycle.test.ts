@@ -635,7 +635,11 @@ it.each([
         await expect(session.next()).resolves.toMatchObject({
           done: true,
           status: "done",
-          modelActivation: { modelRef: selectedModel, modelName },
+          modelActivation: {
+            modelRef: selectedModel,
+            modelName,
+            verificationMethod: "native-harness",
+          },
         });
       } finally {
         unsubscribe();
@@ -643,7 +647,12 @@ it.each([
       }
     } else {
       const result = await activateCandidate();
-      expect(result).toMatchObject({ ok: true, modelRef: selectedModel, modelName });
+      expect(result).toMatchObject({
+        ok: true,
+        modelRef: selectedModel,
+        modelName,
+        verificationMethod: "native-harness",
+      });
     }
     if (selectModel !== false) {
       expect(phases.indexOf("activate")).toBeLessThan(phases.indexOf("install"));

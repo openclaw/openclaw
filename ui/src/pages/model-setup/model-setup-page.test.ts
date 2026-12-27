@@ -395,6 +395,49 @@ describe("ModelSetupPage catalog icons", () => {
     expect(replacementRequest).not.toHaveBeenCalled();
   });
 
+  it("does not claim a reply when native harness verification succeeds", async () => {
+    const { context, client, request } = createFirstRunContext();
+    mockRequests(request, {
+      "openclaw.setup.auth.start": () => ({
+        sessionId: "native-auth",
+        done: false,
+        status: "running",
+      }),
+      "wizard.next": () =>
+        activated("meta/muse-spark-1.3", { verificationMethod: "native-harness" }),
+    });
+    const { page } = await mountSettings(context, client, {
+      authOptions: [authOption("provider-auth")],
+    });
+    authButton(page, "provider-auth")?.click();
+    await waitForFast(() => {
+      expect(page.textContent).toContain("Model verified");
+      expect(page.textContent).toContain(
+        "meta/muse-spark-1.3 connection verified. You can start chatting now.",
+      );
+      expect(page.textContent).not.toContain("replied");
+    });
+  });
+
+  it("keeps the reply confirmation when an inference turn verified the model", async () => {
+    const { context, client, request } = createFirstRunContext();
+    mockRequests(request, {
+      "openclaw.setup.auth.start": () => ({
+        sessionId: "turn-auth",
+        done: false,
+        status: "running",
+      }),
+      "wizard.next": () => activated("openai/gpt-5", { verificationMethod: "inference-turn" }),
+    });
+    const { page } = await mountSettings(context, client, {
+      authOptions: [authOption("provider-auth")],
+    });
+    authButton(page, "provider-auth")?.click();
+    await waitForFast(() => {
+      expect(page.textContent).toContain("openai/gpt-5 replied. You can start chatting now.");
+    });
+  });
+
   it("keeps verified provider sign-in visible with restart and config refresh warnings", async () => {
     const refreshError = "config.get failed after model commit";
     const { context, client, request } = createFirstRunContext(refreshError);

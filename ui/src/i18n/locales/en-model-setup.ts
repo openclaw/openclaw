@@ -13,7 +13,7 @@ const enModelSetup = {
     },
     heading: "Set up a model",
     loading: "Loading models…",
-    testing: "Asking the selected model for a quick reply…",
+    testing: "Checking the selected model…",
     retry: "Retry",
     checkAgain: "Check again",
     recovery: {
@@ -50,8 +50,7 @@ const enModelSetup = {
     },
     signIn: {
       title: "Set up and verify a model",
-      description:
-        "Setup asks the model for a reply. To save an account first, choose Add account.",
+      description: "Setup verifies the connection. To save an account first, choose Add account.",
       verify: "Set up & verify",
       install: "Review & install",
       custom: "Set up endpoint",
@@ -76,12 +75,13 @@ const enModelSetup = {
       accessValueFor: "{provider} API key or token",
       accessValuePlaceholder: "Paste an API key or token",
       connectAndVerify: "Connect & verify",
-      verifyHint: "OpenClaw verifies a real model reply before marking the connection ready.",
+      verifyHint: "OpenClaw verifies the connection before marking it ready.",
       required: "Choose a provider and enter an API key or token.",
     },
     success: {
       title: "Model verified",
       body: "{modelRef} replied. You can start chatting now.",
+      connectionVerifiedBody: "{modelRef} connection verified. You can start chatting now.",
       activeModel: "Active model",
       latency: "Verified in {latencyMs} ms",
       openChat: "Start chatting",
@@ -97,6 +97,8 @@ const enModelSetup = {
       ready: "Setup & utility model ready",
       configured: "Setup & utility model",
       verified: "{modelRef} replied. This model is ready for setup and lightweight tasks.",
+      connectionVerified:
+        "{modelRef} connection verified. This model is ready for setup and lightweight tasks.",
       model: "Utility model",
       choosePrimary:
         "Choose a primary model below for other sessions. Your setup agent stays available.",

@@ -25,12 +25,20 @@ export function ModelSetupSuccessDialog(
   const providerIconId = () =>
     providerId() && hasProviderBrandIcon(providerId()!) ? providerId() : null;
   const utility = () => props.activation.modelTarget === "utility";
+  const nativeVerification = () => props.activation.verificationMethod === "native-harness";
   const title = () => t(utility() ? "modelSetup.utility.ready" : "modelSetup.success.title");
   const description = () =>
     props.activation.warning ??
-    t(utility() ? "modelSetup.utility.verified" : "modelSetup.success.body", {
-      modelRef: props.activation.modelRef,
-    });
+    t(
+      utility()
+        ? nativeVerification()
+          ? "modelSetup.utility.connectionVerified"
+          : "modelSetup.utility.verified"
+        : nativeVerification()
+          ? "modelSetup.success.connectionVerifiedBody"
+          : "modelSetup.success.body",
+      { modelRef: props.activation.modelRef },
+    );
   const actionLabel = () =>
     utility()
       ? t("modelSetup.utility.openAssistant")

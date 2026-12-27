@@ -199,6 +199,7 @@ export async function runSetupActivation(params: {
     modelRef: result.modelRef,
     ...(result.modelName ? { modelName: result.modelName } : {}),
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
+    ...(result.verificationMethod ? { verificationMethod: result.verificationMethod } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),
   });
   return result.modelRef;

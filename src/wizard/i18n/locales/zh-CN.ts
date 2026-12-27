@@ -407,6 +407,7 @@ export const zh_CN = {
       openChatNow: "现在打开聊天？",
       recommendedSuffix: " — 推荐",
       repliedIn: "AI 检查：在 {seconds} 秒内回复",
+      verifiedIn: "AI 检查：连接已在 {seconds} 秒内验证",
       testFailed: "AI 检查失败。",
       testFailure: "✗ {label}：{reason}\n{detail}",
       testPassed: "AI 检查通过。",

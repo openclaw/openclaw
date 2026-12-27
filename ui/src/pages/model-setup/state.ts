@@ -45,6 +45,7 @@ export type ModelSetupActivationState =
       phase: "success";
       modelRef: string;
       modelTarget?: "utility";
+      verificationMethod?: SystemAgentSetupActivateResult["verificationMethod"];
       latencyMs?: number;
       warning?: string;
     };
@@ -176,6 +177,7 @@ export function mapActivationResult(params: {
       phase: "success",
       modelRef: result.modelRef,
       ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
+      ...(result.verificationMethod ? { verificationMethod: result.verificationMethod } : {}),
       ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
       ...(warning ? { warning } : {}),
     };

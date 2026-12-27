@@ -255,7 +255,13 @@ export async function runRemoteGatewayInferenceOnboarding(
               "Gateway verified a different model role than the activated connection.",
             );
           }
-          return { ok: true, ...activation, latencyMs: verification.latencyMs, lines: [] };
+          return {
+            ok: true,
+            ...activation,
+            verificationMethod: "inference-turn",
+            latencyMs: verification.latencyMs,
+            lines: [],
+          };
         }
       } catch (error) {
         if (restartWait.signal.reason === "missing-boot") {

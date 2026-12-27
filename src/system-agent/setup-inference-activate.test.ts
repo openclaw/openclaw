@@ -195,7 +195,12 @@ describe("setup activation credentials and configuration", () => {
   it("isolates utility activation from the primary model", async () => {
     const setup = await fixture({ modelTarget: "utility", primaryModel: "stable/working-model" });
     const result = await setup.activate();
-    expect(result).toMatchObject({ ok: true, modelTarget: "utility", modelRef });
+    expect(result).toMatchObject({
+      ok: true,
+      modelTarget: "utility",
+      modelRef,
+      verificationMethod: "inference-turn",
+    });
     const saved = await readSnapshot();
     expect(saved.sourceConfig.agents?.defaults?.model).toEqual(
       setup.config.agents?.defaults?.model,

@@ -409,6 +409,7 @@ export const zh_TW = {
       openChatNow: "現在開啟聊天？",
       recommendedSuffix: " — 建議",
       repliedIn: "AI 檢查：在 {seconds} 秒內回覆",
+      verifiedIn: "AI 檢查：連線已在 {seconds} 秒內驗證",
       testFailed: "AI 檢查失敗。",
       testFailure: "✗ {label}：{reason}\n{detail}",
       testPassed: "AI 檢查通過。",

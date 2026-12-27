@@ -223,6 +223,49 @@ describe("guided provider catalog", () => {
     );
   });
 
+  it.each([
+    {
+      method: "native-harness" as const,
+      expected: "connection verified",
+      unexpected: "replied",
+    },
+    {
+      method: "inference-turn" as const,
+      expected: "replied in",
+      unexpected: "connection verified",
+    },
+  ])(
+    "reports the verification method in the setup line ($method)",
+    async ({ method, expected, unexpected }) => {
+      const activate = vi.fn(async () => ({
+        ok: true as const,
+        modelRef: "meta/muse-spark-1.3",
+        verificationMethod: method,
+        lines: ["Inference verified: meta/muse-spark-1.3"],
+        latencyMs: 412,
+      }));
+      const prompter = createWizardPrompter({}, { selectValues: ["fixture"] });
+      const lines = await runManualStage({
+        detection: {
+          candidates: [],
+          unavailableCandidates: [],
+          manualProviders: [],
+          authOptions: [],
+          recommendedInstalls: [],
+          workspace: "/tmp/fixture-workspace",
+          setupComplete: false,
+        },
+        config: {},
+        workspace: "/tmp/fixture-workspace",
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+        prompter,
+        activate,
+      });
+      expect(lines?.join("\n")).toContain(expected);
+      expect(lines?.join("\n").toLowerCase()).not.toContain(unexpected.toLowerCase());
+    },
+  );
+
   it("allows back on the first provider question but not after saving a sign-in", async () => {
     const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
     activate

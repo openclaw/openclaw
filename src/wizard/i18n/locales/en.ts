@@ -422,6 +422,7 @@ export const en = {
       openChatNow: "Open the chat now?",
       recommendedSuffix: " — recommended",
       repliedIn: "AI check: replied in {seconds}s",
+      verifiedIn: "AI check: connection verified in {seconds}s",
       testFailed: "AI check failed.",
       testFailure: "✗ {label}: {reason}\n{detail}",
       testPassed: "AI check passed.",

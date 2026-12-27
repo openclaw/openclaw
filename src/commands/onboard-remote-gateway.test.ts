@@ -384,6 +384,60 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     },
   );
 
+  it("replaces a stale native-harness method with the verified remote inference turn", async () => {
+    const call = vi.fn(async (options: CallGatewayCliOptions) => {
+      if (options.method === "openclaw.setup.detect") {
+        return detectResult();
+      }
+      if (options.method === "openclaw.setup.activate.start") {
+        return {
+          sessionId: (options.params as { sessionId: string }).sessionId,
+          done: false,
+          status: "running",
+        };
+      }
+      if (options.method === "wizard.next") {
+        return {
+          done: true,
+          status: "done",
+          modelActivation: {
+            modelRef: "claude-cli/opus",
+            verificationMethod: "native-harness",
+          },
+        };
+      }
+      if (options.method === "openclaw.setup.verify") {
+        return { ok: true, modelRef: "claude-cli/opus", latencyMs: 100 };
+      }
+      throw new Error(`unexpected Gateway method ${options.method}`);
+    });
+    const seen: unknown[] = [];
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_opts, runtime, deps) => {
+        const activation = await expectDefined(
+          deps?.activate,
+          "remote activation adapter",
+        )({
+          kind: "claude-cli",
+          modelRef: "claude-cli/opus",
+          surface: "cli",
+          runtime,
+        });
+        seen.push(activation);
+      },
+    });
+    expect(seen).toEqual([
+      {
+        ok: true,
+        modelRef: "claude-cli/opus",
+        verificationMethod: "inference-turn",
+        latencyMs: 100,
+        lines: [],
+      },
+    ]);
+  });
+
   it.each([
     {
       label: "password",

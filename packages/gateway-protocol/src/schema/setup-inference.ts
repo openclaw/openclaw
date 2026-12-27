@@ -47,6 +47,11 @@ export const SetupInferenceFailureStatusSchema = Type.Union([
   Type.Literal("unknown"),
 ]);
 
+export const SetupInferenceVerificationMethodSchema = Type.Union([
+  Type.Literal("native-harness"),
+  Type.Literal("inference-turn"),
+]);
+
 export const SetupInferenceActivationRecoverySchema = Type.Literal("claude-code-sign-in");
 
 export const SetupInferenceActivationRejectionSchema = closedObject({
@@ -55,6 +60,9 @@ export const SetupInferenceActivationRejectionSchema = closedObject({
 });
 
 export type SetupInferenceFailureStatus = Static<typeof SetupInferenceFailureStatusSchema>;
+export type SetupInferenceVerificationMethod = Static<
+  typeof SetupInferenceVerificationMethodSchema
+>;
 export type SetupInferenceActivationRejection = Static<
   typeof SetupInferenceActivationRejectionSchema
 >;

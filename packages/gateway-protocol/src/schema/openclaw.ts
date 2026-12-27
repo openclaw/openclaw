@@ -14,6 +14,7 @@ import {
   SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
   SetupInferenceFailureStatusSchema,
+  SetupInferenceVerificationMethodSchema,
 } from "./setup-inference.js";
 import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -365,6 +366,7 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
   ok: Type.Boolean(),
   modelRef: Type.Optional(Type.String()),
   modelTarget: Type.Optional(Type.Literal("utility")),
+  verificationMethod: Type.Optional(SetupInferenceVerificationMethodSchema),
   latencyMs: Type.Optional(Type.Number()),
   lines: Type.Optional(Type.Array(Type.String())),
   gatewayRestartRequired: Type.Optional(Type.Literal(true)),

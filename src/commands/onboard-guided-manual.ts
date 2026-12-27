@@ -138,9 +138,15 @@ export async function runManualStage(params: {
     }
     const result = outcome.value;
     if (result.ok) {
+      const seconds = (result.latencyMs / 1000).toFixed(1);
       return [
         ...result.lines,
-        t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
+        t(
+          result.verificationMethod === "native-harness"
+            ? "wizard.guided.verifiedIn"
+            : "wizard.guided.repliedIn",
+          { seconds },
+        ),
       ];
     }
     if (candidate?.kind.startsWith("saved-auth:")) {

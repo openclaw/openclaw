@@ -3,6 +3,7 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type {
   SetupInferenceActivationRejection,
   SetupInferenceFailureStatus,
+  SetupInferenceVerificationMethod,
 } from "../../packages/gateway-protocol/src/schema/setup-inference.js";
 import type { AgentRunResultView } from "../agents/agent-run-result.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
@@ -102,13 +103,14 @@ export type SetupInferenceDetection = {
   setupComplete: boolean;
 };
 
-export type { SetupInferenceFailureStatus };
+export type { SetupInferenceFailureStatus, SetupInferenceVerificationMethod };
 export type SetupInferenceStatus = "ok" | SetupInferenceFailureStatus;
 
 export type ActivateSetupInferenceResult =
   | (Extract<VerifySetupInferenceResult, { ok: true }> & {
       lines: string[];
       modelName?: string;
+      verificationMethod?: SetupInferenceVerificationMethod;
       gatewayRestartRequired?: true;
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {

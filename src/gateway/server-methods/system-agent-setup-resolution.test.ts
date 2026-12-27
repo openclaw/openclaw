@@ -156,6 +156,25 @@ describe("openclaw.setup provider resolution", () => {
     },
   );
 
+  it("preserves the verification method on the wizard activation outcome", async () => {
+    activate.mockImplementationOnce(async () => ({
+      ...activated("meta/muse-spark-1.3"),
+      modelName: "Muse Spark 1.3",
+      verificationMethod: "native-harness",
+    }));
+    await startActivation(context, sessionId, "meta/muse-spark-1.3");
+    const done = await callWizardNext(context, { sessionId });
+    expect(done).toEqual({
+      done: true,
+      status: "done",
+      modelActivation: {
+        modelRef: "meta/muse-spark-1.3",
+        modelName: "Muse Spark 1.3",
+        verificationMethod: "native-harness",
+      },
+    });
+  });
+
   it("keeps an activation alive for its provider's full device-code window", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const signedIn = createDeferredCore();

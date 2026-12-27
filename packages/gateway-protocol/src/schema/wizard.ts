@@ -5,6 +5,7 @@ import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import {
   SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
+  SetupInferenceVerificationMethodSchema,
 } from "./setup-inference.js";
 
 const WizardRunStatusSchema = Type.Union([
@@ -130,6 +131,7 @@ const WizardResultFields = {
       modelRef: NonEmptyString,
       modelName: Type.Optional(NonEmptyString),
       modelTarget: Type.Optional(Type.Literal("utility")),
+      verificationMethod: Type.Optional(SetupInferenceVerificationMethodSchema),
       gatewayRestartRequired: Type.Optional(Type.Literal(true)),
     }),
   ),

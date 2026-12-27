@@ -742,6 +742,7 @@ async function verifyAndActivateCandidate(
     modelRef: staged.modelRef,
     ...(modelName ? { modelName } : {}),
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
+    verificationMethod: "binding" in verification ? "native-harness" : "inference-turn",
     latencyMs: verification.latencyMs,
     lines: evidence.warning && !params.prompter ? [...lines, evidence.warning] : lines,
   };

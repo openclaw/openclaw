@@ -58,6 +58,26 @@ it("preserves optional owner-recorded rejection on the direct activation result"
   rejects(S.SystemAgentSetupActivateResultSchema, { ...failure, disposition: "no-mutation" });
 });
 
+it("accepts only known verification methods on the direct activation result", () => {
+  const success = { ok: true, modelRef: "meta/muse-spark-1.3", latencyMs: 4 };
+  accepts(
+    S.SystemAgentSetupActivateResultSchema,
+    success,
+    {
+      ...success,
+      verificationMethod: "native-harness",
+    },
+    {
+      ...success,
+      verificationMethod: "inference-turn",
+    },
+  );
+  rejects(S.SystemAgentSetupActivateResultSchema, {
+    ...success,
+    verificationMethod: "catalog-only",
+  });
+});
+
 it("requires a session id and does not accept client capability acknowledgments", () => {
   const activation = { kind: "codex-cli", modelRef: "openai/gpt-5.6-luna" };
   const start = { ...activation, sessionId: "activation" };

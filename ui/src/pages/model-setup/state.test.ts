@@ -25,6 +25,25 @@ describe("model setup state", () => {
     ).toEqual({ phase: "success", modelRef: "openai/gpt-5", latencyMs: 84 });
     expect(
       mapActivationResult({
+        result: {
+          ok: true,
+          modelRef: "meta/muse-spark-1.3",
+          verificationMethod: "native-harness",
+          latencyMs: 4,
+          lines: [],
+        },
+        targetId: "meta",
+        fallbackError: "failed",
+        restartWarning: "Restart the Gateway",
+      }),
+    ).toEqual({
+      phase: "success",
+      modelRef: "meta/muse-spark-1.3",
+      verificationMethod: "native-harness",
+      latencyMs: 4,
+    });
+    expect(
+      mapActivationResult({
         result: { ok: false, status: "billing", error: "No credits" },
         targetId: "openai",
         fallbackError: "failed",
