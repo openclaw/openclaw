@@ -62,6 +62,24 @@ it.each([
     "restic backup",
     "restic … backup",
   ],
+  [
+    "a gap after a decomposed accent",
+    `${filler}Mu\u0308nchen ${"notes ".repeat(9)}rail`,
+    "München rail",
+    "Mu\u0308nchen … rail",
+  ],
+  [
+    "a gap after a decomposed accent in a long word",
+    `${filler}Mu\u0308nchen${"x".repeat(80)} rail`,
+    "rail München",
+    "Mu\u0308nchen … rail",
+  ],
+  [
+    "a gap after the start of a word",
+    `${filler}communication ${"notes ".repeat(9)}settings`,
+    "settings communi",
+    "communication … settings",
+  ],
   ["wide letters", `red ${"W".repeat(85)} blue`, "red blue", "red … blue"],
   [
     "Japanese words",
@@ -98,16 +116,18 @@ it("counts a repeated search word once", () => {
   expect(findExcerptMatches("Statuses reported", "status status").matches).toEqual([]);
 });
 
-it("measures only the typed part of a longer word", () => {
-  const { matches } = findExcerptMatches(`see request_${"a".repeat(80)}`, "req");
+it("measures only the typed part of a very long word", () => {
+  const { matches } = findExcerptMatches(`see request${"a".repeat(80)}`, "req");
   expect(matches).toMatchObject([{ start: 4, end: 7 }]);
 });
 
 it.each([
-  ["at the end", "", `…${"a".repeat(159)}`],
-  ["before more text", " and more", `${"a".repeat(159)}…`],
-])("keeps a 159-character match whole %s", (_name, after, expected) => {
-  const id = "a".repeat(159);
+  [159, "at the end", "", `…${"a".repeat(159)}`],
+  [159, "before more text", " and more", `${"a".repeat(159)}…`],
+  [160, "at the end", "", "a".repeat(160)],
+  [160, "before more text", " and more", "a".repeat(160)],
+])("keeps a %i-character match whole %s", (length, _name, after, expected) => {
+  const id = "a".repeat(length);
   expect(cropExcerpt(`an earlier note ${id}${after}`, id)?.text).toBe(expected);
 });
 

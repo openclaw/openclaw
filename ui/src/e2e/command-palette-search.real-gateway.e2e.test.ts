@@ -101,6 +101,16 @@ const excerptFixtures = [
     text: `${"checklist ".repeat(25)}![diagram](https://example.com/mdimageword.png)`,
   },
   {
+    key: "agent:fifth:excerpt-m",
+    label: "Word beside a link",
+    text: `${"checklist ".repeat(25)}walnuts [guide](https://example.com/pecanpie)`,
+  },
+  {
+    key: "agent:fifth:excerpt-n",
+    label: "Decomposed accent note",
+    text: `${"checklist ".repeat(20)}Mu\u0308nchen ${"timetable ".repeat(4)}railcard`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -995,6 +1005,8 @@ suite.define(() => {
           ["typo", "rotation telemetrizde", "Recovered typo note", "telemetrized", "rotation"],
           ["archived", "archivelate", "Archived backup note", "archivelate"],
           ["distant", "sparrow orchard", "Distant term order", "sparrow", "orchard"],
+          ["address", "walnuts pecanpie", "Word beside a link", "walnuts", "pecanpie"],
+          ["accent", "München railcard", "Decomposed accent note", "Mu\u0308nchen", "railcard"],
           ["image", "mdimageword", "Image address preview", "mdimageword"],
         ] as const) {
           await searchFor(query);

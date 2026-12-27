@@ -19,6 +19,22 @@ const SEARCH_QUERY_MAX_CHARS = 4096;
 type TextRange = { start: number; end: number };
 type ExcerptMatch = TextRange & { parts: TextRange[] };
 
+function matchedEnd(text: string, word: TextRange, typedLength: number) {
+  if (word.end - word.start <= EXCERPT_CONTEXT_CHARS) {
+    return word.end;
+  }
+  let end = word.start;
+  let length = 0;
+  for (const [letter] of text.slice(word.start, word.end).matchAll(/\P{M}\p{M}*/gu)) {
+    if (length >= typedLength) {
+      break;
+    }
+    length += tokenizeTranscriptSearchText(letter)[0]!.term.length;
+    end += letter.length;
+  }
+  return end;
+}
+
 function clauseRanges(text: string, query: string, recovered: boolean): TextRange[][] {
   const tokens = tokenizeTranscriptSearchText(text);
   if (recovered) {
@@ -35,13 +51,10 @@ function clauseRanges(text: string, query: string, recovered: boolean): TextRang
   );
   return [...phrases.values()].map((phrase) => {
     const typed = tokenizeTranscriptSearchText(phrase.text).at(-1);
-    const words = [...phraseOffsets(tokens, phrase)].map((index) => {
-      const last = tokens[index + phrase.terms.length - 1]!;
-      return {
-        start: tokens[index]!.start,
-        end: Math.min(last.end, last.start + typed!.end - typed!.start),
-      };
-    });
+    const words = [...phraseOffsets(tokens, phrase)].map((index) => ({
+      start: tokens[index]!.start,
+      end: matchedEnd(text, tokens[index + phrase.terms.length - 1]!, typed!.term.length),
+    }));
     const inside = isTranscriptSearchSubstringTerm(phrase.text)
       ? text.matchAll(new RegExp(escapeRegExp(phrase.text), "giu"))
       : [];
@@ -84,7 +97,6 @@ export function findExcerptMatches(
       };
 }
 
-/** Starts near the closest match and shortens long gaps, so every matched word fits two short lines. */
 export function cropExcerpt(text: string, query: string, recovered = false) {
   const { complete, matches } = findExcerptMatches(text, query, recovered);
   if (!matches.length) {
@@ -111,18 +123,18 @@ export function cropExcerpt(text: string, query: string, recovered = false) {
       start = space + 1;
     }
   }
-  // An address wraps as one block, so a long part before the match would push it out of sight.
   const unbroken = matchStart - text.lastIndexOf(" ", matchStart - 1) - 1;
   if (start > 0 && unbroken > EXCERPT_CONTEXT_CHARS / 2) {
     start = Math.max(start, matchStart - EXCERPT_CONTEXT_CHARS / 2);
   }
   const before = sliceUtf16Safe(text, start, matchStart);
   const marker = (text[start - 1] === " " ? "… " : "…").slice(0, Math.max(0, room));
+  const excerpt = (start > 0 ? marker : "") + before + matched;
   return {
     complete,
-    text: clampText(
-      (start > 0 ? marker : "") + before + matched + text.slice(end),
-      EXCERPT_MAX_CHARS,
-    ),
+    text:
+      excerpt.length === EXCERPT_MAX_CHARS
+        ? excerpt
+        : clampText(excerpt + text.slice(end), EXCERPT_MAX_CHARS),
   };
 }

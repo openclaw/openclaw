@@ -71,6 +71,35 @@ it.each([
   expect(snippet.querySelector("a, img")).toBeNull();
 });
 
+it.each([
+  [
+    "See photos [guide](https://example.com/restic).",
+    "See photos guide (https://example.com/restic).",
+  ],
+  ["See [photos](https://example.com/restic).", "See photos (https://example.com/restic)."],
+  ["See photos, restic [guide](https://example.com/restic).", "See photos, restic guide."],
+  ["See [guide](https://example.com/restic).", "See guide."],
+])("shows a link address when it completes the message match in %s", (snippet, expected) => {
+  const container = renderResult(
+    {
+      description: snippet,
+      messageHit: {
+        sessionKey: "agent:main:fixture",
+        sessionId: "fixture",
+        messageId: "message",
+        role: "user",
+        timestamp: 1,
+        snippet,
+        score: 1,
+      },
+    },
+    "photos restic",
+  );
+  const description = container.querySelector(".cmd-palette__item-desc")!;
+  expect(description.textContent).toBe(expected);
+  expect(description.querySelector("a, img")).toBeNull();
+});
+
 it.each([true, false])("uses only explicit session ownership: %s", (hasOwner) => {
   const actor = { type: "human", id: "owner", label: "Current owner" } as const;
   const container = renderResult(
