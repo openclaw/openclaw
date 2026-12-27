@@ -108,7 +108,7 @@ Users must be able to change how long OpenClaw waits without editing code or reb
 - Pass the resolved budget through wrappers, retries, and transports. A fixed 10-second HTTP timeout still breaks a request configured for 60 seconds. Respect cancellation and any shorter deadline the caller already set. Distinguish stopping a wait from cancelling the work.
 - Document the setting, units, default, scope, and any unavoidable platform or protocol limit. Test the real call path with the setting omitted and with both shorter and longer values. Check explicit overrides and invalid inputs too.
 
-This rule covers deadlines that stop work or stop waiting for it. Test harness limits, animation delays, and polling intervals are not operation timeouts. Do not turn a platform timer maximum or an external protocol constraint into a user preference.
+This rule covers deadlines that stop work or stop waiting for it. Test harness limits, animation delays, and polling intervals are not operation timeouts. Retention periods, permission validity, and schema compatibility grace periods are separate policies, not operation deadlines. Do not turn a platform timer maximum or an external protocol constraint into a user preference.
 
 For a new operation, use a stable name in the [timeout map](docs/gateway/configuration-reference.md#operation-timeouts). Resolve it when the operation starts, not when its module loads. For example, pass `explicitMs ?? resolveTimeoutMs("session-title", 15_000, cfg)` to the title generator. Reuse the name for callers that share the same budget. Give independent work its own name, even if the defaults match.
 

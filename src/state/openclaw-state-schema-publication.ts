@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse as parseSemver } from "semver";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -21,7 +20,7 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-const getTerminalGraceMs = () => resolveTimeoutMs("state.terminal-grace", 5 * 60_000);
+const TERMINAL_GRACE_MS = 5 * 60_000;
 type PublicationDatabase = Pick<DB, "update_runs"> & {
   config_machine_state: DB["config_machine_state"] & { min_reader?: number | null };
 };
@@ -58,7 +57,7 @@ export function readStateSchemaPublicationBlocker(
           eb.and([
             eb("status", "!=", "running"),
             eb.or([
-              eb("finished_at_ms", ">", nowMs - getTerminalGraceMs()),
+              eb("finished_at_ms", ">", nowMs - TERMINAL_GRACE_MS),
               eb("finished_at_ms", "is", null),
             ]),
           ]),
@@ -81,7 +80,7 @@ export function readStateSchemaPublicationBlocker(
         ? row.updated_at_ms + ABANDONED_UPDATE_RUN_MS + 1
         : row.finished_at_ms === null
           ? null
-          : row.finished_at_ms + getTerminalGraceMs();
+          : row.finished_at_ms + TERMINAL_GRACE_MS;
     if (
       !blocker ||
       deadline === null ||

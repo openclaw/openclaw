@@ -561,8 +561,8 @@ extensions/qa-lab/src/gateway-child-artifacts.ts	1
 extensions/qa-lab/src/gateway-process-boundary.ts	1
 extensions/qa-lab/src/harness-runtime.ts	2
 extensions/qa-lab/src/lab-server.ts	2
-extensions/qa-lab/src/live-transports/discord/adapter.runtime.ts	2
-extensions/qa-lab/src/live-transports/discord/scenario-environment.ts	3
+extensions/qa-lab/src/live-transports/discord/adapter.runtime.ts	1
+extensions/qa-lab/src/live-transports/discord/scenario-environment.ts	2
 extensions/qa-lab/src/live-transports/matrix/adapter.runtime.ts	2
 extensions/qa-lab/src/live-transports/matrix/scenarios/scenario-environment.ts	6
 extensions/qa-lab/src/live-transports/matrix/scenarios/scenario-runtime-e2ee-cli-account.ts	6
@@ -581,7 +581,7 @@ extensions/qa-lab/src/live-transports/shared/live-approval-result.ts	2
 extensions/qa-lab/src/live-transports/shared/live-gateway-config.runtime.ts	3
 extensions/qa-lab/src/live-transports/shared/live-gateway.runtime.ts	1
 extensions/qa-lab/src/live-transports/shared/live-transport-rtt.ts	1
-extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	2
+extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	1
 extensions/qa-lab/src/live-transports/slack/scenario-environment.ts	4
 extensions/qa-lab/src/live-transports/slack/slack-live.approval-checkpoint.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.capture.ts	1
@@ -589,9 +589,9 @@ extensions/qa-lab/src/live-transports/slack/slack-live.codex-approval.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.config.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.observations.ts	6
 extensions/qa-lab/src/live-transports/slack/slack-live.scenario-implementations.ts	2
-extensions/qa-lab/src/live-transports/whatsapp/adapter.runtime.ts	2
-extensions/qa-lab/src/live-transports/whatsapp/scenario-environment.ts	3
-extensions/qa-lab/src/live-transports/whatsapp/scenario-runtime.ts	2
+extensions/qa-lab/src/live-transports/whatsapp/adapter.runtime.ts	1
+extensions/qa-lab/src/live-transports/whatsapp/scenario-environment.ts	2
+extensions/qa-lab/src/live-transports/whatsapp/scenario-runtime.ts	1
 extensions/qa-lab/src/mantis/crabbox-runtime.ts	2
 extensions/qa-lab/src/mantis/discord-smoke.runtime.ts	3
 extensions/qa-lab/src/mantis/run.runtime.ts	1
