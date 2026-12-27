@@ -9,13 +9,7 @@ import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 export const isOversized = (row: unknown) =>
   asNullableRecord(asNullableRecord(row)?.["__openclaw"])?.reason === "oversized";
 
-const recovered = Symbol("recoveredPart");
-export const recoveredPart = (value: unknown) => ({
-  ...asNullableRecord(value),
-  [recovered]: true,
-});
-export const isRecoveredPart = (value: unknown) =>
-  typeof value === "object" && value !== null && recovered in value;
+export const recoveredPart = Symbol("recoveredPart");
 
 export function savedReplyIdentity(message: unknown) {
   const row = asNullableRecord(message);

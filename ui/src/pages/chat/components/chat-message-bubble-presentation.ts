@@ -21,7 +21,7 @@ import {
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
-import { isRecoveredPart } from "../chat-message-recovery.ts";
+import { recoveredPart } from "../chat-message-recovery.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -274,7 +274,7 @@ export function createMessageMediaOptions(
 
 export function messageMarkdownRenderOptions(
   role: string,
-  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions" | "message">,
+  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
@@ -282,7 +282,6 @@ export function messageMarkdownRenderOptions(
   >,
 ): MarkdownRenderOptions {
   return {
-    ...(isRecoveredPart(preparation.message) ? { mode: "document", remoteImages: false } : {}),
     assistantTranscriptRoleHeaders: role === "assistant",
     codeBlockChrome: role === "user" ? "none" : "copy",
     codeBlockInteraction:
@@ -373,6 +372,10 @@ export function prepareGroupedMessage(
     (displayMarkdown || null);
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
+  if ((role === "user" && disclosure?.expanded) || (typeof m === "object" && recoveredPart in m)) {
+    markdownRenderOptions.mode = "document";
+    markdownRenderOptions.remoteImages = false;
+  }
   const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
 
   const inlineComments =

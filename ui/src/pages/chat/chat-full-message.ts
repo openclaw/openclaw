@@ -31,11 +31,19 @@ export async function loadAnchoredMessage(
   const client = state.client;
   const leaf = state.chatDisplayedLeafEntryId;
   const identity = savedReplyIdentity(source);
+  const prompt =
+    asOptionalRecord(source)?.role === "user" &&
+    resolveCappedMessageId(source, "user") === messageId;
   const current = () =>
     owns() &&
     state.chatMessages.includes(source) &&
     !chatHistoryRequests(state).windowReset?.isCurrent();
-  if (!client || !identity || !current() || resolveSourceMessageId(source) !== messageId) {
+  if (
+    !client ||
+    !(identity || prompt) ||
+    !current() ||
+    resolveSourceMessageId(source) !== messageId
+  ) {
     return null;
   }
   const key =
@@ -57,42 +65,44 @@ export async function loadAnchoredMessage(
     return result;
   };
   let prefix: unknown[] | undefined;
-  const anchor = { sessionId, messageId, maxChars: 500_000 };
-  try {
-    const page = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
-    const { messages: rows, sessionInfo } = page;
-    const pageLeaf =
-      sessionInfo?.sessionId === sessionId ? sessionInfo.activeLeafEntryId : undefined;
-    if (
-      !current() ||
-      page.windowReset ||
-      (page.sessionId !== undefined && page.sessionId !== sessionId) ||
-      (leaf !== undefined && pageLeaf !== undefined && pageLeaf !== leaf) ||
-      (rows?.length &&
-        (page.sessionId !== sessionId ||
-          !rows.every((row) => savedReplyIdentity(row) === identity)))
-    ) {
-      return null;
-    }
-    if (rows?.length) {
-      if (!rows.some(cappedId)) {
-        return accept(rows.length === 1 ? rows[0] : rows);
+  if (identity) {
+    const anchor = { sessionId, messageId, maxChars: 500_000 };
+    try {
+      const page = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
+      const { messages: rows, sessionInfo } = page;
+      const pageLeaf =
+        sessionInfo?.sessionId === sessionId ? sessionInfo.activeLeafEntryId : undefined;
+      if (
+        !current() ||
+        page.windowReset ||
+        (page.sessionId !== undefined && page.sessionId !== sessionId) ||
+        (leaf !== undefined && pageLeaf !== undefined && pageLeaf !== leaf) ||
+        (rows?.length &&
+          (page.sessionId !== sessionId ||
+            !rows.every((row) => savedReplyIdentity(row) === identity)))
+      ) {
+        return null;
       }
-      prefix = rows.slice(0, -1);
-    }
-  } catch (error) {
-    if (
-      !current() ||
-      isChatHistoryDenied(error) ||
-      (error instanceof GatewayProtocolRequestError &&
-        isGatewaySessionTargetChangedError(error, "chat.history")) ||
-      !(
-        error instanceof GatewayProtocolRequestTimeoutError ||
+      if (rows?.length) {
+        if (!rows.some(cappedId)) {
+          return accept(rows.length === 1 ? rows[0] : rows);
+        }
+        prefix = rows.slice(0, -1);
+      }
+    } catch (error) {
+      if (
+        !current() ||
+        isChatHistoryDenied(error) ||
         (error instanceof GatewayProtocolRequestError &&
-          ["UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND"].includes(error.gatewayCode))
-      )
-    ) {
-      return null;
+          isGatewaySessionTargetChangedError(error, "chat.history")) ||
+        !(
+          error instanceof GatewayProtocolRequestTimeoutError ||
+          (error instanceof GatewayProtocolRequestError &&
+            ["UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND"].includes(error.gatewayCode))
+        )
+      ) {
+        return null;
+      }
     }
   }
   const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
@@ -122,7 +132,7 @@ export async function loadAnchoredMessage(
       }
     }
   }
-  return result;
+  return prompt && message ? accept(message) : result;
 }
 
 function cacheable(value: unknown) {

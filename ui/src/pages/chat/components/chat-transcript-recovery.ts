@@ -79,7 +79,7 @@ export function projectTranscriptRecovery(
     const source = oversized ?? candidates[0];
     const role = asNullableRecord(source)?.role;
     const persisted = persistedMessageEntryId(source) === messageId;
-    const anchored = oversized && persisted && savedReplyIdentity(source);
+    const anchored = oversized && persisted && (role === "user" || savedReplyIdentity(source));
     const completeLoad = (result: Awaited<ReturnType<typeof loader>>) => {
       if (expandedAssistantMessages.get(key) !== pending) {
         return;
@@ -130,14 +130,20 @@ export function projectTranscriptRecovery(
     ? props.messages
     : recoveredRows(expandedAssistantMessages, [props.messages, ...parts], () => {
         const groups = new Map(markers.map((source, i) => [savedReplyIdentity(source), parts[i]]));
-        return props.messages.flatMap((row) => {
+        const projected: unknown[] = [];
+        for (const row of props.messages) {
           const id = savedReplyIdentity(row);
-          const group = groups.get(id);
-          if (group) {
-            groups.set(id, []);
+          const siblings = groups.get(id);
+          if (!siblings) {
+            projected.push(row);
+            continue;
           }
-          return group ? group.map(recoveredPart) : [row];
-        });
+          groups.set(id, []);
+          for (const part of siblings) {
+            projected.push({ ...asNullableRecord(part), [recoveredPart]: true });
+          }
+        }
+        return projected;
       });
   return {
     messages,
