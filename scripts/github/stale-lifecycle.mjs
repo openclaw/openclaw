@@ -466,7 +466,14 @@ function matchesHandoff(marker, status) {
     : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
 }
 
-function clearedPrHandoff(snapshot, removed) {
+function newHeadRelease(marker, status, applied, witnesses) {
+  const headAt = witnesses[0]?.at;
+  return matchesHandoff(marker, status) && headAt > Math.max(applied, marker.at)
+    ? { released: headAt }
+    : UNKNOWN_HANDOFF;
+}
+
+function clearedPrHandoff(snapshot, removed, witnesses) {
   if (!removed) {
     return {};
   }
@@ -479,8 +486,11 @@ function clearedPrHandoff(snapshot, removed) {
   const status = event?.label.name.toLowerCase();
   const applied = labelTime(snapshot, [status], "labeled");
   const marker = reviewMarker(snapshot);
-  if (!applied || applied >= removed || !marker || marker.head !== snapshot.pr.head.sha) {
+  if (!applied || applied >= removed || !marker) {
     return UNKNOWN_HANDOFF;
+  }
+  if (marker.head !== snapshot.pr.head.sha) {
+    return newHeadRelease(marker, status, applied, witnesses);
   }
   if (
     marker.ownership === "unassigned" &&
@@ -525,7 +535,7 @@ function labelHandoff(snapshot, witnesses) {
   }
   if (!active.length) {
     const labeled = labelTime(snapshot, PR_HANDOFFS, "labeled");
-    return labeled <= released ? clearedPrHandoff(snapshot, released) : unknown;
+    return labeled <= released ? clearedPrHandoff(snapshot, released, witnesses) : unknown;
   }
   const [status] = active;
   const since = labelTime(snapshot, active, "labeled");
@@ -541,8 +551,7 @@ function labelHandoff(snapshot, witnesses) {
   }
   const handoffAt = Math.max(since, marker.at);
   if (marker.head !== pr.head.sha) {
-    const headAt = witnesses[0]?.at;
-    return headAt > handoffAt ? { released: Math.max(released, headAt) } : unknown;
+    return newHeadRelease(marker, status, since, witnesses);
   }
   if (
     marker.state === "needs-changes" &&

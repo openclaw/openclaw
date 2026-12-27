@@ -967,6 +967,28 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });
 
+  it("keeps the verified new-head deadline when the old status is cleared", async () => {
+    const h = harness(handOff(snapshot(), DECISION));
+    h.state.pr.head.sha = "b".repeat(40);
+    const run = h.state.workflowRuns[0];
+    Object.assign(run, { head_sha: h.state.pr.head.sha, created_at: RECENT });
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const deadline = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, new Date(NOW).toISOString(), "unlabeled"));
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline)).action, "warn");
+    h.state.comments.push(comment(100, noticeBody(h.state.pr), new Date(deadline).toISOString()));
+    assert.equal((await scan(deadline + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    h.state.comments.pop();
+    run.head_branch = "different";
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps review ownership through CI failures until the actual handoff release", () => {
     const pr = handOff(snapshot(), WAITING);
     pr.comments[0] = comment(1, noticeBody(pr.pr), "2026-09-16T00:00:00Z");
