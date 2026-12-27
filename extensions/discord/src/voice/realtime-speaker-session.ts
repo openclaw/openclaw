@@ -558,7 +558,15 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    this.playback.transferPendingSpeechTo(replacement.playback);
+    const input = this.responseInput ?? this.replyInputs.at(-1) ?? this.lastReplyInput;
+    this.playback.transferPendingSpeechTo({
+      deliverRetainedSpeech: (text) => {
+        if (input?.captureEligible && input.capture?.isCurrent()) {
+          replacement.lastReplyInput = input;
+        }
+        replacement.playback.deliverRetainedSpeech(text);
+      },
+    });
   }
 
   readVoiceSelection(): RealtimeVoiceSelectionInfo {
@@ -645,8 +653,8 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
+    this.recording.transcript(text, this.pendingQuestions);
     const input = this.pendingQuestions.shift();
-    this.recording.transcript(text, input);
     if (input) {
       this.questionReady.get(input)?.resolve();
     }
@@ -702,7 +710,7 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      const stored = this.recording.writeFor(input);
+      const stored = input.participantWrite;
       if (stored && (await stored) === "discarded" && input.unavailable) {
         return;
       }

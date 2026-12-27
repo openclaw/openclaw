@@ -17,6 +17,8 @@ export class DiscordRealtimeRecordingInput {
   hasAudio = false;
   eligible = true;
   captureEligible = true;
+  participantWrite?: Promise<ParticipantWrite>;
+  batchTranscribed = false;
   unavailable: boolean;
   private readonly completion = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
@@ -49,6 +51,7 @@ export class DiscordRealtimeRecordingInput {
     void result
       .then(
         (outcome) => {
+          this.batchTranscribed ||= outcome.status === "transcribed";
           if (outcome.status === "unavailable") {
             this.unavailable = true;
           } else {
@@ -92,13 +95,12 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
-type ParticipantWrite = "saved" | "failed" | "discarded";
+type ParticipantWrite = "saved" | "failed" | "discarded" | "superseded";
 
 export class DiscordRealtimeRecording {
   private readonly inputs = new Map<DiscordRealtimeRecordingInput, number>();
   private nextInput = 0;
   private latestInput?: DiscordRealtimeRecordingInput;
-  private readonly writes = new WeakMap<DiscordRealtimeRecordingInput, Promise<ParticipantWrite>>();
   private capture: Capture;
   private speaker: { id: string; label: string } | undefined;
   private firstStartedAt: number | undefined;
@@ -131,7 +133,7 @@ export class DiscordRealtimeRecording {
     let observed = false;
     const changed = () => {
       if (input.hasAudio && (!input.eligible || !input.capture?.isCurrent())) {
-        this.close();
+        this.close(input.batchTranscribed ? "superseded" : "discarded");
         return;
       }
       if (input.hasAudio && !observed) {
@@ -162,11 +164,7 @@ export class DiscordRealtimeRecording {
     changed();
   }
 
-  writeFor(input: DiscordRealtimeRecordingInput) {
-    return this.writes.get(input);
-  }
-
-  transcript(text: string, first?: DiscordRealtimeRecordingInput): void {
+  transcript(text: string, candidates: readonly DiscordRealtimeRecordingInput[]): void {
     if (this.stopped || !this.capture?.isCurrent() || !this.params.isCurrent()) {
       return;
     }
@@ -183,11 +181,11 @@ export class DiscordRealtimeRecording {
     }
     this.bytes += bytes;
     const stored = createDeferred<ParticipantWrite>();
-    if (first) {
-      this.writes.set(first, stored.promise);
+    for (const input of candidates) {
+      input.participantWrite = stored.promise;
     }
     if (this.latestInput) {
-      this.writes.set(this.latestInput, stored.promise);
+      this.latestInput.participantWrite = stored.promise;
     }
     this.finals.push({
       stored,
@@ -211,7 +209,7 @@ export class DiscordRealtimeRecording {
     return this.finishCompletion.promise;
   }
 
-  close(): void {
+  close(reason: "discarded" | "superseded" = "discarded"): void {
     this.stopped = true;
     for (const input of this.inputs.keys()) {
       input.onChange = undefined;
@@ -219,7 +217,7 @@ export class DiscordRealtimeRecording {
     this.inputs.clear();
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
     for (const final of this.finals) {
-      final.stored.resolve("discarded");
+      final.stored.resolve(reason);
     }
     this.finals = [];
     if (!this.publishing) {
