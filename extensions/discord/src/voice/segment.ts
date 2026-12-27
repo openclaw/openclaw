@@ -115,7 +115,7 @@ export async function processDiscordVoiceSegment(
       );
     } catch (error) {
       logger.warn(`discord voice: participant append failed: ${formatErrorMessage(error)}`);
-      return { status: "excluded" };
+      return { status: "excluded", appendFailed: true };
     }
   }
   return { status: "transcribed", text: transcript, conversationAuthorized };

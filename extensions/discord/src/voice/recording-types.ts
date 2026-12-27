@@ -16,6 +16,6 @@ export type DiscordVoiceAudioReceipt = {
 
 export type DiscordVoiceSegmentOutcome =
   | { status: "transcribed"; text: string; conversationAuthorized: Promise<boolean> }
-  | { status: "excluded" }
+  | { status: "excluded"; appendFailed?: true }
   | { status: "unavailable" }
   | { status: "empty"; conversationAuthorized: Promise<boolean> };

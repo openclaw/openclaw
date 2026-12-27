@@ -474,9 +474,10 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls[1]![0]).not.toHaveProperty("startedAt");
   });
 
-  it.each([false, true])(
-    "binds transferred speech to its original capture (replaced: %s)",
-    async (replace) => {
+  it.each(["current", "replaced", "overlap"] as const)(
+    "binds transferred speech to its original capture (%s)",
+    async (mode) => {
+      const replace = mode === "replaced";
       const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
       const begin = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
       const f = await fixture("bidi");
@@ -512,6 +513,23 @@ defineDiscordVoiceTests((harness) => {
               .some((text) => text.includes("Carried reply.")),
           ).toBe(true),
         );
+        if (mode === "overlap") {
+          const { DiscordRealtimeRecordingInput } = await import("./realtime-recording.js");
+          const input = new DiscordRealtimeRecordingInput(false);
+          const next = target.beginSpeakerTurn(
+            { senderIsOwner: false, speakerLabel: "Guest" },
+            "replacement",
+            input,
+          );
+          input.observeBatch(new Promise(() => {}));
+          next.sendInputAudio(Buffer.alloc(3840), {
+            capture: f.entry.transcripts,
+            startedAt: Date.now(),
+            recordingEpoch: 1n,
+          });
+          next.close();
+          input.seal("batch");
+        }
         bridge.bridgeParams.onTranscript?.("assistant", "Carried reply.", true);
         await f.manager.leave({ guildId: "g1" });
         expect(f.sink.mock.calls.map(([row]) => row.text)).toEqual(
@@ -553,36 +571,47 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Second question?"]);
   });
 
-  it("keeps an earlier reply when batch text suppresses delayed participant fallback", async () => {
-    const f = await fixture("bidi");
-    const batch = createDeferred<void>();
-    transcribeAudioFileMock.mockResolvedValueOnce(unavailable).mockImplementationOnce(async () => {
-      await batch.promise;
-      return { text: "Second question?" };
-    });
-    await startTranscripts(f.manager, f.sink);
-    await f.audio(OWNER, 1);
-    const provider = lastRealtimeBridgeParams();
-    provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
-    const previous = f.streams.get(OWNER);
-    const receiving = f.begin(OWNER);
-    try {
-      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
-      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
-      await receiving;
-      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
-      provider.onTranscript?.("user", "Delayed question?", true);
-      provider.onTranscript?.("assistant", "Earlier reply.", true);
-      await Promise.resolve();
-      expect(f.sink).not.toHaveBeenCalled();
-    } finally {
-      batch.resolve();
-      await f.entry.processingQueue;
-    }
-    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
-    await f.manager.leave({ guildId: "g1" });
-    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Second question?", "Earlier reply."]);
-  });
+  it.each(["success", "rejection"] as const)(
+    "keeps an earlier reply after a later batch append: %s",
+    async (outcome) => {
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      transcribeAudioFileMock
+        .mockResolvedValueOnce(unavailable)
+        .mockImplementationOnce(async () => {
+          await batch.promise;
+          return { text: "Second question?" };
+        });
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      const provider = lastRealtimeBridgeParams();
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        provider.onTranscript?.("user", "Delayed question?", true);
+        provider.onTranscript?.("assistant", "Earlier reply.", true);
+        await Promise.resolve();
+        expect(f.sink).not.toHaveBeenCalled();
+        if (outcome === "rejection") {
+          f.sink.mockRejectedValueOnce(new Error("one failed batch append"));
+        }
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
+      await f.manager.leave({ guildId: "g1" });
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+        "Second question?",
+        "Earlier reply.",
+      ]);
+    },
+  );
 
   it.each(["combined", "failed", "idle", "replaced", "owned", "ambiguous"] as const)(
     "preserves capture ordering for %s input",

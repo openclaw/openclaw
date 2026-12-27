@@ -18,7 +18,7 @@ export class DiscordRealtimeRecordingInput {
   eligible = true;
   captureEligible = true;
   participantWrite?: Promise<ParticipantWrite>;
-  batchTranscribed = false;
+  batchWrite?: "superseded" | "failed";
   unavailable: boolean;
   private readonly completion = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
@@ -51,7 +51,11 @@ export class DiscordRealtimeRecordingInput {
     void result
       .then(
         (outcome) => {
-          this.batchTranscribed ||= outcome.status === "transcribed";
+          if (outcome.status === "transcribed") {
+            this.batchWrite = "superseded";
+          } else if (outcome.status === "excluded" && outcome.appendFailed) {
+            this.batchWrite = "failed";
+          }
           if (outcome.status === "unavailable") {
             this.unavailable = true;
           } else {
@@ -133,7 +137,7 @@ export class DiscordRealtimeRecording {
     let observed = false;
     const changed = () => {
       if (input.hasAudio && (!input.eligible || !input.capture?.isCurrent())) {
-        this.close(input.batchTranscribed ? "superseded" : "discarded");
+        this.close(input.batchWrite ?? "discarded");
         return;
       }
       if (input.hasAudio && !observed) {
@@ -209,7 +213,7 @@ export class DiscordRealtimeRecording {
     return this.finishCompletion.promise;
   }
 
-  close(reason: "discarded" | "superseded" = "discarded"): void {
+  close(reason: Exclude<ParticipantWrite, "saved"> = "discarded"): void {
     this.stopped = true;
     for (const input of this.inputs.keys()) {
       input.onChange = undefined;

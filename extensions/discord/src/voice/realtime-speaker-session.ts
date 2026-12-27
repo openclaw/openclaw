@@ -560,11 +560,8 @@ export class DiscordRealtimeSpeakerSession {
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
     const input = this.responseInput ?? this.replyInputs.at(-1) ?? this.lastReplyInput;
     this.playback.transferPendingSpeechTo({
-      deliverRetainedSpeech: (text) => {
-        if (input?.captureEligible && input.capture?.isCurrent()) {
-          replacement.lastReplyInput = input;
-        }
-        replacement.playback.deliverRetainedSpeech(text);
+      deliverRetainedSpeech: (text, original) => {
+        replacement.playback.deliverRetainedSpeech(text, original ?? input);
       },
     });
   }
@@ -662,7 +659,11 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordAssistantFinal(text: string): void {
-    const input = this.responseInput ?? this.replyInputs.at(-1) ?? this.lastReplyInput;
+    const input =
+      this.playback.activeRecordingInput() ??
+      this.responseInput ??
+      this.replyInputs.at(-1) ??
+      this.lastReplyInput;
     const capture = input?.capture;
     const trimmed = text.trim();
     if (
