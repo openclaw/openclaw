@@ -360,6 +360,12 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         requestFailedMessage: "PixVerse video status request failed",
         timeoutMessage: `PixVerse video generation task ${videoId} did not finish in time`,
         isComplete: (candidate) => readPixVerseStatus(readResult(candidate)) === 1,
+      }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith(deadline.label)) {
+          throw error;
+        }
+        throw new Error(`${deadline.label}: ${message}`, { cause: error });
       });
       const completed = readResult(completedEnvelope);
       const url = normalizeOptionalString(completed.url);

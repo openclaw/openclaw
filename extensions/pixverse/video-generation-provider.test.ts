@@ -102,6 +102,33 @@ describe("pixverse video generation provider", () => {
     );
   });
 
+  it.each(["HTTP", "connection"] as const)(
+    "keeps the submitted task ID after repeated %s poll failures",
+    async (failure) => {
+      vi.useFakeTimers();
+      onTestFinished(() => vi.useRealTimers());
+      post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+      poll.mockImplementation(async () => {
+        if (failure === "HTTP") {
+          return new Response("bad tenant studio", { status: 503 });
+        }
+        throw new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
+      });
+
+      const result = generateVideo({ cfg: mockTenantConfig() }).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toMatchObject({
+        message:
+          failure === "HTTP"
+            ? "PixVerse video generation task 123: PixVerse video status request failed (HTTP 503): bad tenant ***"
+            : "PixVerse video generation task 123: fetch failed",
+        cause: expect.any(Error),
+      });
+      expect(post).toHaveBeenCalledOnce();
+      expect(poll).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("submits text-to-video, releases before polling, and returns the output URL", async () => {
     const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });
     const result = await generateVideo({
