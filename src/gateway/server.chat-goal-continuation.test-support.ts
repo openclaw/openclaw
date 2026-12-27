@@ -342,6 +342,60 @@ export function registerGoalAutomaticContinuationCases(
     expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
   });
 
+  it("resumes the waiting Goal once after a summary of two progress refreshes", async () => {
+    const { sessionKey, agentId } = scope();
+    const runId = randomUUID();
+    await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "summarize" as const }));
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, agentId);
+    runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) => result(sessionId));
+    const select = goalContinuation.enqueueTurnSuccessor;
+    using _ = vi
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
+      .mockImplementationOnce(async (params) => {
+        const mailbox = expectDefined(
+          params.base.controllerInput,
+          "Missing Goal starter input",
+        ).mailbox;
+        for (const count of [1, 2]) {
+          const refresh = await runInDetachedAsyncContext(() =>
+            rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() }),
+          );
+          expect(refresh.mock.calls[0]?.[0]).toBe(true);
+          await vi.waitFor(() =>
+            expect(
+              mailbox.entries.filter(
+                (input) => input.progressCardRefresh && input.phase === "waiting" && input.source,
+              ),
+            ).toHaveLength(count),
+          );
+        }
+        await queueMessage(runId);
+        expect(await select(params)).toBe(false);
+        runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) => {
+          expect(mailbox.claim?.summary).toBe(true);
+          expect(mailbox.claim?.inputs.map((input) => input.progressCardRefresh)).toEqual([
+            true,
+            true,
+          ]);
+          await progressCardStore.put(sessionKey, { markdown: "Refreshed" }, agentId);
+          return result(sessionId);
+        });
+        const deleted = await runInDetachedAsyncContext(() =>
+          rpc("chat.abort", { sessionKey, runId, discardPendingInput: true }),
+        );
+        expect(deleted.mock.calls[0]?.[1]).toMatchObject({ aborted: true, runIds: [runId] });
+        return false;
+      });
+    await start("Finish the checklist");
+    await expectDrained();
+    expect((await progressCardStore.get(sessionKey, agentId))?.markdown).toBe("Refreshed");
+    expect(
+      runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
+    ).toEqual(["progress_card_refresh", "session_goal_continue"]);
+    expect(userMessages()).toHaveLength(1);
+    expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+  });
+
   it("preserves the child result's Goal continuation across a progress refresh after deletion", async () => {
     const { sessionKey, sessionId, agentId } = scope();
     const runId = randomUUID();

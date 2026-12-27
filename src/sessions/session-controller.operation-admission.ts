@@ -14,7 +14,7 @@ import {
   markNetworkChildResult,
 } from "./session-controller.child-result.js";
 import {
-  isStandaloneProgressCardRefresh,
+  isProgressCardRefreshOnlyClaim,
   sessionControllerOperationState,
   type SessionControllerMailboxClaim,
   type SessionControllerOperation,
@@ -101,7 +101,7 @@ export function installReplyOperationAdmission(
     }
     mailboxClaim.operation = operation;
   }
-  if (owner.mailbox?.replyTakeovers?.size && !isStandaloneProgressCardRefresh(mailboxClaim)) {
+  if (owner.mailbox?.replyTakeovers?.size && !isProgressCardRefreshOnlyClaim(mailboxClaim)) {
     const direct = operation[sessionControllerOperationState].turnKind === "direct";
     notifyListeners(
       owner.mailbox.replyTakeovers,

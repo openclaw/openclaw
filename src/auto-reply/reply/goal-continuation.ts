@@ -23,7 +23,7 @@ import {
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import {
-  isStandaloneProgressCardRefresh,
+  isProgressCardRefreshOnlyClaim,
   isWaitingForegroundDirectTurn,
   type ReplyTakeover,
   type SessionControllerInput,
@@ -479,7 +479,7 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
       }
     };
     const refused = () =>
-      input.claim?.failedBeforeExecution && isStandaloneProgressCardRefresh(input.claim);
+      input.claim?.failedBeforeExecution && isProgressCardRefreshOnlyClaim(input.claim);
     void input.settlement.promise.then(
       () => {
         const result = input.claim?.operation?.result;

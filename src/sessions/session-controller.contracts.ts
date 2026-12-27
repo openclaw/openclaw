@@ -624,10 +624,14 @@ export type SessionControllerMailboxClaim = {
   personStreakBefore?: number;
 };
 
-export function isStandaloneProgressCardRefresh(
+export function isProgressCardRefreshOnlyClaim(
   claim: SessionControllerMailboxClaim | undefined,
 ): boolean {
-  return claim?.inputs.length === 1 && claim.inputs[0]?.progressCardRefresh === true;
+  return (
+    claim !== undefined &&
+    claim.inputs.length > 0 &&
+    claim.inputs.every((input) => input.progressCardRefresh === true)
+  );
 }
 
 export type ReplyTakeover =
