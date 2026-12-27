@@ -661,7 +661,8 @@ function convertResponsesMessagesWithStyle(
     instructionRole,
     model.input.includes("image"),
   ]);
-  for (const msg of replayMessages) {
+  const videoSound: ModelInputContent[] = [];
+  for (const [replayIndex, msg] of replayMessages.entries()) {
     if (
       msg.role === "assistant" &&
       replayPlan.anchor &&
@@ -708,17 +709,10 @@ function convertResponsesMessagesWithStyle(
         sound &&
         msg.content.some((block) => block === sound.marker && block.text === sound.text)
       ) {
-        output = output.map((item) => {
-          if (item.type !== "function_call_output") {
-            return item;
-          }
-          const parts: ResponseFunctionCallOutputItemList =
-            typeof item.output === "string"
-              ? [{ type: "input_text", text: item.output }]
-              : item.output;
-          const clip = { type: "input_audio", audio_url: `data:audio/wav;base64,${sound.data}` };
-          return { ...item, output: [...parts, clip] as ResponseFunctionCallOutputItemList };
-        });
+        videoSound.push(
+          { type: "text", text: `Sound from tool result ${msg.toolCallId}:` },
+          { type: "audio", mimeType: "audio/wav", data: sound.data },
+        );
       }
     }
     if (reusable && options?.mutableInput) {
@@ -746,6 +740,12 @@ function convertResponsesMessagesWithStyle(
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);
+    }
+    // Function outputs cannot carry audio; send it like other recordings, after the batch.
+    if (videoSound.length && replayMessages[replayIndex + 1]?.role !== "toolResult") {
+      const content: (ResponseInputContent | ResponseInputAudio)[] = [];
+      appendResponsesUserContent(content, videoSound.splice(0), false, true);
+      messages.push(buildResponsesInputMessage("user", content as ResponseInputMessageContentList));
     }
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;

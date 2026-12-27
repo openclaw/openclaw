@@ -2,13 +2,19 @@ import { createHash } from "node:crypto";
 import type { VideoToolClip } from "@openclaw/ai/provider-types";
 import { Type } from "typebox";
 import type { ImageContent, TextContent } from "../../llm/types.js";
+import type { AgentMessage } from "../runtime/index.js";
 import type { AnyAgentTool } from "./common.js";
 
 // Loaders run during a later tool call, after the model request that offered them has closed.
 type VideoLoader = (signal: AbortSignal) => Promise<Buffer>;
+// The content array and blocks the tool returned are the only result its sound belongs to.
+type VideoSound = VideoToolClip & {
+  content: (TextContent | ImageContent)[];
+  blocks: (TextContent | ImageContent)[];
+};
 type VideoTurn = {
   sources: Map<string, VideoLoader>;
-  audio: Map<string, VideoToolClip>;
+  audio: Map<string, VideoSound>;
   acceptsAudio: boolean;
 };
 const turns = new WeakMap<AbortSignal, VideoTurn>();
@@ -16,7 +22,7 @@ const turns = new WeakMap<AbortSignal, VideoTurn>();
 export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
   const turn = turns.get(owner) ?? {
     sources: new Map<string, VideoLoader>(),
-    audio: new Map<string, VideoToolClip>(),
+    audio: new Map<string, VideoSound>(),
     acceptsAudio,
   };
   turn.sources.clear();
@@ -33,6 +39,46 @@ export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
       };
     },
   };
+}
+
+/** Releases sound only for unchanged results, newest first, within the request audio budget. */
+export function admitVideoSound(
+  messages: readonly AgentMessage[],
+  sounds: ReadonlyMap<string, VideoSound>,
+  budget: { remaining: number },
+) {
+  const audio = new Map<string, VideoToolClip>();
+  const withheld: { index: number; text: string }[] = [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message?.role !== "toolResult" || message.toolName !== "video_view") {
+      continue;
+    }
+    const sound = sounds.get(message.toolCallId);
+    if (!sound) {
+      continue;
+    }
+    const unchanged =
+      !message.isError &&
+      message.content === sound.content &&
+      sound.content.length === sound.blocks.length &&
+      sound.blocks.every((block, at) => sound.content[at] === block) &&
+      sound.marker.text === sound.text;
+    const bytes = Buffer.byteLength(sound.data, "base64");
+    if (unchanged && bytes <= budget.remaining) {
+      budget.remaining -= bytes;
+      audio.set(message.toolCallId, sound);
+    } else {
+      const reason = unchanged
+        ? "audio input limit reached. Read a shorter range"
+        : "the result changed after decoding";
+      withheld.unshift({
+        index,
+        text: `Video sound from tool result ${message.toolCallId} was not sent: ${reason}.`,
+      });
+    }
+  }
+  return { audio, withheld };
 }
 
 export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
@@ -89,12 +135,14 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
             type: "text",
             text: "Sound is available in the current turn only. Read again for later audio questions.",
           };
+          content.push(marker);
           turn.audio.set(callId, {
             marker,
             text: marker.text,
             data: page.audio.toString("base64"),
+            content,
+            blocks: [...content],
           });
-          content.push(marker);
         }
       }
       return { content, details: page.metadata };

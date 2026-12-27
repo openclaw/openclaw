@@ -1,0 +1,104 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { expect, it, vi } from "vitest";
+import { convertProviderResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import {
+  createAssistant,
+  testModel,
+} from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
+import { materializeProviderContext } from "./images.js";
+
+const sound = vi.hoisted(() => ({ bytes: Buffer.from("SPOKEN-CUE") }));
+vi.mock("../../../media/video-view.js", () => ({
+  readVideoPage: async (_bytes: Buffer, args: { modalities?: string[] }) => ({
+    metadata: { hasAudio: true },
+    frames: args.modalities?.length === 1 ? [] : [{ time: 0, data: "AQ==" }],
+    audio: sound.bytes,
+  }),
+}));
+
+const model = { ...testModel, api: "openai-responses" as const, input: ["text", "image"] as const };
+
+type Block = { type: string; text?: string };
+
+async function send(
+  calls: { id: string; modalities?: string[]; finalize?: (content: Block[]) => Block[] }[],
+) {
+  const owner = new AbortController().signal;
+  const tool = createVideoViewTool(owner);
+  const source_ref = prepareVideoView(owner, true)
+    .offer("movie", async () => Buffer.alloc(1))
+    .text.split("source_ref=")[1]
+    ?.split(".")[0];
+  const results = [];
+  for (const { id, modalities, finalize } of calls) {
+    const { content } = await tool.execute(id, { source_ref, modalities });
+    results.push({
+      role: "toolResult" as const,
+      toolCallId: id,
+      toolName: "video_view",
+      isError: false,
+      timestamp: 2,
+      content: finalize ? finalize(content) : content,
+    });
+  }
+  const assistant = createAssistant(
+    model as never,
+    calls.map(({ id }) => ({ type: "toolCall" as const, id, name: "video_view", arguments: {} })),
+    "toolUse",
+  );
+  const context = await materializeProviderContext({
+    context: { messages: [assistant, ...results] as never, tools: [tool] },
+    workspaceDir: process.cwd(),
+    supportsNativeAudio: true,
+    videoViewOwner: owner,
+  });
+  return JSON.stringify(
+    convertProviderResponsesMessages(model as never, context, new Set([model.provider]), {
+      providerInput: ["text", "image", "audio"],
+    }),
+  );
+}
+
+it("sends the sound of an unchanged result", async () => {
+  expect(await send([{ id: "call_a" }])).toContain(sound.bytes.toString("base64"));
+});
+
+it.each([
+  {
+    name: "a text-only replacement that keeps the sound note",
+    finalize: (content: Block[]) => content.filter((block) => block.type === "text"),
+  },
+  {
+    name: "frames removed in place",
+    finalize: (content: Block[]) => {
+      content.splice(
+        content.findIndex((block) => block.type === "image"),
+        1,
+      );
+      return content;
+    },
+  },
+  {
+    name: "a copied audio-only result",
+    modalities: ["audio"],
+    finalize: (content: Block[]) => [...content],
+  },
+])("withholds sound after $name", async ({ finalize, modalities }) => {
+  const wire = await send([{ id: "call_a", modalities, finalize }]);
+  expect(wire).not.toContain(sound.bytes.toString("base64"));
+  expect(wire).toContain("Video sound from tool result call_a was not sent");
+});
+
+it("charges video sound to the request audio budget, newest first", async () => {
+  const small = sound.bytes;
+  sound.bytes = Buffer.alloc(Math.floor(MAX_AUDIO_BYTES * 0.6), 1);
+  try {
+    const wire = await send([{ id: "call_old" }, { id: "call_new" }]);
+    expect(wire.match(/"type":"input_audio"/g)).toHaveLength(1);
+    expect(wire).toContain("Sound from tool result call_new:");
+    expect(wire).toContain("Video sound from tool result call_old was not sent: audio input limit");
+  } finally {
+    sound.bytes = small;
+  }
+});

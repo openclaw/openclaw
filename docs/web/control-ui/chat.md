@@ -71,17 +71,15 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Select **+** beside the composer to attach images, videos, and other files. `video_view` reads videos up to 16 MiB; attach smaller copies.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
 - Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
-
-Video inspection with `video_view` is limited to 16 MiB, even when chat accepts a larger upload. If the clip exceeds that limit, attach a shorter or smaller copy.
+- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This grants no access; the agent's session tools must already allow reading.
 
 #### Compress to fit
 
-If a video is too large, choose **Compress to fit**. Your browser makes a smaller local
+For large videos, choose **Compress to fit**. Your browser makes a smaller local
 copy, at most 1920 pixels on the longest edge and 30 fps. Nothing uploads until you send.
 If compression fails, trim the video, choose a smaller file, or use another browser.
 

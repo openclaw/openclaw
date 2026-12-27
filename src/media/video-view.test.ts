@@ -1,8 +1,17 @@
 import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
+import { runFfprobe } from "./ffmpeg-exec.js";
 import { readVideoPage } from "./video-view.js";
+
+vi.mock("./ffmpeg-exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ffmpeg-exec.js")>();
+  return { ...actual, runFfprobe: vi.fn(actual.runFfprobe) };
+});
 
 const ffmpeg = resolveSystemBin("ffmpeg", { trust: "standard" });
 const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
@@ -66,3 +75,88 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   20000,
 );
+
+// A seekable output keeps the container duration that the reader requires.
+async function render(args: string[]) {
+  const dir = await mkdtemp(path.join(tmpdir(), "video-view-test-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "clip.mkv");
+  await promisify(execFile)(
+    ffmpeg!,
+    ["-v", "error", ...args, "-c:v", "mpeg4", "-c:a", "aac", file],
+    {
+      timeout: 10000,
+    },
+  );
+  return await readFile(file);
+}
+const red = ["-f", "lavfi", "-i", "color=red:s=96x64:r=10:d="];
+const tone = ["-f", "lavfi", "-i", "sine=f=440:d="];
+const source = (input: string[], seconds: number) => [
+  ...input.slice(0, -1),
+  `${input.at(-1)}${seconds}`,
+];
+// Mean sample magnitude of each whole second in a 16 kHz mono WAV.
+function loudness(wav: Buffer) {
+  const pcm = wav.subarray(wav.indexOf("data") + 8);
+  return Array.from({ length: Math.round(pcm.length / 32000) }, (_, second) => {
+    let sum = 0;
+    for (let at = second * 32000; at + 1 < Math.min(pcm.length, (second + 1) * 32000); at += 2) {
+      sum += Math.abs(pcm.readInt16LE(at));
+    }
+    return sum / 16000 > 500;
+  });
+}
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "labels late frames with decoded times and keeps sound on the clip timeline",
+  async () => {
+    const lateVideo = await render([
+      ...source(tone, 5),
+      "-itsoffset",
+      "2",
+      ...source(red, 3),
+      "-map",
+      "1:v",
+      "-map",
+      "0:a",
+    ]);
+    const first = await readVideoPage(lateVideo, { source_ref, end: 4 }, true, signal);
+    expect(first.frames.map((frame) => frame.time)).toEqual([2, 3]);
+    expect(loudness(first.audio!)).toEqual([true, true, true, true]);
+    const later = await readVideoPage(lateVideo, { source_ref, start: 1, end: 4 }, true, signal);
+    expect(later.frames.map((frame) => frame.time)).toEqual([2, 3]);
+    expect(loudness(later.audio!)).toEqual([true, true, true]);
+    const gap = await readVideoPage(lateVideo, { source_ref, end: 2 }, true, signal);
+    expect(gap.frames).toEqual([]);
+    expect(gap.metadata).toMatchObject({ intervalHasVideoFrames: false });
+    const lateAudio = await render([
+      ...source(red, 5),
+      "-itsoffset",
+      "2",
+      ...source(tone, 3),
+      "-map",
+      "0:v",
+      "-map",
+      "1:a",
+    ]);
+    const page = await readVideoPage(lateAudio, { source_ref, end: 4 }, true, signal);
+    expect(loudness(page.audio!)).toEqual([false, false, true, true]);
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)("passes tool cancellation to the probe", async () => {
+  const owner = new AbortController().signal;
+  await readVideoPage(Buffer.from("broken"), { source_ref }, true, owner).catch(() => {});
+  expect(vi.mocked(runFfprobe).mock.lastCall?.[1]).toMatchObject({ signal: owner });
+});
+
+it.skipIf(!ffmpeg || !ffprobe)("explains an unreadable video without host paths", async () => {
+  const error = await readVideoPage(Buffer.from("broken"), { source_ref }, true, signal).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toMatch(/Attach an MP4, MOV, MKV, or WebM/);
+  expect((error as Error).message).not.toContain(tmpdir());
+});

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -58,6 +58,14 @@ export async function readVideoPage(
     throw new Error("The current model does not accept audio");
   }
   signal.throwIfAborted();
+  // Subprocess errors name host paths; replace them with something the reader can act on.
+  const explain = (message: string) => (error: unknown) => {
+    signal.throwIfAborted();
+    if (error instanceof Error && /^ff(mpeg|probe) not found/.test(error.message)) {
+      throw error;
+    }
+    throw new Error(message);
+  };
   const dir = await mkdtemp(path.join(tmpdir(), "openclaw-video-view-"));
   try {
     const file = path.join(dir, "input");
@@ -70,7 +78,7 @@ export async function readVideoPage(
       "-format_whitelist",
       "mov,matroska,webm",
     ];
-    const raw = await runFfprobe(
+    const { format, streams } = await runFfprobe(
       [
         ...input,
         "-show_entries",
@@ -79,9 +87,10 @@ export async function readVideoPage(
         "json",
         file,
       ],
-      { timeoutMs: 5000, maxBufferBytes: 65536 },
-    );
-    const { format, streams } = probe.parse(JSON.parse(raw));
+      { timeoutMs: 5000, maxBufferBytes: 65536, signal },
+    )
+      .then((raw) => probe.parse(JSON.parse(raw)))
+      .catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
     const video = streams.find((s) => s.codec_type === "video");
     if (!video?.width || !video.height || video.width * video.height > 16_777_216) {
       throw new Error("Unsupported video dimensions");
@@ -111,7 +120,7 @@ export async function readVideoPage(
     const frameBytes = (Math.ceil((side * long) / short) + 2) * side * 4 + 4096;
     const frameLimit = Math.min(8, Math.floor((4 * 1024 * 1024) / frameBytes));
     const end = Math.min(stop, start + 10, start + frameLimit / args.fps);
-    const decode = async (output: string[]) => {
+    const decode = async (seek: string[], output: string[]) => {
       signal.throwIfAborted();
       const { stdout } = await run(
         resolveFfmpegBin(),
@@ -120,35 +129,51 @@ export async function readVideoPage(
           "-nostdin",
           "-threads",
           "1",
-          "-ss",
-          String(start),
-          "-i",
-          file,
+          ...seek,
           "-t",
           String(end - start),
           ...output,
           "pipe:1",
         ],
-        { encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
+        { cwd: dir, encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
+      ).catch(
+        explain(
+          "Could not decode this interval. Request a shorter range or attach a re-exported MP4 or WebM copy.",
+        ),
       );
       return stdout;
     };
     if (modes.includes("frames")) {
       const scale = video.width >= video.height ? `-2:${side}` : `${side}:-2`;
-      const data = await decode([
-        "-map",
-        "0:v:0",
-        "-vf",
-        `fps=${args.fps}:round=up,scale=${scale}`,
-        "-frames:v",
-        String(frameLimit),
-        "-pix_fmt",
-        "rgb24",
-        "-f",
-        "image2pipe",
-        "-c:v",
-        "png",
-      ]);
+      const data = await decode(
+        ["-ss", String(start), "-i", file],
+        [
+          "-map",
+          "0:v:0",
+          "-vf",
+          // The PNG pipe drops timestamps, so record each sampled frame's time beside it.
+          // Allow 0.1s for audio priming, which otherwise pushes a first frame one sample late.
+          // Renumber afterwards so a late track is not padded with duplicate pictures.
+          `setpts=PTS-0.1/TB,fps=${args.fps}:round=up,scale=${scale},metadata=mode=add:key=sampled:value=1,metadata=mode=print:file=times,setpts=N/${args.fps}/TB`,
+          "-r",
+          String(args.fps),
+          "-frames:v",
+          String(frameLimit),
+          "-pix_fmt",
+          "rgb24",
+          "-f",
+          "image2pipe",
+          "-c:v",
+          "png",
+        ],
+      );
+      const times = Array.from(
+        (await readFile(path.join(dir, "times"), { encoding: "utf8", signal })).matchAll(
+          /^frame:.*pts_time:(\S+)/gm,
+        ),
+        (match) => start + Number(match[1]),
+      );
+      let index = 0;
       // PNG chunks carry their own lengths; never split on bytes inside compressed pixels.
       for (let offset = 0; offset < data.length;) {
         const first = offset;
@@ -163,26 +188,37 @@ export async function readVideoPage(
             break;
           }
         }
-        frames.push({
-          time: start + frames.length / args.fps,
-          data: data.toString("base64", first, offset),
-        });
+        const time = times[index++];
+        if (time === undefined) {
+          throw new Error("Incomplete video frame");
+        }
+        // A late video track can push samples past the requested end.
+        if (time < end) {
+          frames.push({ time, data: data.toString("base64", first, offset) });
+        }
       }
     }
     const audio =
       hasAudio && modes.includes("audio")
-        ? await decode([
-            "-map",
-            "0:a:0",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-          ])
+        ? // Seek on the output and pad from zero: a container seek follows the video index
+          // and would drop earlier sound, and a late audio track must keep its delay.
+          await decode(
+            ["-i", file, "-ss", String(start)],
+            [
+              "-map",
+              "0:a:0",
+              "-af",
+              "aresample=first_pts=0",
+              "-ac",
+              "1",
+              "-ar",
+              "16000",
+              "-c:a",
+              "pcm_s16le",
+              "-f",
+              "wav",
+            ],
+          )
         : undefined;
     const samples = audio && hasSamples(audio) ? audio : undefined;
     return {
@@ -191,6 +227,7 @@ export async function readVideoPage(
         start,
         end,
         cursor: end < stop ? end : undefined,
+        ...(modes.includes("frames") && !frames.length ? { intervalHasVideoFrames: false } : {}),
         ...(modes.includes("audio") ? { intervalHasAudioSamples: Boolean(samples) } : {}),
       },
       frames,

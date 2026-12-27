@@ -186,15 +186,14 @@ it("projects video references for an image-only model without enabling audio", a
       },
     ],
   };
-  const result = await (
-    await transport(model, context, {
-      ...options,
-      [PROVIDER_MODEL_INPUT]: ["text", "image"],
-      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
-        messages: [userMessage("video_view source_ref=clip")],
-      }),
-    })
-  ).result();
+  const imageOnly = {
+    ...options,
+    [PROVIDER_MODEL_INPUT]: ["text", "image"],
+    [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+      messages: [userMessage("video_view source_ref=clip")],
+    }),
+  } satisfies ProviderStreamOptions;
+  const result = await (await transport(model, context, imageOnly)).result();
   expect(result.stopReason).toBe("stop");
   expect(server.requests[0]?.input).toEqual([wireUser("video_view source_ref=clip")]);
 });
@@ -234,4 +233,71 @@ it.each(["replacement", "replay"] as const)("keeps video sound out of a %s", asy
   expect(mode === "replacement" ? send(replacement, true) : send(result, false)).not.toContain(
     wav.data,
   );
+});
+
+async function videoSoundFixture() {
+  const { VIDEO_TOOL_AUDIO } = await import("../provider-types.js");
+  const { convertProviderResponsesMessages } =
+    await import("./openai-responses-replay-messages-internal.js");
+  const { createAssistant } = await import("./openai-responses-prompt-observer.test-support.js");
+  const ids = ["call_a", "call_b"];
+  const call = createAssistant(
+    model,
+    ids.map((id) => ({ type: "toolCall" as const, id, name: "video_view", arguments: {} })),
+    { stopReason: "toolUse" },
+  );
+  const markers = ids.map((id) => ({ id, marker: text(`Audio available ${id}`) }));
+  const results = markers.map(({ id, marker }) => ({
+    role: "toolResult" as const,
+    toolCallId: id,
+    toolName: "video_view",
+    isError: false,
+    timestamp: 2,
+    content: [marker],
+  }));
+  const clips = new Map(
+    markers.map(({ id, marker }) => [id, { marker, text: marker.text, data: wav.data }]),
+  );
+  const send = (messages: Context["messages"], active: boolean) =>
+    convertProviderResponsesMessages(
+      model,
+      { messages, ...(active ? { [VIDEO_TOOL_AUDIO]: clips } : {}) },
+      new Set([model.provider]),
+      { providerInput: ["text", "image", "audio"] },
+    );
+  return { messages: [call, ...results], send };
+}
+
+it("sends video sound as ordinary user audio after the whole tool result batch", async () => {
+  const { messages, send } = await videoSoundFixture();
+  const wire = send(messages, true);
+  expect(wire.map((item) => item.type)).toEqual([
+    "function_call",
+    "function_call",
+    "function_call_output",
+    "function_call_output",
+    "message",
+  ]);
+  expect(JSON.stringify(wire.slice(0, 4))).not.toContain(wav.data);
+  expect(wire[4]).toMatchObject({
+    role: "user",
+    content: [{ type: "input_text" }, wireWav, { type: "input_text" }, wireWav],
+  });
+});
+
+it("adds video sound outside the reused tool result projection", async () => {
+  const { configureAiTransportHost, getAiTransportHost } = await import("../host.js");
+  const { freezeJsonSnapshot, isDeeplyFrozenPlainData } =
+    await import("../../../../src/shared/immutable-data.js");
+  const host = getAiTransportHost();
+  onTestFinished(() => configureAiTransportHost(host));
+  configureAiTransportHost({ immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData } });
+  const { messages, send } = await videoSoundFixture();
+  const frozen = messages.map(freezeJsonSnapshot);
+  const first = send(frozen, true);
+  expect(JSON.stringify(first)).toContain(wav.data);
+  const replay = send(frozen, false);
+  // The same output object shows the second conversion came from the cache.
+  expect(replay[2]).toBe(first[2]);
+  expect(JSON.stringify(replay)).not.toContain(wav.data);
 });
