@@ -1153,7 +1153,6 @@ describe("cron failure incident startup recovery", () => {
         ts: clock.now + 1_001,
         runAtMs: clock.now + 1_000,
       },
-      triggerEval: { fired: true, stateChanged: false },
       deferredNotifications: notifications,
     });
     applyTriggerNoFireResult(
@@ -1168,7 +1167,7 @@ describe("cron failure incident startup recovery", () => {
     );
     expect(notifications).toEqual([]);
     expect(job.state.failureAlertIncident?.scope).toBe("run");
-    expect(job.state.consecutiveErrors).toBe(1);
+    expect(job.state.consecutiveRunErrors).toBe(2);
     expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   });
 });

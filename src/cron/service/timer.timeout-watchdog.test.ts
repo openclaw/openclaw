@@ -749,7 +749,7 @@ it("notifies setup timeout while execution settlement is pending", async () => {
 });
 
 it.each(["check", "job"] as const)(
-  "counts a deadline that hits the %s until the next quiet check",
+  "keeps a deadline that hits the %s as a failed run only for the job",
   async (slow) => {
     const job = dueJob("trigger-deadline", {
       schedule: { kind: "every", everyMs: 30_000 },
@@ -779,7 +779,8 @@ it.each(["check", "job"] as const)(
       expect(jobState().consecutiveErrors).toBe(1);
       vi.setSystemTime(jobState().nextRunAtMs!);
       await onTimer(state);
-      expect(jobState().consecutiveErrors).toBe(slow === "job" ? 1 : 0);
+      expect(jobState().consecutiveErrors).toBe(0);
+      expect(jobState().consecutiveRunErrors).toBe(slow === "job" ? 1 : undefined);
     } finally {
       stop(state);
       runner.result.resolve(done);

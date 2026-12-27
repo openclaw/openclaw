@@ -9,10 +9,14 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
+import { applyJobPatch } from "./jobs.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
 import { applyJobResult } from "./timer-outcomes.js";
-import { resolveTransientCronRetryDecision } from "./timer-trigger.js";
+import {
+  holdsFailureNotificationForRetry,
+  resolveTransientCronRetryDecision,
+} from "./timer-trigger.js";
 
 const startedAt = Date.parse("2026-08-20T12:00:00.000Z");
 const endedAt = startedAt + 500;
@@ -60,6 +64,14 @@ async function executeAndApply(
   );
   return deferredNotifications;
 }
+
+it("holds retry notifications when a trigger with failed runs is removed", () => {
+  const job = makeJob("every");
+  job.trigger = { script: "return { fire: true }" };
+  job.state.consecutiveRunErrors = 4;
+  applyJobPatch(job, { trigger: null });
+  expect(holdsFailureNotificationForRetry(job, {}, "server_error")).toBe(true);
+});
 
 describe("resolveTransientCronRetryDecision", () => {
   it.each(["at", "every"] as const)(

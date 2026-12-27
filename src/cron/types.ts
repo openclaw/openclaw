@@ -321,8 +321,8 @@ export type CronJobState = Omit<
     reports?: number;
     repairId?: string;
   }[];
-  /** The part of consecutiveErrors that came from the job itself, not from its trigger check. */
-  consecutiveJobErrors?: number;
+  /** Failed runs since the last run that did not fail. Only jobs with a trigger keep it. */
+  consecutiveRunErrors?: number;
   failureAlertIncident?: {
     signature?: string;
     scope: "run" | "trigger";

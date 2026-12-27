@@ -841,6 +841,11 @@ function cronFailureHashInput(
   return cronRefusalHashInput(error);
 }
 
+/** The marker is set when a check starts and leaves the job when its trigger fires. */
+export function triggerFired(job: CronJob): boolean {
+  return job.trigger !== undefined && job.state.conditionCheckReceiptId === undefined;
+}
+
 function recordErrorStreak(
   incident: FailureAlertIncident,
   job: CronJob,
@@ -1209,6 +1214,8 @@ export function finalizeCronFailureNotifications(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+        // Quiet checks reset the shared count, not the failed runs.
+        (triggerFired(params.job) && params.job.state.consecutiveRunErrors) || 0,
         params.result.hadPotentialSideEffects ? 1 : 0,
       ),
       streakCount,

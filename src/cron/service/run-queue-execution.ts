@@ -278,7 +278,6 @@ export async function launchCronRun(
   pending.started = true;
   pending.activation.resolve();
   const onExit = options.onExit;
-  let conditionFired = false;
   let result: Awaited<ReturnType<typeof executeJobCoreWithTimeout>>;
   try {
     result = await executeJobCoreWithTimeout(state, executionJob, {
@@ -289,10 +288,8 @@ export async function launchCronRun(
       streamBatch: options.streamBatch,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
-      onConditionFired: (wait) => {
-        conditionFired = true;
-        return takeRunSlot(state, entry, pending, { ...wait, onGranted: charge.onGranted });
-      },
+      onConditionFired: (wait) =>
+        takeRunSlot(state, entry, pending, { ...wait, onGranted: charge.onGranted }),
       providerRunSlot: {
         tryStart: charge.tryStart,
         wait: async (provider, signal) => {
@@ -345,10 +342,6 @@ export async function launchCronRun(
       interruptedByRestart:
         resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
     });
-  }
-  if (conditionFired) {
-    // A timeout or a thrown error arrives without the trigger result.
-    result.triggerEval ??= { fired: true, stateChanged: false };
   }
   if (result.executionSettlement) {
     void result.executionSettlement.then(charge.release, charge.release);
