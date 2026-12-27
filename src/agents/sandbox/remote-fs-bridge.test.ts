@@ -305,7 +305,7 @@ describe("remote sandbox fs bridge", () => {
     await fixture.put("realB/sub/b.txt", "B");
     const alias = fixture.at("aliasparent");
     await fs.symlink("realA", alias);
-    const original = fixture.runtime.runRemoteShellScript;
+    const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
     let swapped = false;
     const runtime = {
       ...fixture.runtime,
