@@ -1,5 +1,6 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { detectLineEnding, normalizeToLF } from "../../../../src/agents/line-endings.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -60,6 +61,15 @@ export function hasAgentFileContent(
 ): boolean {
   const file = state.agentFileEditors[name];
   return Boolean(file && (Object.hasOwn(file, "content") || Object.hasOwn(file, "draft")));
+}
+
+function agentFileDraftFromInput(input: string, baseline: string | undefined): string {
+  if (!baseline?.includes("\r")) {
+    return input;
+  }
+  return input === normalizeToLF(baseline)
+    ? baseline
+    : input.replaceAll("\n", detectLineEnding(baseline));
 }
 
 export function isAgentFileDirty(file: AgentFileEditor | undefined): boolean {
@@ -436,9 +446,13 @@ export function createAgentFilePanel(
           if (selectedAgentId !== state.agentsSelectedId) {
             return;
           }
+          const file = state.agentFileEditors[name];
           state.agentFileEditors = {
             ...state.agentFileEditors,
-            [name]: { ...state.agentFileEditors[name], draft: content },
+            [name]: {
+              ...file,
+              draft: agentFileDraftFromInput(content, file?.content ?? file?.draft),
+            },
           };
         },
         onFileReset(name: string) {
