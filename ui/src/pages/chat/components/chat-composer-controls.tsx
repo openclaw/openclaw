@@ -453,7 +453,7 @@ export function renderChatPrimaryActionsSolid(
         ) : (
           <SendAction />
         )
-      ) : props.canStop && !hasSendableContent() ? (
+      ) : props.canStop && !hasComposedContent() ? (
         <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />

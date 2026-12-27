@@ -3,8 +3,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../../test-helpers/gateway-client.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { requestChatAbort } from "./chat-abort-request.ts";
 import {
   findComposerButton as button,
   findPrimaryButton as primaryButton,
@@ -142,7 +146,7 @@ describe("renderChatComposer controls", () => {
     },
   );
 
-  it("keeps desktop and mobile Stop available with a pending attachment", () => {
+  it("keeps a draft intact while an attachment is pending and restores Stop when cleared", () => {
     const onAbort = vi.fn();
     const onTypingChange = vi.fn();
     const { container, props, onSend, onDraftChange } = renderComposer({
@@ -153,8 +157,14 @@ describe("renderChatComposer controls", () => {
       onTypingChange,
       pendingAttachmentReads: 1,
     });
-    const stop = primaryButton(container);
+    const send = primaryButton(container);
+    expect(send.disabled).toBe(true);
+    send.click();
+    expect(onAbort).not.toHaveBeenCalled();
+    expect(textarea(container).value).toBe(props.draft);
 
+    renderComposerInto(container, { ...props, draft: "" });
+    const stop = primaryButton(container);
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
     expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
@@ -164,7 +174,7 @@ describe("renderChatComposer controls", () => {
     for (const callback of [onSend, onDraftChange, onTypingChange]) {
       expect(callback).not.toHaveBeenCalled();
     }
-    expect(textarea(container).value).toBe(props.draft);
+    expect(textarea(container).value).toBe("");
   });
 
   function renderDictatingComposer({
@@ -343,24 +353,74 @@ describe("renderChatComposer controls", () => {
     },
   );
 
-  it("keeps Stop available while an older prompt is being recalled", async () => {
-    const recall = createDeferred<boolean>();
-    const { container } = renderComposer(
-      activeRun({
-        sending: true,
-        draft: "Next message",
-        onHistoryKeydown: () => recall.promise,
-      }),
-    );
-    expect(query(container, ".chat-send-btn--stop")).toBeNull();
-    textarea(container).dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
-    );
-    await waitForSolid(() =>
-      expect(query(container, ".chat-send-btn--stop")?.disabled).toBe(false),
-    );
-    recall.resolve(false);
-    await waitForSolid(() => expect(query(container, ".chat-send-btn--stop")).toBeNull());
+  describe.each([
+    { name: "text", draft: "Next message", attachments: [] },
+    {
+      name: "a photo",
+      draft: "",
+      attachments: [{ id: "photo", fileName: "photo.png", mimeType: "image/png" }],
+    },
+  ])("with $name during a run", ({ draft, attachments }) => {
+    function renderFollowUp(overrides: Partial<ChatComposerProps>) {
+      const request = createGatewayRequestMock();
+      const client = createTestGatewayClient(request);
+      const onAbort = vi.fn(() => {
+        void requestChatAbort(client, { sessionKey: "main", runId: "run-1" });
+      });
+      const { container, props, onSend } = renderComposer(
+        activeRun({ draft, attachments, onAbort, ...overrides }),
+      );
+      function expectBlockedSend(reason: string) {
+        const send = primaryButton(container);
+        send.click();
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+        expect(send).toBe(query(container, ".chat-send-btn--send"));
+        expect(send.disabled).toBe(true);
+        expect(send.getAttribute("aria-label")).toBe(reason);
+        expect(query(container, ".chat-send-btn--stop")).toBeNull();
+      }
+      function clearAndStop() {
+        renderComposerInto(container, { ...props, draft: "", attachments: [] });
+        const stop = primaryButton(container);
+        expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
+        stop.click();
+        expect(onAbort).toHaveBeenCalledOnce();
+        expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+          sessionKey: "main",
+          runId: "run-1",
+        });
+        expect(onSend).not.toHaveBeenCalled();
+      }
+      return { container, expectBlockedSend, clearAndStop };
+    }
+
+    it("keeps Send disabled while the conversation is unavailable", () => {
+      const reason = t("chat.thread.loading");
+      const view = renderFollowUp({
+        canCompose: true,
+        canSend: false,
+        submitDisabledReason: reason,
+        submitPending: true,
+      });
+      view.expectBlockedSend(reason);
+      view.clearAndStop();
+    });
+
+    it("disables Send during prompt recall while sending, then enables it again", async () => {
+      const recall = createDeferred<boolean>();
+      const view = renderFollowUp({ sending: true, onHistoryKeydown: () => recall.promise });
+      expect(primaryButton(view.container).disabled).toBe(false);
+      pressComposerKey(view.container, "ArrowUp");
+      flush();
+      view.expectBlockedSend(t("chat.composer.sendingMessage"));
+      recall.resolve(false);
+      await recall.promise;
+      flush();
+      expect(primaryButton(view.container).disabled).toBe(false);
+      view.clearAndStop();
+    });
   });
 
   it("keeps a suggestion from being submitted twice", () => {
