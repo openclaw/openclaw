@@ -287,6 +287,21 @@ describe("mirrorTranscript", () => {
     expect(await readMirrorMessages(target)).toEqual(saved);
   });
 
+  it("saves a large checkpoint alone instead of in a group with other chats", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-large-");
+    const text = "x".repeat(1024 * 1024);
+    await mirrorTranscript({
+      ...target,
+      idempotencyScope: "codex-app-server:thread-1",
+      runId: "run-1",
+      messages: [mirroredAssistant(text, "turn-1:commentary:1", 1)],
+      checkpoint: { state: { tainted: false }, advance: vi.fn() },
+    });
+
+    expect(openMirrorSequence).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", text)]);
+  });
+
   it("does not run a write hook again for a checkpoint that is already saved", async () => {
     const target = await createTarget("openclaw-codex-mirror-checkpoint-hook-");
     const hook = vi.fn();

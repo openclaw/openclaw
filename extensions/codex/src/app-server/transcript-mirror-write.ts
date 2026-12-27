@@ -69,6 +69,8 @@ export function readMirroredAssistantText(
 }
 
 const MAX_MIRROR_BATCH_BYTES = 8 * 1024 * 1024;
+/** Up to eight chats share one save, so a full group stays within one ordinary batch. */
+const MAX_GROUPED_CHAT_BYTES = MAX_MIRROR_BATCH_BYTES / 8;
 const MAX_MIRROR_MESSAGE_BYTES = 32 * 1024 * 1024;
 const MAX_MIRROR_READ_BYTES = 64 * 1024 * 1024;
 const MAX_MIRROR_BATCH_MESSAGES = 32;
@@ -298,7 +300,7 @@ function prepareMirrorMessage(
   { idempotencyKey, message, sourceFingerprint }: MirrorCandidate,
   sourceMessage: AgentMessage,
   taint: { tainted: boolean },
-): AgentMessage | undefined {
+): { message: AgentMessage; bytes: number } | undefined {
   const mirrorIdentity = readMirrorIdentity(message);
   const ownsRun = Boolean(
     params.runId &&
@@ -380,10 +382,11 @@ function prepareMirrorMessage(
     privateCompletion: Reflect.get(message, "excludeFromContext") === true,
     message: messageToAppend,
   });
-  if (Buffer.byteLength(JSON.stringify(messageToAppend), "utf8") > MAX_MIRROR_MESSAGE_BYTES) {
+  const bytes = Buffer.byteLength(JSON.stringify(messageToAppend), "utf8");
+  if (bytes > MAX_MIRROR_MESSAGE_BYTES) {
     throw new CodexMirrorPayloadTooLargeError();
   }
-  return messageToAppend;
+  return { message: messageToAppend, bytes };
 }
 
 type CommittedUpdate = {
@@ -442,19 +445,21 @@ async function checkpointBatch(
   const candidates = createMirrorCandidates(params, messages);
   const prepared = candidates.flatMap((candidate) => {
     const sourceMessage = applyCodexTranscriptTaint(candidate.message, taint);
-    const message = prepareMirrorMessage(params, candidate, sourceMessage, taint);
-    return message ? [message] : [];
+    return prepareMirrorMessage(params, candidate, sourceMessage, taint) ?? [];
   });
   assertCurrent();
   if (prepared.length === 0) {
     return true;
+  }
+  if (prepared.reduce((total, { bytes }) => total + bytes, 0) > MAX_GROUPED_CHAT_BYTES) {
+    return false;
   }
   return await appendCodexSessionTranscriptMirrorBatch({
     ...resolveCodexMirrorTranscriptTarget(params),
     assertCurrent,
     config: params.config,
     cwd: params.cwd,
-    messages: prepared,
+    messages: prepared.map(({ message }) => message),
     onPublishError: reportPublishFailure,
     onCommitted({ anchor, appended, lifecycleRevision, message, messageId, messageSeq }) {
       if (!isMirroredAgentMessage(message)) {
@@ -559,8 +564,8 @@ async function mirrorBatch(
           continue;
         }
         assertWritable();
-        const messageToAppend = prepareMirrorMessage(params, candidate, sourceMessage, taint);
-        if (!messageToAppend) {
+        const prepared = prepareMirrorMessage(params, candidate, sourceMessage, taint);
+        if (!prepared) {
           if (message.role === "assistant") {
             recordAssistantOwnership(dedupeIdentity);
           }
@@ -572,7 +577,7 @@ async function mirrorBatch(
           messageSeq,
           result: appended,
         } = await transcript.appendMessageWithMessageSequence({
-          message: messageToAppend,
+          message: prepared.message,
           idempotencyLookup: "scan",
           cwd: params.cwd,
         });

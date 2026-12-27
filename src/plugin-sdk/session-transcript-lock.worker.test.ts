@@ -337,7 +337,10 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
     const updates: unknown[] = [];
     let joinOrder: string[] = [];
     const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.sessionKey));
-    const whileWaiting = async (start: () => Promise<unknown>[], onJoined?: () => void) => {
+    const whileWaiting = async (
+      start: () => Promise<unknown>[],
+      onJoined?: () => void | Promise<unknown>,
+    ) => {
       const held = createDeferred();
       const holder = runOpenClawAgentWriteAdmission(
         { ...first, path: first.storePath },
@@ -349,7 +352,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       const waiting = Promise.allSettled(outcomes);
       try {
         await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length + 1));
-        onJoined?.();
+        await onJoined?.();
       } finally {
         joinOrder = joined.mock.calls.map(([, request]) => request.plan.sessionKey);
         joined.mockRestore();
@@ -401,7 +404,8 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       let later: Promise<unknown>[] = [];
       await whileWaiting(
         () => [save(chats.a, "a2"), save(chats.b, "b3"), save(chats.d, "d1")],
-        () => {
+        async () => {
+          const waited = vi.spyOn(turnGroup, "settleGroupedSessionTurns");
           const message = (content: string) => ({ message: { role: "assistant", content } });
           later = [
             persistSessionTranscriptTurn(chats.a, { messages: [message("a3")] }),
@@ -416,6 +420,8 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
               event: { type: "feedback", id: "after-group", value: "negative" },
             }),
           ];
+          await vi.waitFor(() => expect(waited).toHaveBeenCalledTimes(later.length));
+          waited.mockRestore();
         },
       );
       await Promise.all(later);
