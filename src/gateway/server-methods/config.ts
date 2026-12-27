@@ -31,8 +31,8 @@ import {
 } from "../../config/runtime-schema.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
-import { findSshMachineWithMovedPassword } from "../../config/ssh-machine-password.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { findSshMachineWithMovedCredential } from "../../config/ssh-machine-credentials.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -197,7 +197,7 @@ async function prepareConfigReplacementOrRespond(
     respondError(respond, ErrorCodes.INVALID_REQUEST, parsedRes.error);
     return null;
   }
-  if (respondIfSshPasswordMoves({ submitted: parsedRes.parsed, saved: snapshot.config, respond })) {
+  if (respondIfSshCredentialMoves({ submitted: parsedRes.parsed, snapshot, respond })) {
     return null;
   }
   const uiHints = loadGatewayConfigRedactionHints();
@@ -232,20 +232,20 @@ async function prepareConfigReplacementOrRespond(
   };
 }
 
-function respondIfSshPasswordMoves(params: {
+function respondIfSshCredentialMoves(params: {
   submitted: unknown;
-  saved: OpenClawConfig;
+  snapshot: ConfigFileSnapshot;
   partial?: boolean;
   respond: RespondFn;
 }): boolean {
-  const name = findSshMachineWithMovedPassword(params);
+  const name = findSshMachineWithMovedCredential(params);
   if (name === undefined) {
     return false;
   }
   respondError(
     params.respond,
     ErrorCodes.INVALID_REQUEST,
-    `To change the address, port, or username of SSH machine "${name}", enter its password again in the same change, or remove the saved password.`,
+    `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
   );
   return true;
 }
@@ -477,6 +477,7 @@ async function commitGatewayConfigWriteOrRespond(
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
       signal: params.writer.signal,
+      assertCurrent: params.writer.assertCurrent,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
     if (checked instanceof SshMachineCredentialError) {
       respondError(params.respond, ErrorCodes.INVALID_REQUEST, checked.message);
@@ -709,9 +710,9 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     if (
-      respondIfSshPasswordMoves({
+      respondIfSshCredentialMoves({
         submitted: normalizedPatch,
-        saved: snapshot.config,
+        snapshot,
         partial: true,
         respond,
       })

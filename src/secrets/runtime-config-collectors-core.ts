@@ -4,6 +4,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
+import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
 import {
   resolveConfiguredTalkRealtimeProviderId,
   resolveConfiguredTalkSpeechProviderId,
@@ -326,7 +327,7 @@ function collectGatewayAssignments(params: ConfigCollectorParams): void {
     if (!isRecord(machine)) {
       continue;
     }
-    for (const key of ["identityData", "identityPassphrase", "password"] as const) {
+    for (const key of SSH_MACHINE_CREDENTIALS) {
       collect(machine, key, `${appendConfigPathSegment("gateway.nodes.ssh", name)}.${key}`, {
         owner: {
           ownerKind: "capability",

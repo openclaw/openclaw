@@ -8,15 +8,18 @@ import {
 } from "./sandbox/ssh.js";
 import type { SshMachineCredentials } from "./ssh-machine-credentials.js";
 
-const SSH_ENV_NAMES = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SystemRoot",
-  "windir",
-  "USERPROFILE",
-] as const;
+function sshEnvironment(credentials: SshMachineCredentials): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  if (process.platform === "win32") {
+    for (const name of ["SystemRoot", "windir", "USERPROFILE"]) {
+      const value = process.env[name];
+      if (value && !Object.values(credentials).some((secret) => value.includes(secret))) {
+        env[name] = value;
+      }
+    }
+  }
+  return env;
+}
 
 const ASKPASS_SCRIPT = `#!/bin/sh
 prompt=\${1% }
@@ -55,6 +58,7 @@ function signInConfig(credentials: SshMachineCredentials, prompts: boolean): str
 export async function createSshMachineSession(
   settings: SshSandboxSettings,
   credentials: SshMachineCredentials,
+  assertCurrent?: () => void,
 ) {
   const session = await createSshSandboxSessionFromSettings({
     ...settings,
@@ -81,6 +85,7 @@ export async function createSshMachineSession(
     const config = await fs.readFile(session.configPath, "utf8");
     await fs.writeFile(session.configPath, signInConfig(credentials, prompts) + config);
     const shell = createRemoteShellSandboxSession({
+      assertCurrent,
       buildCommand: ({ remoteCommand }) => ({
         argv: [
           session.command,
@@ -95,7 +100,7 @@ export async function createSshMachineSession(
           remoteCommand,
         ],
         env: {
-          ...Object.fromEntries(SSH_ENV_NAMES.map((name) => [name, process.env[name]])),
+          ...sshEnvironment(credentials),
           ...(prompts ? { SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: "force" } : {}),
         },
       }),

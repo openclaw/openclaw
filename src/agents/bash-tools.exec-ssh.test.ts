@@ -36,7 +36,7 @@ done
 async function run(
   credentials: Partial<ExecMachine["settings"]>,
   script = FAKE_SSH,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; assertCurrent?: () => void } = {},
 ) {
   const root = makeTempDir(tempDirs, "ssh-machine-");
   const scratch = path.join(root, "scratch");
@@ -50,6 +50,7 @@ async function run(
     argv: ["true"],
     timeoutMs: options.timeoutMs ?? 10_000,
     signal: options.signal,
+    assertCurrent: options.assertCurrent,
   }).then(
     (result) => ({ result, error: "" }),
     (error: unknown) => ({ result: undefined, error: String(error) }),
@@ -60,6 +61,7 @@ async function run(
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -182,8 +184,30 @@ describe.runIf(process.platform !== "win32")("SSH machine sign-in", () => {
       identityPassphrase: passphrase,
     });
     expect(output).toContain("force=force\n0\n");
-    vi.unstubAllEnvs();
   });
+
+  it("keeps credentials out of ordinary SSH environment variables", async () => {
+    vi.stubEnv("LOGNAME", password);
+    vi.stubEnv("USER", passphrase);
+    vi.stubEnv("USERPROFILE", encryptedIdentity);
+    const { output } = await run(
+      { password, identityData: encryptedIdentity, identityPassphrase: passphrase },
+      '#!/bin/sh\nif [ -z "$LOGNAME$USER$USERPROFILE" ]; then echo clean; fi\n',
+    );
+    expect(output.trim()).toBe("clean");
+  });
+
+  it.each([{}, { password: "test-value" }])(
+    "stops verification if the writer loses access during setup",
+    async (credentials) => {
+      const { error } = await run(credentials, "#!/bin/sh\nexit 0\n", {
+        assertCurrent: () => {
+          throw new Error("writer access revoked");
+        },
+      });
+      expect(error).toContain("writer access revoked");
+    },
+  );
 
   it("removes sign-in files after a rejected login, timeout and cancellation", async () => {
     expect((await run({ password }, "#!/bin/sh\nexit 255\n")).result).toMatchObject({

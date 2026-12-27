@@ -432,12 +432,14 @@ describe("restoreRedactedValues", () => {
     const credentials = {
       identityData: "key-placeholder",
       identityPassphrase: "phrase-placeholder",
-      password: "sign-in-placeholder",
+      password: "${LAB_PASSWORD:-sign-in-placeholder}",
     };
     const config = {
       gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...credentials } } } },
     };
-    const redacted = redactConfigSnapshot(makeSnapshot(config), hints).config;
+    const snapshot = redactConfigSnapshot(makeSnapshot(config), hints);
+    expect(JSON.stringify(snapshot)).not.toContain("sign-in-placeholder");
+    const redacted = snapshot.config;
     expect(redacted).toHaveProperty("gateway.nodes.ssh.Lab", {
       host: "lab",
       user: "dev",

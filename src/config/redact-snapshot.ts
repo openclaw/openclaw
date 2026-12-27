@@ -21,7 +21,7 @@ import { isSensitiveConfigPath } from "./sensitive-paths.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 
 const log = createSubsystemLogger("config/redaction");
-const ENV_VAR_PLACEHOLDER_PATTERN = /^\$\{[^}]*\}$/;
+const ENV_VAR_PLACEHOLDER_PATTERN = /^\$\{[A-Z_][A-Z0-9_]*\}$/;
 
 function isSensitivePath(path: string): boolean {
   if (path.endsWith("[]")) {

@@ -168,7 +168,7 @@ Each value can be text or a [SecretRef](/gateway/secrets). This example reads bo
 - If a value cannot be read, commands on that machine stop with an error that names it. Other machines keep working. Fix the value, then run `openclaw secrets reload`.
 - If a reload cannot read a value that worked before, OpenClaw keeps using the last working value until you restart it. See [Degraded and recovered signals](/gateway/secrets/operations#degraded-and-recovered-signals).
 - After a changed password or key is loaded, the next command uses it. Changing the address, port, or username stops commands that are waiting for approval.
-- To change the address, port, or username of a machine with a saved password, enter the password again in the same change. This keeps a saved password from being sent to a different machine.
+- When changing the address, port, or username, replace or remove each saved password, private key, and passphrase. An unchanged reference counts as keeping the credential. To use the same reference at a different destination, add a new machine and enter the reference there.
 - Passwords and passphrases need OpenSSH 8.4 or later on the computer running OpenClaw, and a temporary directory that allows programs to run. They do not work when OpenClaw runs directly on Windows. Use an unencrypted key there, or run OpenClaw in WSL2.
 - One-time codes and other extra prompts are not supported.
 - With `identityPassphrase` set, a machine that accepts passwords only through `keyboard-interactive` does not work. Use an unencrypted key there, or allow `password` sign-in on the machine.

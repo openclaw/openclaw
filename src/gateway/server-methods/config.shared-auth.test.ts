@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { redactConfigSnapshot, REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
@@ -57,9 +58,14 @@ vi.mock("../../config/validation.js", async (importOriginal) => ({
   validateConfigObjectWithPlugins: validateConfigObjectWithPluginsMock,
 }));
 
+const sshHints = {
+  "gateway.nodes.ssh.*.identityData": { sensitive: true },
+  "gateway.nodes.ssh.*.password": { sensitive: true },
+};
+
 vi.mock("../../config/runtime-schema.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/runtime-schema.js")>()),
-  loadGatewayConfigRedactionHints: () => undefined,
+  loadGatewayConfigRedactionHints: () => sshHints,
   loadGatewayRuntimeConfigSchema: () => ({ uiHints: undefined }),
 }));
 
@@ -195,6 +201,51 @@ it("saves unrelated settings while an SSH machine secret is invalid", async () =
   expect(writeConfigFileMock).toHaveBeenCalledOnce();
 });
 
+describe.each(["config.patch", "config.set", "config.apply"])(
+  "%s SSH destination edits",
+  (method) => {
+    const machine = { host: "lab.example", user: "operator", port: 22 };
+    const config = <T extends object>(settings: T) => ({
+      gateway: { nodes: { ssh: { Lab: settings } } },
+    });
+    it.each(["password", "identityData"] as const)(
+      "rejects an address-only edit retaining %s",
+      async (field) => {
+        const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+        using verify = vi
+          .spyOn(ssh, "runSshMachineCommand")
+          .mockResolvedValue({ success: false, timedOut: true });
+        const previous = createConfigWriteSnapshot(
+          config({ ...machine, [field]: "saved-placeholder" }),
+        );
+        const source = config({
+          ...machine,
+          [field]: field === "password" ? "${LAB_PASSWORD}" : "saved-placeholder",
+        });
+        const snapshot = {
+          ...previous.snapshot,
+          authoredConfig: source,
+          parsed: source,
+          raw: JSON.stringify(source),
+        };
+        readConfigFileSnapshotForWriteMock.mockResolvedValueOnce({ ...previous, snapshot });
+        const draft = redactConfigSnapshot(snapshot, sshHints);
+        const raw = expectDefined(draft.raw, "redacted SSH machine");
+        expect(raw).toContain(field === "password" ? "${LAB_PASSWORD}" : REDACTED_SENTINEL);
+        const next =
+          method === "config.patch" && field === "identityData"
+            ? config({ host: "other.example" })
+            : raw.replace("lab.example", "other.example");
+        const { respond } = await runWrite(method, next);
+        expect(verify).not.toHaveBeenCalled();
+        expectRpcError(respond, { message: expect.stringContaining("SSH machine") });
+        expect(prepareSecretsRuntimeSnapshotMock).not.toHaveBeenCalled();
+        expect(writeConfigFileMock).not.toHaveBeenCalled();
+      },
+    );
+  },
+);
+
 it.each(["config.patch", "config.set", "config.apply"])(
   "%s refuses to send a saved SSH password to a changed destination",
   async (method) => {
@@ -210,7 +261,7 @@ it.each(["config.patch", "config.set", "config.apply"])(
     for (const change of [{ host: "other.example" }, { user: "other" }, { port: 2222 }]) {
       const retained = method === "config.patch" ? {} : { password: "__OPENCLAW_REDACTED__" };
       const { respond } = await save({ ...machine, ...change, ...retained });
-      expectRpcError(respond, { message: expect.stringContaining("enter its password again") });
+      expectRpcError(respond, { message: expect.stringContaining("SSH machine") });
     }
     expect(verify).not.toHaveBeenCalled();
     await save({ ...machine, host: "other.example", password: "saved-placeholder" });

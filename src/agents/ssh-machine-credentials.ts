@@ -1,3 +1,4 @@
+import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
 import type { GatewayNodesConfig } from "../config/types.gateway.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -5,14 +6,15 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 
 const MAX_ASKPASS_BYTES = 1023;
 const OPENSSH_KEY_MAGIC = "openssh-key-v1\0";
-const CREDENTIAL_KEYS = ["identityData", "identityPassphrase", "password"] as const;
 
 export type ExecMachine = {
   name: string;
   settings: NonNullable<GatewayNodesConfig["ssh"]>[string];
 };
 
-export type SshMachineCredentials = Partial<Record<(typeof CREDENTIAL_KEYS)[number], string>>;
+export type SshMachineCredentials = Partial<
+  Record<(typeof SSH_MACHINE_CREDENTIALS)[number], string>
+>;
 
 export class SshMachineCredentialError extends Error {
   constructor(name: string, detail: string) {
@@ -39,7 +41,7 @@ export function resolveSshMachineCredentials(
   machine: ExecMachine,
 ): SshMachineCredentials | undefined {
   const credentials: SshMachineCredentials = {};
-  for (const key of CREDENTIAL_KEYS) {
+  for (const key of SSH_MACHINE_CREDENTIALS) {
     const value = machine.settings[key];
     if (value === undefined) {
       continue;

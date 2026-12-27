@@ -15,12 +15,17 @@ import { createSshMachineSession } from "./ssh-machine-session.js";
 
 type SessionSettings = Parameters<typeof createSshSandboxSessionFromSettings>[0];
 
-async function openSession(settings: SessionSettings, machine: ExecMachine) {
+async function openSession(
+  settings: SessionSettings,
+  machine: ExecMachine,
+  assertCurrent?: () => void,
+) {
   const credentials = resolveSshMachineCredentials(machine);
   if (credentials) {
-    return createSshMachineSession(settings, credentials);
+    return createSshMachineSession(settings, credentials, assertCurrent);
   }
   const session = await createSshSandboxSessionFromSettings(settings);
+  session.assertCurrent = assertCurrent;
   return {
     runCommand: (params: Omit<Parameters<typeof runSshSandboxCommand>[0], "session">) =>
       runSshSandboxCommand({ ...params, session }),
@@ -34,6 +39,7 @@ export async function runSshMachineCommand(params: {
   argv: string[];
   timeoutMs: number;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
 }) {
   const command = resolveSshClient();
   if (!command) {
@@ -49,6 +55,7 @@ export async function runSshMachineCommand(params: {
       updateHostKeys: false,
     },
     params.machine,
+    params.assertCurrent,
   );
   try {
     const { code, stdout, stderr } = await session.runCommand({
