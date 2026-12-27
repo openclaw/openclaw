@@ -299,10 +299,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           restore();
           // Repairing the switch must not undo an independent body clear
           // or a proxy-specific effort admitted by the account.
-          if (
-            (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) &&
-            payload.reasoning_effort !== scalar
-          ) {
+          if (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) {
             payload.reasoning_effort = scalar;
           }
         } else if (configuredSwitch) {

@@ -1516,6 +1516,36 @@ it.each(["qwen-chat-template", "qwen"] as const)(
   },
 );
 
+it.each(["glm-4.7", "glm-5.2"])(
+  "keeps the final in-place clear write after repairing %s Off",
+  async (id) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: "zai",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const stream = configuredTransport(model, "off", { extra_body: clearEffort });
+    const writes: unknown[] = [];
+    const sent = await captureCompletion(model, "off").send(stream, (input) => {
+      assert(input && typeof input === "object");
+      Object.assign(input, { temperature: 0.3 });
+      return Object.defineProperty(input, "reasoning_effort", {
+        configurable: true,
+        enumerable: true,
+        get: () => null,
+        set(value: unknown) {
+          writes.push(value);
+          Object.assign(input, { temperature: value === null ? 0.7 : 0.9 });
+        },
+      });
+    });
+    expect(writes).toEqual([null]);
+    expect(sent).toMatchObject({ reasoning_effort: null, temperature: 0.7 });
+  },
+);
+
 it.each([
   ["deepseek", "deepseek-v4-pro"],
   ["xiaomi", "mimo-v2.5"],
