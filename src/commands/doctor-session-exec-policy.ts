@@ -16,16 +16,15 @@ import { repairCanonicalSessionEntries } from "./doctor-session-delivery-state.j
 
 type LegacySessionEntry = SessionEntry & { execSecurity?: unknown; execAsk?: unknown };
 
-/** Retires session exec overrides without granting the full-mode approval-floor bypass. */
-export function repairLegacySessionExecPolicy(params: {
+export async function repairLegacySessionExecPolicy(params: {
   apply: boolean;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   targets?: readonly ExistingAgentDatabaseTarget[];
   integrityCheck?: "quick" | "full";
-}): void {
+}): Promise<void> {
   const messages: string[] = [];
-  repairCanonicalSessionEntries({
+  await repairCanonicalSessionEntries({
     ...params,
     updateDeliveryProjection: false,
     transform(entry: LegacySessionEntry, sessionKey, phase) {
@@ -43,8 +42,6 @@ export function repairLegacySessionExecPolicy(params: {
             normalizeExecTarget(entry.execHost) ?? agentExec?.host ?? globalExec?.host,
           elevatedRequested: false,
           sandboxRequired: entry.sandbox === "required",
-          // Doctor cannot recover historical sandbox availability. Choose the
-          // stricter sandbox base for auto targets so migration never broadens exec.
           sandboxAvailable: true,
         });
         const base = applyExecPolicyLayer(
@@ -59,10 +56,6 @@ export function repairLegacySessionExecPolicy(params: {
           security: normalizeExecSecurity(execSecurity) ?? base.security,
           ask,
         });
-        // No permission mode encodes approval on every command: `guarded` prompts
-        // only on allowlist misses. Migrating ask=always to it would let analyzed
-        // allowlisted commands run unprompted, so retire those rows to read-only
-        // and let the operator widen the session deliberately.
         next.permissionMode =
           ask === "always"
             ? "read-only"
@@ -85,8 +78,6 @@ export function repairLegacySessionExecPolicy(params: {
       return next;
     },
   });
-  // Repair messages come from authoritative row rewrites and are published only
-  // after their transactions commit; failed scans never claim applied changes.
   if (messages.length > 0) {
     if (!params.apply) {
       messages.push('- Run "openclaw doctor --fix" to migrate legacy session exec policy.');

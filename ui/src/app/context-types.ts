@@ -14,7 +14,6 @@ import type {
 } from "../lib/chat/chat-types.ts";
 import type { RuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
-import type { PersonalSessionGroup } from "../lib/sessions/personal-groups.ts";
 import type { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
 import type { NewSessionDraftHandoff } from "../pages/new-session/draft-persistence.ts";
 import type { ControlUiPluginCapability } from "../plugins/control-ui-capability.ts";
@@ -65,7 +64,6 @@ export type ApplicationNavigationPreferencesSnapshot = {
   navCollapsed: boolean;
   navWidth: number;
   sidebarEntries: readonly string[];
-  personalSessionGroups?: readonly PersonalSessionGroup[];
   pinnedAgentIds: readonly string[];
 };
 
@@ -121,6 +119,12 @@ export type ApplicationChatAttachmentHandoff = {
   dispose(): void;
 };
 
+type UnreadBadgeReporter = {
+  /** Whether this window supplies the app badge; other native windows leave counting off. */
+  readonly active: boolean;
+  report(sidebar: { readonly isConnected: boolean }): void;
+};
+
 export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly basePath: string;
   readonly resourceBasePath: string;
@@ -131,16 +135,14 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     "getState" | "subscribe" | "navigate"
   >;
   readonly gateway: ApplicationGateway;
-  /** App-owned queue for automatic Gateway reconnect bootstrap work. */
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
-  /** Admitted local routing defaults, never a discoverable agent roster. */
-  readonly offlineSessionDefaults?: Pick<AgentsListResult, "mainKey" | "scope"> | null;
+  readonly offlineSessionDefaults?:
+    | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
+    | null;
   readonly agentIdentity: AgentIdentityCapability;
   readonly agentSelection: AgentSelectionCapability;
-  /** Configured agent targeted by Settings, independent of chat/session selection. */
   readonly settingsAgentSelection: AgentSelectionCapability;
-  /** Lazy routes provide the constructor; the application retains and disposes one owner. */
   readonly acquireChannels: (create: typeof createChannelCapability) => ChannelCapability;
   readonly config: ApplicationConfigCapability;
   readonly scopeUpgrade: ScopeUpgradeCapability;
@@ -149,7 +151,6 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly sessions: SessionCapability;
   readonly placementStartup: ApplicationPlacementStartup;
   readonly plugins: ControlUiPluginCapability;
-  /** Visitor Access welcome-session setup for invited guests; app router documents only. */
   readonly guestWelcome?: GuestWelcomeHandle;
   readonly assistantDock: AssistantDock;
   readonly overlays: ApplicationOverlays;
@@ -158,18 +159,18 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly nativeChatDrafts: NativeChatDrafts;
   readonly nativeConversation?: NativeConversationBridge | null;
   readonly nativeDeviceSettings: NativeDeviceSettingsCapability | null;
+  /** Present once the native gateway reporter module starts. */
+  unreadBadge?: UnreadBadgeReporter;
   readonly nativeNotifications: NativeNotificationsCapability | null;
   readonly webPush: WebPushCapability;
   readonly chatSubmissions: ApplicationChatSubmissions;
   readonly chatAttachmentHandoff: ApplicationChatAttachmentHandoff;
   readonly navigate: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
-  /** Navigates and resolves after any route-specific handoff completes. */
   readonly navigateAndWait: (
     routeId: TRouteId,
     options?: ApplicationNavigationOptions,
   ) => Promise<void>;
   readonly replace: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
   readonly revalidate: (routeId?: TRouteId) => Promise<void>;
-  /** Warms a named route; dynamic locations load as part of navigation. */
   readonly preload: (routeId: TRouteId) => Promise<void>;
 };

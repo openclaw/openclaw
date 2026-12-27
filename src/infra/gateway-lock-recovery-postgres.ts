@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { stateEngineInput, stateEngineSchema } from "../state/openclaw-state-db-engine.js";
-import { readEngineAnchorIdentity } from "./database-engine/physical-store.js";
+import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
+import { stateEngineSchema } from "../state/openclaw-state-db-engine.js";
+import { readEngineAnchorIdentity } from "./database-engine/physical-store-inspection.js";
 import {
   readPostgresStoreMetadata,
   withPostgresConnection,
@@ -32,7 +33,6 @@ export type PostgresGatewayRecovery = {
   lease: RecoveryLease | null;
 };
 
-/** Lease inspection can outlive an application schema; destructive recovery cannot. */
 export function assertPostgresGatewayRecoveryMutationSupported(
   recovery: PostgresGatewayRecovery,
 ): void {
@@ -118,8 +118,8 @@ async function transaction<T>(
     await client.query("SET LOCAL statement_timeout = '5000ms'");
     const result = await run();
     beforeCommit?.();
-    const completed = await client.query(readOnly ? "ROLLBACK" : "COMMIT");
-    if (!readOnly && completed.command !== "COMMIT") {
+    const completed = await client.query("COMMIT");
+    if (completed.command !== "COMMIT") {
       throw new Error("PostgreSQL Gateway recovery transaction did not commit");
     }
     return result;

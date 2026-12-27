@@ -59,7 +59,6 @@ function afterOwnTransition(
         return;
       }
       dialog.removeEventListener(eventName, completed);
-      // Dialog and adapter focus work completes before this observer's next task.
       setTimeout(resolve, 0);
     };
     dialog.addEventListener(eventName, completed);
@@ -86,6 +85,7 @@ function renderPreview(
     presentationRetired: createAgentViewTestProps().presentationRetired,
     agentId: "main",
     listRead: null,
+    listLoading: false,
     agentFilesList: {
       agentId: "main",
       workspace: "/synthetic/workspace",
@@ -127,10 +127,10 @@ function renderPreview(
 
 describe.runIf(browserMode)("agent file preview", () => {
   it.each([
-    [false, null, "Saved Preview", "Updated Unknown"],
-    [true, null, "Will Create on Save", "Not Created Yet"],
-    [true, "AGENTS.md", "Live Draft Preview", "Updated Unknown"],
-    [true, "SOUL.md", "Will Create on Save", "Not Created Yet"],
+    [false, null, "Saved", "Update time unknown"],
+    [true, null, "Will create on save", "Not created yet"],
+    [true, "AGENTS.md", "Live draft", "Update time unknown"],
+    [true, "SOUL.md", "Will create on save", "Not created yet"],
   ] as const)(
     "opens a sanitized document with current metadata (missing %s, conflict %s)",
     async (missing, conflict, status, updated) => {
@@ -152,14 +152,9 @@ describe.runIf(browserMode)("agent file preview", () => {
       const shown = afterOwnTransition(modal, "overlay-after-show");
       await userEvent.click(requireButton(".agent-file-header .agent-file-actions button"));
       await shown;
-      expect(container.querySelector(".md-preview-dialog__path")?.textContent?.trim()).toBe(
-        "AGENTS.md",
-      );
-      expect(container.querySelector(".md-preview-dialog__chip strong")?.textContent).toBe(status);
+      expect(container.querySelector(".md-preview-dialog__path")).toBeNull();
+      expect(container.querySelector(".md-preview-dialog__chip")?.textContent?.trim()).toBe(status);
       expect(container.querySelector(".md-preview-dialog__meta")?.textContent).toContain(updated);
-      expect(container.querySelector(".md-preview-dialog__eyebrow span")?.textContent?.trim()).toBe(
-        "Markdown Preview",
-      );
       const reader = container.querySelector(".md-preview-dialog__reader")!;
       expect(reader.querySelector("img")?.getAttribute("src")).toBe(
         "https://example.invalid/image.png",
@@ -208,7 +203,6 @@ describe.runIf(browserMode)("agent file preview", () => {
       for (let opening = 0; opening < 2; opening += 1) {
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
         preview.focus();
-        // Opening animations may start after dialog.open becomes true.
         const shown = afterOwnTransition(modal, "overlay-after-show");
         await userEvent.keyboard("{Enter}");
         await shown;
@@ -245,7 +239,6 @@ describe.runIf(browserMode)("agent file preview", () => {
         expect(modal.isConnected).toBe(true);
 
         if (action === "edit") {
-          // Keyboard input must follow the returned focus; filling the locator would hide the bug.
           await userEvent.keyboard("-continued");
           expectedDraft += "-continued";
           expect(textarea.value).toBe(expectedDraft);
@@ -281,15 +274,13 @@ describe.runIf(browserMode)("agent file preview", () => {
       await userEvent.click(preview);
       await shown;
       expect(dialog.open).toBe(true);
-      const identity = container.querySelector<HTMLElement>(".md-preview-dialog__header-main")!;
+      const identity = container.querySelector<HTMLElement>(".md-preview-dialog__title")!;
       const actions = container.querySelector<HTMLElement>(".md-preview-dialog__actions")!;
       const meta = container.querySelector<HTMLElement>(".md-preview-dialog__meta")!;
       const essentialChips = meta.querySelectorAll<HTMLDivElement>('[data-priority="essential"]');
-      const secondaryMetadata = meta.querySelectorAll<HTMLElement>(
-        '[data-priority="secondary"], .md-preview-dialog__chip > span',
-      );
+      const secondaryMetadata = meta.querySelectorAll<HTMLElement>('[data-priority="secondary"]');
       expect(essentialChips).toHaveLength(3);
-      expect(secondaryMetadata).toHaveLength(4);
+      expect(secondaryMetadata).toHaveLength(3);
       const body = container.querySelector<HTMLElement>(".md-preview-dialog__body")!;
       const normalInset = getComputedStyle(body).paddingInlineStart;
       const footer = container.querySelector<HTMLElement>(".md-preview-dialog__footer")!;

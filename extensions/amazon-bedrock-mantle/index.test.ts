@@ -4,11 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import bedrockMantlePlugin from "./index.js";
 
 const env = { AWS_BEARER_TOKEN_BEDROCK: "test-token", AWS_REGION: "us-east-1" };
+const getTokenProvider = vi.hoisted(() => vi.fn());
+vi.mock("@aws/bedrock-token-generator", () => ({ getTokenProvider }));
 
 describe("amazon-bedrock-mantle provider plugin", () => {
   let provider: Awaited<ReturnType<typeof registerSingleProviderPlugin>>;
   beforeEach(async () => {
     vi.restoreAllMocks();
+    getTokenProvider.mockReset().mockReturnValue(async () => "synthetic-iam-token");
     provider = await registerSingleProviderPlugin(bedrockMantlePlugin);
   });
   afterEach(() => vi.useRealTimers());
@@ -40,6 +43,28 @@ describe("amazon-bedrock-mantle provider plugin", () => {
         }),
       ).toEqual({ apiKey: "fixture-token" });
       expect(fetchSpy).not.toHaveBeenCalled();
+      expect(getTokenProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["chat", "decision"] as const)(
+    "prepares %s ambient AWS credentials",
+    async (capability) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1000);
+      const prepare = provider.prepareRuntimeAuthV2;
+      assert(prepare, "expected capability-aware auth hook");
+      expect(
+        await prepare({
+          capability,
+          provider: "amazon-bedrock-mantle",
+          modelId: "fixture-model",
+          model: { id: "fixture-model", provider: "amazon-bedrock-mantle" },
+          apiKey: "__aws_sdk_auth__",
+          authMode: "aws-sdk",
+          env,
+        }),
+      ).toEqual({ apiKey: "synthetic-iam-token", expiresAt: 7201000 });
     },
   );
 
@@ -102,6 +127,25 @@ describe("amazon-bedrock-mantle provider plugin", () => {
     expect(oss).not.toHaveProperty("baseUrl");
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "uses Messages for listed %s only",
+    async (id) => {
+      mockModels([{ id: `anthropic.${id}` }]);
+      const result = await catalog({}, `test-${id}`);
+      assert(result && "provider" in result);
+      expect(result.provider.models.filter((m) => m.id.endsWith("-5-6"))).toMatchObject([
+        {
+          id: `anthropic.${id}`,
+          api: "anthropic-messages",
+          input: ["text", "image"],
+          params: { canonicalModelId: id },
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        },
+      ]);
+    },
+  );
+
   it("provides a custom stream only for Mantle Anthropic models", () => {
     const createStream = (modelId: string, api: string) =>
       provider.createStreamFn?.({
@@ -137,6 +181,35 @@ describe("amazon-bedrock-mantle provider plugin", () => {
         } as never);
         expect(normalized?.cost).toEqual(expectedCost);
       }
+    },
+  );
+
+  it.each([
+    {
+      id: "claude-opus-5-6",
+      configuredCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    },
+    {
+      id: "claude-sonnet-5-6",
+      configuredCost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    },
+    {
+      id: "claude-opus-5-5",
+      configuredCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    },
+    {
+      id: "claude-sonnet-5-5",
+      configuredCost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    },
+  ])(
+    "keeps the configured price of $id instead of forcing its 5.0 sibling's",
+    ({ id, configuredCost }) => {
+      const normalized = provider.normalizeResolvedModel?.({
+        provider: "amazon-bedrock-mantle",
+        modelId: `anthropic.${id}`,
+        model: { params: { canonicalModelId: id }, cost: configuredCost },
+      } as never);
+      expect(normalized?.cost ?? configuredCost).toEqual(configuredCost);
     },
   );
 });

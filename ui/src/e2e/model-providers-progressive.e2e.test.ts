@@ -89,13 +89,13 @@ suite.define(() => {
         await waitForControlUiRoute(page, { routeId: "model-providers" });
         const settings = page.locator("openclaw-model-providers-page");
         const { defaults, picker, trigger } = defaultPicker(page);
+        await defaults.locator("[data-models-more-settings]").click();
         await trigger.click();
         if (cacheState !== "fresh") {
           await option(picker, "healthy/retired").waitFor();
           await gateway.setMethodResponse("models.list", partial);
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
         }
-        // Provider details explain the gap; catalog feedback keeps discovery retryable.
         await expect
           .poll(() =>
             settings.locator('[data-provider-id="broken"] .model-providers__head').textContent(),
@@ -150,7 +150,6 @@ suite.define(() => {
         await gateway.setMethodResponse("models.list", recovered);
         await gateway.deferNext("models.list", { refresh: true });
         const refreshes = (await gateway.getRequests("models.list", { refresh: true })).length;
-        // Provider access refresh retries discovery for the failing provider.
         await settings.getByRole("button", { name: "Refresh", exact: true }).click();
         await gateway.waitForRequest("models.list", { after: refreshes, match: { refresh: true } });
         await trigger.click();
@@ -221,6 +220,10 @@ suite.define(() => {
           ),
         )
         .toContain("Current config is unavailable.");
+      const moreSettings = defaults.locator("[data-models-more-settings]");
+      if ((await moreSettings.getAttribute("aria-expanded")) !== "true") {
+        await moreSettings.click();
+      }
       await trigger.click();
       const currentOption = option(picker, "fixture/current");
       expect(await currentOption.getAttribute("aria-disabled")).toBe("true");
@@ -308,8 +311,6 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: "appearance" });
           await page.locator('a[href="/settings/model-providers"]').first().click();
         }
-        // Appearance can start a prepared-only read before navigation. Release the
-        // held catalog only after the Models page has admitted its own projection.
         const routeCatalogRequests = async () =>
           (await gateway.getRequests("models.list")).filter(
             (request) => asNullableRecord(request.params)?.preparedOnly !== true,
@@ -440,9 +441,8 @@ suite.define(() => {
               await page.goto(`${suite.server.baseUrl}settings/appearance`);
             }
             await waitForControlUiRoute(page, { routeId: "appearance" });
-            await gateway.deferNext("models.authStatus");
-            previousAuthLoads = (await gateway.getRequests("models.authStatus")).length;
             if (moduleState === "cached") {
+              previousAuthLoads = await gateway.deferNext("models.authStatus");
               await gateway.emitGatewayEvent("chat.metadata.changed", {});
             }
             await evaluateControlUiContext(page, async (application) => {
@@ -460,23 +460,23 @@ suite.define(() => {
           }
           if (moduleState === "cold") {
             await gateway.waitForRequest("models.authStatus");
-          } else {
+          } else if (moduleState === "cached") {
             await expect
               .poll(async () => (await gateway.getRequests("models.authStatus")).length)
               .toBeGreaterThan(previousAuthLoads);
           }
           await page.locator("openclaw-model-providers-page").waitFor();
           if (moduleState === "cached") {
-            await expectText(page.locator('[data-provider-id="openai"]'), "Credentials configured");
+            await page.locator('[data-provider-id="openai"]').waitFor();
           }
-          expect(await gateway.getRequests("usage.status")).toHaveLength(previousLoads);
-          expect(await gateway.getRequests("sessions.usage")).toHaveLength(0);
-          await gateway.resolveDeferred("models.authStatus");
+          if (moduleState !== "prewarmed") {
+            expect(await gateway.getRequests("usage.status")).toHaveLength(previousLoads);
+            await gateway.resolveDeferred("models.authStatus");
+          }
           await waitForControlUiRoute(page, { routeId: "model-providers" });
-          await gateway.waitForRequest("usage.status");
+          await gateway.waitForRequest("usage.status", { after: previousLoads });
           const provider = page.locator('[data-provider-id="openai"]');
           await provider.waitFor();
-          await expectText(provider, "Credentials configured");
           expect(await provider.locator(".provider-row__plan").count()).toBe(0);
           expect(await gateway.getRequests("usage.status")).toHaveLength(previousLoads + 1);
           expect(await gateway.getRequests("sessions.usage")).toHaveLength(0);

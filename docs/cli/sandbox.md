@@ -5,19 +5,14 @@ read_when: "You are managing sandbox runtimes or debugging sandbox/tool-policy b
 status: active
 ---
 
-Manage sandbox runtimes for isolated agent execution: Docker/Podman containers, SSH targets, or OpenShell backends.
+# `openclaw sandbox`
 
-[`openclaw agent exec`](/cli/agent#agent-exec) preserves a sandbox selected by the inherited config or `--config`, including its execution routing. Without a configured sandbox, its defaults allow full Gateway-host execution and restrict filesystem tools to `--cwd`. `--isolated` and `--auth-env-only` skip config inheritance and use those defaults.
+List, rebuild, and inspect the sandboxes that agents run in: Docker or Podman containers, SSH targets, or
+OpenShell.
 
 ## Commands
 
 ### `openclaw sandbox list`
-
-List sandbox runtimes with status, backend, config match, age, idle time, and associated session/agent.
-
-For configured plugin-provided backends such as OpenShell, the CLI loads the
-owning backend plugin before checking live runtime status. Browser-only
-operations do not require backend plugin activation.
 
 ```bash
 openclaw sandbox list
@@ -25,104 +20,64 @@ openclaw sandbox list --browser  # browser containers only
 openclaw sandbox list --json
 ```
 
+Shows each sandbox with its status, backend, config match, age, idle time, and session or agent. If Docker is not
+available, status is unknown (`running` and `imageMatch` are `null` in JSON).
+
 ### `openclaw sandbox recreate`
 
-Remove sandbox runtimes to force recreation with current config. Runtimes are recreated automatically the next time the agent is used.
+Remove sandboxes so that they are built again with your current config the next time the agent runs.
 
 ```bash
 openclaw sandbox recreate --all
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "agent:main:main"
 openclaw sandbox recreate --browser --all      # only browser containers
-openclaw sandbox recreate --all --force        # skip confirmation
 ```
 
-Options:
+Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 
-- `--all`: recreate all sandbox containers
-- `--session <key>`: recreate the runtime with this exact scope key (as shown by `sandbox list`); no short-name expansion
-- `--agent <id>`: recreate runtimes for one agent (matches `agent:<id>` and `agent:<id>:*`)
-- `--browser`: only affect browser containers
-- `--force`: skip the confirmation prompt
+| Flag              | Effect                                                    |
+| ----------------- | --------------------------------------------------------- |
+| `--all`           | Recreate every sandbox.                                   |
+| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
+| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
+| `--browser`       | Only browser containers.                                  |
+| `--force`         | Skip the confirmation.                                    |
 
-Pass exactly one of `--all`, `--session`, or `--agent`.
+<Warning>
+For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The
+next run copies your local workspace again.
+</Warning>
 
-Recreation requires exclusive offline ownership of the selected state directory.
-If its Gateway is running, the command refuses before inspecting or removing
-runtimes. Stop the Gateway through its service owner, wait for ownership to
-release, then rerun the command. Offline ownership stays held through confirmation
-and accepted teardown; a starting Gateway waits until cleanup settles. `--force`
-does not bypass this ownership check.
-
-See [local state owner routing](/gateway/protocol/versioning#local-state-owner-routing)
-for owner discovery, refusal states, and compatibility boundaries.
-
-Scoped recreation selects registry entries before inspecting their backends. An
-unrelated runtime on another Podman connection or an unavailable backend does not
-block `--session` or `--agent`. The selected runtime still requires its recorded
-target to be active and reachable; `--force` only skips the confirmation prompt.
-Browser-only recreation does not inspect regular sandbox runtimes.
-
-When recorded Podman targets differ, an unscoped `sandbox list` can still fail its
-target check. Restore the affected runtime's original connection, use its known
-exact scope key with `recreate --session`, and review the preview before confirming.
-If you do not know the exact scope, keep the registry intact; do not guess a key,
-broaden to `--all`, or rewrite its recorded target to bypass validation.
-
-For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
+The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
+restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
+to `--all`.
 
 ### `openclaw sandbox recover`
 
-When a newly generated guest file exceeds the 64 MiB reconciliation limit, its
-pending checkpoint is preserved and later messages cannot prepare the workspace.
-When that file is eligible for recovery, the local workspace error includes the
-exact recovery command and asks for a Gateway administrator. Use explicit
-recovery to move that selected file out of synchronization without losing its
-bytes:
+New or changed files larger than 64 MiB stay in the sandbox and are not copied to your workspace. The session
+lists them. Open **Files**, browse to the path, and choose **Download**.
+
+If all changes together exceed 768 MiB, they are not saved until you move some files out. The error includes the
+command to run:
 
 ```bash
 openclaw sandbox recover --session agent:main:dashboard:example --path artifacts/archive.tgz
 ```
 
-The command routes to the running Gateway with administrator authorization, or
-holds exclusive state ownership when run offline. It pauses the selected local
-sandbox while moving the file and leaves other source edits and the pending
-checkpoint intact. Retry the session afterward to settle the remaining changes;
-repeat for another oversized file if needed.
+This moves one file to
+`<state-dir>/workspace-recovery/<worktree-id>/<recovery-id>/<original-path>` and prints the path. Then retry the
+session. Repeat for another file if the total is still too large. OpenClaw does not delete recovered files, so
+clean them up yourself.
 
-Recovery also works across filesystem mounts: it copies, syncs, and verifies the
-file before removing the source when a rename cannot cross the mount boundary.
+- Only new regular files qualify. Files that were already in the workspace, Git metadata, symlinks, and hardlinks are refused. Remote-worker workspaces are not supported.
+- If the command is interrupted, check the destination, then run it again with `--recovery-id <uuid>`.
+- `--json` returns the destination, byte count, and recovery ID.
 
-Only new retained regular files larger than 64 MiB qualify. Already-admitted source
-files, excluded caches, Git metadata, symlinks, and hardlinks are refused. This
-command does not increase limits, change ignore rules, delete files, or reset the
-workspace. Remote-worker workspaces and already-staged reconciliation receipts
-are not supported by this recovery operation.
-
-The checkout-root `.openclaw/tmp/` scratch directory is excluded from workspace
-synchronization, including recovery of older pending results. Toolchains and
-temporary files there stay in the runtime that created them and do not need this
-command. Save files that must synchronize outside that scratch directory.
-
-Recovered files live under
-`<state-dir>/workspace-recovery/<worktree-id>/<recovery-id>/<original-path>`,
-outside synchronization and automatic worktree cleanup. The command prints the
-exact destination; you own its subsequent storage and cleanup. Use the preserved
-file directly or move it to storage appropriate for its purpose rather than
-copying it back into the synchronized workspace unchanged.
-
-A recovery ID is printed before relocation. If a response is interrupted, inspect
-that destination first, then reuse the ID with `--recovery-id <uuid>`. A completed
-move is reported again without replacing files. If both source and destination
-exist, recovery refuses further mutation so you can inspect both copies.
-`--json` returns the destination, byte count, and recovery ID; supply your own
-`--recovery-id` when a machine caller must know the ID before dispatch.
+To avoid the limits, write temporary build output to `.openclaw/tmp/` in the checkout root. That directory is
+never copied to your workspace.
 
 ### `openclaw sandbox explain`
-
-Inspect the effective sandbox mode/scope/workspace access, sandbox tool policy, and elevated-tool gates (with fix-it config key paths).
-
-The report keeps `workspaceRoot` as the configured sandbox root and separately shows the effective host workspace, backend runtime workdir, and Docker mount table. For `workspaceAccess: "rw"`, the effective host workspace is the agent workspace rather than a directory below `workspaceRoot`.
 
 ```bash
 openclaw sandbox explain
@@ -131,45 +86,37 @@ openclaw sandbox explain --agent work
 openclaw sandbox explain --json
 ```
 
-Unlike `recreate --session`, this accepts short session names (for example `main`) and channel-prefixed aliases (for example `telegram:slash:123`) and expands them against the resolved agent. The `main` alias uses the configured `session.mainKey`.
-An explicit `--agent` is sufficient for multi-agent fleets with no implicit owner; sandbox explanation does not require or guess a default first.
-Channel inference describes the applicable elevated-tool configuration; it does not establish sender authorization.
+Shows the sandbox mode, scope, workspace access, mounts, tool policy, and elevated-tool settings that apply, with
+the config keys to change. **Refused bind mounts** (`sandbox.refusedBinds` in JSON) lists binds that OpenClaw will
+not create.
+
+`--session` also accepts short names such as `main` and channel names such as `telegram:slash:123`.
 
 ## Why recreate is needed
 
-Updating sandbox config does not affect running containers: existing runtimes keep their old settings, and idle runtimes are only pruned after `prune.idleHours` (default 24h). Regularly used agents can keep stale runtimes alive indefinitely. `openclaw sandbox recreate` removes the old runtime so the next use rebuilds it from current config.
+A config change does not affect existing sandboxes. An agent that you use often can keep an old one
+indefinitely.
 
-<Tip>
-Prefer `openclaw sandbox recreate` over manual backend-specific cleanup. It uses the Gateway's runtime registry and avoids mismatches when scope or session keys change.
-</Tip>
+<a id="common-triggers" />
 
-## Common triggers
+Run `openclaw sandbox recreate --all` after you change:
 
-Run `openclaw sandbox recreate --all` after any of these changes:
+- the image: `agents.defaults.sandbox.docker.image`
+- any other key under `agents.defaults.sandbox.*`, including `ssh.*` and `setupCommand`
+- OpenShell settings: `plugins.entries.openshell.config.{from,mode,policy}`
 
-- Container sandbox image update: `agents.defaults.sandbox.docker.image`
-- Sandbox config: `agents.defaults.sandbox.*`
-- SSH target/auth: `agents.defaults.sandbox.ssh.{target,workspaceRoot,identityFile,certificateFile,knownHostsFile,identityData,certificateData,knownHostsData}`
-- OpenShell source/policy/mode: `plugins.entries.openshell.config.{from,mode,policy}`
-- `setupCommand` — `--agent <id>` recreates one agent instead of all
-
-<Note>
-Runtimes are automatically recreated when the agent is next used.
-</Note>
+Do not remove containers by hand.
 
 ## Registry migration
 
-Sandbox runtime metadata lives in the shared SQLite state database. Older installs may have legacy registry files that regular reads no longer rewrite:
-
-- `~/.openclaw/sandbox/containers.json`
-- `~/.openclaw/sandbox/browsers.json`
-- one JSON shard per container/browser under `~/.openclaw/sandbox/containers/` or `~/.openclaw/sandbox/browsers/`
-
-Run `openclaw doctor --fix` to migrate valid legacy entries into SQLite. Invalid legacy files are quarantined so a corrupt old registry cannot hide current runtime entries.
+Older versions stored sandbox records in `~/.openclaw/sandbox/`. Run `openclaw doctor --fix` to migrate them.
 
 ## Configuration
 
-Sandbox settings live in `~/.openclaw/openclaw.json` under `agents.defaults.sandbox` (per-agent overrides go in `agents.entries.*.sandbox`):
+[`openclaw agent exec`](/cli/agent#agent-exec) runs commands on the host without a sandbox unless your config turns sandboxing on.
+
+Sandbox settings are in `~/.openclaw/openclaw.json` under `agents.defaults.sandbox`. Set them for one agent in
+`agents.entries.*.sandbox`:
 
 ```jsonc
 {
@@ -185,8 +132,8 @@ Sandbox settings live in `~/.openclaw/openclaw.json` under `agents.defaults.sand
           // ... more Docker options
         },
         "prune": {
-          "idleHours": 24, // auto-prune after 24h idle
-          "maxAgeDays": 7, // auto-prune after 7 days
+          "idleHours": 24, // remove after 24 idle hours
+          "maxAgeDays": 7, // remove after 7 days
         },
       },
     },

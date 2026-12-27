@@ -71,8 +71,8 @@ it.each([
     expect(output.repairHint).toContain("openclaw doctor --fix");
     expect(output.issues).toContainEqual(
       expect.objectContaining({
-        path: "skills.workshop",
-        message: expect.stringContaining("approvalPolicy"),
+        path: "skills",
+        message: expect.stringContaining("workshop"),
       }),
     );
     expect(fs.readFileSync(configPath, "utf8")).toBe(original);

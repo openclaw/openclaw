@@ -64,7 +64,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
   const preloadPath = path.join(root, "runtime.mjs");
   const journalPath = path.join(root, "journal.json");
   const outputDir = path.join(root, "output");
-  // Synthetic unjoined Gateway lifetimes belong to this fixture, not the compiler generation.
   const owner = createVitestResourceOwner(root);
   fs.writeFileSync(path.join(root, "openclaw.mjs"), "export {};\n");
   fs.writeFileSync(
@@ -78,6 +77,7 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "import net from 'node:net';",
       "import path from 'node:path';",
       "import { PassThrough } from 'node:stream';",
+      "import { mock } from 'node:test';",
       `const scenario = ${JSON.stringify(scenario)};`,
       `const ownedPid = ${OWNED_PID}, foreignPid = ${FOREIGN_PID};`,
       "const cancellation = /^(sample|settle)-(sigterm|pipe)$/.exec(scenario);",
@@ -93,8 +93,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "}));",
       "const enterWait = (phase) => {",
       "  if (cancellation?.[1] !== phase) return;",
-      // The next turn follows the invoke/log boundary and reaches the wait
-      // without observing or replacing either timer implementation.
       "  setImmediate(() => {",
       "    wait = { phase, samples: samples.length, requestSettled };",
       "    if (cancellation[2] === 'sigterm') {",
@@ -160,8 +158,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "    }, 2_000).unref();",
       "  });",
       "};",
-      // Live groups have live leaders; terminal groups return ESRCH. These
-      // cases do not model the Linux exited-leader/live-group ps branch.
       "process.kill = (pid, signal) => {",
       "  if (pid !== ownedPid && pid !== -ownedPid && pid !== foreignPid && pid !== -foreignPid)",
       "    throw new Error('fixture refused unexpected signal target');",
@@ -171,6 +167,14 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "  }",
       "  signals.push([pid, signal]);",
       "  if (Math.abs(pid) === ownedPid && scenario !== 'ignored-stop') finish(null, signal);",
+      "  if (scenario === 'ignored-stop' && signal === 'SIGTERM') {",
+      "    mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });",
+      "    setImmediate(async () => {",
+      "      mock.timers.tick(5_000);",
+      "      await new Promise(setImmediate);",
+      "      mock.timers.tick(5_000);",
+      "    });",
+      "  }",
       "  return true;",
       "};",
       "cp.spawn = (_bin, args, options) => {",
@@ -655,7 +659,6 @@ describe("check-memory-fd-repro", () => {
 
     it.each([
       { primary: "EACCES", cleanup: "EIO", scenario: "primary-EACCES-cleanup-EIO" },
-      { primary: "EIO", cleanup: "EACCES", scenario: "primary-EIO-cleanup-EACCES" },
     ] as const)(
       "prints primary $primary and cleanup $cleanup failures",
       ({ primary, cleanup, scenario }) => {

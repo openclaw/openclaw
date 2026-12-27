@@ -70,18 +70,25 @@ function stubXaiModels(...data: unknown[]) {
   return stubXaiFetch(() => Response.json({ data }));
 }
 
+type XaiTestAuthQuery = { credentialType?: "api_key" | "oauth" | "token" };
+
 function xaiToolContext(
   name: XaiBilledToolName,
   provider: string | undefined,
   enabled?: boolean,
   hasAuth = true,
+  credentialType: "api_key" | "oauth" = "api_key",
 ) {
+  const matches = (id: string, query?: XaiTestAuthQuery) =>
+    hasAuth &&
+    id === "xai" &&
+    (query?.credentialType === undefined || query.credentialType === credentialType);
   return {
     config: createXaiBilledToolConfig(name, enabled),
     activeModel: provider === undefined ? {} : { provider },
-    hasAuthForProvider: (id: string) => hasAuth && id === "xai",
-    resolveApiKeyForProvider: async (id: string) =>
-      hasAuth && id === "xai" ? "xai-test-key" : undefined,
+    hasAuthForProvider: (id: string, query?: XaiTestAuthQuery) => matches(id, query),
+    resolveApiKeyForProvider: async (id: string, query?: XaiTestAuthQuery) =>
+      matches(id, query) ? "xai-test-key" : undefined,
   };
 }
 
@@ -220,18 +227,22 @@ describe("xai provider plugin", () => {
     const fetchGuard: LiveModelCatalogFetchGuard = vi.fn(async () => ({
       response: Response.json({
         data: [
-          ...chatModels.toReversed(),
-          "grok-4.20-multi-agent-0309",
-          "grok-imagine-image",
-          "grok-imagine-video",
-        ].map((id) => ({ id, object: "model" })),
+          ...chatModels
+            .toReversed()
+            .map((id) => ({ id, object: "model", capabilities: { chat: true } })),
+          { id: "grok-4.20-multi-agent-0309", object: "model", capabilities: { chat: true } },
+          { id: "grok-imagine-image", object: "model", modalities: { output: ["image"] } },
+          { id: "grok-imagine-video", object: "model", modalities: { output: ["video"] } },
+        ],
       }),
       finalUrl: "https://api.x.ai/v1/models",
       release,
     }));
 
     const provider = await buildLiveXaiProvider({ apiKey: "xai-key", fetchGuard });
-    expect(provider.models.map((model) => model.id)).toEqual(chatModels);
+    expect(
+      provider.models.filter((model) => model.inference?.chat !== false).map((model) => model.id),
+    ).toEqual(chatModels);
     const fetchParams = vi.mocked(fetchGuard).mock.calls[0]?.[0];
     expect(fetchParams?.url).toBe("https://api.x.ai/v1/models");
     expect(new Headers(fetchParams?.init?.headers).get("Authorization")).toBe("Bearer xai-key");
@@ -289,6 +300,154 @@ describe("xai provider plugin", () => {
       }
     },
   );
+
+  const sourceSymbol = Symbol("profile");
+  const profileDefaults = {
+    models: [
+      { id: "grok-4.3", compat: { defaultThinkingLevel: "high", [sourceSymbol]: true } },
+      { id: "grok-4.7", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+      { id: "absent", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+    ],
+  } as const;
+
+  it.each(["api_key", "oauth", "token"] as const)(
+    "applies exact admitted defaults outside the %s catalog cache",
+    async (mode) => {
+      const subscription = mode !== "api_key";
+      if (mode === "oauth") {
+        mockXaiRuntimeOAuth();
+      }
+      const baseUrl = subscription ? proxyUrl : apiUrl;
+      const ctx = catalogContext(
+        { apiKey: "catalog-fixture", discoveryApiKey: "catalog-fixture", mode, source: "profile" },
+        { models: { providers: { xai: { baseUrl, models: [] } } } },
+      );
+      const fetchMock = stubXaiModels(
+        { id: "grok-4.3", api_backend: "responses" },
+        { id: "grok-4.3-preview", api_backend: "responses" },
+        {
+          id: "grok-4.7",
+          api_backend: "responses",
+          supports_reasoning_effort: true,
+          reasoning_efforts: ["low", "medium", "high", "xhigh"],
+        },
+      );
+      for (const enabled of [true, false]) {
+        const request = { ...ctx, manifestModelDefaults: enabled ? profileDefaults : undefined };
+        for (const hook of [registeredProvider.staticCatalog, registeredProvider.catalog]) {
+          const result = await hook?.run(request);
+          assert(result && "provider" in result);
+          const { provider } = result;
+          expect(provider.baseUrl).toBe(baseUrl);
+          const live = hook === registeredProvider.catalog;
+          const account = live && subscription;
+          const ids = provider.models.map((row) => row.id);
+          expect(ids).not.toContain("absent");
+          if (live) {
+            expect(ids).toContain("grok-4.3-preview");
+          }
+          const marked = provider.models.filter((row) =>
+            Reflect.has(row.compat ?? {}, sourceSymbol),
+          );
+          expect(marked.map((row) => row.id).toSorted()).toEqual(
+            !enabled ? [] : account ? ["grok-4.3"] : ["grok-4.3", "grok-4.7"],
+          );
+          const compat = (id: string) => provider.models.find((row) => row.id === id)?.compat;
+          expect(compat("grok-4.3")?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+          const frontier = compat("grok-4.7");
+          if (account) {
+            expect(frontier?.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh"]);
+            expect(frontier).not.toHaveProperty("defaultThinkingLevel");
+            expect(frontier).not.toHaveProperty("thinkingLevels");
+          } else {
+            expect(frontier?.defaultThinkingLevel).toBe(enabled ? "low" : "high");
+          }
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { supported: true, efforts: ["none", "low", "medium", "high"], account: true },
+    { supported: true, efforts: ["none", "high"], account: true },
+    { supported: true, efforts: ["unknown"], account: false },
+    { supported: false, efforts: ["high"], account: false },
+    { supported: undefined, efforts: ["high"], account: false },
+  ])(
+    "applies the Grok 4.3 default only outside a validated subscription list ($supported, $efforts)",
+    async ({ supported, efforts, account }) => {
+      mockXaiRuntimeOAuth();
+      const fetchMock = stubXaiModels({
+        id: "grok-4.3",
+        api_backend: "responses",
+        supports_reasoning_effort: supported,
+        reasoning_efforts: efforts,
+      });
+      for (const enabled of [true, false]) {
+        const result = await registeredProvider.catalog?.run({
+          ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+          manifestModelDefaults: enabled ? profileDefaults : undefined,
+        });
+        assert(result && "provider" in result);
+        expect(result.provider.models.map((row) => row.id)).toEqual(["grok-4.3"]);
+        const compat = result.provider.models[0]?.compat;
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(enabled && !account);
+        if (account) {
+          expect(compat?.supportedReasoningEfforts).toEqual(efforts);
+          expect(compat).not.toHaveProperty("thinkingLevels");
+          expect(compat).not.toHaveProperty("defaultThinkingLevel");
+        } else {
+          expect(compat?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["grok-4.7", "high", false],
+    ["grok-4.7", "high", true],
+    ["grok-4.3", "low", false],
+    ["grok-4.3", "low", true],
+  ] as const)(
+    "keeps ambiguous %s subscription rows unmarked (default %s, listed first %s)",
+    async (id, level, first) => {
+      mockXaiRuntimeOAuth();
+      const model = { id, api_backend: "responses" };
+      const listed = {
+        ...model,
+        supports_reasoning_effort: true,
+        reasoning_efforts: ["low", "medium"],
+      };
+      stubXaiModels(...(first ? [listed, model] : [model, listed]));
+      const result = await registeredProvider.catalog?.run({
+        ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+        manifestModelDefaults: profileDefaults,
+      });
+      assert(result && "provider" in result);
+      const levels = result.provider.models.map(({ compat }) => {
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(false);
+        return compat?.defaultThinkingLevel;
+      });
+      expect(levels).toStrictEqual(first ? [undefined, level] : [level, undefined]);
+    },
+  );
+
+  it("lets a known subscription model's listed efforts replace its bundled profile", async () => {
+    mockXaiRuntimeOAuth();
+    stubXaiModels({
+      id: "grok-4.7",
+      api_backend: "responses",
+      supports_reasoning_effort: true,
+      reasoning_efforts: ["low", "high", "xhigh"],
+    });
+    const { result } = await runXaiCatalog();
+    const compat = result.models.find((entry) => entry.id === "grok-4.7")?.compat;
+    expect(compat).toMatchObject({ supportedReasoningEfforts: ["low", "high", "xhigh"] });
+    expect(compat).not.toHaveProperty("thinkingLevels");
+    expect(compat).not.toHaveProperty("defaultThinkingLevel");
+  });
 
   it("uses the Grok OAuth proxy catalog for xAI OAuth discovery", async () => {
     mockXaiRuntimeOAuth();
@@ -457,6 +616,79 @@ describe("xai provider plugin", () => {
       });
 
       expect(tool).toEqual(expected ? expect.objectContaining({ name: toolName }) : null);
+      if (expected) {
+        const next = factory(xaiToolContext(toolName, "xai", true));
+        assert(tool && next && !Array.isArray(tool) && !Array.isArray(next));
+        expect(next.parameters).toBe(tool.parameters);
+        expect(next.execute).not.toBe(tool.execute);
+      }
+    });
+  });
+
+  describe("Grok OAuth subscription exposure", () => {
+    it.each([
+      ["x_search on a non-xAI model", "x_search", "anthropic", undefined, true],
+      ["x_search explicitly disabled", "x_search", "anthropic", false, false],
+      ["x_search without an active provider", "x_search", undefined, undefined, false],
+      [
+        "code_execution keeps cross-provider opt-in",
+        "code_execution",
+        "anthropic",
+        undefined,
+        false,
+      ],
+    ] as const)("%s", (_label, toolName, provider, enabled, expected) => {
+      const tool = billedToolFactory(toolName)(
+        xaiToolContext(toolName, provider, enabled, true, "oauth"),
+      );
+      expect(tool).toEqual(expected ? expect.objectContaining({ name: toolName }) : null);
+    });
+
+    function subscriptionContext(oauthToken: string | undefined) {
+      return {
+        config: createXaiBilledToolConfig("x_search"),
+        activeModel: { provider: "anthropic" },
+        hasAuthForProvider: (id: string, query?: XaiTestAuthQuery) =>
+          id === "xai" && (query?.credentialType !== "oauth" || oauthToken !== undefined),
+        resolveApiKeyForProvider: async (id: string, query?: XaiTestAuthQuery) =>
+          id !== "xai" ? undefined : query?.credentialType === "oauth" ? oauthToken : "xai-paid",
+      };
+    }
+
+    it("searches with the OAuth credential instead of a paid key on a non-xAI model", async () => {
+      const fetchMock = stubXaiFetch(() =>
+        Response.json({
+          output: [
+            { type: "message", content: [{ type: "output_text", text: "subscription result" }] },
+          ],
+          citations: ["https://x.com/openclaw/status/1"],
+        }),
+      );
+      const tool = billedToolFactory("x_search")(subscriptionContext("xai-oauth-token"));
+      assert(tool && !Array.isArray(tool), "Expected the subscription X search tool");
+
+      const result = await tool.execute("oauth-x-search", { query: "openclaw" });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      const target = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      expect(target).toBe("https://api.x.ai/v1/responses");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer xai-oauth-token");
+      expect(JSON.stringify(result)).toContain("subscription result");
+    });
+
+    it("never falls back to a paid key when the OAuth credential cannot resolve", async () => {
+      const fetchMock = stubXaiFetch(() => Response.json({}));
+      const context = subscriptionContext("xai-oauth-token");
+      const tool = billedToolFactory("x_search")(context);
+      assert(tool && !Array.isArray(tool), "Expected the subscription X search tool");
+      context.resolveApiKeyForProvider = async (id, query) =>
+        id === "xai" && query?.credentialType !== "oauth" ? "xai-paid" : undefined;
+
+      const result = await tool.execute("oauth-x-search-expired", { query: "openclaw" });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain("missing_xai_api_key");
     });
   });
 
@@ -516,7 +748,7 @@ describe("xai provider plugin", () => {
           Authorization: "Bearer oauth-token",
           Accept: "application/json",
           "x-grok-client-mode": "cli",
-          "x-grok-client-version": "1.0.4",
+          "x-grok-client-version": "1.0.13",
         });
         return makeResponse(status, payload);
       }),

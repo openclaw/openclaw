@@ -10,6 +10,7 @@ import {
 } from "../../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../../agents/harness/registry.test-support.js";
 import * as completionOwner from "../../agents/subagents/registry/subagent-registry-lifecycle-completion.js";
+import { subagentRegistryLog } from "../../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -71,8 +72,8 @@ const writeFault = useSqliteWorkerFault([
 ]);
 
 const registryGateway = vi.hoisted(() => vi.fn<typeof callGateway>());
-vi.mock("../server-recovery-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server-recovery-runtime-context.js")>()),
+vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest: () => registryGateway,
 }));
 
@@ -197,7 +198,6 @@ async function registerCollector(id: string, sessionKey = key, agentId = "main",
 
 afterEach(async () => {
   writeFault.disable();
-  // Preserve failures from the accepted prefix before imports can retire their entries.
   try {
     await settleSubagentRegistryPersistenceWork();
   } finally {
@@ -468,7 +468,6 @@ test("reset cannot publish while a terminal completion owns an awaited capture",
   const cleaned = waitForRegistryPublication(() =>
     Boolean(subagentRuns.get(id)?.cleanupCompletedAt),
   );
-  // Leave producer metadata absent to hold the completion lock during transcript capture.
   emitLifecycle(id, { phase: "end", endedAt: Date.now() });
   await entered.promise;
   const original = readSession();
@@ -489,7 +488,6 @@ test.each([false, true])("settled kill retains cleanup revocation (reset: %s)", 
   await registerCollector(id);
   let successor: ReturnType<typeof loadSessionEntry>;
   let lateEndedAt = 0;
-  // The kill owner holds its claim across both completions; the kill confirms when it settles.
   await withSubagentKillOwner(id, async () => {
     const claim = expectDefined(
       await claimSubagentRunKill({
@@ -500,7 +498,6 @@ test.each([false, true])("settled kill retains cleanup revocation (reset: %s)", 
       }),
       "retained cancellation claim",
     );
-    // Keep the original session available so the no-reset case proves live cleanup authority.
     registryGateway.mockRejectedValue(new Error("cleanup transport unavailable"));
     const complete = completionOwner.completeSubagentRunAttempt;
     const emitKilledCompletion = async (endedAt: number) => {
@@ -511,7 +508,6 @@ test.each([false, true])("settled kill retains cleanup revocation (reset: %s)", 
         return completion;
       });
       emitLifecycle(id, { phase: "end", aborted: true, stopReason: "aborted", endedAt });
-      // Row publication precedes terminal effects and the retained session's release.
       await (
         await observed.promise
       ).completion;
@@ -540,8 +536,15 @@ test.each([false, true])("settled kill retains cleanup revocation (reset: %s)", 
 
 test("reset persists suppression after a rejected cleanup write", async () => {
   await request("sessions.delete");
+  const warning = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
   writeFault.enable();
-  await expect(testing.sweepOnceForTests()).rejects.toThrow("revocation write rejected");
+  await testing.sweepOnceForTests();
+  expect(warning).toHaveBeenCalledWith("subagent sweep skipped a run; retrying next sweep", {
+    runId,
+    error: expect.objectContaining({
+      message: expect.stringContaining("revocation write rejected"),
+    }),
+  });
   expect(subagentRuns.get(runId)?.execution.suppressSessionEffects).not.toBe(true);
   expect(subagentRuns.get(runId)?.collectorLaunchCleanupPending).toBe(true);
   expectSuppression(runId, false);

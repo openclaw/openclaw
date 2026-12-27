@@ -27,7 +27,6 @@ it("keeps updater bridges usable while the independent Control UI build is publi
   const originalRead = fs.readFileSync;
   const read = vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
     if (file === path.join(dist, "candidate-0.mjs") && !published) {
-      // Publish after the runtime owner has collected its module paths, as in build-all.
       fs.rmSync(retired, { recursive: true });
       fs.renameSync(output, retired);
       fs.renameSync(staging, output);
@@ -51,6 +50,6 @@ it("keeps updater bridges usable while the independent Control UI build is publi
   )!;
   const legacy = await import(pathToFileURL(path.join(dist, chunk.path)).href);
   for (const { exported, origin } of chunk.exports) {
-    expect(legacy[exported]()).toBe(origin.symbol);
+    expect(await legacy[exported]()).toBe(origin.symbol);
   }
 });

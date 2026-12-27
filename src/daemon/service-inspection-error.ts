@@ -2,7 +2,6 @@ import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { UPDATE_PREFLIGHT_DETAILS } from "../infra/update-preflight-details.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 
-/** Native probe facts are diagnostic only; they never grant lifecycle authority. */
 const SERVICE_INSPECTION_MESSAGES = {
   "service-membership-unverified": UPDATE_PREFLIGHT_DETAILS["service-membership-unverified"],
   "service-ancestry-unverified": UPDATE_PREFLIGHT_DETAILS["service-ancestry-unverified"],
@@ -19,7 +18,7 @@ const SERVICE_INSPECTION_MESSAGES = {
   "windows-task-inspection-failed":
     "Effective Scheduled Task service command could not be inspected. Verify that Windows Task Scheduler is available and that this account can query the task, then run openclaw gateway status --deep before retrying.",
   "launchd-gui-domain-unavailable":
-    "The launchd GUI domain is unavailable for this account. Manage its LaunchAgent from the target user's logged-in macOS desktop session.",
+    "Could not inspect the macOS launchd GUI domain for this account; it may be missing or inaccessible. From the Gateway owner's account, check launchctl print gui/$(id -u). If the domain is missing, log in to the macOS desktop as that user, then retry over SSH. SSH alone does not create a GUI session.",
   "launchd-system-domain-unavailable":
     "The launchd system domain cannot be queried by this account. Ask root to inspect it with sudo launchctl print system/<label>. OpenClaw manages user LaunchAgents, not custom system LaunchDaemons.",
   "launchd-system-owned":
@@ -114,11 +113,10 @@ const SERVICE_OWNERSHIP_REFUSALS = {
   "systemd-unit-changed":
     "The systemd Gateway unit identity changed after inspection; refusing service activation. Run openclaw gateway status --deep and inspect its current definition.",
   "systemd-competing-managers":
-    "Both user and system systemd units own this Gateway name. Run openclaw doctor interactively to inspect the competing supervisors before maintenance.",
+    "Both user and system Gateways point to the same database. Keep one service or set up separate data folders before trying again.",
   "launchd-system-owned": SERVICE_INSPECTION_MESSAGES["launchd-system-owned"],
 } as const;
 
-/** An observed ownership decision must never become diagnostic fallback authority. */
 export class ServiceOwnershipRefusalError extends Error {
   constructor(
     readonly reason: keyof typeof SERVICE_OWNERSHIP_REFUSALS,
@@ -127,6 +125,31 @@ export class ServiceOwnershipRefusalError extends Error {
     super(message);
     this.name = "ServiceOwnershipRefusalError";
   }
+}
+
+export type SystemdServiceAccountMismatch = {
+  unitName: string;
+  unitPath: string;
+  serviceUser: string;
+  programArguments: string[];
+  workingDirectory: string;
+};
+
+export class SystemdServiceAccountRefusalError extends ServiceOwnershipRefusalError {
+  constructor(readonly mismatch: SystemdServiceAccountMismatch) {
+    super("systemd-account-refused");
+  }
+}
+
+export function findSystemdServiceAccountMismatch(
+  error: unknown,
+): SystemdServiceAccountMismatch | undefined {
+  for (const candidate of collectNestedErrorCandidates(error)) {
+    if (candidate instanceof SystemdServiceAccountRefusalError) {
+      return candidate.mismatch;
+    }
+  }
+  return undefined;
 }
 
 export function findServiceOwnershipRefusal(
@@ -146,7 +169,6 @@ export function findServiceOwnershipRefusal(
   return undefined;
 }
 
-/** Diagnostic fallback cannot hide unsettled native work or an ownership refusal. */
 export function assertServiceInspectionFallbackAllowed(error: unknown): void {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
@@ -162,7 +184,6 @@ export type SystemdServiceStartRefusal = {
   message: string;
 };
 
-/** A known native start restriction must not collapse into unavailable inspection. */
 export class ServiceStartRefusalError extends Error {
   constructor(readonly refusal: SystemdServiceStartRefusal) {
     super(refusal.message);
@@ -183,7 +204,12 @@ export class GatewayServiceStopUnsafeError extends Error {
   override name = "GatewayServiceStopUnsafeError";
 }
 
-/** Native preparation can wrap a custody refusal alongside an authority or cleanup failure. */
+export class GatewayMaintenanceResidentChangedError extends Error {
+  constructor() {
+    super("Gateway process changed during maintenance drain");
+  }
+}
+
 export function hasGatewayServiceStopUnsafeError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (candidate) => candidate instanceof GatewayServiceStopUnsafeError,

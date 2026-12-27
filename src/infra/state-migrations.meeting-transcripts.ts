@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-// Doctor-only repair of transcript projections and the retired JSON/JSONL store.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -198,7 +197,7 @@ async function listCanonicalMeetingTranscriptExportDirs(params: {
   rootDir: string;
   env: NodeJS.ProcessEnv;
 }): Promise<string[]> {
-  const state = readMeetingTranscriptMigrationDetectionState({ env: params.env });
+  const state = await readMeetingTranscriptMigrationDetectionState({ env: params.env });
   const relativeDirs = await listLegacyMeetingTranscriptArtifactDirs(params.rootDir);
   return relativeDirs.filter((relativeDir) => {
     const selector = relativeDir.split(path.sep).join("/");
@@ -365,8 +364,6 @@ export async function migrateLegacyMeetingTranscripts(params: {
       await validateMeetingTranscriptRoot(detected.sourceDir, { allowMissing: true });
       const databaseOptions = { env: { ...env, OPENCLAW_STATE_DIR: params.stateDir } };
       ensureMeetingTranscriptsSchema(databaseOptions);
-      // Repair only oversized ASCII projections before classifying exports. Keep
-      // identity/content intact; a selector conflict rolls back the entire repair.
       const repaired = runOpenClawStateWriteTransaction(
         ({ db: database }) => {
           const db = migrationDb(database);
@@ -423,7 +420,7 @@ export async function migrateLegacyMeetingTranscripts(params: {
       const relativeDirs = await listLegacyMeetingTranscriptArtifactDirs(detected.sourceDir);
       const sessionRelativeDirs = await listLegacyMeetingTranscriptSessionDirs(detected.sourceDir);
       const sessionRelativeDirSet = new Set(sessionRelativeDirs);
-      const detectionState = readMeetingTranscriptMigrationDetectionState({
+      const detectionState = await readMeetingTranscriptMigrationDetectionState({
         env: { ...env, OPENCLAW_STATE_DIR: params.stateDir },
       });
       const legacyRelativeDirs: string[] = [];
@@ -613,11 +610,6 @@ export async function migrateLegacyMeetingTranscripts(params: {
   return {
     changes: result.changes,
     warnings,
-    // Disposing this migration's own rebuildable stage bytes is advisory: when it is
-    // the only thing that went wrong, the import and the archive above are already
-    // durable, so Doctor reports them and keeps going instead of refusing over
-    // scratch it can drop. A lock the migration could not hand back still refuses,
-    // as state-migrations.lock.ts does for the same event.
     ...((result.warnings.length === 0 || result.warningDisposition === "recoverable") &&
     !releaseError &&
     warnings.length > 0

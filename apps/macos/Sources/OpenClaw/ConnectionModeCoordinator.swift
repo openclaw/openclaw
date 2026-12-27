@@ -67,6 +67,14 @@ final class ConnectionModeCoordinator {
             guard self.transition.isCurrent(applyGeneration, mode: mode) else { return }
 
         case .remote:
+            if hostsLocalGateway {
+                // A tunnel opened while hosting was off can hold the hosted Gateway's port or its
+                // widget sandbox port, and startup would attach to that listener instead of launching.
+                // Hosting is part of the tunnel configuration, so such a tunnel is stale; retire it
+                // and wait for its SSH process to exit. ensureRemoteControlTunnel reopens it below.
+                await RemoteTunnelManager.shared.retireStaleControlTunnel()
+                guard self.transition.isCurrent(applyGeneration, mode: mode) else { return }
+            }
             await self.applyLocalGateway(
                 mode: mode,
                 paused: paused,
@@ -109,6 +117,10 @@ final class ConnectionModeCoordinator {
         generation: UInt64) async
     {
         if GatewayAutostartPolicy.shouldStartGateway(mode: mode, paused: paused, hostsLocalGateway: hostsLocalGateway) {
+            if let update = GatewayProcessManager.shared.bundledUpdateTask {
+                _ = await update.result
+                guard self.transition.isCurrent(generation, mode: mode) else { return }
+            }
             GatewayProcessManager.shared.setActive(true)
             await GatewayProcessManager.shared.waitForStartupAttempt()
             guard self.transition.isCurrent(generation, mode: mode) else { return }

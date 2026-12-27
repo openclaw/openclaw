@@ -38,7 +38,6 @@ export function isTelegramHistoryEntryAfterAmbientWatermark(
   if (!watermark) {
     return true;
   }
-  // Exclusive boundary: entries at or before this point are transcript-owned.
   const { timestamp } = entry;
   const { timestampMs } = watermark;
   const hasTimestamps = timestamp !== undefined && timestampMs !== undefined;
@@ -59,6 +58,28 @@ function telegramPromptMessages(payload: Record<string, unknown> | undefined) {
 
 export function isTelegramChatWindowPromptContext(entry: TelegramPromptContextEntry): boolean {
   return entry.source === "telegram" && entry.type === "chat_window";
+}
+
+export function selectTelegramSenderMediaMessageIds(params: {
+  promptContext: readonly TelegramPromptContextEntry[];
+  senderId: string;
+  sinceMs: number;
+}): string[] {
+  return params.promptContext.flatMap((entry) =>
+    isTelegramChatWindowPromptContext(entry)
+      ? telegramPromptMessages(asOptionalRecord(entry.payload)).flatMap((message) => {
+          const messageId = message["message_id"];
+          const timestamp = message["timestamp_ms"];
+          return typeof messageId === "string" &&
+            message["sender_id"] === params.senderId &&
+            typeof message["media_ref"] === "string" &&
+            typeof timestamp === "number" &&
+            timestamp >= params.sinceMs
+            ? [messageId]
+            : [];
+        })
+      : [],
+  );
 }
 
 export function telegramPromptContextHistory(
@@ -132,7 +153,6 @@ export function selectTelegramGroupPromptContext(params: {
     if (messages.length === sourceMessages.length) {
       return [entry];
     }
-    // A clipped projection must not hide a complete transcript message.
     const {
       sessionTranscriptDedupeMessageIds: _projectionIds,
       sessionTranscriptAssistantTextDedupeKeys: _assistantTextKeys,

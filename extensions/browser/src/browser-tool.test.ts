@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import "./browser-tool.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -11,8 +12,10 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerBrowserPlugin } from "../plugin-registration.js";
+import { finishBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
+import { browserLoginForTab, getBrowserStateRuntime } from "./browser-runtime-state.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
@@ -44,6 +47,27 @@ beforeEach(resetBrowserToolMocks);
 afterEach(resetBrowserToolMocks);
 
 type ImageParams = Parameters<typeof runtime.imageResultFromFile>[0];
+function grayPng(width: number, height: number) {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+}
+
 const hostUnavailableMessage = "Browser control host is not reachable on 127.0.0.1:18791.";
 const existingSessionProfile = {
   driver: "existing-session",
@@ -259,7 +283,7 @@ it.each<{
     gatewayTimeout: 195_000,
     nodeTimeout: 190_000,
     params: { path: "/tabs/open", timeoutMs: 65_000 },
-    exactBody: { url: "https://example.com/slow", timeoutMs: 60_000 },
+    exactBody: { url: "https://example.com/slow", muted: true, timeoutMs: 60_000 },
   },
   {
     name: "default open navigation",
@@ -268,7 +292,7 @@ it.each<{
     gatewayTimeout: 190_000,
     nodeTimeout: 185_000,
     params: { path: "/tabs/open", timeoutMs: 60_000 },
-    exactBody: { url: "https://example.com/slow" },
+    exactBody: { url: "https://example.com/slow", muted: true },
   },
   {
     name: "requested download wait",
@@ -597,7 +621,7 @@ it.each(["host fallback", "failed rollback"] as const)(
         });
         expect(runtime.fetchBrowserJson).toHaveBeenLastCalledWith("/tabs/open?profile=work", {
           method: "POST",
-          body: JSON.stringify({ url: opened.url }),
+          body: JSON.stringify({ url: opened.url, muted: true }),
           timeoutMs: 60_000,
           signal: controller.signal,
         });
@@ -694,6 +718,33 @@ it.each([
     );
   },
 );
+
+it.each([
+  [{ width: 1920, height: 1080 }, 1],
+  [{ width: 1200, height: 675 }, 0],
+  [undefined, 0],
+] as const)("maps a resized %j viewport screenshot to clickCoords", async (viewport, notes) => {
+  actions.browserScreenshotAction.mockResolvedValueOnce({
+    ok: true,
+    path: "/tmp/test.png",
+    targetId: "tab-1",
+    ...(viewport && { viewport }),
+  });
+  runtime.imageResultFromFile.mockResolvedValueOnce({
+    content: [{ type: "image", data: grayPng(1200, 675), mimeType: "image/png" }],
+    details: {},
+  });
+  const result = await execute({ action: "screenshot", target: "host", targetId: "tab-1" });
+  const mapping = result.content.filter(
+    (block) => block.type === "text" && block.text.includes("clickCoords"),
+  );
+  expect(mapping).toHaveLength(notes);
+  if (notes) {
+    expect(mapping[0]).toMatchObject({
+      text: expect.stringContaining("multiply image x by 1.6 and image y by 1.6"),
+    });
+  }
+});
 
 it.each(["image sanitization", "vision text", "vision failure", "sharing failure"] as const)(
   "keeps screenshots private through %s",
@@ -1182,10 +1233,9 @@ it.each(["open"])("rejects credentialed %s URLs before dispatch", async (action)
   const tool = createBrowserTool();
   for (const target of ["host", "node"] as const) {
     for (const url of ["https://user:secret@example.com/path", "https://user:secret@"]) {
-      const error = await tool.execute("call-1", { action, target, url, targetId: "tab-1" }).then(
-        () => new Error("credentialed URL was accepted"),
-        (cause: unknown) => cause,
-      );
+      const error = await tool
+        .execute("call-1", { action, target, url, targetId: "tab-1" })
+        .catch((cause: unknown) => cause);
       expect(error).toBeInstanceOf(Error);
       expect(String(error)).not.toContain("secret");
     }
@@ -1775,7 +1825,6 @@ describe("browser tool upload inbound media fallback (#83544)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("browser observation actions and tab previews", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -1978,7 +2027,7 @@ describe("browser observation actions and tab previews", () => {
       node: "Browser Node",
       targetId: payload.targetId,
     });
-    expect(firstResultText(result)).toBe(JSON.stringify(payload, null, 2));
+    expect(firstResultText(result)).toBe(JSON.stringify(payload));
     expect(result.details).toEqual(payload);
   });
 
@@ -2010,17 +2059,20 @@ describe("browser observation actions and tab previews", () => {
   it.each<{
     format: "ai" | "aria";
     query: string;
+    name?: string;
     maxChars?: number;
     outcome: "matching" | "empty" | "capped";
   }>([
+    { format: "ai", query: "  IN\tSIGN ", outcome: "matching" },
     { format: "aria", query: "  IN\tSIGN ", outcome: "matching" },
+    { format: "aria", query: "cafe", name: "Cafe\u0301", outcome: "empty" },
     { format: "ai", query: "not found", outcome: "empty" },
-    { format: "ai", query: "sign", maxChars: 5, outcome: "capped" },
+    { format: "ai", query: "sign in", maxChars: 5, outcome: "capped" },
   ])(
     "filters $format snapshot queries with $outcome results and current stats",
-    async ({ format, query, maxChars, outcome }) => {
+    async ({ format, name = "Sign in", outcome, ...queryOptions }) => {
       const snapshotNodes = [
-        { ref: "e1", role: "button", name: "Sign in" },
+        { ref: "e1", role: "button", name },
         { ref: "e2", role: "button", name: "Sign out" },
       ];
       client.browserSnapshot.mockResolvedValueOnce({
@@ -2031,37 +2083,17 @@ describe("browser observation actions and tab previews", () => {
         ...(format === "aria"
           ? { nodes: snapshotNodes }
           : {
-              snapshot:
-                outcome === "matching"
-                  ? '- button "Sign in" [ref=e1]\n- button "Sign out" [ref=e2]'
-                  : '- button "Sign in" [ref=e1]',
-              ...(outcome === "empty"
-                ? {
-                    stats: { lines: 1, chars: 25, refs: 1, interactive: 1 },
-                  }
-                : outcome === "capped"
-                  ? {
-                      refs: { e1: { role: "button" } },
-                    }
-                  : {
-                      refs: Object.fromEntries(snapshotNodes.map((node) => [node.ref, node])),
-                      stats: { lines: 2, chars: 100, refs: 2, interactive: 2 },
-                    }),
+              snapshot: `- button ${JSON.stringify(name)} [ref=e1]\n- button "Sign out" [ref=e2]`,
+              refs: Object.fromEntries(snapshotNodes.map((node) => [node.ref, node])),
+              stats: { lines: 2, chars: 100, refs: 2, interactive: 2 },
             }),
       });
-      const result = await execute({
-        action: "snapshot",
-        query,
-        ...(outcome === "matching" ? { snapshotFormat: format } : {}),
-        ...(maxChars !== undefined ? { maxChars } : {}),
-      });
+      const result = await execute({ action: "snapshot", snapshotFormat: format, ...queryOptions });
       if (outcome === "matching") {
-        const text = result.content
-          .filter((item) => item.type === "text")
-          .map((item) => item.text)
-          .join("\n");
+        const text = firstResultText(result);
         expect(text).toContain("1 matching line");
         expect(text).toContain("[ref=e1]");
+        expect(text).toContain(name);
         expect(text).not.toContain("[ref=e2]");
         expect(result.details).toMatchObject({
           matchCount: 1,
@@ -2136,13 +2168,25 @@ it.each([{ scopes: ["operator.write"] }, { scopes: ["operator.sessions.write"] }
   },
 );
 
+const loginEvents = {
+  captureSessionEventTarget: vi.fn(async () => Object.freeze({})),
+  enqueueSessionEvent: vi.fn<OpenClawPluginApi["runtime"]["system"]["enqueueSessionEvent"]>(),
+};
+
 function registeredTool(context: OpenClawPluginToolContext) {
   const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
   registerBrowserPlugin(
     createTestPluginApi({
       registerTool,
       runtime: {
-        state: { openKeyedStore: () => ({ register: vi.fn(), entries: vi.fn() }) },
+        system: loginEvents,
+        state: {
+          openKeyedStore: () => ({
+            register: vi.fn(),
+            entries: vi.fn(),
+            withCurrent: () => ({ entries: async () => [] }),
+          }),
+        },
       } as unknown as OpenClawPluginApi["runtime"],
     }),
   );
@@ -2156,6 +2200,100 @@ function registeredTool(context: OpenClawPluginToolContext) {
   }
   return tool;
 }
+
+it("rejects a login outside an addressable panel session", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "global" });
+  await client.browserTabs.withImplementation(
+    async () => ({
+      running: true as const,
+      tabs: [{ targetId: "live", url: "https://example.test/" }],
+    }),
+    async () => {
+      await expect(
+        tool.execute("login", { action: "requestLogin", target: "host", targetId: "live" }),
+      ).rejects.toThrow("Browser panel");
+    },
+  );
+  expect(client.browserTabs).not.toHaveBeenCalled();
+});
+
+it("does not reserve or notify if stopped before the sign-in request opens", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  const browserState = getBrowserStateRuntime();
+  browserState.gatewayEvents = { emit: vi.fn(), onSessionsChanged: () => () => {} };
+  const controller = new AbortController();
+  const targetId = "interrupted";
+  loginEvents.captureSessionEventTarget.mockImplementationOnce(async () => {
+    controller.abort();
+    return Object.freeze({});
+  });
+  client.browserTabs.mockResolvedValueOnce({
+    running: true,
+    tabs: [{ targetId, url: "https://example.test/" }],
+  });
+  await expect(
+    tool.execute(
+      "reserve",
+      { action: "requestLogin", target: "host", targetId },
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(controller.signal.aborted).toBe(true);
+  expect(browserLoginForTab(targetId)).toBeUndefined();
+  expect(browserState.gatewayEvents.emit).not.toHaveBeenCalled();
+});
+
+it("hides only the sign-in tab and wakes only the requesting conversation", async () => {
+  const sessionKey = "agent:main:chat";
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey });
+  const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
+  const account = { targetId: "raw", tabId: "t1", url: "https://example.test/" };
+  const tabs = [account, { targetId: "other", url: "https://other.test/" }];
+  const call = (action: string, targetId?: string) =>
+    tool.execute(action, { action, target: "host", targetId });
+  const request = async () => {
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+    await expect(call("requestLogin", "t1")).resolves.toMatchObject({
+      details: { status: "login_requested", targetId: "raw" },
+    });
+    return expectDefined(browserLoginForTab("raw"), "sign-in request");
+  };
+  const login = await request();
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  const listed = await call("tabs");
+  expect(listed.details).toMatchObject({ tabs: [tabs[1]] });
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  await expect(call("requestLogin", "other")).rejects.toThrow("already");
+  await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");
+  expect(enqueue).not.toHaveBeenCalled();
+  const accepted = createDeferred<{ ok: true }>();
+  enqueue.mockReturnValue({
+    id: "event",
+    cancel: () => false,
+    accepted: accepted.promise,
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+  });
+  const finishing = finishBrowserLogin(sessionKey, login.id, false);
+  await expect(finishBrowserLogin(sessionKey, login.id, false)).rejects.toThrow("already");
+  expect(browserLoginForTab("raw")).toBe(login);
+  accepted.resolve({ ok: true });
+  await finishing;
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/Browser sign-in returned tab .*raw.*Check whether sign-in succeeded/),
+    expect.objectContaining({
+      sessionKey,
+      idempotencyKey: login.id,
+      expectedTarget: await capture.mock.results[0]?.value,
+    }),
+  );
+  expect(browserLoginForTab("raw")).toBeUndefined();
+  const next = await request();
+  await finishBrowserLogin(sessionKey, next.id, true);
+  expect(browserLoginForTab("raw")).toBeUndefined();
+});
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];
 const pin = { mode: "manual", node: "node-1" } as const;
@@ -2232,6 +2370,10 @@ it.each<{
     }
   }
   expect(tool.description).toContain(scenario.guidance);
+  if (scenario.browser?.allowHostControl === false) {
+    expect(tool.description).not.toContain("requestLogin");
+    expect(tool.description).toContain("Never ask for an email, password or code in chat");
+  }
   if (scenario.route === "host") {
     expect(tool.description).toContain("action=profiles");
     expect(tool.description).toContain("Do not assume a profile name");

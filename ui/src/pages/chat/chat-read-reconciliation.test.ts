@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -26,10 +27,7 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function pageHost<T extends ReturnType<typeof makeChatHost>>(host: T) {
   const { pane, state } = createTestChatPane({
@@ -125,7 +123,7 @@ it.each(
       },
       () => false,
     );
-    expect(published).not.toHaveBeenCalled();
+    expect(published).toHaveBeenCalledTimes(matching && event === "chat" ? 1 : 0);
     commitFrame?.(0);
     expect(published).toHaveBeenCalledTimes(matching ? 1 : 0);
     if (matching && event === "chat") {

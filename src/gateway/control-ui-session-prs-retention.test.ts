@@ -24,6 +24,7 @@ const loadPrs = fixture.load;
 vi.mock("../infra/git-worker.js", () => ({ runGitWorkerOperation: vi.fn() }));
 
 let cacheEpochMs = Date.now();
+let elapsedMs = 0;
 const subscriptionsToStop = new Set<ReturnType<typeof createSubscriptions>>();
 const mergedPull = pullListItem({ merged_at: "2026-07-09T10:00:00Z" });
 
@@ -85,6 +86,7 @@ function subscribe(
 }
 
 async function pollAfter(subscriptions: ReturnType<typeof subscribe>, elapsed: number) {
+  elapsedMs += elapsed;
   vi.setSystemTime(Date.now() + elapsed);
   await subscriptions.pollNow();
 }
@@ -92,6 +94,8 @@ async function pollAfter(subscriptions: ReturnType<typeof subscribe>, elapsed: n
 beforeEach(() => {
   vi.mocked(runGitWorkerOperation).mockReset();
   vi.useFakeTimers();
+  elapsedMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
   vi.stubEnv("GH_TOKEN", "");
   vi.stubEnv("GITHUB_TOKEN", "");
   cacheEpochMs += 10 * 60_000;
@@ -103,6 +107,7 @@ afterEach(async () => {
     await subscriptions.stop();
   }
   subscriptionsToStop.clear();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -210,6 +215,7 @@ describe("watched session PR retention", () => {
     const callsAtBackoff = fetchImpl.mock.calls.length;
     expect(callsAtBackoff).toBeGreaterThan(101);
     expectSnapshots(true);
+    elapsedMs += 61_000;
     vi.setSystemTime(Date.now() + 61_000);
     await subscriptions.replace("watcher", keys, new Set(keys));
     expect(fetchImpl.mock.calls).toHaveLength(callsAtBackoff);
@@ -274,7 +280,6 @@ describe("watched session PR retention", () => {
       );
     const pins = () => listenerCount(cacheLifetime.signal);
     try {
-      // Walk the same watch through moves, absent roots, failures, recovery and detach.
       for (const [nextRoot, nextBranch, result, elapsed, expectedPins] of [
         ["/retained/first", "feature-a", 200, 0, 1],
         ["/retained/second", "feature-b", 200, 0, 1],

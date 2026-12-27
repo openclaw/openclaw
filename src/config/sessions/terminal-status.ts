@@ -1,28 +1,14 @@
-import {
-  buildRestartRecoveryClaimCleanupPatch,
-  hasMainSessionRecoveryClaim,
-} from "./restart-recovery-state.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Returns true for terminal statuses that a later visible turn may recover in place. */
 export function isRecoverableTerminalSessionStatus(
   status: SessionEntry["status"] | undefined,
 ): boolean {
   return status === "failed" || status === "timeout" || status === "killed";
 }
 
-/** Clears stale terminal lifecycle fields before reusing a recoverable session entry. */
 export function recoverTerminalSessionEntryForVisibleTurn(entry: SessionEntry): SessionEntry {
-  if (
-    entry.restartRecoveryHarnessCompletion ||
-    (entry.abortedLastRun === true && hasMainSessionRecoveryClaim(entry))
-  ) {
-    // Interrupted work still owns its source; recover it before a later user turn.
-    return { ...entry, abortedLastRun: true };
-  }
   return {
     ...entry,
-    ...buildRestartRecoveryClaimCleanupPatch({ entry, recordTerminalSource: false }),
     status: undefined,
     lifecycleRunId: undefined,
     lastRunId: undefined,
@@ -33,4 +19,41 @@ export function recoverTerminalSessionEntryForVisibleTurn(entry: SessionEntry): 
     suppressErrorNotice: undefined,
     abortedLastRun: undefined,
   };
+}
+
+export function matchesPersistedClientRunId(stored: string, wire: string): boolean {
+  return stored === wire || stored === wire.trim();
+}
+
+export function completedSilentReplyRunId(
+  session: {
+    lastRunId?: string;
+    status?: string;
+    hasActiveRun?: boolean;
+    activeLeafEntryId?: string | null;
+  },
+  reply: { runId: string; messageId: string },
+): string | undefined {
+  return session.status === "done" &&
+    session.hasActiveRun === false &&
+    session.activeLeafEntryId === reply.messageId &&
+    session.lastRunId &&
+    matchesPersistedClientRunId(reply.runId, session.lastRunId)
+    ? session.lastRunId
+    : undefined;
+}
+
+export function samePersistedSessionRun(
+  before: SessionEntry | undefined,
+  after: SessionEntry | undefined,
+): boolean {
+  return (
+    before === after ||
+    (before?.sessionId === after?.sessionId &&
+      before?.lastRunId === after?.lastRunId &&
+      before?.lifecycleRunId === after?.lifecycleRunId &&
+      before?.status === after?.status &&
+      before?.startedAt === after?.startedAt &&
+      before?.endedAt === after?.endedAt)
+  );
 }

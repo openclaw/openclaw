@@ -11,10 +11,30 @@ import {
   reply,
   user,
 } from "./agent-loop.test-support.js";
+import { emitToolExecutionEnd } from "./agent-stream-response.js";
 import { type AssistantMessage, createAssistantMessageEventStream, type Context } from "./llm.js";
 import type { AgentEvent, StreamFn } from "./types.js";
 
 describe("agentLoop streaming updates", () => {
+  it("forwards the tool completion sink's pending promise and rejection", async () => {
+    const completion = createDeferred();
+    const failure = new Error("listener failed");
+    const toolCall = makeCall("read");
+    const emitted = emitToolExecutionEnd(
+      {
+        toolCall,
+        result: { content: [], details: {} },
+        isError: false,
+        executionStarted: true,
+      },
+      { assistantMessage: makeAssistantMessage([toolCall]), emit: () => completion.promise },
+    );
+    const rejected = expect(emitted).rejects.toBe(failure);
+    completion.reject(failure);
+    await rejected;
+    expect(emitted).toBe(completion.promise);
+  });
+
   it.each([false, true])(
     "rebuilds text-delta snapshots (explicit undefined partial: %s)",
     async (explicitPartial) => {
@@ -146,5 +166,63 @@ describe("agentLoop streaming updates", () => {
         content: expect.arrayContaining([expect.objectContaining({ type: "toolCall" })]),
       });
     }
+  });
+
+  it("suppresses already-queued text_delta events after abort while finalizing the aborted message", async () => {
+    const controller = new AbortController();
+    const streamFn: StreamFn = () => {
+      const stream = createAssistantMessageEventStream();
+      const partial = makeAssistantMessage([{ type: "text", text: "Hello" }]);
+      const aborted: AssistantMessage = {
+        ...makeAssistantMessage([{ type: "text", text: "Hello" }]),
+        stopReason: "aborted",
+        errorMessage: "Request was aborted",
+      };
+      stream.push({ type: "start", partial: makeAssistantMessage([]) });
+      stream.push({ type: "text_start", contentIndex: 0, partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: "Hello", partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: " world", partial });
+      stream.push({ type: "error", reason: "aborted", error: aborted });
+      return stream;
+    };
+
+    const lateDeltas: string[] = [];
+    const events: AgentEvent[] = [];
+    const messages = await runAgentLoop(
+      [user("hello")],
+      { systemPrompt: "", messages: [] },
+      config,
+      (event) => {
+        events.push(event);
+        if (
+          event.type === "message_update" &&
+          event.assistantMessageEvent.type === "text_delta" &&
+          controller.signal.aborted
+        ) {
+          lateDeltas.push(event.assistantMessageEvent.delta);
+        }
+        if (event.type === "message_update" && event.assistantMessageEvent.type === "text_start") {
+          controller.abort();
+        }
+      },
+      controller.signal,
+      streamFn,
+    );
+
+    expect(lateDeltas).toEqual([]);
+    const assistant = messages.find((message) => message.role === "assistant");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: "aborted",
+      content: [{ type: "text", text: "Hello" }],
+    });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "message_end" &&
+          event.message.role === "assistant" &&
+          event.message.stopReason === "aborted",
+      ),
+    ).toBe(true);
   });
 });

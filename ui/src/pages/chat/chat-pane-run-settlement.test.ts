@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
@@ -11,17 +11,15 @@ import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-suppor
 import { createTestTranscript, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement,
-  resetTranscriptTestDom,
+  useTranscriptDom,
 } from "./components/chat-transcript.test-support.ts";
 import { hasAbortableSessionRun } from "./run-lifecycle.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 describe("mounted pane run settlement", () => {
-  it("retains the watched recap while a terminal descriptor outlives the status mask", async () => {
+  it("settles the answer without a duration line when a terminal descriptor outlives the status mask", async () => {
     const startedAt = Date.now();
     const runId = "managed-media-run";
     const running: GatewaySessionRow = {
@@ -103,7 +101,6 @@ describe("mounted pane run settlement", () => {
     expect(pane.state.chatRunId).toBe(runId);
     expect(container.querySelector(".chat-working-indicator")).not.toBeNull();
 
-    // History's terminal-persistence view can be active without an exact run set.
     const observation = sessions.observeRow({ key: running.key, agentId: "main" }, () => {});
     onTestFinished(observation.dispose);
     const reconcileDescriptor = observation.captureReconcile();
@@ -138,9 +135,7 @@ describe("mounted pane run settlement", () => {
     draw();
     expect(container.querySelector('[data-entry-id="managed-media-answer"]')).toBe(bubble);
     expect(container.querySelector(".chat-working-indicator")).toBeNull();
-    expect(
-      requireElement(container, ".chat-group.assistant .chat-turn-recap").textContent,
-    ).toContain("Done in 1 second");
+    expect(container.querySelector(".chat-turn-recap")).toBeNull();
   });
 
   it.each(["session.message", "sessions.changed"] as const)(

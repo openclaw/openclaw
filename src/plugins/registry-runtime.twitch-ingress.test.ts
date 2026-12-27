@@ -66,7 +66,6 @@ const transport = await vi.hoisted(async () => {
       }
     }
     receive(userId: string | undefined) {
-      // Native socket events arrive after connection-setup microtasks finish.
       setImmediate(() => {
         for (const handler of this.messages) {
           handler("#testchannel", "viewer", "@testbot hello", nativeMessage(userId));
@@ -137,7 +136,6 @@ async function withTwitchMonitor(
             evidence.push(consumeChannelAdmissionEvidence(rawEvidence.at(-1)));
             return {
               ...turn,
-              // The real ingress queue owns adoption; outbound persistence is not this test's contract.
               delivery: { ...turn.delivery, durable: false },
               replyResolver: async () => ({ text: "reply" }),
             };

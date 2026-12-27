@@ -1,6 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
+import {
+  isOwnedSessionSandboxed,
+  resolveSandboxRuntimeStatus,
+} from "../agents/sandbox/runtime-status.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../agents/tool-fs-policy.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
@@ -28,6 +31,35 @@ type SessionFileReadContext = {
   requireWorkspaceOnly?: boolean;
 };
 
+export function isUnscopedSessionHostWorkspace(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    sessionKey: string;
+    entry: Partial<InternalSessionEntry>;
+  },
+  prepared?: { root?: string; sandboxed: boolean },
+): boolean {
+  const { cfg, agentId, sessionKey, entry } = params;
+  if (entry.repositoryWorkspaceId || entry.execNode) {
+    return false;
+  }
+  const root = prepared ? prepared.root : resolveSessionWorkspaceRoots(cfg, agentId, entry).root;
+  return Boolean(
+    root &&
+    (entry.worktree?.id ||
+      !(
+        prepared?.sandboxed ??
+        isOwnedSessionSandboxed({
+          cfg,
+          agentId,
+          sessionKey,
+          preparedSessionEntry: entry,
+        })
+      )),
+  );
+}
+
 function resolveSessionFileReadScope(
   cfg: OpenClawConfig,
   agentId: string,
@@ -40,7 +72,6 @@ function resolveSessionFileReadScope(
     context.requireWorkspaceOnly ||
     entry.repositoryWorkspaceId ||
     entry.sandbox === "required" ||
-    // Automation and internal runs can carry an unrecorded required execution root.
     isCronSessionKey(context.sessionKey) ||
     isInternalSessionEffectsKey(context.sessionKey)
   ) {
@@ -61,14 +92,12 @@ function resolveSessionFileReadScope(
   return workspaceOnly ? "root" : "host";
 }
 
-/** One persisted workspace owner for file browsing, diff state, and media containment. */
 export function resolveSessionWorkspaceRoots(
   cfg: OpenClawConfig,
   agentId: string,
   entry: SessionWorkspaceEntry,
   readContext?: SessionFileReadContext,
 ) {
-  // A node-owned path has no Gateway-local equivalent, including stale local metadata.
   if (entry.deviceFolder) {
     return {
       checkoutPending: false,
@@ -95,7 +124,6 @@ export function resolveSessionWorkspaceRoots(
       : resolveSessionFileReadScope(cfg, agentId, entry, readContext),
     spawnedCwd,
     root: spawnedWorkspaceDir ?? spawnedCwd ?? configuredWorkspaceDir,
-    // The diff operates in the selected cwd while browsing contains the entire workspace.
     diffCwd: spawnedCwd ?? spawnedWorkspaceDir ?? configuredWorkspaceDir,
   };
 }

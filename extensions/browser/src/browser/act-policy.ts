@@ -1,7 +1,3 @@
-/**
- * Shared by the tool schema and runtime action handlers so model-facing limits
- * and browser-control enforcement stay aligned.
- */
 import {
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
@@ -26,17 +22,13 @@ const ACT_MAX_WAIT_TIMEOUT_MS = 120_000;
 const ACT_DEFAULT_INTERACTION_TIMEOUT_MS = 8_000;
 const ACT_DEFAULT_WAIT_TIMEOUT_MS = 20_000;
 
-/** Grace between the runtime's action budget and an outer transport watchdog. */
 export const BROWSER_ACTION_TRANSPORT_SLACK_MS = 5_000;
-/** Post-action window that keeps navigation policy interception active. */
 export const BROWSER_ACTION_NAVIGATION_GRACE_MS = 250;
-/** Existing-session verification keeps observing after the action settles. */
 export const EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS = [0, 250, 500] as const;
 const EXISTING_SESSION_NAVIGATION_GRACE_MS =
   EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.reduce<number>((total, delay) => total + delay, 0) +
   (EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.at(-1) ?? 0);
 
-/** Keep navigation timeouts consistent across transports and browser backends. */
 export function resolveBrowserNavigationTimeoutMs(timeoutMs?: number): number {
   return Math.min(120_000, resolveTimerTimeoutMs(timeoutMs, 20_000, 1_000));
 }
@@ -59,7 +51,6 @@ export function normalizeActBoundedNonNegativeMs(
   return normalized;
 }
 
-/** Clamp interaction actions to the supported browser-control timeout window. */
 export function resolveActInteractionTimeoutMs(timeoutMs?: number): number {
   return Math.min(
     ACT_MAX_INTERACTION_TIMEOUT_MS,
@@ -67,7 +58,6 @@ export function resolveActInteractionTimeoutMs(timeoutMs?: number): number {
   );
 }
 
-/** Clamp wait actions to their wider supported browser-control timeout window. */
 export function resolveActWaitTimeoutMs(timeoutMs?: number): number {
   return Math.min(
     ACT_MAX_WAIT_TIMEOUT_MS,
@@ -168,8 +158,6 @@ function resolveLeafExecutionBudgetMs(
 
 function resolveExecutionBudgetMs(request: BrowserActRequest): number {
   if (request.kind === "batch") {
-    // Model-facing schemas keep child actions permissive for provider compatibility.
-    // Budget valid entries only; the browser route remains the validation owner.
     const actions = Array.isArray(request.actions) ? request.actions.filter(isRecord) : [];
     return actions.reduce(
       (totalMs, action) => addExecutionBudgetMs(totalMs, resolveExecutionBudgetMs(action)),
@@ -179,8 +167,6 @@ function resolveExecutionBudgetMs(request: BrowserActRequest): number {
   if (request.kind !== "wait") {
     return resolveLeafExecutionBudgetMs(request);
   }
-  // Text locators accept whitespace as content; selector, URL, and function
-  // waits are trimmed by the /act boundary before execution.
   const conditionCount = [
     Boolean(request.text),
     Boolean(request.textGone),
@@ -196,7 +182,6 @@ function resolveExecutionBudgetMs(request: BrowserActRequest): number {
   );
 }
 
-/** Bound logical action and verification phases without renewing every MCP call's budget. */
 export function resolveExistingSessionActTimeouts(request: BrowserActRequest) {
   const requestedTimeoutMs =
     BROWSER_ACT_KIND_FACTS[request.kind]?.existingSessionTimeout && "timeoutMs" in request
@@ -226,17 +211,12 @@ export function resolveExistingSessionActTimeouts(request: BrowserActRequest) {
       : addExecutionBudgetMs(timeoutMs, EXISTING_SESSION_NAVIGATION_GRACE_MS);
   return {
     timeoutMs,
-    // Waits own their delay and condition deadlines; only the request bounds preparation.
     bodyTimeoutMs: request.kind === "wait" ? undefined : actionTimeoutMs,
     verificationTimeoutMs,
     requestTimeoutMs: addExecutionBudgetMs(actionTimeoutMs, verificationTimeoutMs),
   };
 }
 
-/**
- * Resolve the runtime budget before an outer transport watchdog is armed.
- * Wait phases and batch children execute serially, so maxima would abort valid work midway.
- */
 function resolveBrowserActExecutionBudgetMs(request: BrowserActRequest): number {
   const executionBudgetMs = resolveExecutionBudgetMs(request);
   if (request.kind === "wait") {
@@ -253,7 +233,6 @@ function resolveBrowserActExecutionBudgetMs(request: BrowserActRequest): number 
     : executionBudgetMs;
 }
 
-/** Add action transport slack once after the full sequential runtime budget is known. */
 export function resolveBrowserActRequestTimeoutMs(request: BrowserActRequest): number {
   const existingSessionBudgetMs =
     request.kind === "batch" ? 0 : resolveExistingSessionActTimeouts(request).requestTimeoutMs;

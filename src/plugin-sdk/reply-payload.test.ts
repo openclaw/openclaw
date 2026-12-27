@@ -11,6 +11,7 @@ import {
   markReplyPayloadAsTtsSupplement,
   resolveAskUserQuestionOptionIndex,
   resolveAskUserQuestionOptionIndices,
+  resolveOutboundMediaUrls,
   sendPayloadMediaSequence,
   sendPayloadMediaSequenceOrFallback,
   sendTextMediaPayload,
@@ -284,6 +285,27 @@ it("keeps the normalized deliverer from forwarding trustedLocalMedia", async () 
   });
 });
 
+it.each([
+  [{ mediaUrl: " \t", mediaUrls: [null, "", " \n"] }, [], ["caption"]],
+  [{ mediaUrl: null, mediaUrls: ["", image, " \t", null] }, [image], []],
+] as const)(
+  "delivers normalized replies without blank attachments: %j",
+  async (media, urls, texts) => {
+    const sendText = sendTextResult();
+    const sendMedia = vi.fn<NonNullable<Options["adapter"]["sendMedia"]>>(async () =>
+      sent("media"),
+    );
+    const deliver = createNormalizedOutboundDeliverer(async (payload) => {
+      await sendPayload(payload, { sendText, sendMedia });
+    });
+
+    await deliver({ text: "caption", ...media });
+
+    expect(sendMedia.mock.calls.map(([payload]) => payload.mediaUrl)).toEqual(urls);
+    expect(sendText.mock.calls.map(([payload]) => payload.text)).toEqual(texts);
+  },
+);
+
 it("marks media payloads as TTS supplements without treating spokenText alone as enough", () => {
   const payload = { mediaUrl: "file:///tmp/tts.mp3", spokenText: "read this" };
   const mark = (options?: { visibleTextAlreadyDelivered: boolean }) =>
@@ -325,8 +347,58 @@ it("still reports content when trimmed text is blank but media exists", () => {
   ).toBe(true);
 });
 
+it.each(
+  [
+    { label: "empty", blank: "" },
+    { label: "space", blank: " " },
+    { label: "tab", blank: "\t" },
+    { label: "LF", blank: "\n" },
+    { label: "CRLF", blank: "\r\n" },
+    { label: "NBSP", blank: "\u00a0" },
+  ].flatMap(({ label, blank }) =>
+    ["single", "repeated", "mixed"].flatMap((shape) =>
+      [false, true].map((hasCaption) => ({ label, blank, shape, hasCaption })),
+    ),
+  ),
+)(
+  "delivers usable media for $label $shape (caption=$hasCaption)",
+  async ({ blank, shape, hasCaption }) => {
+    const first = "https://example.com/first.png";
+    const second = "https://example.com/second.png";
+    const mediaUrls =
+      shape === "single"
+        ? [blank]
+        : shape === "repeated"
+          ? [blank, blank]
+          : [blank, ` ${first} `, blank, ` ${first} `, ` ${second} `];
+    const originalUrls = [...mediaUrls];
+    const text = hasCaption ? "caption" : "";
+    const payload = { text, mediaUrl: ` ${image} `, mediaUrls };
+    const selected = resolveOutboundMediaUrls(payload);
+    if (shape === "mixed") {
+      expect(selected).toBe(mediaUrls);
+    } else {
+      expect(selected).toEqual([` ${image} `]);
+    }
+    const sendMedia = vi.fn(async () => undefined);
+    const sendText = vi.fn(async () => undefined);
+
+    await expect(deliverTextOrMediaReply({ payload, text, sendMedia, sendText })).resolves.toBe(
+      "media",
+    );
+
+    const expectedUrls = shape === "mixed" ? [first, first, second] : [image];
+    expect(sendMedia.mock.calls).toEqual(
+      expectedUrls.map((mediaUrl, index) => [
+        { mediaUrl, caption: index === 0 ? text : undefined },
+      ]),
+    );
+    expect(sendText).not.toHaveBeenCalled();
+    expect(mediaUrls).toEqual(originalUrls);
+  },
+);
+
 it.each([
-  ["media", "hello", ["https://a", "https://b"]],
   ["text", "visible reply", []],
   ["empty", "   ", []],
 ] as const)("deliverTextOrMediaReply: %s", async (result, text, mediaUrls) => {
@@ -341,14 +413,7 @@ it.each([
       sendMedia,
     }),
   ).resolves.toBe(result);
-  expect(sendMedia.mock.calls).toEqual(
-    result === "media"
-      ? [
-          [{ mediaUrl: "https://a", caption: "hello" }],
-          [{ mediaUrl: "https://b", caption: undefined }],
-        ]
-      : [],
-  );
+  expect(sendMedia).not.toHaveBeenCalled();
   expect(sendText.mock.calls).toEqual(result === "text" ? [["visible reply"]] : []);
 });
 

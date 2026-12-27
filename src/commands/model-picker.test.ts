@@ -6,8 +6,9 @@ import { testing as cliBackendsTesting } from "../agents/cli-backends.test-suppo
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { applyModelAllowlist } from "../flows/model-picker-allowlist.js";
 import {
-  applyModelAllowlist,
+  applyModelFallbacksFromSelection,
   promptDefaultModel,
   promptModelAllowlist,
 } from "../flows/model-picker.js";
@@ -72,7 +73,6 @@ const modelAuth = vi.hoisted(() => ({
   }),
   hasRuntimeAvailableProviderAuth({ provider, cfg }: AuthParams & { provider: string }) {
     const auth = cfg?.models?.providers?.[provider]?.auth;
-    // Other providers always have the fixed env key above; custom/local fallbacks are unreachable.
     return provider !== "amazon-bedrock" || auth === undefined || auth === "aws-sdk";
   },
 }));
@@ -218,7 +218,6 @@ function requireOption(options: PickerOption[], value: string) {
 
 beforeEach(() => {
   delete process.env.OPENCLAW_LOCALE;
-  // Route hints exercise source policy even when a prior local build left stale dist artifacts.
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   vi.clearAllMocks();
   modelCatalogRouteVariants.value = undefined;
@@ -303,6 +302,40 @@ it("shows AWS SDK models but hides unresolved non-OpenAI SecretRefs", async () =
     "__manual__",
     "amazon-bedrock/us.anthropic.claude-sonnet-4-5",
   ]);
+});
+
+it("offers likely chat models only; unlikely ones stay reachable by manual entry", async () => {
+  providerAuthEvaluations.set("anthropic", {
+    availability: true,
+    routeResolution: null,
+    selectedAuthMode: "api-key",
+    evidence: "provider-config",
+  });
+  const row = (id: string) => ({
+    ...catalogModel("anthropic", id, id),
+    api: "anthropic-messages",
+  });
+  loadModelCatalog.mockResolvedValue([
+    row("claude-sonnet-4-6"),
+    { ...row("claude-voice-fixture"), inference: { chat: true, chatEvidence: "unlikely" } },
+  ]);
+  const { select } = await promptDefaultPicker();
+  expect(optionValues(pickerOptions(select))).toEqual([
+    "__manual__",
+    "anthropic/claude-sonnet-4-6",
+  ]);
+});
+
+it("can leave a fresh setup unconfigured while still offering manual model entry", async () => {
+  const { result, select } = await promptDefaultPicker({
+    config: {},
+    allowKeep: true,
+    allowSkipUnconfigured: true,
+    loadCatalog: false,
+  });
+  expect(optionValues(pickerOptions(select))).toEqual(["__keep__", "__manual__"]);
+  expect(requireOption(pickerOptions(select), "__keep__").label).toBe("Skip for now");
+  expect(result).toEqual({});
 });
 
 it("keeps provider browsing cold and preserves literal labels through selection", async () => {
@@ -504,3 +537,110 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([
+  {
+    name: "kept wildcard",
+    saved: ["a/x", "p/*"],
+    picks: ["p/one", "p/two"],
+    allow: ["a/x", "p/*"],
+  },
+  {
+    name: "no new wildcard",
+    saved: ["a/x", "p/one"],
+    picks: ["p/one", "p/two"],
+    allow: ["a/x", "p/one", "p/two"],
+  },
+  { name: "narrowed wildcard", saved: ["a/x", "p/*"], picks: ["p/one"], allow: ["a/x", "p/one"] },
+])("writes the configure selection into an existing allowlist: $name", (testCase) => {
+  const { saved, picks, allow } = testCase;
+  const models = { "a/x": { alias: "X" } };
+  const config: OpenClawConfig = {
+    meta: { migrations: { modelPolicyAllowlist: true } },
+    agents: { defaults: { models, modelPolicy: { allow: saved } } },
+  };
+  const next = applyModelAllowlist(config, picks, { scopeKeys: ["p/one", "p/two"] });
+  expect(next.agents?.defaults?.modelPolicy?.allow).toEqual(allow);
+  expect(next.agents?.defaults?.models).toEqual(models);
+});
+
+it("does not create an allowlist when none exists", () => {
+  const config: OpenClawConfig = { meta: { migrations: { modelPolicyAllowlist: true } } };
+  expect(applyModelAllowlist(config, ["p/one"], { scopeKeys: ["p/one", "p/two"] })).toBe(config);
+});
+
+it("offers fallback-only selection when no allowlist exists", async () => {
+  setScopedCatalog([catalogModel("nvidia", "rec", "Recommended")]);
+  const { multiselect } = await pickAllowlist({
+    config: agentConfig({ models: { "nvidia/rec": { alias: "rec" } } }),
+    preferredProvider: "nvidia",
+    providerScopedCatalog: true,
+    restrictsPicker: false,
+  });
+  const prompt = multiselect.mock.calls[0]?.[0];
+  expect(prompt?.message).toBe("Fallback models (multi-select)");
+  expect(prompt?.initialValues).toBeUndefined();
+});
+
+it("saves new fallback-only picks outside the primary's provider", () => {
+  const config = agentConfig({ model: { primary: "openai/gpt-5.5" } });
+  const next = applyModelFallbacksFromSelection(config, ["nvidia/kimi"], {
+    scopeKeys: ["nvidia/kimi", "nvidia/rec"],
+    fallbacksOnly: true,
+  });
+  expect(next.agents?.defaults?.model).toEqual({
+    primary: "openai/gpt-5.5",
+    fallbacks: ["nvidia/kimi"],
+  });
+});
+
+it.each([
+  { allow: ["openai/gpt-5.5", "nvidia/rec", "nvidia/kimi"], seeded: ["nvidia/rec", "nvidia/kimi"] },
+  { allow: ["openai/gpt-5.5", "nvidia/*"], seeded: ["nvidia/rec", "nvidia/kimi", "nvidia/other"] },
+])("seeds a configure re-run from the saved allowlist: $allow", async ({ allow, seeded }) => {
+  setScopedCatalog([
+    catalogModel("nvidia", "rec", "Recommended"),
+    catalogModel("nvidia", "kimi", "Kimi"),
+    catalogModel("nvidia", "other", "Other"),
+  ]);
+  const { multiselect } = await pickAllowlist({
+    config: {
+      meta: { migrations: { modelPolicyAllowlist: true } },
+      agents: { defaults: { model: { primary: "openai/gpt-5.5" }, modelPolicy: { allow } } },
+    },
+    preferredProvider: "nvidia",
+    providerScopedCatalog: true,
+  });
+  expect(multiselect.mock.calls[0]?.[0]?.initialValues).toEqual(seeded);
+});
+
+it.each([
+  { restrictsPicker: true, initial: "openai/*, anthropic/claude-sonnet-4-6" },
+  { restrictsPicker: false, initial: "anthropic/claude-sonnet-4-6" },
+])("keeps saved entries in the no-catalog text prompt: $restrictsPicker", async (testCase) => {
+  loadModelCatalog.mockResolvedValue([]);
+  const text = vi.fn(async ({ initialValue }: { initialValue?: string }) => initialValue ?? "");
+  const config: OpenClawConfig = {
+    meta: { migrations: { modelPolicyAllowlist: true } },
+    agents: {
+      defaults: {
+        model: { primary: "openai/gpt-5.5", fallbacks: ["anthropic/claude-sonnet-4-6"] },
+        models: { "openai/gpt-6-astra": {} },
+        modelPolicy: { allow: ["openai/*", "anthropic/claude-sonnet-4-6"] },
+      },
+    },
+  };
+  const result = await promptModelAllowlist({
+    config,
+    prompter: makePrompter({ text: text as unknown as WizardPrompter["text"] }),
+    restrictsPicker: testCase.restrictsPicker,
+  });
+  expect(text.mock.calls[0]?.[0]?.initialValue).toBe(testCase.initial);
+  if (testCase.restrictsPicker) {
+    const next = applyModelAllowlist(config, result.models ?? []);
+    expect(next.agents?.defaults?.modelPolicy?.allow).toEqual([
+      "openai/*",
+      "anthropic/claude-sonnet-4-6",
+    ]);
+  }
+});

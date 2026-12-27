@@ -37,7 +37,6 @@ it("shares root observation while preserving filters, queued work and independen
     attributeFilter: ["data-theme-mode", "style"],
   });
 
-  // Growing the native filter must not discard an earlier consumer's queued record.
   root.style.setProperty("--card", "white");
   const mascot = vi.fn();
   const stopMascot = observeDocumentRootAttributes(

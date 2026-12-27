@@ -1,20 +1,15 @@
+import { DecisionContractError } from "./contract-error.js";
 import type { DecisionBatch, DecisionBatchResult } from "./types.js";
 import {
   decisionEntry,
+  exactKeys,
   finiteJson,
   isPlainDecisionRecord,
   validDecisionCriteria,
 } from "./validation-common.js";
 
-/** A caller contract defect is not a provider outage. Never include evidence in errors. */
-export class DecisionContractError extends Error {
-  constructor() {
-    super("Invalid decision contract; check the input and evaluation options.");
-    this.name = "DecisionContractError";
-  }
-}
+export const MAX_DECISION_V1_QUESTIONS = 256;
 
-/** Returns false only for locally unsupported resource size, never silently truncates. */
 export function validateDecisionBatch(batch: unknown): batch is DecisionBatch {
   const shape = finiteJson(batch);
   if (shape === "invalid") {
@@ -23,6 +18,10 @@ export function validateDecisionBatch(batch: unknown): batch is DecisionBatch {
   if (shape === "oversized") {
     return false;
   }
+  return validateDecisionBatchShape(batch);
+}
+
+export function validateDecisionBatchShape(batch: unknown): batch is DecisionBatch {
   if (
     !isPlainDecisionRecord(batch) ||
     !decisionEntry(batch.state) ||
@@ -34,7 +33,7 @@ export function validateDecisionBatch(batch: unknown): batch is DecisionBatch {
   if (!questions.length) {
     throw new DecisionContractError();
   }
-  if (questions.length > 256) {
+  if (questions.length > MAX_DECISION_V1_QUESTIONS) {
     return false;
   }
   for (const [id, q] of questions) {
@@ -61,14 +60,6 @@ function probability(value: unknown): value is number {
 function distribution(values: unknown[]): values is number[] {
   return values.every(probability) && values.some((value) => value > 0);
 }
-export function exactKeys(left: object, right: object): boolean {
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key))
-  );
-}
-
-/** Validate all answers before returning any; provider data never grants partial acceptance. */
 export function validateDecisionResult(
   batch: Pick<DecisionBatch, "questions">,
   value: unknown,
@@ -125,18 +116,16 @@ export function validateDecisionResult(
       if (!distribution(values)) {
         return false;
       }
-    } else {
-      if (
-        !Array.isArray(answer.probabilities) ||
-        answer.probabilities.length !== question.criteria.length ||
-        !distribution(answer.probabilities) ||
-        typeof answer.score !== "number" ||
-        !Number.isFinite(answer.score) ||
-        answer.score < 0 ||
-        answer.score > question.criteria.length - 1
-      ) {
-        return false;
-      }
+    } else if (
+      !Array.isArray(answer.probabilities) ||
+      answer.probabilities.length !== question.criteria.length ||
+      !distribution(answer.probabilities) ||
+      typeof answer.score !== "number" ||
+      !Number.isFinite(answer.score) ||
+      answer.score < 0 ||
+      answer.score > question.criteria.length - 1
+    ) {
+      return false;
     }
   }
   return true;

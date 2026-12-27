@@ -10,10 +10,14 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireDoctorGatewayMaintenanceOwner } from "../commands/doctor-maintenance-foreground.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as processIdentity from "../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import * as containerEnvironment from "./container-environment.js";
 import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  GatewayLockNamespaceError,
   parseGatewayLockPayload,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
@@ -34,7 +38,6 @@ import {
 } from "./gateway-state-owner.js";
 import * as bootReader from "./update-managed-service-handoff-boot.js";
 
-// SQLite preload imports the machine owner before this file installs its native probe mock.
 vi.hoisted(() => vi.resetModules());
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -100,10 +103,7 @@ describe("gateway lock namespaces", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each(["discovered", "unavailable", "inherited"] as const)(
     "observes the Darwin machine once and carries its %s fact",
@@ -222,6 +222,62 @@ describe("gateway lock namespaces", () => {
     },
   );
 
+  it.each([
+    {
+      kind: "same boot and PID namespace",
+      identity: undefined,
+      pidNsInode: undefined,
+      state: "dead",
+    },
+    {
+      kind: "different PID namespace",
+      identity: undefined,
+      pidNsInode: "other-pid-namespace",
+      state: "unknown",
+    },
+    {
+      kind: "different boot",
+      identity: "87654321-abcd-0123-abcd-0123456789ab",
+      pidNsInode: undefined,
+      state: "unknown",
+    },
+  ] as const)(
+    "classifies a Linux owner recorded under another hostname by its $kind",
+    async (row) => {
+      const env = await makeEnv();
+      const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+      const payload = {
+        ...createLockPayload({ configPath: env.OPENCLAW_CONFIG_PATH, startTime: 1 }),
+        processNamespace: {
+          ...namespace,
+          host: `${namespace.host}-before-rename`,
+          identity: row.identity ?? namespace.identity,
+          pidNsInode: row.pidNsInode ?? namespace.pidNsInode,
+        },
+      };
+      await expect(resolveGatewayOwnerStatus(2_147_483_647, payload, "linux")).resolves.toBe(
+        row.state,
+      );
+    },
+  );
+
+  it("reclaims a dead Linux Gateway lock after the hostname changed within the same boot", async () => {
+    const env = await makeEnv();
+    const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    const { lockPath, configPath } = resolveLockPath(env);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ...createLockPayload({ configPath, startTime: 1, port: 18789 }),
+        pid: 2_147_483_647,
+        processNamespace: { ...namespace, host: `${namespace.host}-before-rename` },
+      }),
+    );
+    const lock = await acquireForTest(env);
+    expect(lock).not.toBeNull();
+    await lock?.release();
+  });
+
   it("reads Android's Linux namespace identity without following its procfs magic link", () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
@@ -328,7 +384,6 @@ describe("gateway lock namespaces", () => {
         platform: "darwin",
         identity: "01234567-89ab-cdef-0123-456789abcdef",
       }));
-      // Discard the process-lifetime namespace cache from the preceding fixture.
       readGatewayLockProcessNamespace();
       platform.mockReturnValue("win32");
       boot.mockReturnValue(() => ({
@@ -399,7 +454,6 @@ describe("gateway lock namespaces", () => {
         platform: "darwin",
         identity: "01234567-89ab-cdef-0123-456789abcdef",
       }));
-      // A successful observation belongs to one platform; discard a prior Linux fixture's cache.
       readGatewayLockProcessNamespace();
       platform.mockReturnValue("linux");
       boot.mockReturnValue(() => {
@@ -452,6 +506,7 @@ describe("gateway lock namespaces", () => {
   it.each(["missing", "null", "malformed"])(
     "does not reclaim an expired owner with a %s namespace record",
     async (kind) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
       const env = await makeEnv();
       const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
       const payload = {
@@ -469,7 +524,11 @@ describe("gateway lock namespaces", () => {
       await fs.writeFile(paths.ownerLockPath, record);
       const expired = new Date(Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1000);
       await fs.utimes(paths.ownerLockPath, expired, expired);
-      await expect(acquireForTest(env)).rejects.toThrow("openclaw gateway recover-lock");
+      await expect(acquireForTest(env)).rejects.toThrow(
+        kind === "malformed"
+          ? "Stop the holder before retrying"
+          : "cannot verify Gateway ownership from this process",
+      );
       await expect(fs.readFile(paths.ownerLockPath, "utf8")).resolves.toBe(record);
     },
   );
@@ -497,7 +556,6 @@ describe("gateway lock namespaces", () => {
       startTime: 123,
       port: 18789,
     });
-    // Both historical projections and the state owner must agree before startup.
     for (const file of [paths.ownerLockPath, paths.stateLockPath, paths.configLockPath]) {
       fsSync.mkdirSync(path.dirname(file), { recursive: true });
       fsSync.writeFileSync(file, record);
@@ -513,8 +571,10 @@ describe("gateway lock namespaces", () => {
           lockDir: resolveTestLockDir(env),
           requireInspection: true,
         }),
-      ).rejects.toThrow("openclaw gateway recover-lock");
-      await expect(acquireForTest(env)).rejects.toThrow("openclaw gateway recover-lock");
+      ).rejects.toThrow("cannot verify Gateway ownership from this process");
+      await expect(acquireForTest(env)).rejects.toThrow(
+        "cannot verify Gateway ownership from this process",
+      );
       expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);
       return;
     }
@@ -531,6 +591,65 @@ describe("gateway lock namespaces", () => {
       expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).not.toBe(record);
     } finally {
       await acquired?.release();
+    }
+  });
+
+  it.each([
+    { owner: "reused by a foreign thread", tgid: 41, startTime: 222, reclaim: true },
+    { owner: "reused by a foreign process", tgid: 42, startTime: 222, reclaim: true },
+    { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
+    { owner: "hidden by unreadable procfs", reclaim: false },
+  ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, reclaim }) => {
+    const env = await makeEnv();
+    const processNamespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const kill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid === 42) {
+        throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+      }
+      return kill(pid, signal);
+    });
+    const readFile = fsSync.readFileSync.bind(fsSync);
+    vi.spyOn(fsSync, "readFileSync").mockImplementation((file, options) => {
+      if (file === "/proc/self/status") {
+        return `NSpid:\t${process.pid}\n`;
+      }
+      if (typeof file !== "string" || !file.startsWith("/proc/42/")) {
+        return readFile(file, options);
+      }
+      if (tgid !== undefined && file === "/proc/42/status") {
+        return `State:\tS (sleeping)\nTgid:\t${tgid}\nThreads:\t2\n`;
+      }
+      if (tgid !== undefined && file === "/proc/42/stat") {
+        return `42 (other) S ${"0 ".repeat(18)}${startTime}`;
+      }
+      throw Object.assign(new Error("not readable"), { code: "EACCES" });
+    });
+    const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
+    const record = JSON.stringify({
+      ...createLockPayload({ configPath: paths.configPath, startTime: 111 }),
+      pid: 42,
+      role: "gateway",
+      processNamespace,
+    });
+    const files = [paths.ownerLockPath, paths.stateLockPath];
+    for (const file of files) {
+      fsSync.mkdirSync(path.dirname(file), { recursive: true });
+      fsSync.writeFileSync(file, record);
+    }
+    if (reclaim) {
+      const acquired = await acquireForTest(env);
+      try {
+        expect(JSON.parse(fsSync.readFileSync(paths.ownerLockPath, "utf8")).pid).toBe(process.pid);
+      } finally {
+        await acquired?.release();
+      }
+      return;
+    }
+    await expect(acquireForTest(env)).rejects.toThrow("failed to acquire gateway state ownership");
+    for (const file of files) {
+      expect(fsSync.readFileSync(file, "utf8")).toBe(record);
     }
   });
 
@@ -558,8 +677,53 @@ describe("gateway lock namespaces", () => {
     }
   });
 
+  it("replaces a fresh same-container lock only when namespace proof is optional", async () => {
+    const env = await makeEnv();
+    vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(true);
+    vi.spyOn(os, "hostname").mockReturnValue("0123456789ab");
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    readGatewayLockProcessNamespace();
+    platform.mockRestore();
+    try {
+      const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+      const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
+      const record = JSON.stringify({
+        ...createLockPayload({ configPath: paths.configPath, startTime: 1 }),
+        ownerId: "previous-container-run",
+        processNamespace: { ...namespace, pidNsInode: "foreign-namespace" },
+      });
+      for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
+        fsSync.mkdirSync(path.dirname(file), { recursive: true });
+        fsSync.writeFileSync(file, record);
+      }
+      vi.stubEnv("OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", "1");
+      await expect(acquireForTest(env).then((lock) => lock?.release())).rejects.toThrow(
+        "cannot verify Gateway ownership",
+      );
+      for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
+        expect(fsSync.readFileSync(file, "utf8")).toBe(record);
+      }
+      vi.unstubAllEnvs();
+      const onWait = vi.fn();
+      const lock = await acquireForTest(env, { onWait });
+      try {
+        expect(lock).not.toBeNull();
+        expect(onWait).not.toHaveBeenCalled();
+        expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).not.toBe(record);
+      } finally {
+        await lock?.release();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      vi.mocked(os.hostname).mockRestore();
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      readGatewayLockProcessNamespace();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(["crashed", "renewing"] as const)(
-    "bounds startup waiting without reclaiming a %s foreign-namespace owner",
+    "bounds startup waiting for a %s foreign-namespace owner by its heartbeat expiry",
     async (kind) => {
       const env = await makeEnv();
       const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
@@ -580,7 +744,6 @@ describe("gateway lock namespaces", () => {
       const fsync = fsSync.fsyncSync.bind(fsSync);
       vi.spyOn(fsSync, "fsyncSync").mockImplementation((fd) => {
         fsync(fd);
-        // Native file timestamps must follow the same fake clock as startup admission.
         fsSync.futimesSync(fd, new Date(), new Date());
       });
       const renew =
@@ -592,15 +755,15 @@ describe("gateway lock namespaces", () => {
             }, 15_000)
           : undefined;
       const waiting = createDeferred();
-      const delays: number[] = [];
+      const onWait = vi.fn();
       let completed = false;
       const startup = acquireGatewayLock({
         allowInTests: true,
         env,
         lockDir: resolveTestLockDir(env),
         now: Date.now,
+        onWait,
         sleep: (ms) => {
-          delays.push(ms);
           waiting.resolve();
           return new Promise((resolve) => {
             setTimeout(resolve, ms);
@@ -622,19 +785,25 @@ describe("gateway lock namespaces", () => {
         );
         await vi.advanceTimersByTimeAsync(85_000);
         expect(completed).toBe(false);
+        expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(payload);
         await vi.advanceTimersByTimeAsync(10_000);
         const outcome = await startup;
-        expect(delays.length).toBeGreaterThanOrEqual(18);
-        expect(delays.length).toBeLessThanOrEqual(19);
-        expect(delays.every((delay) => delay === 5000)).toBe(true);
-        if ("lock" in outcome) {
-          gateway = outcome.lock;
+        if (kind === "renewing") {
+          expect(outcome).toEqual({ error: expect.any(GatewayLockError) });
+          expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(payload);
+          return;
         }
-        expect(outcome).toEqual({ error: expect.any(GatewayLockError) });
-        expect(String("error" in outcome ? outcome.error : "")).toContain(
-          "openclaw gateway recover-lock",
+        if (!("lock" in outcome)) {
+          throw outcome.error;
+        }
+        gateway = outcome.lock;
+        expect(gateway).not.toBeNull();
+        expect(onWait).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "waiting for the previous Gateway to stop (last heartbeat 0s ago)",
+          ),
         );
-        expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(payload);
+        expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).not.toBe(payload);
       } finally {
         clearInterval(renew);
         await gateway?.release();
@@ -711,17 +880,14 @@ describe("gateway lock namespaces", () => {
       );
       let owner: Awaited<ReturnType<typeof acquireDoctorGatewayMaintenanceOwner>> | undefined;
       try {
-        if (kind !== "local-exited" && kind !== "live") {
+        if (kind !== "stale" && kind !== "local-exited" && kind !== "live") {
           await awaitGateBeforeSettlement(
             waiting.promise,
             admission,
             "Doctor settled before waiting for the foreign container heartbeat",
           );
           expect(log).toHaveBeenCalledWith(
-            expect.stringContaining("exited-container/pid-ns foreign-namespace"),
-          );
-          expect(log).toHaveBeenCalledWith(
-            expect.stringContaining(`last renewed ${kind === "stale" ? 91 : 0} s ago`),
+            "waiting for the previous Gateway to stop (last heartbeat 0s ago)",
           );
           authorized = kind !== "revoked";
           await vi.advanceTimersByTimeAsync(
@@ -729,14 +895,14 @@ describe("gateway lock namespaces", () => {
           );
         }
         const result = await admission;
-        if (kind === "local-exited") {
+        if (kind === "local-exited" || kind === "stale" || kind === "exited") {
           if (!("lock" in result)) {
             throw result.error;
           }
           owner = result.lock;
           owner.assertCurrent();
           expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).not.toBe(record);
-          expect(Date.now() - began).toBe(0);
+          expect(Date.now() - began).toBe(kind === "exited" ? 95_000 : 0);
         } else {
           expect(result).toEqual({ error: expect.any(Error) });
           if (!("error" in result)) {
@@ -754,15 +920,11 @@ describe("gateway lock namespaces", () => {
             );
             expect(message).toContain("last renewed");
             if (kind !== "live") {
-              expect(message).toContain("openclaw gateway recover-lock");
+              expect(message).toContain("cannot verify Gateway ownership from this process");
             }
           }
           expect(Date.now() - began).toBe(
-            kind === "live"
-              ? 0
-              : kind === "deadline" || kind === "revoked" || kind === "clock-skew"
-                ? 5_000
-                : 95_000,
+            kind === "live" ? 0 : kind === "renewing" ? 95_000 : 5_000,
           );
           expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);
         }
@@ -803,4 +965,57 @@ describe("gateway lock namespaces", () => {
     await expect(inspection).rejects.toBeInstanceOf(GatewayLockError);
     await expect(inspection).rejects.toThrow("with a shared PID namespace");
   });
+
+  it.each([
+    [
+      "darwin",
+      "a macOS Gateway",
+      { platform: "darwin", identity: "11111111-1111-4111-8111-111111111111" },
+      "confirm",
+    ],
+    ["linux", "an old Linux record", undefined, "confirm"],
+    ["win32", "a Windows Gateway", { platform: "win32" }, "session"],
+    [
+      "darwin",
+      "a Linux container",
+      {
+        platform: "linux",
+        identity: "11111111-1111-4111-8111-111111111111",
+        pidNsInode: "4026531836",
+      },
+      "container",
+    ],
+  ] as const)(
+    "on %s, gives usable advice about %s it cannot verify",
+    (platform, _owner, namespace, advice) => {
+      vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader").mockReturnValue(() => ({
+        platform: "darwin",
+        identity: "22222222-2222-4222-8222-222222222222",
+      }));
+      const { message } = withMockedPlatform(
+        platform,
+        () =>
+          new GatewayLockNamespaceError({
+            pid: 4242,
+            processNamespace: namespace && { host: "synthetic-host", ...namespace },
+          }),
+      );
+      expect(message.includes("inside the Gateway container")).toBe(advice === "container");
+      expect(message.includes("stop it there or run this command there")).toBe(
+        advice === "session",
+      );
+      expect(message.includes("Confirm that no Gateway, Doctor or other OpenClaw command")).toBe(
+        advice === "confirm",
+      );
+      expect(message.includes("on any host or in any container")).toBe(advice === "confirm");
+      const steps = [
+        "If the holder has stopped but the lock remains",
+        "recover-lock --json",
+        "Only after verifying that every listed holder has stopped, on its recorded host",
+        "recover-lock --confirm",
+      ].map((step) => message.indexOf(step));
+      expect(steps.every((step) => step >= 0)).toBe(advice !== "container");
+      expect(steps).toEqual(steps.toSorted((a, b) => a - b));
+    },
+  );
 });

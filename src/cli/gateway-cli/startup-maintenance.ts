@@ -3,17 +3,19 @@ import { isInvalidConfigError } from "../../config/io.invalid-config.js";
 import { isGatewayEffectiveConfigConflictError } from "../../gateway/server-runtime-config.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
-import { formatErrorMessage } from "../../infra/errors.js";
-import type { GatewayLockError } from "../../infra/gateway-lock.js";
+import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
+import { GatewayLockError } from "../../infra/gateway-lock.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-route-ownership-error.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 
-const gatewayLog = createSubsystemLogger("gateway");
+export function isGatewayLockError(err: unknown): err is GatewayLockError {
+  return err instanceof GatewayLockError || readErrorName(err) === "GatewayLockError";
+}
 
 export function resolveGatewayStartupFailureExitCode(err: unknown): number {
   return isInvalidConfigError(err) ||
@@ -39,7 +41,6 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     maintenance.kind === "newer-schema" &&
     !(maintenance instanceof OpenClawDatabaseSchemaPreflightError)
   ) {
-    // Config reads can refuse shared state before bootstrap reaches schema preflight.
     try {
       const { preflightOpenClawDatabaseSchemas } =
         await import("../../state/openclaw-database-preflight.js");
@@ -47,36 +48,26 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
       if (schemas.incompatible.length > 0) {
         refusal = new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
       }
-    } catch {
-      // Diagnostic inspection must not prevent parking and exit for the original refusal.
-    }
+    } catch {}
   }
   const stop = `Stop the service with ${formatCliCommand("openclaw gateway stop")} (or its service owner), then`;
   const guidance =
     reason === "a newer OpenClaw build"
       ? `${stop} restore your pre-update backup created with ${formatCliCommand("openclaw backup create")}, then start it again with ${formatCliCommand("openclaw gateway start")}. See https://docs.openclaw.ai/install/updating#rollback.`
       : `${stop} run ${formatCliCommand("openclaw doctor --fix")}, then start it again with ${formatCliCommand("openclaw gateway start")}.`;
+  const report = (message: string) => withoutFileLogging(() => defaultRuntime.error(message));
   let parked = false;
   try {
-    // launchd ignores exit 78 under KeepAlive. Park without opening the database,
-    // which may also be unavailable to the persisted crash-loop counter.
     const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
     parked = await parkCurrentLaunchAgentForMaintenance();
   } catch (parkError) {
-    gatewayLog.error(`failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
+    report(`Failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
   }
-  if (refusal instanceof OpenClawDatabaseSchemaPreflightError) {
-    gatewayLog.error(
-      `${formatErrorMessage(refusal)}${parked ? " Parked the managed LaunchAgent." : ""}`,
-    );
-    defaultRuntime.error(`Gateway failed to start: ${formatErrorMessage(refusal)}`);
-  } else {
-    gatewayLog.error(
-      `gateway requires ${reason}${parked ? "; parked the managed LaunchAgent" : ""}. ${guidance}`,
-    );
-    defaultRuntime.error(`Gateway failed to start: ${formatErrorMessage(error)}. ${guidance}`);
-  }
-  // systemd's RestartPreventExitStatus already treats EX_CONFIG as terminal.
+  const detail =
+    refusal instanceof OpenClawDatabaseSchemaPreflightError
+      ? formatErrorMessage(refusal)
+      : `${formatErrorMessage(error)}. Gateway requires ${reason}. ${guidance}`;
+  report(`Gateway failed to start: ${detail}${parked ? " Parked the managed LaunchAgent." : ""}`);
   defaultRuntime.exit(78);
   return true;
 }
@@ -90,7 +81,6 @@ export async function handleGatewayLockFailure(
     err.databasePath &&
     collectNestedErrorCandidates(err)
       .map((cause) => {
-        // Generic errno is storage evidence only within state-database acquisition.
         if (
           hasErrnoCode(cause, "EACCES") ||
           hasErrnoCode(cause, "EPERM") ||
@@ -121,8 +111,13 @@ export async function handleGatewayLockFailure(
     return;
   }
   const errMessage = formatErrorMessage(err);
+  const portHint =
+    err.message.startsWith("another gateway instance is already listening") &&
+    hasErrnoCode(err.cause, "EADDRINUSE")
+      ? `\nIf another program is using the port, stop it or use a different port: ${formatRecoveryCommand("openclaw gateway run --port <port>")}`
+      : "";
   defaultRuntime.error(
-    `Gateway failed to start: ${errMessage}\nIf the gateway is supervised, stop it with: ${formatCliCommand("openclaw gateway stop")}`,
+    `Gateway failed to start: ${errMessage}\nIf the gateway is supervised, stop it with: ${formatRecoveryCommand("openclaw gateway stop")}${portHint}`,
   );
   try {
     const [{ formatPortDiagnostics }, { inspectPortUsage }] = await Promise.all([
@@ -135,9 +130,7 @@ export async function handleGatewayLockFailure(
         defaultRuntime.error(line);
       }
     }
-  } catch {
-    // ignore diagnostics failures
-  }
+  } catch {}
   const { maybeExplainGatewayServiceStop } = await import("./shared.js");
   await maybeExplainGatewayServiceStop();
   defaultRuntime.exit(exitCode);

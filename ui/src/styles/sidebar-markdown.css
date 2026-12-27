@@ -1,9 +1,9 @@
-/* Shared rich Markdown used by Chat, Skills, and agent file previews. */
-
 .sidebar-markdown {
   color: var(--text);
   font-size: var(--control-ui-text-md);
   line-height: 1.6;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .sidebar-markdown :where(h1) {
@@ -86,9 +86,6 @@
   vertical-align: middle;
 }
 
-/* Same link token as the message renderer: file links are styled jointly with
-   .chat-text (see chat/text.css), so a panel that kept --accent would show two
-   link colors side by side. */
 .sidebar-markdown :where(a) {
   color: var(--link);
   text-decoration-color: color-mix(in srgb, var(--link) 40%, transparent);
@@ -110,6 +107,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-muted);
+  white-space: pre-wrap;
 }
 
 .sidebar-markdown pre {
@@ -122,15 +120,6 @@
   font-family: var(--mono);
 }
 
-/* Give every hard-wrapped line its own direction, so an RTL line inside a code
-   block — or inside the raw-text view, which renders the whole document as one
-   fenced block — reads correctly regardless of the document's direction. Block
-   art carries no strong characters, so it stays LTR.
-
-   Scoped to the reader on purpose: `.sidebar-markdown` is shared with the
-   skills, session-progress-card and agent status-file previews, and those do
-   not opt into a document direction. Only the chat preview sets `dir`, so only
-   it gets line-level bidi resolution. */
 .sidebar-markdown-reader pre {
   unicode-bidi: plaintext;
 }

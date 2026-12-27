@@ -35,8 +35,6 @@ export function createTerminalTabReadiness<T extends ReadyTab>(options: {
       if (tab.readyTimer || tab.status !== "connecting" || !tab.awaitFirstOutput) {
         return;
       }
-      // PTY creation only proves transport setup. Native CLIs are ready once they
-      // emit their first byte; otherwise a broken relay looks like a blank shell.
       tab.readyTimer = setTimeout(() => {
         tab.readyTimer = null;
         if (!options.isCurrent(tab) || tab.status !== "connecting" || !tab.awaitFirstOutput) {

@@ -32,7 +32,6 @@ function propertyName(property: Property): string {
 }
 
 function validateArtworkDuplicates(source: string): void {
-  // JSON/JSON5 parsing already admitted the bytes. Load the AST parser only for artwork manifests.
   // SAFETY: the fixed Acorn dependency supplies the exports described by its own declarations.
   const { parseExpressionAt } = createRequire(import.meta.url)("acorn") as typeof import("acorn");
   const root = parseExpressionAt(`(${source}\n)`, 0, { ecmaVersion: "latest" });
@@ -152,7 +151,7 @@ function normalizeCritter(metadata: unknown, label: string) {
 export function normalizeManifestThemes(
   value: unknown,
   pluginId: string,
-  manifestSource?: string,
+  manifestBytes?: Buffer,
 ): { ok: true; themes?: PluginManifestTheme[] } | { ok: false; error: string } {
   if (value === undefined) {
     return { ok: true };
@@ -248,11 +247,11 @@ export function normalizeManifestThemes(
     ids.add(id);
   }
   if (
-    manifestSource &&
+    manifestBytes &&
     themes.some((theme) => theme.icons || theme.hats || theme.critters || theme.backgrounds)
   ) {
     try {
-      validateArtworkDuplicates(manifestSource);
+      validateArtworkDuplicates(manifestBytes.toString("utf8"));
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "invalid theme artwork" };
     }

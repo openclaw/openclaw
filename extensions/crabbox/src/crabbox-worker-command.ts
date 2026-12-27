@@ -1,18 +1,36 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { redactSensitiveText, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import {
+  createSubsystemLogger,
+  redactSensitiveText,
+  redactToolPayloadText,
+} from "openclaw/plugin-sdk/logging-core";
+import type {
+  WorkerResourceReceipt,
+  WorkerRetentionPolicy,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { escapeRegExp, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
+import { crabboxResourceIdentityArgs } from "./crabbox-worker-resource-receipt.js";
 import { CRABBOX_STOP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
+const MAX_JSON_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_COMMAND_DETAIL_CHARS = 512;
 
 export function sanitizeCrabboxNotice(text: string): string {
   return sliceUtf16Safe(redactToolPayloadText(text).replace(/\s+/gu, " ").trim(), 0, 512);
 }
 
-export type LeaseCommandContext = { binary: string; id: string; provider: string };
+export type LeaseCommandContext = {
+  binary: string;
+  id: string;
+  provider: string;
+  resourceReceipt?: WorkerResourceReceipt;
+  retention?: WorkerRetentionPolicy;
+  assertCurrent?: () => void;
+};
 
 export function leaseRunArgs(
   context: LeaseCommandContext,
@@ -29,8 +47,6 @@ export function leaseRunArgs(
     "--id",
     context.id,
     "--keep=true",
-    // Workspace transfer is owned by the worker tunnel; lease scripts must not
-    // rsync the gateway checkout into the box just to execute setup or diagnostics.
     "--no-sync",
     ...forwardedEnvNames.flatMap((name) => ["--allow-env", name]),
     ...(envProfilePath ? ["--env-from-profile", envProfilePath] : []),
@@ -48,14 +64,21 @@ export async function runCrabboxCommand(params: {
   input?: string | Uint8Array;
   signal?: AbortSignal;
   timeoutMs: number;
-}): Promise<SpawnResult> {
+  assertCurrent?: () => void;
+  killGraceMs?: number;
+}): Promise<CrabboxCommandResult> {
   params.signal?.throwIfAborted();
+  params.assertCurrent?.();
+  const deadline = performance.now() + params.timeoutMs;
+  const json = params.args.includes("--json");
+  const maxStdoutBytes = json ? MAX_JSON_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
   let result: SpawnResult;
   try {
     result = await runCrabboxProcess([params.binary, ...params.args], {
       timeoutMs: params.timeoutMs,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
+      maxOutputBytes: { stdout: maxStdoutBytes, stderr: MAX_OUTPUT_BYTES },
       killProcessTree: true,
+      ...(params.killGraceMs === undefined ? {} : { killGraceMs: params.killGraceMs }),
       ...(params.env === undefined ? {} : { env: params.env }),
       ...(params.input === undefined ? {} : { input: params.input }),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -64,9 +87,77 @@ export async function runCrabboxCommand(params: {
     params.signal?.throwIfAborted();
     throw crabboxExecutionError(params.action, error);
   }
-  // The runner owns child/tree settlement; cancellation must not release that custody early.
   params.signal?.throwIfAborted();
-  return result;
+  if (json && result.stdoutTruncatedBytes) {
+    throw new Error(
+      `Crabbox ${params.action} output was truncated at ${maxStdoutBytes} bytes. Run the Crabbox command directly to inspect the complete output.`,
+    );
+  }
+  if (
+    params.args[0] !== "run" ||
+    result.termination !== "exit" ||
+    result.code !== 7 ||
+    !result.stderr.includes("pending signed finish:")
+  ) {
+    return result;
+  }
+  let finishRecoveryCommand =
+    "crabbox receipt <run-id> --recover <file> --expected-signer <signer> --expected-finish-sha256 <digest> (use the original Crabbox diagnostic pins)";
+  const pending = result.stderr.match(
+    /pending signed finish: run="(run_[a-zA-Z0-9]+)" file=("(?:[^"\\\r\n]|\\.)*") signer=(sha256:[a-f0-9]{64}) finish-sha256=(sha256:[a-f0-9]{64}); use receipt --recover with these original pins/u,
+  );
+  if (pending) {
+    try {
+      const [, runId, quotedFile, signer, digest] = pending;
+      const file: unknown = JSON.parse(quotedFile!);
+      if (typeof file === "string" && file) {
+        const args = [
+          "receipt",
+          runId!,
+          "--recover",
+          file,
+          "--expected-signer",
+          signer!,
+          "--expected-finish-sha256",
+          digest!,
+        ];
+        finishRecoveryCommand = [params.binary, ...args]
+          .map((arg) => (/^[\w./:=+-]+$/u.test(arg) ? arg : shellEscape(arg)))
+          .join(" ");
+        const timeoutMs = Math.floor(deadline - performance.now());
+        if (timeoutMs > 0) {
+          const recovery = await runCrabboxCommand({
+            action: "finish recovery",
+            binary: params.binary,
+            args,
+            env: params.env,
+            signal: params.signal,
+            killGraceMs: params.killGraceMs,
+            timeoutMs,
+          });
+          if (recovery.termination === "exit" && recovery.code === 0) {
+            const receipt: unknown = JSON.parse(recovery.stdout);
+            if (
+              typeof receipt === "object" &&
+              receipt !== null &&
+              "exit_code" in receipt &&
+              typeof receipt.exit_code === "number" &&
+              Number.isInteger(receipt.exit_code) &&
+              receipt.exit_code >= 0
+            ) {
+              createSubsystemLogger("gateway/worker-environments").warn(
+                `Crabbox ${params.action}: recovered signed finish for ${runId} (exit code ${receipt.exit_code})`,
+              );
+              return { ...result, code: receipt.exit_code };
+            }
+          }
+        }
+      }
+    } catch {
+      params.signal?.throwIfAborted();
+    }
+  }
+  return { ...result, finishRecoveryCommand };
 }
 
 export function crabboxExecutionError(action: string, cause: unknown): Error {
@@ -88,8 +179,6 @@ function crabboxCommandDetail(result: SpawnResult): string {
     return "";
   }
   const compressed = redactSensitiveText(raw).replace(/\s+/gu, " ");
-  // Failure diagnoses come last; Crabbox's fixed banner is leading boilerplate.
-  // Keep stderr last, matching the per-stream suffix capture in src/process/exec-output.ts.
   const tailMarker = "... ";
   return compressed.length <= MAX_COMMAND_DETAIL_CHARS
     ? `: ${compressed}`
@@ -99,6 +188,7 @@ function crabboxCommandDetail(result: SpawnResult): string {
 type CrabboxCommandResult = SpawnResult & {
   coordinatorAttempts?: number;
   coordinatorDetail?: string;
+  finishRecoveryCommand?: string;
 };
 
 export function crabboxCommandError(action: string, result: CrabboxCommandResult): Error {
@@ -106,13 +196,16 @@ export function crabboxCommandError(action: string, result: CrabboxCommandResult
     ? ` (after ${result.coordinatorAttempts} attempts)`
     : "";
   const detail = crabboxCommandDetail(result) || result.coordinatorDetail || "";
+  const recovery = result.finishRecoveryCommand
+    ? `. Recover with: ${result.finishRecoveryCommand}`
+    : "";
   if (result.termination !== "exit") {
     return new Error(
       `Crabbox ${action} did not exit normally (${result.termination})${detail}${attempts}`,
     );
   }
   return new Error(
-    `Crabbox ${action} failed with exit code ${result.code ?? "unknown"}${detail}${attempts}`,
+    `Crabbox ${action} failed with exit code ${result.code ?? "unknown"}${detail}${attempts}${recovery}`,
   );
 }
 
@@ -148,7 +241,6 @@ function isCoordinatorTransportFailure(result: SpawnResult): boolean {
         hasLeaseTimeout = true;
         return true;
       }
-      // Any other output may be from a remote script that already started.
       return (
         diagnostic === "context deadline exceeded" ||
         /^coordinator read retry \d+\/\d+ reason=timeout$/u.test(diagnostic)
@@ -166,7 +258,6 @@ export function isFixedLeaseIdUnsupported(result: SpawnResult, provider: string)
   );
 }
 
-/** Only fixed-lease callers opt in; allocation keeps Gateway replay ownership. */
 export async function runCrabboxCommandWithCoordinatorRetry(
   params: Parameters<typeof runCrabboxCommand>[0],
 ): Promise<CrabboxCommandResult> {
@@ -175,14 +266,12 @@ export async function runCrabboxCommandWithCoordinatorRetry(
   let coordinatorDetail: string | undefined;
   for (let attempt = 1; ; attempt += 1) {
     const result = await runCrabboxCommand({ ...params, timeoutMs });
-    // Fixed-claim resolution precedes script execution; profile setup is safe to repeat.
     const transient =
       isCoordinatorTransportFailure(result) ||
-      (params.action === "profile setup" &&
-        result.termination === "exit" &&
+      (result.termination === "exit" &&
         result.code === 4 &&
         result.stdout.trim() === "" &&
-        /^lease_id_conflict:[^\r\n]*$/u.test(result.stderr.trim()));
+        result.stderr.trim() === "lease_id_conflict: fixed claim changed during resolution; retry");
     if (transient) {
       coordinatorDetail = crabboxCommandDetail(result);
     }
@@ -240,8 +329,6 @@ export function isUnrecognizedLease(
     if (action === "inspect") {
       return hasRead;
     }
-    // A missing read alone cannot attest release. Accept only complete, matching
-    // read/release not_found diagnostics, with no other failure output.
     return (
       hasRead &&
       responses.some((response) => response?.[1] === "POST" && response[3] === "/release") &&
@@ -255,7 +342,6 @@ export function isUnrecognizedLease(
     );
   }
   if (requireConfirmedAbsence) {
-    // Other text-only misses can describe lost local custody, not provider absence.
     return result.code === 4 && output.trim() === `aws instance not found: ${identifier}`;
   }
   return (
@@ -282,23 +368,32 @@ export async function stopCrabboxLease(params: {
   id: string;
   provider: string;
   warn: (message: string) => void;
+  resourceReceipt?: WorkerResourceReceipt;
+  retention?: WorkerRetentionPolicy;
+  assertCurrent?: () => void;
   onCleanupAccepted?: () => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const deadline = performance.now() + CRABBOX_STOP_TIMEOUT_MS;
+  if (params.retention && !params.resourceReceipt) {
+    throw new Error("Crabbox retained teardown requires the original resource receipt");
+  }
   const stop = async (wait: boolean): Promise<"released" | "accepted" | "blocking"> => {
     const timeoutMs = deadline - performance.now();
     if (timeoutMs <= 0) {
       throw new Error("Crabbox stop exceeded its cleanup deadline");
     }
+    params.assertCurrent?.();
     let result = await runCrabboxCommandWithCoordinatorRetry({
       action: "stop",
+      assertCurrent: params.assertCurrent,
       args: [
         "stop",
         "--provider",
         params.provider,
         "--id",
         params.id,
+        ...(params.resourceReceipt ? crabboxResourceIdentityArgs(params.resourceReceipt) : []),
         ...(!wait ? ["--wait=false"] : []),
       ],
       binary: params.binary,
@@ -321,7 +416,6 @@ export async function stopCrabboxLease(params: {
       result.code === 4 &&
       output.includes("Azure fixed lease cannot be adopted without its create intent")
     ) {
-      // Recovery shares the cleanup allowance reserved by the provider lifecycle.
       const remainingMs = deadline - performance.now();
       if (remainingMs <= 0) {
         throw new Error("Crabbox stop timed out before Azure fixed-lease recovery", {
@@ -330,6 +424,7 @@ export async function stopCrabboxLease(params: {
       }
       result = await runCrabboxCommandWithCoordinatorRetry({
         action: "stop recovery",
+        assertCurrent: params.assertCurrent,
         args: [
           "stop",
           "--provider",
@@ -344,7 +439,8 @@ export async function stopCrabboxLease(params: {
         signal: params.signal,
       });
     }
-    if (isUnrecognizedLease(result, params.id, "stop")) {
+    params.assertCurrent?.();
+    if (!params.resourceReceipt && isUnrecognizedLease(result, params.id, "stop")) {
       params.warn(
         `Crabbox lease ${params.id} (provider ${params.provider}) is absent; treating stop as already released`,
       );
@@ -362,7 +458,5 @@ export async function stopCrabboxLease(params: {
       params.onCleanupAccepted();
     }
   }
-  // Terminal inspection can still describe a billable resource. Crabbox's waiting
-  // stop owns physical-release proof; both calls share one bounded cleanup budget.
   await stop(true);
 }

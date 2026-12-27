@@ -1,7 +1,5 @@
-// Real child imports share the invocation build before readiness budgets begin.
 const currentModuleUrl = import.meta.url;
 
-// These owners must share one graph, with a native-mockable service edge.
 export const triageMaintenanceRuntimeEntrypoints = {
   service: {
     currentModuleUrl,
@@ -21,6 +19,16 @@ export const triageMaintenanceRuntimeEntrypoints = {
 } as const;
 
 export const triageTestRuntimeEntrypoints = {
+  daemonCli: {
+    currentModuleUrl,
+    sourceWorkerName: "../cli/daemon-cli",
+    distWorkerPath: "cli/daemon-cli.js",
+  },
+  handoffPublication: {
+    currentModuleUrl,
+    sourceWorkerName: "update-managed-service-handoff-publication-runtime.test-support",
+    distWorkerPath: "infra/update-managed-service-handoff-publication-runtime.test-support.js",
+  },
   sealedRuntime: {
     currentModuleUrl,
     sourceWorkerName: "sealed-runtime-registry",

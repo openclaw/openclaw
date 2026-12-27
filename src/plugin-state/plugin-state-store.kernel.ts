@@ -1,6 +1,10 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import type { Expression, Selectable } from "kysely";
-import { jsonPathValue } from "../infra/database-engine/json-values.js";
+import {
+  jsonNativeFieldsValid,
+  jsonPathValue,
+  jsonType,
+} from "../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -26,7 +30,6 @@ export { createPluginStateError, parseStoredJson } from "./plugin-state-error.js
 export const MAX_PLUGIN_STATE_VALUE_BYTES = 1_048_576;
 export const PLUGIN_STATE_NAMESPACE_MAX_ROWS = 10_000;
 export const PLUGIN_STATE_NAMESPACE_MAX_BYTES = 8 * 1024 * 1024;
-// Outside the historical logical namespace alphabet: legacy stores cannot be reclassified.
 export const RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX = "@retained.";
 
 export function isRetainedPluginStateNamespace(namespace: string): boolean {
@@ -120,7 +123,6 @@ export function assertPluginStateKey(
   key: string,
   operation: PluginStateStoreOperation,
 ): void {
-  // Memory reads carry the already selected engine fact instead of opening a connection.
   if ((typeof db === "boolean" ? db : isPostgresSqlConnection(db)) && key.includes("\0")) {
     throw createPluginStateError({
       code: "PLUGIN_STATE_INVALID_INPUT",
@@ -240,7 +242,6 @@ export function hasPluginStateEntry(db: EngineConnection, params: PluginStateEnt
   return pluginStateEntryExistsQuery(db)(params).rows.length !== 0;
 }
 
-// Retain compilation with the physical connection; keys and expiry stay invocation-local.
 const pluginStateEntryQuery = createSqliteQueryCache((db: EngineConnection) =>
   prepareSqliteQuerySync<PluginStateEntryLookup, PluginStateReadRow>(db, (parameter) => {
     const pluginId = parameter((value) => value.pluginId);
@@ -276,19 +277,44 @@ export function iteratePluginStateEntries(
 
 export function selectPluginStateEntriesInKeyRange(
   db: EngineConnection,
-  params: PluginStateKeyRangeParams & { order: "asc" | "desc"; now: number },
+  params: PluginStateKeyRangeParams & {
+    order: "asc" | "desc";
+    now: number;
+  },
 ): PluginStateReadRow[] {
   assertPluginStateKey(db, params.keyStartInclusive, "entries");
   assertPluginStateKey(db, params.keyEndExclusive, "entries");
   let query = selectLivePluginStateRows(db, params)
     .select(["entry_key", "value_json", "created_at", "expires_at"])
-    .where("entry_key", ">=", params.keyStartInclusive)
+    .where("entry_key", params.exclusiveStart ? ">" : ">=", params.keyStartInclusive)
     .where("entry_key", "<", params.keyEndExclusive);
   const filter = params.valueFilter;
-  if (filter) {
-    query = query.where((eb) =>
-      eb(jsonPathValue(db, eb.ref("value_json"), eb.val(filter.path)), "=", filter.equals),
-    );
+  const postgres = isPostgresSqlConnection(db);
+  if (filter && (postgres || filter.equals.isWellFormed())) {
+    query = query.where((eb) => {
+      const value = eb.ref("value_json");
+      const path = eb.val(filter.path);
+      const matches = postgres
+        ? eb(jsonPathValue(db, value, path, "json"), "=", JSON.stringify(filter.equals))
+        : eb.and([
+            eb(jsonType(db, value, path), "=", "text"),
+            eb(jsonPathValue(db, value, path), "=", filter.equals),
+          ]);
+      const nativeFieldsValid = jsonNativeFieldsValid(db, value);
+      return eb
+        .case()
+        .when(
+          postgres
+            ? nativeFieldsValid
+            : eb.and([
+                nativeFieldsValid,
+                eb(eb.fn<number>("instr", [value, eb.val(String.raw`\u0000`)]), "=", 0),
+              ]),
+        )
+        .then(matches)
+        .else(eb.lit(true))
+        .end();
+    });
   }
   return executeSqliteQuerySync(db, query.orderBy("entry_key", params.order).limit(params.limit))
     .rows;
@@ -352,12 +378,9 @@ export function deleteExpiredPluginStateEntries(
     return 0;
   }
   const kysely = getPluginStateKysely(db);
-  // The expiry index can prove there is nothing due without scanning the namespace.
-  // Reuse expiry already observed by the namespace aggregate in this transaction.
   if (!hasExpiredEntries && pluginStateExpiryQuery(db)(now).rows.length === 0) {
     return 0;
   }
-  // Leave namespace scans unsorted to avoid an unbounded sort under the write lock.
   const expiredEntries = kysely
     .selectFrom("plugin_state_entries")
     .select(["plugin_id", "namespace", "entry_key"])

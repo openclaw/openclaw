@@ -2,10 +2,12 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
-import * as uuid from "../../lib/uuid.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext as createCustodianContext } from "./custodian-page.test-harness.ts";
+import {
+  createContext as createCustodianContext,
+  pageHooks,
+} from "./custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "./custodian-session-store.ts";
 import "./custodian-page.tsx";
 
@@ -45,15 +47,12 @@ const response = {
   reply: "Ready.",
 };
 beforeEach(() => {
-  vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
+  pageHooks.stubUuid();
   request = vi.fn();
   harness = createContext(request);
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+afterEach(pageHooks.teardown);
 
 it("explains the missing capability and scope before sending an agent creation request", async () => {
   const { context } = harness;
@@ -67,7 +66,11 @@ it("explains the missing capability and scope before sending an agent creation r
 
   expect(request).not.toHaveBeenCalled();
   const error = page.querySelector('[role="alert"]')?.textContent;
-  for (const text of ["openclaw.chat", "operator.admin", "Pair", "reconnect"]) {
+  for (const text of [
+    "doesn’t have admin access",
+    "Reconnect with admin access",
+    "set up OpenClaw",
+  ]) {
     expect(error).toContain(text);
   }
   expect(error).not.toContain("Update the Gateway");

@@ -1,6 +1,7 @@
 import { symlinkSync } from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archive.js";
 import { ensureSessionEntrySync } from "../config/sessions/session-accessor.sqlite-initial-entry.js";
@@ -137,8 +138,7 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
     const projection = await createSessionRowProjection({ cfg: {}, modelCatalog: [] });
     const work: Promise<unknown>[] = [];
     const bulkEntered = createDeferredCore();
-    const rowEntered = createDeferredCore();
-    const releaseRow = createDeferredCore();
+    const rowGate = createEnteredGate();
     const joinedBulk = createDeferredCore<string>();
     let resumeBulk: (() => void) | undefined;
     try {
@@ -147,7 +147,6 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       database.db.exec(`UPDATE session_nodes SET entry_json = entry_json || ' '
         WHERE session_key != 'agent:main:clean'; UPDATE session_nodes SET entry_valid = 1`);
       markCanonicalSessionValidationPending(database, dirtyKeys);
-      // Reopening creates an unadmitted reader, as after startup or idle reader retirement.
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
       sessionChanges.emitBatch(
         dirtyKeys.map((sessionKey) => ({
@@ -184,8 +183,7 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       );
       const readFacts = rowFacts.withSessionRowDatabaseFacts;
       vi.spyOn(rowFacts, "withSessionRowDatabaseFacts").mockImplementation(async (...args) => {
-        rowEntered.resolve();
-        await releaseRow.promise;
+        await rowGate.hold();
         return readFacts(...args);
       });
       const subscribeSessionMessageEvents = vi.fn();
@@ -250,15 +248,18 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
         client,
         bindSessionRowProjection({ ...context, unavailableGatewayMethods }, () => projection),
       );
-      expect(await Promise.race([rowEntered.promise.then(() => "row"), joinedBulk.promise])).toBe(
+      expect(await Promise.race([rowGate.entered.then(() => "row"), joinedBulk.promise])).toBe(
         "row",
       );
       expect(dirtySettled).toBe(false);
       revokedClient.connect.scopes = [];
       unavailableGatewayMethods.add("sessions.describe");
-      releaseRow.resolve();
+      rowGate.release();
       expect(await Promise.race([dirty, joinedBulk.promise])).toMatchObject({ error: null });
-      expect(await revoked).toMatchObject({ error: { code: "FORBIDDEN" } });
+      expect(await revoked).toMatchObject({ error: null });
+      expect(await authorize(dirtyKey, revokedClient)).toMatchObject({
+        error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+      });
       expect(await unavailable).toMatchObject({ error: { code: "UNAVAILABLE" } });
       expect(resumeBulk).toBeDefined();
 
@@ -282,7 +283,7 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       );
       expect(subscribeSessionMessageEvents).not.toHaveBeenCalled();
     } finally {
-      releaseRow.resolve();
+      rowGate.release();
       const current = openOpenClawAgentDatabase({ agentId: "main" });
       setParent(current, null);
       resumeBulk?.();

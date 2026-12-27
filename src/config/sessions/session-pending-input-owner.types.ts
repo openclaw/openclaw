@@ -2,6 +2,7 @@ import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import type { SessionPendingInputAuthority } from "./session-pending-input-authority.js";
+import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputState } from "./session-pending-input-receipt.types.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
 
@@ -10,21 +11,23 @@ export type SessionPendingInputOwner = Omit<
   "preparedAuthority" | "sources"
 > & {
   sessionActor?: SessionActorStorageBinding;
-  /** Immutable facts decoded from this owner's accepted bytes before projections escape. */
   requesterOrigin?: RequesterOrigin;
-  /** Captured physical locator, or native incognito locator, for comparisons and workers. */
   workerDatabasePath: string;
   config?: OpenClawConfig;
   assertCurrent: () => void;
+  assertReadCurrent: () => void | Promise<void>;
+  assertMentionInvitationCurrent?: () => void;
   authority?: SessionPendingInputAuthority;
-  /** Published only after the exact input was consumed by a committed transcript write. */
   consumed?: true;
-  /** Host-only link published with committed aggregate consumption. */
   promotedOwner?: SessionPendingInputOwner;
-  /** Prompt authority is revoked; this owner still holds terminal disposition custody. */
   settling?: true;
-  finish: (disposition: Exclude<SessionPendingInputState, "queued">) => void;
-  restartRecovered?: true;
-  /** Aggregate authority is the exact source closures, never persisted source identifiers. */
+  finish: (
+    disposition: Exclude<SessionPendingInputState, "queued">,
+    endCause: SessionPendingInputEndCause,
+  ) => void;
+  release: () => void;
+  relinquish: () => void;
+  dedupeRetryAvailable?: true;
+  preserveQueuedForRestart?: true;
   sources?: readonly SessionPendingInputOwner[];
 };

@@ -26,7 +26,6 @@ export type DiscordComponentButtonSpec = {
   url?: string;
   callbackData?: string;
   callbackDataKind?: DiscordComponentCallbackDataKind;
-  /** Internal use only: bypass dynamic component ids with a fixed custom id. */
   internalCustomId?: string;
   emoji?: {
     name: string;
@@ -34,9 +33,7 @@ export type DiscordComponentButtonSpec = {
     animated?: boolean;
   };
   disabled?: boolean;
-  /** Keep this action available after a successful interaction. */
   reusable?: boolean;
-  /** Optional allowlist of users who can interact with this button (ids or names). */
   allowedUsers?: string[];
 };
 
@@ -57,6 +54,7 @@ export type DiscordComponentSelectSpec = {
   maxValues?: number;
   options?: DiscordComponentSelectOption[];
   allowedUsers?: string[];
+  internalCustomId?: string;
 };
 
 export type DiscordComponentSectionAccessory =

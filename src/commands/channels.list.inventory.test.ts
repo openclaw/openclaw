@@ -1,30 +1,21 @@
 import { expect, it, vi } from "vitest";
-import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCatalogEntry } from "../flows/channel-setup.test-helpers.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { channelsListCommand } from "./channels/list.js";
-import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
+import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
-  readConfigFileSnapshot: vi.fn(),
+  config: {} as OpenClawConfig,
   resolvePluginMetadataSnapshot: vi.fn(),
   callGateway: vi.fn(),
 }));
 
-// mock-isolation: Inventory uses the supplied config snapshot, not the operator's config store.
-vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: mocks.readConfigFileSnapshot }));
-vi.mock("../cli/command-config-resolution.js", () => ({
-  resolveCommandConfigWithSecrets: async ({ config }: { config: OpenClawConfig }) => ({
-    resolvedConfig: config,
-    effectiveConfig: config,
-    diagnostics: [],
-  }),
-}));
-vi.mock("../cli/command-secret-targets.js", () => ({
-  getChannelsCommandSecretTargetIds: () => new Set<string>(),
-}));
-vi.mock("../config/plugin-auto-enable.js", () => ({
-  applyPluginAutoEnable: ({ config }: { config: OpenClawConfig }) => ({ config }),
+// mock-isolation: Supply the validated config without reading the operator's config or secrets.
+vi.mock("./channels/shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./channels/shared.js")>()),
+  requireValidChannelConfig: async () => mocks.config,
 }));
 vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>()),
@@ -34,24 +25,28 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
 vi.mock("../plugins/control-plane-workspace.js", () => ({
   resolvePluginControlPlaneWorkspace: () => ({ workspaceScope: "shared" }),
 }));
-vi.mock("../channels/plugins/read-only.js", () => ({
-  listReadOnlyChannelPluginsForConfig: () => [],
+// mock-isolation: Read inventory from the supplied manifests, not loaded channel runtimes.
+vi.mock("../channels/plugins/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../channels/plugins/registry.js")>()),
+  listChannelPlugins: () => [],
 }));
 vi.mock("../plugins/official-external-plugin-repair-hints.js", () => ({
   resolveMissingOfficialExternalChannelPluginRepairHints: () => [],
 }));
 vi.mock("../gateway/call.js", () => ({ callGateway: mocks.callGateway }));
+// mock-isolation: Keep the operator's installed catalog out of the two synthetic inventory rows.
 vi.mock("./channel-setup/trusted-catalog.js", () => ({
-  listTrustedChannelPluginCatalogEntries: (): ChannelPluginCatalogEntry[] =>
-    ["installed-chat", "missing-chat"].map((id) => ({
-      id,
-      pluginId: `${id}-plugin`,
-      meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: id },
-      install: { npmSpec: `@example/${id}` },
-    })),
+  listTrustedChannelPluginCatalogEntries: () =>
+    ["installed-chat", "missing-chat"].map((id) =>
+      makeCatalogEntry(id, id, { pluginId: `${id}-plugin` }),
+    ),
 }));
 
 it("keeps disabled installed channels distinct from missing ones in JSON", async () => {
+  mocks.config = {
+    plugins: { entries: { "installed-chat-plugin": { enabled: false } } },
+  };
+  mocks.callGateway.mockReset();
   const metadata = createPluginMetadataSnapshotFixture({
     plugins: [{ id: "installed-chat-plugin", channels: ["installed-chat"] }],
   });
@@ -59,12 +54,6 @@ it("keeps disabled installed channels distinct from missing ones in JSON", async
     plugin.enabled = false;
   }
   mocks.resolvePluginMetadataSnapshot.mockReset().mockReturnValue(metadata);
-  mocks.readConfigFileSnapshot.mockResolvedValue(
-    createTestConfigSnapshot({
-      plugins: { entries: { "installed-chat-plugin": { enabled: false } } },
-    }),
-  );
-  mocks.callGateway.mockReset().mockRejectedValue(new Error("gateway unavailable"));
   const runtime = createTestRuntime();
 
   await channelsListCommand({ all: true, json: true }, runtime);
@@ -85,3 +74,51 @@ it("keeps disabled installed channels distinct from missing ones in JSON", async
 function inventoryEntry(label: string, installed: boolean, origin: string) {
   return { accounts: [], label, installed, origin };
 }
+
+it.each([
+  [{ accounts: { work: { enabled: true }, spare: { enabled: true } } }, ["spare", "work"], false],
+  [{ botToken: "saved-root-token", accounts: { work: {} } }, ["work"], true],
+  [{ dmPolicy: "disabled" }, [], true],
+] as const)(
+  "lists disabled saved settings without inferred accounts (%#)",
+  async (settings, accountIds, channelRow) => {
+    mocks.config = { channels: { "installed-chat": { enabled: false, ...settings } } };
+    mocks.resolvePluginMetadataSnapshot.mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "installed-chat-plugin", name: "installed-chat", channels: ["installed-chat"] },
+        ],
+      }),
+    );
+    mocks.callGateway.mockResolvedValue({
+      channelAccounts: {
+        "installed-chat": [
+          { accountId: "work", name: "stale-name", enabled: true },
+          { accountId: "unsaved", enabled: true },
+        ],
+      },
+    });
+
+    for (const all of [false, true]) {
+      for (const json of [false, true]) {
+        const runtime = createTestRuntime();
+        await channelsListCommand({ all, json }, runtime);
+        const output = stripAnsi(String(runtime.log.mock.calls[0]?.[0]));
+        if (json) {
+          expect(JSON.parse(output).chat["installed-chat"]).toEqual({
+            accounts: accountIds,
+            label: "installed-chat",
+            installed: true,
+            origin: "configured",
+            enabled: false,
+          });
+        } else {
+          expect(output.split("\n").filter((line) => line.startsWith("- installed-chat"))).toEqual([
+            ...(channelRow ? ["- installed-chat: installed, disabled"] : []),
+            ...accountIds.map((id) => `- installed-chat ${id}: installed, configured, disabled`),
+          ]);
+        }
+      }
+    }
+  },
+);

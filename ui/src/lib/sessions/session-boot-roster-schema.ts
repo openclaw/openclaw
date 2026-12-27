@@ -8,7 +8,6 @@ const actor = json.object({
   id: text,
   label: text,
 });
-// Routing and the first header need stable row facts, never live activity or permissions.
 const row = json.object({
   key: json.refine(json.text, (key) => !isIncognitoSessionKey(key)),
   kind: json.enumeration(["direct", "group", "global", "unknown"]),
@@ -41,6 +40,7 @@ const row = json.object({
   thinkingLevel: text,
   model: text,
   modelProvider: text,
+  modelDisplayName: text,
   owner: json.optional(json.object({ actor })),
 });
 export const bootRosterSchema = json.object({

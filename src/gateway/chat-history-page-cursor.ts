@@ -24,7 +24,6 @@ function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | un
   return encoded.length <= MAX_CURSOR_CHARS ? encoded : undefined;
 }
 
-/** Undefined is a delta cursor; null is a malformed page cursor. Neither grants access. */
 export function decodeChatHistoryPageCursor(
   cursor: string | undefined,
 ): ChatHistoryPageCursor | null | undefined {
@@ -62,7 +61,7 @@ export function resolveChatHistorySelectorError(
     return "sessionId requires messageId";
   }
   if (pageCursor && retainedSessionId && pageCursor.sessionId !== retainedSessionId) {
-    return "history page cursor does not belong to retained transcript";
+    return "history page cursor does not belong to retained chat history";
   }
   return undefined;
 }
@@ -75,7 +74,9 @@ export function resolveChatHistoryPageCursors(
   if (!anchor) {
     return {};
   }
-  const oldest = readChatHistoryMessageId(capped[0]) ?? anchor.oldestMessageId;
+  const firstCapped = readChatHistoryMessageId(capped[0]);
+  const cappedOlder = capped.length > 0 && firstCapped !== readChatHistoryMessageId(original[0]);
+  const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
   const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) =>
     encodeChatHistoryPageCursor({
@@ -85,10 +86,7 @@ export function resolveChatHistoryPageCursors(
       direction,
     });
   return {
-    ...(oldest &&
-    (anchor.hasOlder || (capped.length > 0 && oldest !== readChatHistoryMessageId(original[0])))
-      ? { olderCursor: cursor(oldest, "older") }
-      : {}),
+    ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),
     ...(newest &&
     (anchor.hasNewer || (capped.length > 0 && newest !== readChatHistoryMessageId(original.at(-1))))
       ? { newerCursor: cursor(newest, "newer") }

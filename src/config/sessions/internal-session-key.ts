@@ -1,7 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeAgentId } from "../../routing/session-key.js";
 
-const INTERNAL_SESSION_EFFECTS_SEGMENT = "internal-session-effects";
+export const INTERNAL_SESSION_EFFECTS_SEGMENT = "internal-session-effects";
 const INTERNAL_SESSION_EFFECTS_REST_PREFIX = `${INTERNAL_SESSION_EFFECTS_SEGMENT}:`;
 
 function normalizeInternalRunId(runId: string): string {
@@ -10,7 +10,6 @@ function normalizeInternalRunId(runId: string): string {
   return `${readable}-${digest}`;
 }
 
-/** Resolves the hidden SQLite session identity owned by one internal-effects run. */
 export function resolveInternalSessionEffectsIdentity(params: {
   agentId: string;
   incognito?: boolean;
@@ -31,11 +30,18 @@ export function resolveInternalSessionEffectsIdentity(params: {
   };
 }
 
-/** Returns true for SQLite entries that exist only to contain suppressed run effects. */
 export function isInternalSessionEffectsKey(sessionKey: string): boolean {
   if (!sessionKey.startsWith("agent:")) {
     return false;
   }
   const agentEnd = sessionKey.indexOf(":", 6);
   return agentEnd >= 0 && sessionKey.startsWith(INTERNAL_SESSION_EFFECTS_REST_PREFIX, agentEnd + 1);
+}
+
+export function internalSessionEffectsBaseKey(sessionKey: string): string | undefined {
+  if (!isInternalSessionEffectsKey(sessionKey)) {
+    return undefined;
+  }
+  const agentEnd = sessionKey.indexOf(":", 6);
+  return sessionKey.slice(0, agentEnd + 1 + INTERNAL_SESSION_EFFECTS_SEGMENT.length);
 }

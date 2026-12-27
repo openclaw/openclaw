@@ -1,7 +1,4 @@
-// Session checkout diff for operator clients, filtered against the exact
-// working-tree state captured when the logical session started.
 import { performance } from "node:perf_hooks";
-import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -17,6 +14,8 @@ import { startDiffReadTiming, type DiffReadTiming } from "../../infra/diff-read-
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { loadCheckoutDiff } from "../../sessions/session-diff.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
+import { SessionFileWorkspaceChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
@@ -26,23 +25,22 @@ import {
   assertSessionFileReadPolicy,
   type SessionFileReadPolicyTarget,
 } from "./session-file-read-authority.js";
+import { withSessionFileRoot } from "./session-files-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { loadRepositoryArtifactDiff } from "./session-repository-artifacts.js";
 import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
-import { withSessionFileRoot } from "./sessions-files.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+type DiffMetadata = Awaited<ReturnType<typeof retainGatewaySessionEntryReadOnly>>;
 type DiffMetadataFlight = {
-  pending: ReturnType<typeof retainGatewaySessionEntryReadOnly>;
-  read?: Awaited<ReturnType<typeof retainGatewaySessionEntryReadOnly>>;
-  readers: number;
+  read?: DiffMetadata;
+  readers: Set<PromiseWithResolvers<DiffMetadata>>;
   handoff?: ReturnType<typeof setTimeout>;
 };
 const metadataFlights = new WeakMap<OpenClawConfig, Map<string, DiffMetadataFlight>>();
 
-/** Only metadata preparation is shared; every poll keeps its own disclosure authority. */
 function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
   const prepare = () =>
     retainGatewaySessionEntryReadOnly(
@@ -50,12 +48,10 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       params.agentId,
       (previous, current) =>
         !hasSessionReadAccessChanged(previous, current) &&
-        sessionFileWorkspaceMatches(previous, current) &&
-        isDeepStrictEqual(previous.sessionDiffBaseline, current.sessionDiffBaseline),
+        sessionFileWorkspaceMatches(previous, current),
       cfg,
       { projection: ["sessionDiffBaseline", "skillsSnapshot"] },
     );
-  // Memory actors belong to their caller's storage context.
   if (isIncognitoSessionKey(params.sessionKey)) {
     const pending = prepare();
     return {
@@ -68,11 +64,7 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       },
     };
   }
-  let flights = metadataFlights.get(cfg);
-  if (!flights) {
-    flights = new Map();
-    metadataFlights.set(cfg, flights);
-  }
+  const flights = getOrCreateWeakOwnerMap(metadataFlights, cfg);
   const key = JSON.stringify([
     getRuntimeConfigSnapshotMetadata()?.revision,
     params.agentId,
@@ -87,37 +79,47 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       prepare,
       "runtime:session-diff-metadata",
     );
-    flight = { pending, readers: 0 };
+    flight = { readers: new Set() };
     flights.set(key, flight);
     const selected = flight;
     void pending.then(
       (read) => {
         selected.read = read;
-        if (selected.readers === 0) {
-          // A completed background read must survive the client's 500 ms retry gap.
+        if (selected.readers.size === 0) {
           selected.handoff = setTimeout(() => {
             flights.delete(key);
             selected.handoff = undefined;
-            if (selected.readers === 0) {
+            if (selected.readers.size === 0) {
               read.release();
             }
           }, 1_000);
           selected.handoff.unref();
         } else {
           flights.delete(key);
+          for (const reader of selected.readers) {
+            reader.resolve(read);
+          }
         }
       },
-      () => {
+      (error: unknown) => {
         flights.delete(key);
+        for (const reader of selected.readers) {
+          reader.reject(error);
+        }
       },
     );
   }
   const selected = flight;
-  selected.readers++;
+  const reader = Promise.withResolvers<DiffMetadata>();
+  selected.readers.add(reader);
+  if (selected.read) {
+    reader.resolve(selected.read);
+  }
   return {
-    pending: selected.pending,
+    pending: reader.promise,
     release: () => {
-      if (--selected.readers === 0 && !selected.handoff) {
+      selected.readers.delete(reader);
+      if (selected.readers.size === 0 && !selected.handoff) {
         selected.read?.release();
       }
     },
@@ -161,8 +163,8 @@ export async function loadSessionDiff(
       retained,
     },
     context?.getRuntimeConfig() ?? getRuntimeConfig(),
-    async (loaded, assertSourceCurrent) => {
-      const { agentId, entry, storePath } = loaded;
+    async (loaded, assertSourceCurrent, readEntry) => {
+      const { agentId, storePath } = loaded;
       const assertCurrent = () => {
         assertSourceCurrent();
         assertAuthorized();
@@ -175,10 +177,16 @@ export async function loadSessionDiff(
         }
       };
       assertCurrent();
-      // Same session scoping as sessions.files.*: an unknown session must not fall
-      // back to some agent workspace and surface another checkout's diff.
+      const entry = readEntry();
       if (!entry?.sessionId || !storePath || !agentId) {
         return empty("unknown_session");
+      }
+      const cwd = loaded.diffCwd;
+      const hasLocalWorktreeBinding = Boolean(cwd && entry.worktree?.id);
+      const baselinePending =
+        params.scope !== "commit" && entry.sessionDiffBaselineCapture?.status === "pending";
+      if (baselinePending && !hasLocalWorktreeBinding) {
+        return empty();
       }
       timing?.mark("repository");
       using repository = await resolveRepositoryWorkspaceAccess(
@@ -203,17 +211,15 @@ export async function loadSessionDiff(
           baseCommit: repository.repository.baseCommit,
         });
         assertCurrent();
-        // Remote paths are not Gateway-local checkout or native editor destinations.
         delete result.root;
         return result;
       }
-      const cwd = loaded.diffCwd;
       const checkoutPending = Boolean(entry.pendingWorktree || entry.pendingProjectGitUrl);
       if (!cwd) {
         return empty(checkoutPending ? undefined : loaded.root ? "not_git" : "unknown_session");
       }
       timing?.mark("managedBase");
-      const managedBase = entry.worktree?.id
+      const managedBase = hasLocalWorktreeBinding
         ? await (
             await import("../worker-environments/local-workspace-review.js")
           ).readLocalWorkspaceReviewBase({
@@ -225,6 +231,9 @@ export async function loadSessionDiff(
           })
         : undefined;
       assertCurrent();
+      if (baselinePending) {
+        return empty();
+      }
       worktreeCount = 1;
       timing?.mark("git");
       if (diffTiming) {
@@ -232,9 +241,14 @@ export async function loadSessionDiff(
       }
       const input = {
         cwd,
+        workspaceRoot:
+          managedBase?.workspaceRoot ??
+          loaded.fileWorkspace.sandboxWorkspace?.hostRoot ??
+          (loaded.fileWorkspace.unscopedHostRoot ? undefined : cwd),
         sessionKey: params.sessionKey,
         baseCommit: managedBase?.baseCommit,
         summaryOnly: params.summaryOnly,
+        refreshIndex: Boolean(entry.worktree && !entry.repositoryWorkspaceId),
         poll: params.poll,
       };
       let result: SessionsDiffResult;
@@ -310,7 +324,6 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
     };
     const cfg = context.getRuntimeConfig();
     const metadata = prepareDiffMetadata(input, cfg);
-    // Capture the requesting profile and routing before metadata yields, as for other scoped reads.
     const scopedRead = requestedAgent.agentId
       ? retainSessionScopedRead(options, params.sessionKey, requestedAgent.agentId, {
           requireMaterialized: true,
@@ -350,7 +363,11 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
         context,
         () => read?.assertCurrent(),
         diffTiming,
-        (target) => assertSessionFileReadPolicy(options, target),
+        (target) =>
+          assertSessionFileReadPolicy(options, {
+            ...target,
+            invitedSession: read?.isInvitedWorkspaceTarget(target),
+          }),
         retained,
       );
       read?.assertCurrent();
@@ -360,6 +377,17 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
       if (diffTiming) {
         diffTiming.durations.encode = performance.now() - encodeStarted;
       }
+    } catch (error) {
+      if (!(error instanceof SessionFileWorkspaceChangedError)) {
+        throw error;
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, `${error.message}. Retry the diff.`, {
+          retryable: true,
+        }),
+      );
     } finally {
       read?.release();
       if (!read) {

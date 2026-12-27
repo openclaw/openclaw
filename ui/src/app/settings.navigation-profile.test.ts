@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
+import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import { installSettingsStorageLifecycle, setTestLocation } from "../test-helpers/settings-node.ts";
 import { createApplicationNavigationPreferences } from "./bootstrap-navigation-preferences.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
@@ -32,7 +33,6 @@ afterEach(async () => {
 function siblingSave(profileId: string, sidebarEntries: string[]) {
   const key = settingsKeyForGateway(scope);
   const stored = JSON.parse(localStorage.getItem(key)!);
-  // Exercise a sibling writer using the record shape actually produced by this build.
   const next = stored.navigationByProfile
     ? {
         ...stored,
@@ -93,6 +93,7 @@ it.each([false, true])(
     const events = new EventTarget();
     vi.stubGlobal("addEventListener", events.addEventListener.bind(events));
     vi.stubGlobal("removeEventListener", events.removeEventListener.bind(events));
+    vi.stubGlobal("matchMedia", (media: string) => createMediaQueryList(media, false));
     const initial = loadSettings();
     const { gateway } = createGatewayStoreTestStore({ settings: initial });
     const theme = createApplicationTheme(initial, gateway);
@@ -235,7 +236,7 @@ it("keeps dirty local navigation through storage failures without replaying unch
   siblingSave("b", ["route:usage"]);
   patchSettings({ navWidth: 340 });
   expect(JSON.parse(localStorage.getItem(key)!).navigationByProfile).toEqual({
-    a: { railShortcuts: ["route:cron"], personalSessionGroups: [] },
+    a: { railShortcuts: ["route:cron"] },
     b: { railShortcuts: ["route:usage"] },
   });
 });

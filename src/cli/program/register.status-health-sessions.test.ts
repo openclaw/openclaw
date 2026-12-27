@@ -1,7 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
-import { ExpectedCliError } from "../failure-output.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerStatusHealthSessionsCommands } from "./register.status-health-sessions.js";
 
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   compact: vi.fn(),
   lifecycle: vi.fn(),
   exportTrajectory: vi.fn(),
+  exportTrajectories: vi.fn(),
   ownerLoaded: vi.fn(),
   setVerbose: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
@@ -51,6 +52,10 @@ vi.mock("../../commands/export-trajectory.js", () => {
   mocks.ownerLoaded();
   return { exportTrajectoryCommand: mocks.exportTrajectory };
 });
+// mock-isolation: Replace the bulk export command without loading storage.
+vi.mock("../../commands/export-trajectories.js", () => ({
+  exportTrajectoriesCommand: mocks.exportTrajectories,
+}));
 vi.mock("../../globals.js", () => ({ setVerbose: mocks.setVerbose }));
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
@@ -81,7 +86,48 @@ const request = "eyJzZXNzaW9uS2V5IjoiYWdlbnQ6bWFpbjp0ZWxlZ3JhbTpkaXJlY3Q6b3duZXI
 
 beforeEach(() => vi.clearAllMocks());
 
+it("dispatches bulk trajectory exports with their own bounded controls", async () => {
+  await run(
+    "sessions export-trajectories --agent main --output-dir /archive --raw --after cursor --limit-runs 5 --max-logical-bytes 8mb --json",
+  );
+  expectOptions(mocks.exportTrajectories, {
+    agent: "main",
+    outputDir: "/archive",
+    raw: true,
+    after: "cursor",
+    limitRuns: "5",
+    maxLogicalBytes: "8mb",
+    json: true,
+  });
+});
+
+it("passes the archive listing range without selecting an output directory", async () => {
+  await run(
+    "sessions export-trajectories --agent main --list --raw --after 13 --limit-runs 2 --json",
+  );
+  expectOptions(mocks.exportTrajectories, {
+    agent: "main",
+    list: true,
+    raw: true,
+    after: "13",
+    limitRuns: "2",
+    json: true,
+  });
+});
+
+it("rejects a parent store override before sending a bulk acknowledgement", async () => {
+  await expect(
+    run("sessions --store /other export-trajectories --agent main --ack cursor"),
+  ).rejects.toThrow(/does not support.*--store/);
+  expect(mocks.exportTrajectories).not.toHaveBeenCalled();
+});
+
 it.each([
+  [
+    "sessions --status-only --json cleanup",
+    mocks.cleanup,
+    "`sessions cleanup` does not support the parent `sessions` option --status-only; session-list filters cannot scope session maintenance.",
+  ],
   [
     "sessions --active 5 cleanup",
     mocks.cleanup,
@@ -124,12 +170,12 @@ it.each([
   expectOptions(owner, options);
 });
 it("rejects an invalid probe timeout without dispatch", async () => {
-  await run("status --timeout nope");
-  expect(mocks.runtime.error).toHaveBeenCalledWith(
-    "--timeout must be a positive integer (milliseconds)",
-  );
-  expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
-  expect(mocks.status).not.toHaveBeenCalled();
+  const execution = run("status --timeout nope");
+  await expect(execution).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(execution).rejects.toMatchObject({
+    message: "--timeout must be a positive integer (milliseconds)",
+  });
+  expectNoCalls(mocks.status, mocks.runtime.error, mocks.runtime.exit);
 });
 
 it.each([
@@ -174,6 +220,14 @@ it.each([
   if (owner === mocks.list) {
     expect(mocks.setVerbose).toHaveBeenCalledWith(true);
   }
+});
+
+it.each([
+  "--status-only list --json --all-agents --limit all",
+  "--json --all-agents --limit all list --status-only",
+])("forwards the session status projection with %s", async (args) => {
+  await run(["sessions", ...args.split(" ")]);
+  expectOptions(mocks.list, { json: true, statusOnly: true, allAgents: true, limit: "all" });
 });
 
 it("compact inherits parent agent and JSON options (#91378)", async () => {

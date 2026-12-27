@@ -3,19 +3,19 @@ summary: "OpenClaw CLI index: command list, global flags, and links to per-comma
 read_when:
   - Finding the right `openclaw` subcommand
   - Looking up global flags or output styling rules
+  - Moving OpenClaw databases between SQLite and PostgreSQL
 title: "CLI reference"
 ---
 
-`openclaw` is the main CLI entry point. Each core command has a dedicated
-reference page or is documented with the command it aliases. This index lists
-the commands, global flags, and output styling rules that apply across the CLI.
+Find the page for each `openclaw` command, plus the flags and output rules that all
+commands share.
 
-Setup commands by intent:
+To set up OpenClaw:
 
-- `openclaw setup` and `openclaw onboard` verify inference first, then start OpenClaw for Gateway, workspace, channels, skills, and health setup.
-- `openclaw setup --baseline` creates the baseline config and workspace without walking the guided onboarding flow.
-- `openclaw configure` changes targeted parts of an existing setup: model auth, gateway, channels, plugins, or skills.
-- `openclaw channels add` configures channel accounts after the baseline exists. A channel selection alone uses guided setup. Account, credential, or channel-config flags use the direct path for scripts.
+- `openclaw onboard` (or `openclaw setup`) guides you through the whole setup.
+- `openclaw setup --baseline` only creates the config and workspace.
+- `openclaw configure` changes parts of an existing setup.
+- `openclaw channels add` adds a channel account.
 
 <a id="status" />
 
@@ -24,17 +24,17 @@ Setup commands by intent:
 | Area                         | Commands                                                                                                                                                                                                                              |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Setup and onboarding         | [`openclaw`](/cli/openclaw) · [`setup`](/cli/setup) · [`onboard`](/cli/onboard) · [`configure`](/cli/configure) · [`config`](/cli/config) · [`completion`](/cli/completion) · [`doctor`](/cli/doctor) · [`dashboard`](/cli/dashboard) |
-| Reset, backup, and migration | [`backup`](/cli/backup) · [`database`](/cli#database) · [`migrate`](/cli/migrate) · [`reset`](/cli/reset) · [`uninstall`](/cli/uninstall) · [`update`](/cli/update)                                                                   |
+| Reset, backup, and migration | [`backup`](/cli/backup) · [`database`](/cli#database) · [`migrate`](/cli/migrate) · [`storage`](/cli/storage) · [`reset`](/cli/reset) · [`uninstall`](/cli/uninstall) · [`update`](/cli/update)                                       |
 | Messaging and agents         | [`message`](/cli/message) · [`agent`](/cli/agent) · [`agents`](/cli/agents) · [`templates`](/cli/templates) · [`attach`](/cli/attach) · [`acp`](/cli/acp) · [`mcp`](/cli/mcp)                                                         |
 | Health and sessions          | [`status`](/cli/status) · [`health`](/cli/health) · [`triage`](/cli/triage) · [`sessions`](/cli/sessions) · [`resume`](/cli/resume) · [`audit`](/cli/audit)                                                                           |
 | Gateway and logs             | [`gateway`](/cli/gateway) · [`logs`](/cli/logs) · [`system`](/cli/system)                                                                                                                                                             |
 | Models and inference         | [`models`](/cli/models) · [`promos`](/cli/promos) · [`infer`](/cli/infer) · `capability` (alias for [`infer`](/cli/infer)) · [`memory`](/cli/memory) · [`wiki`](/cli/wiki)                                                            |
-| Network and nodes            | [`connect`](/cli/connect) · [`directory`](/cli/directory) · [`nodes`](/cli/nodes) · [`node`](/cli/node) · [`worker`](/cli/worker)                                                                                                     |
+| Network and nodes            | [`connect`](/cli/connect) · [`directory`](/cli/directory) · [`nodes`](/cli/nodes) · [`node`](/cli/node) · [`worker`](/cli/worker) · [`id`](/cli/id)                                                                                   |
 | Runtime and sandbox          | [`approvals`](/cli/approvals) · `exec-policy` (see [`approvals`](/cli/approvals)) · [`sandbox`](/cli/sandbox) · [`tui`](/cli/tui) · `chat`/`terminal` (aliases for [`tui --local`](/cli/tui)) · [`browser`](/cli/browser)             |
 | Worktrees                    | [`worktrees`](/concepts/managed-worktrees)                                                                                                                                                                                            |
 | Automation                   | [`cron`](/cli/cron) (alias `automations`) · [`hooks`](/cli/hooks) · [`webhooks`](/cli/webhooks) · [`transcripts`](/cli/transcripts)                                                                                                   |
 | Discovery and docs           | [`dns`](/cli/dns) · [`docs`](/cli/docs)                                                                                                                                                                                               |
-| Pairing and channels         | [`pairing`](/cli/pairing) · [`qr`](/cli/qr) · [`devices`](/cli/devices) · [`channels`](/cli/channels) · [`users`](/cli/users)                                                                                                         |
+| Pairing and channels         | [`pair`](/cli/pair) · [`pairing`](/cli/pairing) · [`qr`](/cli/qr) · [`devices`](/cli/devices) · [`channels`](/cli/channels) · [`users`](/cli/users)                                                                                   |
 | Security and plugins         | [`security`](/cli/security) · [`secrets`](/cli/secrets) · [`skills`](/cli/skills) · [`plugins`](/cli/plugins) · [`proxy`](/cli/proxy)                                                                                                 |
 | Legacy aliases               | [`daemon`](/cli/daemon) (gateway service) · [`clawbot`](/cli/clawbot) (namespace)                                                                                                                                                     |
 | Plugins (optional)           | [`file-transfer`](/cli/file-transfer) · [`path`](/cli/path) · [`policy`](/cli/policy) · [`voicecall`](/cli/voicecall) · [`workboard`](/cli/workboard) (if installed)                                                                  |
@@ -51,45 +51,28 @@ Setup commands by intent:
 | `--update`              | Shorthand for [`openclaw update`](/cli/update); works for both source checkouts and package installs    |
 | `-V`, `--version`, `-v` | Print version and exit                                                                                  |
 
-Place command-specific options after their command name, for example `openclaw status --json`. Global options such as `--profile` can precede the command.
+Put command options after the command, for example `openclaw status --json`. Global
+flags can come before it.
 
-Unknown root options fail with an option error and a help hint instead of starting onboarding or the TUI.
+`--profile` replaces the state and config paths of another profile. Paths that you
+set yourself are kept.
 
-A named `--profile` replaces standard state and config paths inherited from
-another profile, including a running Gateway service. Explicitly customized
-state directories and config paths remain unchanged.
-
-Use `--` to stop option parsing. Command words still dispatch after it: for example,
-`openclaw -- config get gateway.port` reads the configured port. A token such as
-`--help` after `--` is a positional argument.
+After `--`, everything that starts with a dash is treated as a value, not a flag.
 
 ## Output modes
 
-- ANSI colors and progress indicators render only in TTY sessions.
-- OSC-8 hyperlinks render as clickable links where supported. Otherwise the
-  CLI prints plain URLs.
-- Human-readable report values neutralize terminal escape sequences before styling.
-  Embedded newlines, carriage returns, and tabs appear as `\n`, `\r`, and `\t`
-  instead of changing the report layout. This display formatting does not change
-  the underlying paths, configuration values, or JSON fields.
-  Bidirectional formatting controls are removed from displayed values; ordinary
-  right-to-left letters and emoji are preserved.
-- On bounded reporting commands, `--json` reserves stdout for one JSON document.
-  The CLI suppresses styling and progress output. Warnings and diagnostics stay on
-  stderr.
-- Interactive UIs and wizards, long-running servers and streams, shell integration,
-  and pure side-effect commands may omit `--json` when they have no meaningful
-  report to return.
-- Long-running commands show a progress indicator (`OSC 9;4` when supported).
-- Connection failures give a short explanation and a status-check command. If a request may have completed, check its result before retrying. Unexpected failures point to a recovery command; use `OPENCLAW_DEBUG=1` when rerunning to include diagnostics. JSON failures keep their diagnostic fields.
-- Update failures keep their reason on stderr, including in JSON mode.
-- Resource cleanup failures are reported on stderr without replacing the command's result. Cleanup that exceeds its reporting deadline remains tracked and reports any later failure.
+- Colors, progress indicators, and links appear only in a terminal. Reports show
+  control characters as `\n`, `\r`, and `\t`.
+- With `--json`, stdout contains one JSON document. Warnings go to stderr. Interactive
+  and long-running commands may not support it.
+- For more detail about an unexpected failure, run the command again with
+  `OPENCLAW_DEBUG=1`.
+- If the connection fails after a request was sent, check the result before you
+  retry.
 
 ### JSON failures
 
-Successful JSON payloads remain command-specific. When a command in JSON output
-mode fails, it exits nonzero and writes one JSON document to stdout with this
-envelope:
+With `--json`, a failed command exits nonzero and prints:
 
 ```json
 {
@@ -101,41 +84,15 @@ envelope:
 }
 ```
 
-A command may add domain-specific fields, such as per-item results, beside this
-envelope. Gateway-backed agent turns that fail after the Gateway accepted the run
-also record the accepted `runId` and `origin: "gateway"` beside the envelope, so
-scripts can report the in-flight run. Failure messages are sanitized. Human-readable
-diagnostics may also be written to stderr, so scripts should parse stdout and still
-check the exit status.
-
-Onboarding and setup failures retain `phase` and the top-level `message` beside
-the envelope. Use `error.message` for the shared failure description and `phase`
-for onboarding-specific recovery.
-
-## Color palette
-
-OpenClaw uses a lobster palette for CLI output:
-
-| Token          | Hex       | Used for                             |
-| -------------- | --------- | ------------------------------------ |
-| `accent`       | `#FF5A2D` | Headings, labels, primary highlights |
-| `accentBright` | `#FF7A3D` | Command names, emphasis              |
-| `accentDim`    | `#D14A22` | Secondary highlight text             |
-| `info`         | `#FF8A5B` | Informational values                 |
-| `success`      | `#2FBF71` | Success states                       |
-| `warn`         | `#FFB020` | Warnings, option flags, fallbacks    |
-| `error`        | `#E23D2D` | Errors, failures                     |
-| `muted`        | `#8B7F77` | De-emphasis, metadata                |
-
-Palette source of truth: `packages/terminal-core/src/palette.ts`.
+Some commands add fields. Agent turns that the Gateway already accepted include
+`runId` and `origin: "gateway"`. Onboarding and setup include `phase` and a
+top-level `message`. Always check the exit code too.
 
 ## Command tree
 
 <Accordion title="Full command tree">
 
-This map covers core commands and their primary subcommands. Plugin-added
-subcommands (for example under `skills`, `plugins`, and `wiki`) evolve
-independently. Run `<command> --help` for the authoritative, current list.
+Run `<command> --help` for the current list. Plugins can add more commands.
 
 ```
 openclaw [--dev] [--profile <name>] <command>
@@ -152,7 +109,14 @@ openclaw [--dev] [--profile <name>] <command>
     schema
     validate
   database
+    prepare-state
+    migration-capture
+      capabilities
+      create
+      restore
     port
+    restore-session-dependencies
+    restore-migration-backup
     preflight
     preflight-agent
     verify-preservation
@@ -184,6 +148,10 @@ openclaw [--dev] [--profile <name>] <command>
     list
     plan <provider>
     apply <provider>
+  storage
+    list
+    init <name>
+    test <name>
   security
     audit
   secrets
@@ -198,6 +166,7 @@ openclaw [--dev] [--profile <name>] <command>
     wizard
     status
     repair
+    cleanup
   channels
     list
     status
@@ -246,7 +215,10 @@ openclaw [--dev] [--profile <name>] <command>
   memory
     status
     index
+    reset
     search
+    forget
+    session-backfill
   transcripts
     list
     show
@@ -306,18 +278,46 @@ openclaw [--dev] [--profile <name>] <command>
     bind
     unbind
     set-identity
+    team create
+    render-blobster <design>
+  templates
+    create
+    draft
+    validate
+    dev
+    build
+    inspect
+    add <source>
+    release <agent-id>
   attach
   acp
   mcp
     serve
     list
     show
+    status
+    doctor
+    probe
+    add
     set
+    configure
+    tools
+    login
+    logout
+    reload
     unset
   status
   health
   sessions
+    list
     cleanup
+    tail
+    export-trajectory
+    export-trajectories
+    archive <keys...>
+    delete <keys...>
+    import [catalogId] [threadId]
+    compact <key>
   audit
   tasks
     list
@@ -328,6 +328,7 @@ openclaw [--dev] [--profile <name>] <command>
     cancel
     flow list|show|cancel
   gateway
+    auth-token
     call
     usage-cost
     health
@@ -340,6 +341,8 @@ openclaw [--dev] [--profile <name>] <command>
     uninstall
     start
     stop
+    suspend
+    resume
     restart
     run
   worktrees
@@ -382,6 +385,7 @@ openclaw [--dev] [--profile <name>] <command>
     audio transcribe|providers
     tts convert|voices|personas|providers|status|enable|disable|set-provider|set-persona
     video generate|describe|providers
+    music providers
     web search|fetch|providers
     embedding create|providers
   sandbox
@@ -428,6 +432,12 @@ openclaw [--dev] [--profile <name>] <command>
     list
     link-email <email> --to <profileId>
     merge <sourceProfileId> --into <targetProfileId>
+  id
+    status
+    rebind [--code <code>] [--kit-stdin] [--binding-seq <n>] [--yes] [--cancel]
+    publish [--code <code>]
+    reset [--status] [--cancel] [--yes]
+    unlink [--yes]
   node
     run
     status
@@ -495,6 +505,7 @@ openclaw [--dev] [--profile <name>] <command>
   pairing
     list
     approve
+  pair
   qr
   clawbot
     qr
@@ -507,16 +518,15 @@ openclaw [--dev] [--profile <name>] <command>
   terminal (alias: tui --local)
 ```
 
-Plugins can add additional top-level commands, such as
-[`openclaw workboard`](/cli/workboard) or `openclaw voicecall`.
-
 </Accordion>
 
 ## Database
 
-`openclaw database` provides schema preflight, preservation verification,
-shared-state ownership, and offline database-family engine porting. See
-[database schemas](/reference/database-schemas) for compatibility contracts.
+`openclaw database` moves databases between SQLite and PostgreSQL and checks them
+before an upgrade. Most installations never need it. See
+[Database schemas](/reference/database-schemas).
+
+Stop the Gateway and embedded agents first. To move data between engines:
 
 ```bash
 openclaw database port --to <postgres|sqlite> [--dry-run] [--json]
@@ -525,43 +535,72 @@ openclaw database port --resume <manifest> [--json]
 openclaw database port --rollback <manifest> [--json]
 ```
 
-Stop the Gateway and embedded agents first. `--family` selects all existing
-physical stores of one family and changes only that family's override. Omit it
-to port all eligible families when their engines are homogeneous; mixed
-selections require a family. A scoped agent port cannot put agents on a different
-engine from shared state until PR3 mixed-pair conformance. `--dry-run` checks
-read-only prerequisites without creating migration
-artifacts. Recovery requires the active manifest at
-`<stateDir>/recovery/database-port/manifest.json`; `--resume` and `--rollback` are
-mutually exclusive and cannot be combined with `--family`, `--to`, or `--dry-run`.
+- `--family` moves one kind of data. Without it, all families move; this requires
+  that they all use the same engine now.
+- `--dry-run` checks the requirements and changes nothing.
+- `--resume` and `--rollback` continue or undo an interrupted move. Pass
+  `<stateDir>/recovery/database-port/manifest.json`, with no other options.
+- You cannot roll back a completed move. Run a new `--to sqlite` move instead, which
+  keeps data written since. Do this before you downgrade to an older version.
 
-Completed ports retain exact original captures and an archived manifest under
-`<stateDir>/recovery/database-port/<operation-id>/`. To keep later writes when
-returning to SQLite, run a new `--to sqlite` port; completed manifests are not an
-undo mechanism. Reverse-port before a raw package-manager downgrade. See the
-[port runbook](/reference/database-engines#port-existing-stores) for
-backup contents, interruption recovery, and restart guidance.
+See the [port runbook](/gateway/postgresql#migrate-an-existing-installation).
+
+### Prepare exact PostgreSQL shared state
+
+`prepare-state` creates the PostgreSQL namespace for shared state when it does not
+exist, or checks an existing one. It needs PostgreSQL configured for the `state`
+family and the matching local [anchor](/gateway/postgresql#what-stays-local). It does
+not move SQLite data and does not repair or migrate a namespace.
+
+```bash
+openclaw database prepare-state --expected-store-id <uuid> --expected-namespace <namespace> --json
+```
+
+| Required option                    | Value                                                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--expected-store-id <uuid>`       | The store UUID in the existing anchor. Do not create a new one.                                                                                                    |
+| `--expected-namespace <namespace>` | The namespace in the anchor: `<schemaPrefix>_state_` plus the first 16 characters of the UUID without hyphens. `schemaPrefix` is `database.postgres.schemaPrefix`. |
+
+The result is `prepared` (created) or `ready` (already valid). JSON includes `ok`,
+`status`, `path`, `storeId`, `namespace`, and `schemaVersion`.
+
+If it fails, check the profile, config, and anchor. For an incompatible or
+incomplete namespace, use a compatible OpenClaw version or restore a matching
+backup. Do not delete the namespace or edit its metadata.
+
+### Exact SQLite migration capture
+
+For external controllers that copy a running local Gateway. The controller must
+first [suspend the Gateway](/cli/gateway/query#gateway-suspend) with its sessions
+preserved and no pending writes. It then passes the same request and suspension IDs:
+
+```bash
+openclaw database migration-capture create --externally-quiesced --request-id <request> --suspension-id <suspension> --output <private-directory> --json
+openclaw database migration-capture restore <capture> --target <empty-staging-directory> --manifest-sha256 <producer-digest> --json
+```
+
+- The Gateway stays suspended after the capture. The controller decides whether to
+  resume or stop it.
+- PostgreSQL sources are refused. Creating the archive can take up to 30 minutes.
+- `--output` must be outside the state and config directories.
+- `restore` only extracts files into an empty directory. It does not activate them. Keep
+  the manifest digest that `create` reports; `restore` needs it. Use the restored files at the same state and config paths.
+- For a stopped Gateway, pass `--base-archive` from the same stopped state instead of
+  the suspension options.
+
+<Warning>
+Captures contain credentials and private data. Ordinary backups are sanitized; captures are not.
+</Warning>
 
 ## Chat slash commands
 
-Chat messages support `/...` commands. See [slash commands](/tools/slash-commands).
-
-Highlights:
-
-- `/status` - quick diagnostics.
-- `/trace` - session-scoped plugin trace/debug lines.
-- `/config` - persisted config changes.
-- `/debug` - runtime-only config overrides in memory, not on disk. Requires `commands.debug: true`.
+Chat messages support commands such as `/status`. See
+[slash commands](/tools/slash-commands).
 
 ## Usage tracking
 
-`openclaw status --usage` and the Control UI surface provider usage/quota when
-OAuth/API credentials are available. Data comes directly from provider usage
-endpoints and is normalized to `X% left`. Providers with current usage
-windows: Anthropic, Gemini CLI, GitHub Copilot, MiniMax, OpenAI Codex,
-Xiaomi, and z.ai.
-
-See [Usage tracking](/concepts/usage-tracking) for details.
+`openclaw status --usage` and the Control UI show how much of your provider quota is
+left. See [Usage tracking](/concepts/usage-tracking).
 
 ## Related
 

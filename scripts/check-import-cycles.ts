@@ -135,7 +135,6 @@ function main(): number {
   );
   const resolveSource = createSourceResolver(files);
   const graph = new Map<string, string[]>();
-  // Native snapshots reload their root list. Keep only one bounded batch of syntax trees.
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const batch = files.slice(offset, offset + batchSize);

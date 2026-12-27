@@ -1,4 +1,3 @@
-// Elevenlabs tests cover config compat plugin behavior.
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +44,32 @@ describe("elevenlabs config compat", () => {
     });
   });
 
+  it.each([
+    { provider: "custom", providers: { custom: { voiceId: "current" }, other: {} } },
+    { provider: undefined, providers: { custom: { voiceId: "current" } } },
+  ])("fills only the selected provider's missing fields ($provider)", ({ provider, providers }) => {
+    const talk = {
+      ...(provider ? { provider } : {}),
+      providers,
+      voiceId: "legacy",
+      voiceAliases: { greeting: "welcome" },
+    };
+    const migrated = migrateElevenLabsLegacyTalkConfig({ talk });
+    expect(migrated.config).toEqual({
+      talk: {
+        ...(provider ? { provider } : {}),
+        providers: {
+          ...providers,
+          custom: { voiceId: "current", voiceAliases: { greeting: "welcome" } },
+        },
+      },
+    });
+    expect(migrateElevenLabsLegacyTalkConfig(migrated.config)).toEqual({
+      config: migrated.config,
+      changes: [],
+    });
+  });
+
   it("preserves ambiguous legacy Talk fields for actionable doctor guidance", () => {
     const config = {
       talk: {
@@ -60,9 +85,6 @@ describe("elevenlabs config compat", () => {
 
   it("reads ELEVENLABS_API_KEY from profile when env is missing", () => {
     vi.stubEnv("ELEVENLABS_API_KEY", undefined);
-    vi.spyOn(fs, "existsSync").mockImplementation((candidate) =>
-      String(candidate).endsWith(".profile"),
-    );
     const readFileSync = vi
       .spyOn(fs, "readFileSync")
       .mockReturnValue("export ELEVENLABS_API_KEY=profile-key\n");
@@ -76,15 +98,11 @@ describe("elevenlabs config compat", () => {
 
   it("prefers ELEVENLABS_API_KEY env over profile", () => {
     vi.stubEnv("ELEVENLABS_API_KEY", "env-key");
-    const existsSync = vi.spyOn(fs, "existsSync").mockImplementation(() => {
-      throw new Error("profile should not be read when env key exists");
-    });
     const readFileSync = vi.spyOn(fs, "readFileSync").mockReturnValue("");
 
     const value = resolveElevenLabsApiKeyWithProfileFallback();
 
     expect(value).toBe("env-key");
-    expect(existsSync).not.toHaveBeenCalled();
     expect(readFileSync).not.toHaveBeenCalled();
   });
 });

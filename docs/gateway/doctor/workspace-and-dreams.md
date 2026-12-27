@@ -1,57 +1,38 @@
 ---
-summary: "Config write, workspace tips, repointed aliases, and the Control UI Dreams actions"
-title: "Workspace tips and Dreams UI actions"
+summary: "Workspace backup tips, memory file merges, and moved workspace folders (checks 18-20)"
+title: "Workspace tips"
 read_when:
   - Doctor reports a repointed workspace alias or a workspace tip
-  - You are using the Control UI Dreams backfill, reset, or clear actions
 ---
-
-Checks 18-20 close a doctor run. The Control UI Dreams actions are documented
-here too because they use doctor-style RPC methods but are not part of the
-`openclaw doctor` CLI run.
 
 ## Checks 18-20
 
 <AccordionGroup>
   <Accordion title="18. Config write + wizard metadata">
-    Doctor persists any config changes and stamps wizard metadata to record the doctor run.
+    Doctor saves its config changes and records in the config that it ran.
   </Accordion>
   <Accordion title="19. Workspace tips (backup + memory system)">
-    Doctor suggests a workspace memory system when missing and prints a backup tip if the workspace is not already under git.
+    Doctor suggests a memory setup when the workspace has none, and a backup when the workspace is not in git. See [Agent workspace](/concepts/agent-workspace).
 
-    When both `MEMORY.md` and legacy `memory.md` exist, `doctor --fix` can archive and merge the legacy file. Invalid UTF-8 leaves both files unchanged before archiving. If a file becomes invalid during archiving, Doctor leaves the canonical file unwritten and reports the preserved archive. Keep the original bytes, convert a copy to UTF-8, and restore the legacy file from the archive if needed before retrying.
+    When both `MEMORY.md` and the older `memory.md` exist, `openclaw doctor --fix` can merge them. It first saves the originals under `.openclaw-repair/root-memory/`. If the merge fails, `MEMORY.md` stays unchanged. Restore the archived `memory.md` before you retry.
 
-    See [/concepts/agent-workspace](/concepts/agent-workspace) for a full guide to workspace structure and git backup (recommended private GitHub or GitLab).
+    Doctor does not merge files that contain invalid UTF-8. Keep the original, convert a copy to UTF-8, and retry.
 
   </Accordion>
   <Accordion title="20. Repointed workspace aliases">
-    If you move a workspace folder and update its symlink, OpenClaw refuses to use the new target until you confirm the move. Incoming messages receive a repair notice instead of remaining stuck in retries.
+    If you move a workspace folder and update its symlink, OpenClaw refuses to use the new target until you confirm the move. People who message the agent get a repair notice.
 
-    Run `openclaw doctor --fix` and confirm only if the destination contains the same workspace. Doctor coordinates an owned managed Gateway; stop a foreground or externally managed Gateway through its owner first. For unattended recovery, `openclaw doctor --fix --force --non-interactive` supplies that confirmation; ordinary non-interactive `--fix` does not. Plain `openclaw doctor` reports the problem without transferring records. Keep the workspace paths and configuration unchanged until Doctor finishes.
+    1. If the new folder is a different workspace, stop here. Restore the old link, or set the new workspace path in config.
+    2. Stop a Gateway that runs in the foreground or under another supervisor. Doctor handles a managed Gateway itself.
+    3. Run `openclaw doctor --fix` and confirm the move. In a script, use `openclaw doctor --fix --force --non-interactive`.
+    4. Start any Gateway you stopped, then send a message to check.
 
-    The repair preserves setup completion, file-verification history, and migration records without changing workspace files. It removes stale path associations so later cleanup of the old location cannot delete the moved workspace's records. Start any Gateway you stopped manually, then send a message to check recovery.
-
-    Doctor leaves records untouched if the original folder still exists, the destination is missing or already owns records, another configured workspace still uses the old location, or inspection facts change. Pending or conflicting migration history must be resolved before the move can proceed. Follow the reported recovery instructions; do not delete workspace records to force a merge.
-
-    If you intended to switch to a different workspace, restore the original link or configure the intended destination directly. Do not confirm a transfer of the old workspace's history.
+    Doctor changes no workspace files. It refuses the move if the old folder still exists, the new folder is missing or already has its own records, or another workspace still uses the old path. Follow the steps it prints. Do not delete workspace records to force the move.
 
   </Accordion>
 </AccordionGroup>
 
-## Dreams UI backfill and reset
+## Related
 
-The Control UI Dreams scene includes **Backfill**, **Reset**, and **Clear Grounded** actions for the grounded dreaming workflow. These use gateway doctor-style RPC methods but are **not** part of `openclaw doctor` CLI repair/migration.
-
-| Action         | What it does                                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backfill       | Scans historical `memory/YYYY-MM-DD.md` files in the active workspace, runs the grounded REM diary pass, and writes reversible backfill entries into `DREAMS.md`. |
-| Reset          | Removes only the marked backfill diary entries from `DREAMS.md`.                                                                                                  |
-| Clear Grounded | Removes only staged grounded-only short-term entries from historical replay that have not accumulated live recall or daily support yet.                           |
-
-None of these edit `MEMORY.md`, run full doctor migrations, or stage grounded candidates into the live short-term promotion store on their own. To feed grounded historical replay into the normal deep promotion lane, use the CLI flow instead:
-
-```bash
-openclaw memory rem-backfill --path ./memory --stage-short-term
-```
-
-That stages grounded durable candidates into the short-term dreaming store while `DREAMS.md` stays the review surface.
+- [Doctor](/gateway/doctor)
+- [Agent workspace](/concepts/agent-workspace)

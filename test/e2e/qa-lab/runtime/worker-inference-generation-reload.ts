@@ -46,7 +46,8 @@ const SOURCE_CREDENTIAL_PREFIX = "qa-worker-source";
 const GENERATION_A_REPLY = "WORKER-GENERATION-A-OK";
 const GENERATION_B_REPLY = "WORKER-GENERATION-B-OK";
 const GENERATION_C_REPLY = "WORKER-GENERATION-C-OK";
-const OWNERSHIP_STAGES = ["factory", "policy", "wrapper", "execution"] as const;
+// Stream setup resolves policy before the factory; post-attempt fallback reporting reads it again.
+const OWNERSHIP_STAGES = ["policy", "factory", "wrapper", "execution", "policy"] as const;
 
 type Generation = "A" | "B" | "C" | "D";
 type ProducerOptions = Readonly<{ artifactBase: string; repoRoot: string }>;
@@ -104,7 +105,6 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
       }
       const body = Buffer.concat(chunks);
       const upstreamUrl = new URL(request.url ?? "/", targetBaseUrl);
-      // Memory embeddings share the proxy but use separate fixture credentials.
       if (request.method === "POST" && upstreamUrl.pathname === "/v1/responses") {
         authGenerations.push(classifyAuthorization(request.headers.authorization));
       }
@@ -154,7 +154,6 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
 }
 
 function generationCredentialRef(generation: Generation) {
-  // Keep config authoritative: literal credentials can migrate into sticky auth profiles.
   return { source: "env" as const, provider: "default", id: `QA_WORKER_SOURCE_${generation}` };
 }
 
@@ -422,13 +421,11 @@ function requireGenerationOwnership(params: {
   ) {
     throw new Error(`worker inference crossed provider generations: ${JSON.stringify(stages)}`);
   }
-  const [factory, policy, wrapper, execution] = stages;
+  const wrapper = stages[2];
+  const execution = stages[3];
   if (
-    factory?.modelGenerationMatches !== true ||
-    policy?.modelGenerationMatches !== true ||
-    wrapper?.modelGenerationMatches !== true ||
+    stages.some((stage) => stage.modelGenerationMatches !== true) ||
     wrapper?.streamPresent !== true ||
-    execution?.modelGenerationMatches !== true ||
     execution?.authPresent !== true ||
     execution?.baseUrlMatchesGeneration !== true
   ) {
@@ -476,7 +473,6 @@ async function runProof(options: ProducerOptions) {
     published = await createPublishedWireWorkspace(root);
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       command: {
         executablePath: process.execPath,
         argsPrefix: [path.join(options.repoRoot, "dist", "index.js")],
@@ -579,7 +575,6 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorC = (await readTrace(tracePath)).length;
     const runC = await startTurn(operator, GENERATION_C_REPLY);
-    // agent.wait reports queued custody immediately; observe the durable reply before terminality.
     await waitForHistoryReply(operator, GENERATION_C_REPLY);
     await waitForTurn(operator, runC);
     const eventsC = (await readTrace(tracePath)).slice(traceCursorC);
@@ -661,8 +656,6 @@ async function runProof(options: ProducerOptions) {
             event.event === "auth-prepare" && event.generation === "C" && event.waited === true,
         ),
     );
-    // Each QA account serializes its own inbound stream, so use a second account
-    // to admit the victim while the first account's turn still holds the main lane.
     sendChannelTurn("generation-admitted", channelReplies.admitted, "parallel");
     const activeGateway = gateway;
     const queuedMainLane = await waitFor(
@@ -676,8 +669,6 @@ async function runProof(options: ProducerOptions) {
         );
       },
     );
-    // A provider-only config reload replaces prepared owners without stopping
-    // the active channel accounts, unlike a whole plugin-generation reload.
     const hotPublishD = await hotPublishChannelCredential({ gateway, generation: "D" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
     await waitForChannelReply("generation-blocker", channelReplies.blocker);
@@ -736,8 +727,6 @@ async function runProof(options: ProducerOptions) {
   const cleanupFailures = cleanup.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
-  // The worker and published workspace still use this namespace during stop.
-  // A failed shutdown retains it for independent cleanup after confirmed joins.
   if (cleanupFailures.length === 0) {
     try {
       await fs.rm(root, { recursive: true, force: true });
@@ -776,7 +765,7 @@ export async function runWorkerInferenceGeneration(
       sourcePath: `qa/scenarios/runtime/${SCENARIO_ID}.yaml`,
       docsRefs: ["docs/gateway/cloud-workers.md", "docs/concepts/qa-e2e-automation.md"],
       codeRefs: [
-        "src/gateway/worker-environments/inference-runtime.ts",
+        "src/gateway/worker-environments/inference.ts",
         "src/agents/simple-completion-runtime.ts",
         "test/e2e/qa-lab/runtime/worker-inference-generation-reload.ts",
       ],

@@ -8,6 +8,7 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { decodeChatHistoryPageCursor } from "../chat-history-page-cursor.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import {
@@ -193,19 +194,92 @@ it.each(["anchor", "tail", "offset"] as const)(
   },
 );
 
-it("terminates an ordinary all-hidden tail without manufacturing a continuation", async () => {
+it("distinguishes silent and delivered activity across history pages", async () => {
   await withHistoryState(async () => {
-    const { read } = await seedHistory(
-      Array.from({ length: 50 }, () => makeMessage("Hidden", { display: false })),
-    );
-    expect(await read({ limit: 1 })).toMatchObject({ messages: [], hasMore: false });
-    const tail = await read({ limit: 1, offset: 0 });
-    expect(tail.messages).toEqual([]);
-    expect([tail.olderCursor, tail.newerCursor, tail.nextOffset]).toEqual([
-      undefined,
-      undefined,
-      undefined,
+    const run = { __openclaw: { runId: "background" } };
+    const other = { __openclaw: { runId: "other" } };
+    const replied = { __openclaw: { runId: "reply" } };
+    const intervening = [
+      ...Array.from({ length: 99 }, () =>
+        makeMessage("Checking another feed.", { ...other, stopReason: "toolUse" }),
+      ),
+      makeMessage("NO_REPLY", { ...other, stopReason: "stop" }),
+    ];
+    const { read } = await seedHistory([
+      makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
+      makeMessage("New reply", { ...replied, provider: "openclaw", model: "delivery-mirror" }),
+      makeMessage("Opening the feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("Checking another feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("NO_REPLY", { ...replied, stopReason: "stop" }),
+      ...intervening,
+      makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
+      makeMessage("New post", { ...other, provider: "openclaw", model: "delivery-mirror" }),
     ]);
+    for (const selector of [{ offset: intervening.length + 5 }, { messageId: "message-0" }]) {
+      const page = await read({ ...selector, limit: 2 });
+      expect(page.messages).toMatchObject([
+        { __openclaw: { id: "message-0", silentTurnActivity: true } },
+        { content: "New reply" },
+      ]);
+    }
+    for (const params of [
+      { offset: 2, limit: 2 },
+      { messageId: "message-5", limit: 1 },
+      { offset: intervening.length + 3, limit: 1 },
+      { messageId: "message-3", limit: 1 },
+    ]) {
+      const page = await read(params);
+      expect(page.messages).toHaveProperty("0.content", "Checking another feed.");
+      expect(page.messages).not.toHaveProperty("0.__openclaw.silentTurnActivity");
+    }
+  });
+});
+
+it.each([undefined, 0])("pages across a dense silent gap from offset %s", async (offset) => {
+  await withHistoryState(async () => {
+    const { read } = await seedHistory([
+      makeMessage("Older question", { role: "user" }),
+      makeMessage("Older answer"),
+      ...Array.from({ length: 80 }, () => makeMessage("NO_REPLY")),
+      makeMessage("Latest answer"),
+    ]);
+    const first = await read({ limit: 1, offset, maxChars: 100 });
+    expect(messageIds(first)).toEqual(["message-82"]);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextOffset).toBe(1);
+    expect(typeof first.olderCursor).toBe("string");
+    expect(decodeChatHistoryPageCursor(String(first.olderCursor))).toMatchObject({
+      messageId: "message-80",
+      direction: "older",
+    });
+    expect(
+      await walkPages(first, "olderCursor", read, { limit: 100, maxChars: 100 }, 3),
+    ).toMatchObject({
+      ids: ["message-0", "message-1"],
+    });
+    const older = await read({ limit: 2, offset: first.nextOffset, maxChars: 100 });
+    expect(messageIds(older)).toEqual(["message-0", "message-1"]);
+    expect(older.hasMore).toBe(false);
+    expect(older.nextOffset).toBeUndefined();
+  });
+});
+
+it.each([false, true])("terminates a hidden prefix with tool-only tail=%s", async (toolOnly) => {
+  await withHistoryState(async () => {
+    const { read } = await seedHistory([
+      ...Array.from({ length: 50 }, () => makeMessage("Hidden", { display: false })),
+      ...(toolOnly ? [makeMessage("Synthetic file contents", { role: "toolResult" })] : []),
+    ]);
+    for (const params of [{ limit: 2 }, { limit: 2, offset: 0 }]) {
+      const tail = await read(params);
+      expect(tail).toMatchObject({ hasMore: false });
+      expect(tail.messages).toHaveLength(toolOnly ? 1 : 0);
+      expect([tail.olderCursor, tail.newerCursor, tail.nextOffset]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    }
   });
 });
 
@@ -280,7 +354,7 @@ it.each([
       });
       expect(messageIds(page)).toEqual([older ? "message-3" : "message-0"]);
       expect(await walkPages(page, direction, read, { limit: 1 }, 5)).toEqual({
-        emptyPages: 2,
+        emptyPages: ordinary && older ? 0 : 2,
         ids: [older ? "message-0" : "message-3"],
       });
     });
@@ -317,7 +391,7 @@ it("stays in the retained reset interval after the live session advances", async
     ]) {
       const page = await read({ cursor, limit: 1 });
       expect(page.sessionId).toBe(scope.sessionId);
-      expect(messageIds(page)).toEqual([id]);
+      expect([messageIds(page), page.hasMore]).toEqual([[id], undefined]);
       if (id === "message-2") {
         const end = await read({ cursor: page.newerCursor, limit: 1 });
         expect(messageIds(end)).toEqual(["closed-reset"]);
@@ -355,5 +429,59 @@ it("keeps recovery context when an older cursor excludes the successful boundary
     expect(messageIds(await read({ cursor: recovered.olderCursor, limit: 1 }))).toEqual([
       "message-0",
     ]);
+  });
+});
+
+it("pages incognito history by cursor and session-bound message", async () => {
+  await withHistoryState(async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const seedIncognito = async (name: string) => {
+      const incognito = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:incognito-${name}`,
+        sessionId: `incognito-${name}`,
+      };
+      await upsertSessionEntryCore(incognito, {
+        sessionId: incognito.sessionId,
+        updatedAt: 1,
+        incognito: true,
+      });
+      for (let index = 0; index < 4; index += 1) {
+        await appendTranscriptMessage(incognito, {
+          eventId: `${name}-${index}`,
+          message: makeMessage(`Message ${index}`, {
+            role: index % 2 ? "assistant" : "user",
+          }),
+        });
+      }
+      return incognito;
+    };
+    const current = await seedIncognito("cursor");
+    const other = await seedIncognito("other");
+    const context = await createHistoryReadContext();
+    const request = historyRpc(context, current.sessionKey);
+
+    const tail = historyPayload(await request("chat.history", { limit: 2 }));
+    expect(messageIds(tail)).toEqual(["cursor-2", "cursor-3"]);
+    expect(tail.olderCursor).toEqual(expect.any(String));
+    const older = historyPayload(
+      await request("chat.history", { cursor: tail.olderCursor, limit: 2 }),
+    );
+    expect(messageIds(older)).toEqual(["cursor-0", "cursor-1"]);
+    const anchored = historyPayload(
+      await request("chat.history", {
+        sessionId: current.sessionId,
+        messageId: "cursor-1",
+        limit: 2,
+      }),
+    );
+    expect(messageIds(anchored)).toContain("cursor-1");
+
+    expectHistoryError(
+      await historyRpc(context, other.sessionKey)("chat.history", {
+        cursor: tail.olderCursor,
+      }),
+      { code: "INVALID_REQUEST", message: "sessionId does not belong to sessionKey" },
+    );
   });
 });

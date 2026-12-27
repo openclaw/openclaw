@@ -4,7 +4,6 @@ import type { VitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { createDeferredCore } from "../../src/shared/deferred.ts";
 import { createBoundedChildOutput } from "./bounded-child-output.ts";
 
-/** Capture fixture diagnostics without losing the managed cancellation outcome. */
 export async function runVitestShutdownCommand({
   maxBytes = 2 * 1024 * 1024,
   signal,
@@ -38,6 +37,9 @@ export async function runVitestShutdownCommand({
                 new URL("../../scripts/lib/vitest-worker-bootstrap.mts", import.meta.url),
               ),
               workerRun.descriptor.directory,
+              ...(workerRun.descriptor.preset && workerRun.descriptor.preset !== "full"
+                ? [`--worker-preset=${workerRun.descriptor.preset}`]
+                : []),
               ...(options.args ?? []),
             ]
           : (options.args ?? [])),
@@ -74,7 +76,6 @@ export async function runVitestShutdownCommand({
     await borrowerCompletion;
     return { code, stdout: stdout.text(), stderr: stderr.text() };
   } catch (cause) {
-    // Cleanup failures remain primary; overflowing output must not conceal live writers.
     const aborted = cause instanceof Error && "code" in cause && cause.code === "ABORT_ERR";
     const failure = aborted && overflow ? overflow : cause;
     const error = Object.assign(failure instanceof Error ? failure : new Error(String(failure)), {
@@ -82,8 +83,6 @@ export async function runVitestShutdownCommand({
       stderr: stderr.text(),
     });
     if (borrowerCompletion) {
-      // Managed timeout/abort reject only after positive termination; cleanup
-      // failures stay primary and must retain their borrowed generation.
       if (aborted || (cause instanceof Error && "code" in cause && cause.code === "ETIMEDOUT")) {
         workerCompletion?.resolve(1);
       } else {

@@ -1,4 +1,3 @@
-/** Strips internal scaffolding from text before user-facing delivery. */
 import {
   CURRENT_MESSAGE_MARKER,
   HISTORY_CONTEXT_MARKER,
@@ -37,7 +36,6 @@ import { EXEC_NO_OUTPUT_PLACEHOLDER } from "../bash-tools.exec-output.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
-  OPENCLAW_RUNTIME_CONTEXT_NOTICE,
   stripInternalRuntimeContext,
 } from "../internal-runtime-context.js";
 
@@ -60,11 +58,6 @@ function stripInternalPlaceholderLines(text: string): string {
   return stripLinesOutsideCode(text, isInternalPlaceholderLine);
 }
 
-// Quotes of an empty command transcript latch this stage for the rest of the reply. The canonical
-// scan (and the Markdown code scan it needs) used to run on the whole reply for every delta: 17.9 s
-// for a 16 KB reply that opens with a fenced transcript, 1.4 s for the same reply as a blockquote.
-// Two cheap probes keep ordinary replies away from it: only a completed (or currently unfinished)
-// line that the strip predicate accepts can change the output, and completed lines never change.
 const internalPlaceholderLinesTextFilter: TextFilter = {
   transform: stripInternalPlaceholderLines,
   create: createInternalPlaceholderLinesProjector,
@@ -74,7 +67,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
   let matched = false;
   let lineTail: string | null = "";
   let allowToolCallsOmitted = true;
-  // Reject a nonmatching line until its newline; retain only a possible literal token prefix.
   const scanAppendedLines = (appended: string): boolean => {
     let start = 0;
     while (true) {
@@ -82,7 +74,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       if (lineTail !== null) {
         const line = lineTail + appended.slice(start, newline === -1 ? undefined : newline);
         const candidate = line.trimStart();
-        // Only the exec placeholder accepts Unicode padding; the bracket token accepts ASCII.
         allowToolCallsOmitted &&= /^[ \t]*$/u.test(line.slice(0, line.length - candidate.length));
         const normalized = candidate.replace(/\r$/u, "");
         if (
@@ -112,8 +103,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
         return true;
       }
       if (input.delta === null) {
-        // A replacement can end mid-placeholder. Re-scan it through the append scanner so the
-        // unfinished tail is carried into the next delta instead of being dropped.
         matched = false;
         lineTail = "";
         allowToolCallsOmitted = true;
@@ -123,7 +112,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       matched = scanAppendedLines(input.delta);
       return matched;
     },
-    // Completed lines never change again, so only the unfinished tail needs the canonical scan.
     (text, settledBoundary) =>
       projectLinesOutsideCode(text, isInternalPlaceholderLine, settledBoundary),
   );
@@ -196,7 +184,6 @@ function stripVerifiedConversationContext(
         .join(`(?:\\r\\n?|\\n)${MARKDOWN_LINE_PREFIX}`);
       context.copiedPrompt = new RegExp(`(?:^${MARKDOWN_LINE_PREFIX})?${promptPattern}`, "gmu");
     }
-    // Markdown formatting does not make an exact owner-bound private prompt safe to disclose.
     result = text.replace(context.copiedPrompt, "");
   }
   if (!streaming) {
@@ -207,7 +194,6 @@ function stripVerifiedConversationContext(
   const firstSourceLine = (context.firstSourceLine ??=
     normalizedSource.split("\n", 1)[0] ?? normalizedSource);
   const completedSourceStart = result.indexOf(firstSourceLine);
-  // Anchor every completed prompt start; wrappers can be arbitrarily wide and markers can repeat.
   const searchStart =
     completedSourceStart === -1
       ? Math.max(0, result.length - normalizedSource.length * 2)
@@ -232,7 +218,6 @@ function stripVerifiedConversationContext(
       candidateStart = result.indexOf(sourceStart, candidateStart + 1);
       continue;
     }
-    // Bound attacker-controlled full-marker floods without releasing an ambiguous private suffix.
     if (++completedCandidates > 16) {
       return result.slice(0, searchStart);
     }
@@ -263,7 +248,6 @@ function stripVerifiedConversationContext(
       (unwrappedSuffix.length < normalizedSource.length &&
         normalizedSource.startsWith(unwrappedSuffix))
     ) {
-      // A later stream update can complete private prompt bytes that cannot be retracted once sent.
       return result.slice(0, candidateStart);
     }
     candidateStart = result.indexOf(sourceStart, candidateStart + 1);
@@ -291,7 +275,6 @@ export function createVerifiedConversationContextStreamFilter(
       preparedConversationContext,
       true,
     );
-    // An unchanged unowned source keeps the known prefix; changing ownership must recheck it.
     if (
       releasedText === null ||
       ((sourceChanged || preparedConversationContext) && !safeText.startsWith(releasedText))
@@ -305,8 +288,6 @@ export function createVerifiedConversationContextStreamFilter(
   };
 }
 
-// Line-delimited tokens that can begin a removable runtime-context block. Every one is a
-// complete generated delimiter, so ordinary prose ("o", "<", "This context") never activates.
 const RUNTIME_CONTEXT_STREAM_DELIMITERS = [
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -315,25 +296,18 @@ const RUNTIME_CONTEXT_STREAM_DELIMITERS = [
 const RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER = RUNTIME_CONTEXT_STREAM_DELIMITERS.map((token) =>
   token.toLowerCase(),
 );
-// The canonical carrier grammar accepts any whitespace between words, so a reflowed preface or
-// notice still has to activate. The probe runs over a whitespace-normalized tail: a run of
-// arbitrary width collapses to one space, so even a carrier split by hundreds of spaces keeps
-// its recognized prefix without rescanning the accumulated reply.
 const RUNTIME_CONTEXT_STREAM_CARRIER =
   /openclaw\s+runtime\s+(?:context|event)\b|this\s+context\s+is\s+runtime-generated\b/u;
-// Longest probe ("this context is runtime-generated") plus the truncated head of the next word.
 const RUNTIME_CONTEXT_STREAM_SCAN_LENGTH = 64;
 
 function isWhitespaceOnly(value: string): boolean {
   return /^[ \t\r]*$/u.test(value);
 }
 
-/** Keep carrier words adjacent across whitespace runs, including runs split between deltas. */
 function normalizeRuntimeContextScan(text: string): string {
   return text.replace(/\s+/gu, " ").toLowerCase();
 }
 
-/** Track whether everything published on the current line is still whitespace. */
 function advanceLineStart(atLineStart: boolean, appended: string): boolean {
   if (appended === "") {
     return atLineStart;
@@ -348,8 +322,6 @@ function hasRuntimeContextStreamTrigger(lowerText: string): boolean {
   if (RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER.some((token) => lowerText.includes(token))) {
     return true;
   }
-  // Generated carrier words are never split internally, so the literal probes keep the
-  // whitespace-tolerant regex off ordinary prose.
   return (
     (lowerText.includes("openclaw") || lowerText.includes("runtime-generated")) &&
     RUNTIME_CONTEXT_STREAM_CARRIER.test(lowerText)
@@ -380,8 +352,6 @@ function createRuntimeContextStreamProjector(): TextProjector {
     previousPrefixOnly = prefixOnly,
   ): ReturnType<TextProjector> => {
     const retained = input.retained;
-    // Without a complete carrier, the canonical scrub only truncates a suffix.
-    // Replacements also require that prefix to have already been published.
     const mapped =
       prefixOnly &&
       previousPrefixOnly &&
@@ -402,9 +372,6 @@ function createRuntimeContextStreamProjector(): TextProjector {
   };
   const projector: TextProjector = (input) => {
     if (input.delta === null) {
-      // Every subscriber projection starts with replace(previousStream?.raw ?? ""). Only a
-      // replacement that itself carried carrier bytes may latch the scrub; an empty or
-      // marker-free replacement has to keep the fast path or the per-delta cost comes back.
       const text = stripInternalRuntimeContext(input.text, { streaming: true });
       const scan = normalizeRuntimeContextScan(input.text);
       const previousPrefixOnly = prefixOnly;
@@ -415,9 +382,6 @@ function createRuntimeContextStreamProjector(): TextProjector {
       withheld = "";
       return result(input, text, null, previousPrefixOnly);
     }
-    // Provider deltas have no size limit, so the trigger has to see the whole incoming chunk
-    // before only the bounded overlap is retained; otherwise a coalesced private block could
-    // publish its body without ever activating the scrub.
     const scan = normalizeRuntimeContextScan(scanTail + input.delta);
     scanTail = scan.slice(-RUNTIME_CONTEXT_STREAM_SCAN_LENGTH);
     if (hasRuntimeContextStreamTrigger(scan)) {
@@ -425,16 +389,12 @@ function createRuntimeContextStreamProjector(): TextProjector {
       prefixOnly = false;
     }
     if (active) {
-      // A complete delimiter owns the rest of the reply: the canonical streaming scrub
-      // latches so the context body can never follow it into the preview.
       const text = stripInternalRuntimeContext(input.text, { streaming: true });
       const delta = text.startsWith(published) ? text.slice(published.length) : null;
       atLineStart = text.length === 0 || text.endsWith("\n");
       withheld = "";
       return result(input, text, delta);
     }
-    // A delimiter is removable only as a whole line, so a hold can start only where a
-    // line starts - never from an ordinary line that already failed the prefix test.
     const complete = withheld + input.delta;
     const lastNewline = complete.lastIndexOf("\n");
     const candidate =
@@ -456,13 +416,10 @@ function createRuntimeContextStreamProjector(): TextProjector {
     atLineStart = advanceLineStart(atLineStart, input.delta);
     return result(input, input.text, input.delta);
   };
-  // Corrections still run the canonical replacement branch; retaining the instance
-  // preserves only the prior output boundary needed to prove unchanged-prefix metadata.
   projector.canReplaceFrom = () => true;
   return projector;
 }
 
-// Share descriptors only; createTextProjection owns each stream's mutable state.
 const userFacingFilters: Partial<
   Record<`${"normal" | "error"}${"" | "-stream"}`, readonly TextFilter[]>
 > = {};
@@ -481,12 +438,7 @@ export function userFacingTextFilters(
         }
       : {
           transform: stripInternalRuntimeContext,
-          activationTokens: [
-            INTERNAL_RUNTIME_CONTEXT_BEGIN,
-            INTERNAL_RUNTIME_CONTEXT_END,
-            OPENCLAW_RUNTIME_CONTEXT_NOTICE,
-            RUNTIME_CONTEXT_HEADER,
-          ],
+          activationTokens: [...RUNTIME_CONTEXT_STREAM_DELIMITERS, "runtime-generated,"],
         },
     {
       transform: stripInboundMetadata,
@@ -506,7 +458,12 @@ export function userFacingTextFilters(
 
 export function sanitizeUserFacingText(
   text: unknown,
-  opts?: { errorContext?: boolean; conversationContext?: string; streaming?: boolean },
+  opts?: {
+    errorContext?: boolean;
+    conversationContext?: string;
+    streaming?: boolean;
+    preserveLeadingSourceBoundary?: boolean;
+  },
 ): string {
   const raw = coerceChatContentText(text);
   if (!raw) {
@@ -521,8 +478,11 @@ export function sanitizeUserFacingText(
           opts?.streaming,
         )
       : raw;
+  const filters = userFacingTextFilters(opts?.errorContext, opts?.streaming);
   return applyTextFilters(
     withoutConversationContext,
-    userFacingTextFilters(opts?.errorContext, opts?.streaming),
+    opts?.preserveLeadingSourceBoundary && withoutConversationContext.startsWith("\n")
+      ? filters.filter((filter) => filter !== leadingEmptyLinesTextFilter)
+      : filters,
   );
 }

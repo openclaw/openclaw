@@ -38,7 +38,7 @@ class SecretStoreCliFailure extends Error {
 }
 
 function teamScope(scope: string | undefined): { kind: "team" } {
-  if (!scope || scope === "team") {
+  if (scope === undefined || scope === "team") {
     return { kind: "team" };
   }
   if (scope === "me") {
@@ -244,7 +244,6 @@ export function registerSecretStoreCli(secrets: Command): void {
         if (options.value !== undefined && options.valueFile !== undefined) {
           throw new SecretStoreCliFailure(2, "Use only one of --value or --value-file.");
         }
-        // Secret argv values leak through shell history and process listings.
         if (kind === "secret" && options.value !== undefined) {
           throw new SecretStoreCliFailure(
             2,

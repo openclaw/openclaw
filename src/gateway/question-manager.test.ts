@@ -17,6 +17,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   QuestionManager,
   QuestionManagerError,
@@ -104,6 +105,24 @@ afterEach(async () => {
 });
 
 describe("QuestionManager", () => {
+  it("refuses an already revoked producer before registering or publishing a question", () => {
+    const controller = new AbortController();
+    controller.abort();
+    const onResolved = vi.fn();
+    const release = vi.fn();
+    expect(() =>
+      manager.request({
+        id: "revoked-producer",
+        questions,
+        timeoutMs: 10_000,
+        requesterLifetime: { signal: controller.signal, release },
+        onResolved,
+      }),
+    ).toThrow(QuestionManagerError);
+    expect(manager.observe("revoked-producer")).toBeNull();
+    expectNoCalls(onResolved, release);
+  });
+
   it("hides a committing question on reset and settles it without touching a reused id", async () => {
     const commit = createDeferredCore();
     const onResolved = vi.fn();
@@ -132,6 +151,7 @@ describe("QuestionManager", () => {
     "retains private read facts through completion and releases them on %s",
     async (retirement) => {
       const release = vi.fn();
+      const releaseProducer = vi.fn();
       const sessionAccess = {
         agentId: "main",
         sessionKey: "agent:main:own",
@@ -146,6 +166,7 @@ describe("QuestionManager", () => {
         questions,
         timeoutMs: 10_000,
         sessionAccess,
+        requesterLifetime: { release: releaseProducer },
         onResolved,
         isRequesterActive: () => requesterActive,
       });
@@ -157,7 +178,7 @@ describe("QuestionManager", () => {
       expect(observation.ordinary).toBe(true);
       expect(observation.sessionAccess).toBe(sessionAccess);
       expect(onResolved.mock.calls[0]?.[1].sessionAccess).toBe(sessionAccess);
-      expect(release).not.toHaveBeenCalled();
+      expectNoCalls(release, releaseProducer);
       if (retirement === "cleanup") {
         await manager.drain();
         await clock.advanceBy(15_000);
@@ -169,6 +190,7 @@ describe("QuestionManager", () => {
         manager.close();
       }
       expect(release).toHaveBeenCalledOnce();
+      expect(releaseProducer).toHaveBeenCalledOnce();
       expect(observation.isCurrent()).toBe(false);
       expect(observation.record).toMatchObject({ status: "answered", answers });
       if (retirement !== "close") {
@@ -177,6 +199,26 @@ describe("QuestionManager", () => {
       }
     },
   );
+
+  it("checks the exact pending record without settling it or refreshing the requester", () => {
+    const isRequesterActive = vi.fn(() => true);
+    const expired = manager.request({ questions, timeoutMs: 10, isRequesterActive });
+    expect(manager.isPending(expired)).toBe(true);
+    clock.setTime(expired.expiresAtMs);
+    expect(manager.isPending(expired)).toBe(false);
+    expect(manager.observe(expired.id)?.record).toBe(expired);
+    expect(isRequesterActive).toHaveBeenCalledTimes(1);
+
+    const cancelled = manager.request({ questions, timeoutMs: 100 });
+    manager.cancel(cancelled.id);
+    expect(manager.isPending(cancelled)).toBe(false);
+
+    const retired = manager.request({ id: "reused", questions, timeoutMs: 100 });
+    manager.reset();
+    const successor = manager.request({ id: retired.id, questions, timeoutMs: 100 });
+    expect(manager.isPending(retired)).toBe(false);
+    expect(manager.isPending(successor)).toBe(true);
+  });
 
   it("keeps secret classification immutable and observes without settling expiry", () => {
     const secret = { ...questions[0]!, isSecret: true };
@@ -249,6 +291,7 @@ describe("QuestionManager", () => {
       id: record.id,
       status: "answered",
       answers,
+      resolvedBy: "plain-text",
     });
     expect(() =>
       manager.resolve(record.id, answers, "other", { resolutionId: "other-resolution" }),
@@ -256,7 +299,6 @@ describe("QuestionManager", () => {
     await manager.drain();
     await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS);
     expect(manager.get(record.id)).toBeNull();
-    // Already-delivered proof survives terminal-record cleanup, without a later lookup.
     await expect(tracked).resolves.toEqual({ status: "answered", answers, resolutionId });
   });
 
@@ -447,8 +489,7 @@ describe("QuestionManager", () => {
     expect(observation.isCurrent()).toBe(false);
     expect(manager.get(original.id)).toMatchObject({ id: original.id, status: "pending" });
     expect(manager.get(original.id)).not.toBe(original);
-    expect(replacementRelease).not.toHaveBeenCalled();
-    expect(replacementWaitRelease).not.toHaveBeenCalled();
+    expectNoCalls(replacementRelease, replacementWaitRelease);
     expect(clock.armedAtMs).not.toBeNull();
     manager.close();
     expect(replacementRelease).toHaveBeenCalledOnce();
@@ -526,8 +567,7 @@ describe("QuestionManager", () => {
       await expect(closingObserver).resolves.toEqual({ status: "pending" });
       await observer.drain();
       expect(manager.get(record.id)?.status).toBe("pending");
-      expect(onResolved).not.toHaveBeenCalled();
-      expect(releaseHumanInputWait).not.toHaveBeenCalled();
+      expectNoCalls(onResolved, releaseHumanInputWait);
 
       manager.resolve(record.id, answers);
       await expect(otherObserver).resolves.toEqual({ status: "answered", answers });
@@ -539,7 +579,6 @@ describe("QuestionManager", () => {
         answers,
       });
     } finally {
-      // Owner retirement is post-observer cleanup, not the cancellation mechanism being tested.
       manager.close();
       await Promise.all([closingObserver, otherObserver]);
       await observer.drain();
@@ -618,7 +657,7 @@ describe("QuestionManager", () => {
     active = false;
     manager.cancelClosedAuthorities({ instanceId: "other-instance", runId: "other-run" });
     expect(resolved).toHaveBeenCalledWith(
-      { id: record.id, status: "cancelled" },
+      { id: record.id, status: "cancelled", resolvedBy: "requester-inactive" },
       expect.objectContaining({ record: manager.get(record.id) }),
     );
   });
@@ -813,8 +852,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS + 1);
       expect(observation.isCurrent()).toBe(true);
       expect(observation.record).toMatchObject({ status: "answered", answers });
-      expect(releaseSession).not.toHaveBeenCalled();
-      expect(delivered).not.toHaveBeenCalled();
+      expectNoCalls(releaseSession, delivered);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(() => manager.request({ id, questions, timeoutMs: 60_000 })).toThrow("already exists");
       const retired = outcome === "reset" || outcome === "close" || outcome === "reused id";

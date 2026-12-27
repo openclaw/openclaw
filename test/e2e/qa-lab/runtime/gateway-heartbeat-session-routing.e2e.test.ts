@@ -148,12 +148,9 @@ const readSessionId = (sessionKey: string) =>
 
 describe("Gateway automation session routing", () => {
   let fixtureSettlement: Promise<void> | undefined;
-  // Compile the server before the behavior timeout includes both real starts.
   beforeAll(() => import("../../../../src/gateway/server-start.js"));
   beforeEach(resetGatewayState);
   afterEach(async () => {
-    // A timed-out body still owns Gateway shutdown. Join it before outer hooks
-    // reset runtime state or remove the fixture's files.
     await fixtureSettlement;
     fixtureSettlement = undefined;
     resetGatewayState();
@@ -173,7 +170,7 @@ describe("Gateway automation session routing", () => {
       const pluginDir = path.join(workspaceDir, "plugins", PROOF_CHANNEL_ID);
       const deliveryTracePath = path.join(tempHome, "heartbeat-deliveries.jsonl");
       const cronReadyEvent = nextId("cron-reconciled");
-      const cronReconciled = createDeferred<unknown>();
+      let cronReconciled = createDeferred<unknown>();
       const onCronReconciled = (event: unknown) => cronReconciled.resolve(event);
       await writeRouteCapturePlugin({ pluginDir, tracePath: deliveryTracePath, cronReadyEvent });
 
@@ -251,7 +248,6 @@ describe("Gateway automation session routing", () => {
               },
             },
           },
-          // Full configs may contain nested nulls; automation admission must not reinterpret them as patches.
           tts: { providers: { fixture: { disabledVoice: null } } },
           gateway: { auth: { mode: "token", token } },
           plugins: {
@@ -285,6 +281,7 @@ describe("Gateway automation session routing", () => {
         });
         await disconnectGatewayClient(gateway.client);
         await gateway.server.close({ reason: "heartbeat catalog-owner restart proof" });
+        cronReconciled = createDeferred<unknown>();
         gateway = await startGatewayWithClient({
           cfg: config,
           configPath,
@@ -318,7 +315,6 @@ describe("Gateway automation session routing", () => {
 
         await queueEvent(configuredSessionKey, configuredPassiveEvent);
 
-        // A connected Gateway may still be starting cron; its lifecycle hook owns readiness.
         expect(await withinTest(cronReconciled.promise, signal)).toEqual({
           reason: "startup",
           enabled: true,

@@ -1,4 +1,3 @@
-// Ownership decisions must survive registry replacement and unrelated capability admission.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
@@ -6,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ensureContextEnginesInitialized } from "../context-engine/init.js";
 import { disposeContextEngineSources } from "../context-engine/registry.resources.js";
 import { resetContextEngineRuntimeQuarantineForTests } from "../context-engine/registry.test-support.js";
+import { writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -27,7 +27,6 @@ afterEach(async () => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-// Generated entries exercise the production loader without importing bundled plugin runtimes.
 function writeEnginePlugin(params: {
   workspaceDir: string;
   id: string;
@@ -56,15 +55,12 @@ module.exports = { id: ${JSON.stringify(params.id)}, register(api) {
   }
 } };`,
   });
-  fs.writeFileSync(
-    path.join(plugin.dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: params.id,
-      kind: params.kind,
-      contextEngineIds: params.declaredEngineIds,
-      configSchema: EMPTY_PLUGIN_SCHEMA,
-    }),
-  );
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: params.id,
+    kind: params.kind,
+    contextEngineIds: params.declaredEngineIds,
+    configSchema: EMPTY_PLUGIN_SCHEMA,
+  });
   return plugin;
 }
 
@@ -228,7 +224,6 @@ it("rebuilds declared factories when switching engines on the same owner", async
       "vendor-service",
     ]);
 
-    // An unchanged follow-up generation may retain the ordinary plugin and selected factory.
     const unchanged = loadOpenClawPlugins({
       config: nextConfig,
       workspaceDir,
@@ -305,7 +300,6 @@ it.each(["standalone", "logical-turn"] as const)(
         declaredEngineIds: ["existing-engine"],
       }),
     ];
-    // A restrictive allowlist leaves neither plugin approved; the memory slot still admits its owner.
     const config: OpenClawConfig = {
       plugins: {
         load: { paths: plugins.map((plugin) => plugin.file) },

@@ -1,5 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
+import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 
 export function escapeTelegramHtml(text: string): string {
   if (!/[&<>]/.test(text)) {
@@ -12,6 +12,9 @@ export function escapeTelegramHtmlAttr(text: string): string {
   return escapeTelegramHtml(text).replace(/"/g, "&quot;");
 }
 
+export const TELEGRAM_TIME_TAG_ATTRS_PATTERN =
+  /^\s+unix="([1-9]\d*)"(?:\s+format="(r|w?[dD]?[tT]?)")?\s*$/;
+
 const TELEGRAM_HTML_ENTITY_PATTERN = /&(#(?:[xX][0-9A-Fa-f]+|\d+)|[A-Za-z0-9]+);/g;
 const TELEGRAM_HTML_ENTITY_AT = new RegExp(TELEGRAM_HTML_ENTITY_PATTERN.source, "y");
 
@@ -23,7 +26,6 @@ const TELEGRAM_NAMED_HTML_ENTITIES = new Map([
   ["apos", "'"],
 ]);
 
-// Rich islands also form transcript line boundaries; named anchors are handled separately.
 export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "aside",
   "audio",
@@ -31,6 +33,12 @@ export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "details",
   "figure",
   "footer",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
   "hr",
   "img",
   "ol",
@@ -45,19 +53,12 @@ export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "video",
 ];
 
-// Structural tags force line boundaries when projecting HTML to plain text (transcript protection).
 const TELEGRAM_LINE_BREAK_STRUCTURAL_TAGS = new Set([
   ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
   "caption",
   "col",
   "colgroup",
   "figcaption",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
   "li",
   "summary",
   "tbody",
@@ -159,11 +160,7 @@ export type TelegramHtmlTextSplitter = (
   allowPartialGrapheme: boolean,
 ) => number;
 
-/** Prepares one text segment; returned cuts are offsets in its original HTML spelling. */
 export function prepareTelegramHtmlTextSplitter(source: string): TelegramHtmlTextSplitter {
-  // Each entity becomes one scalar for segmentation. Opaque spellings use "&":
-  // like their literal "&" and ";" edges, it attaches to Prepend and Extend.
-  // Sparse spans keep every returned cut outside the original entity spelling.
   const entities: TelegramHtmlTextEntity[] = [];
   const parts: string[] = [];
   let sourceOffset = 0;
@@ -185,14 +182,14 @@ export function prepareTelegramHtmlTextSplitter(source: string): TelegramHtmlTex
   }
   parts.push(source.slice(sourceOffset));
   const decoded = entities.length > 0 ? parts.join("") : source;
+  const findEnd = createGraphemeChunkEndFinder(decoded);
 
   return (start: number, maxLength: number, allowPartialGrapheme: boolean): number => {
     const sourceEnd = start + maxLength;
     const preferredEnd = findTelegramHtmlWordSafeSplitIndex(source, start, sourceEnd);
     return mapTelegramHtmlTextOffset(
       entities,
-      findGraphemeChunkEnd(
-        decoded,
+      findEnd(
         mapTelegramHtmlTextOffset(entities, start, "decoded"),
         mapTelegramHtmlTextOffset(entities, sourceEnd, "decoded"),
         mapTelegramHtmlTextOffset(entities, preferredEnd, "decoded"),

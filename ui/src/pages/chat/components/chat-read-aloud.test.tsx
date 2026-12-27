@@ -3,6 +3,9 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { restoreMocksAndGlobals } from "../../../test-helpers/mock-cleanup.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
@@ -12,11 +15,7 @@ import {
   createRuntimeConfigStub,
 } from "../../skill-workshop/skill-workshop-page.test-support.ts";
 import { createTestTranscript, renderChatInto, renderChatView } from "../chat-view.test-helpers.ts";
-import {
-  MessageActions,
-  prepareChatMessageRender,
-  resolveMessageActionDetails,
-} from "./chat-message-markdown-view.tsx";
+import { MessageActions, resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { installTranscriptDomMocks } from "./chat-transcript.test-support.ts";
 
 const speech: TtsSpeakResult = {
@@ -55,7 +54,6 @@ beforeEach(() => {
   [pause, revoke, createUrl].forEach((mock) => mock.mockClear());
   vi.stubGlobal("Audio", function (src: string) {
     const element = document.createElement("audio");
-    // Completion is driven by test events, not the browser decoding synthetic WAV bytes.
     Object.defineProperty(element, "src", { value: src, writable: true });
     element.play = play;
     element.pause = pause;
@@ -71,15 +69,55 @@ afterEach(() => restoreMocksAndGlobals());
 function readButton(view: ReturnType<typeof mount>, name = "Read aloud") {
   return view.getByRole<HTMLButtonElement>("button", { name });
 }
-function mount() {
+function mount(options: Parameters<typeof MessageActions>[0]["options"] = {}) {
   const details = resolveMessageActionDetails(
     prepareChatMessageRender({ role: "assistant", content: speechText }),
     { messageId: "reply-1", senderLabel: "OpenClaw" },
   );
-  return mountSolid(() => <MessageActions details={details} options={{}} />, {
+  return mountSolid(() => <MessageActions details={details} options={options} />, {
     wrapper: createSolidApplicationContextProvider(context).wrapper,
   });
 }
+
+it("uses the failed speech provider in its pane and opens speech settings", async () => {
+  await import("./chat-read-aloud-status.tsx");
+  const navigate = vi.fn();
+  const openAiCatalog = { speech: { providers: [{ id: "openai", apiKeyRequired: true }] } };
+  const betaCatalog = createDeferred<typeof openAiCatalog>();
+  const scopedRequest = vi.fn(async (method: string, params?: { sessionKey?: string }) => {
+    if (method === "talk.catalog") {
+      return params?.sessionKey === "agent:beta:main"
+        ? betaCatalog.promise
+        : { speech: { providers: [{ id: "xai", apiKeyRequired: true }] } };
+    }
+    throw gatewayRequestError("UNAVAILABLE", "OpenAI is not configured", {
+      details: { unconfiguredSpeechProvider: "openai" },
+    });
+  });
+  context = createContext(scopedRequest, { methods: ["tts.speak"], runtimeConfig });
+  Object.assign(context, { navigate, settingsAgentSelection: { set: vi.fn() } });
+  const alpha = mount({ agentId: "alpha", sessionKey: "agent:alpha:main" });
+  const beta = mount({ agentId: "beta", sessionKey: "agent:beta:main" });
+  readButton(alpha).click();
+  await waitForSolid(() =>
+    expect(alpha.getByRole("status").textContent).toBe("OpenAI is not configured"),
+  );
+  readButton(beta).click();
+  await waitForSolid(() =>
+    expect(scopedRequest).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:beta:main" }),
+  );
+  expect(beta.queryByRole("status")).toBeNull();
+  betaCatalog.resolve(openAiCatalog);
+  await waitForSolid(() =>
+    expect(beta.getByRole("status").textContent).toContain("Read aloud needs an OpenAI API key."),
+  );
+  expect(alpha.queryByRole("button", { name: "Configure" })).toBeNull();
+  beta.getByRole<HTMLButtonElement>("button", { name: "Configure" }).click();
+  expect(navigate).toHaveBeenCalledWith("communications", {
+    search: "?section=tts&advanced=1",
+    hash: "#config-section-tts",
+  });
+});
 
 it.each([false, true])(
   "unlocks and reuses audio with Gateway notifications: %s",
@@ -132,9 +170,13 @@ it("keeps native transcript speech with its current application context", async 
     transcript,
     messages: [{ role: "assistant", content: speechText }],
   };
+  let clock = 0;
+  const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 20));
   const container = renderChatView(props);
+  now.mockRestore();
   const action = (name: string) =>
     container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+  await waitForSolid(() => expect(action("Read aloud")).not.toBeNull());
   const thread = container.querySelector(".chat-thread-inner");
   const button = action("Read aloud")!;
   button.click();
@@ -159,7 +201,6 @@ it("keeps native transcript speech with its current application context", async 
   expect(request).toHaveBeenCalledOnce();
   transcript.dispose();
   cleanupSolid();
-  // Retained transcript roots retire after the pane disconnection microtask.
   await Promise.resolve();
   flush();
   expect(revoke).toHaveBeenCalledWith("blob:synthetic-speech");
@@ -272,12 +313,17 @@ it("shows a Gateway synthesis failure instead of starting another speech provide
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("stops same-tick playback and ignores its late synthesis during a new playback", async () => {
+it("stops same-tick and pending playback without accepting late synthesis", async () => {
   const view = mount();
   const button = readButton(view);
   button.click();
   button.click();
-  expect(request).toHaveBeenCalledOnce();
+  await waitForSolid(() => expect(readButton(view)).toBe(button));
+  expect(request).not.toHaveBeenCalled();
+
+  button.click();
+  await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
+  button.click();
   await waitForSolid(() => expect(readButton(view)).toBe(button));
 
   const next = createDeferred<TtsSpeakResult>();
@@ -292,4 +338,19 @@ it("stops same-tick playback and ignores its late synthesis during a new playbac
   next.resolve(speech);
   await waitForSolid(() => expect(audio[0]?.src).toBe("blob:synthetic-speech"));
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("supersedes pending dictation when replaying the same reply", async () => {
+  request.mockResolvedValue(speech);
+  const view = mount();
+  readButton(view).click();
+  await waitForSolid(() => expect(play).toHaveBeenCalledTimes(2));
+  audio[0]!.dispatchEvent(new Event("ended"));
+  await waitForSolid(() => expect(readButton(view)).toBeDefined());
+  const pendingCapture = new GatewaySpeechPlayback();
+  const cancelled = vi.fn();
+  pendingCapture.reserve(context.gateway.snapshot.client!, cancelled);
+  readButton(view).click();
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(cancelled).toHaveBeenCalledOnce();
 });

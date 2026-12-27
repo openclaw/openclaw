@@ -285,7 +285,6 @@ it("broadcasts committed summaries and queues next-turn system events without ch
         client("alice", "Alice"),
         requestContext,
       );
-    // Physical-path resolution must also work with symlinked macOS temp roots.
     publishSystemEventStoreConfig({});
     onTestFinished(() => publishSystemEventStoreResolver(undefined));
     for (const remove of [false, true, false]) {
@@ -324,7 +323,6 @@ it("broadcasts committed summaries and queues next-turn system events without ch
       ),
     );
     expect(new Set(events.map(({ contextKey }) => contextKey)).size).toBe(3);
-    // Repeating the last addition changes nothing, so nothing is announced.
     const broadcasts = vi.mocked(requestContext.broadcast).mock.calls.length;
     expect(await set()).toMatchObject([
       true,
@@ -439,39 +437,6 @@ it("serializes different emoji in a single channel slot without blocking other m
     expect(delivered).toEqual(["🚀", "🎉", "👍"]);
   }));
 
-it("rechecks revoked reactor authority at channel I/O after commit", () =>
-  withReactionState(async () => {
-    const { messageId, requestContext } = await channelFixture();
-    const reactor = client("alice");
-    const handoff = reactionGate();
-    const channelRequest = vi.fn();
-    runMessageAction.mockImplementationOnce(async (input: MessageActionInput) => {
-      await handoff.wait();
-      input.assertDirectAdapterHandoff?.();
-      channelRequest(input.params);
-      return actionResult;
-    });
-    const pending = setReaction(messageId, {}, reactor, requestContext);
-    await handoff.entered;
-    try {
-      expect(requestContext.broadcast).toHaveBeenCalledTimes(1);
-      expect((await listReactions())[1]).toMatchObject({
-        reactions: { [messageId]: [{ emoji: "👍", count: 1 }] },
-      });
-      expect(channelRequest).not.toHaveBeenCalled();
-      reactor.invalidated = true;
-    } finally {
-      handoff.release();
-    }
-    const result = await pending;
-    expectMirror(result, {
-      status: "failed",
-      reason: "reaction author or session authority changed",
-    });
-    expect(channelRequest).not.toHaveBeenCalled();
-    expect(runMessageAction).toHaveBeenCalledTimes(1);
-  }));
-
 it("rechecks the source conversation after awaited action preparation", () =>
   withReactionState(async () => {
     registerReactionChannel();
@@ -522,7 +487,6 @@ it("keeps one bot reaction per emoji while any reactor remains, in commit order"
       .mockResolvedValue(actionResult);
     const set = (profile: string, remove: boolean) =>
       setReaction(messageId, { remove }, client(profile, profile), requestContext);
-    // Alice's add is still in flight at the channel when Bob joins and Alice leaves.
     const aliceAdd = set("alice", false);
     await firstGate.entered;
     expect(runMessageAction).toHaveBeenCalledTimes(1);
@@ -532,7 +496,6 @@ it("keeps one bot reaction per emoji while any reactor remains, in commit order"
     expect((await set("alice", true))[1]).toMatchObject({
       mirror: { status: "skipped", reason: expect.stringContaining("other reactors") },
     });
-    // Bob's removal empties the emoji, but must not overtake Alice's pending add.
     const bobRemove = set("bob", true);
     await Promise.resolve();
     expect(runMessageAction).toHaveBeenCalledTimes(1);

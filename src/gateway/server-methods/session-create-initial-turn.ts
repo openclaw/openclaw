@@ -5,15 +5,21 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
+  hasIncompleteRecording,
   normalizeRpcAttachmentsToChatAttachments,
   type RpcAttachmentInput,
 } from "./attachment-normalize.js";
 import { normalizeChatSendRequest, type NormalizedChatSendRequest } from "./chat-send-request.js";
-import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
+import {
+  bindGatewayRequestHandlerMutationAuthority,
+  readGatewayRequestMutationAuthority,
+} from "./session-mutation-guards.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -29,12 +35,16 @@ export function resolveSessionCreateInitialTurn(params: {
   attachments?: unknown[];
   message?: unknown;
   task?: unknown;
+  widgetPrompt?: unknown;
 }) {
   const message = readNonBlankString(params.task) ?? readNonBlankString(params.message);
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
     params.attachments as RpcAttachmentInput[] | undefined,
   );
-  if (params.attachments?.length && !message && normalizedAttachments.length === 0) {
+  if (
+    hasIncompleteRecording(normalizedAttachments) ||
+    (params.attachments?.length && !message && normalizedAttachments.length === 0)
+  ) {
     return null;
   }
   const attachments = normalizedAttachments.length ? normalizedAttachments : undefined;
@@ -42,6 +52,7 @@ export function resolveSessionCreateInitialTurn(params: {
     attachments,
     hasInitialTurn: message !== undefined || attachments !== undefined,
     message,
+    widgetPrompt: params.widgetPrompt === true ? (true as const) : undefined,
   };
 }
 
@@ -55,7 +66,7 @@ export async function dispatchSessionCreateInitialTurn(
         "systemInputProvenance" | "suppressCommandInterpretation"
       >;
     };
-    session: Pick<CreatedGatewaySession, "key" | "agentId">;
+    session: Pick<CreatedGatewaySession, "key" | "agentId" | "isNew">;
     initialTurn: NonNullable<ReturnType<typeof resolveSessionCreateInitialTurn>>;
     request: Pick<SessionsCreateParams, "timeoutMs" | "mentions">;
     runId: string;
@@ -64,6 +75,20 @@ export async function dispatchSessionCreateInitialTurn(
   },
 ): Promise<void> {
   const { opening, session, initialTurn, request } = params;
+  if (!session.isNew) {
+    const admission = await resolveSessionMutationAuthorizationAsync({
+      client: options.client,
+      context: options.context,
+      method: "chat.send",
+      requestParams: { sessionKey: session.key, agentId: session.agentId },
+      sessionScope: readGatewayRequestMutationAuthority(options).sessionScope,
+    });
+    admission.authorization?.release?.();
+    if (admission.error) {
+      params.respond(false, undefined, admission.error);
+      return;
+    }
+  }
   const sendOptions = bindGatewayRequestHandlerMutationAuthority(
     options,
     {
@@ -75,6 +100,7 @@ export async function dispatchSessionCreateInitialTurn(
         message: initialTurn.message ?? "",
         idempotencyKey: params.runId,
         ...opening.internalInput,
+        ...(initialTurn.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.mentions ? { mentions: request.mentions } : {}),
         ...(initialTurn.attachments ? { attachments: initialTurn.attachments } : {}),
@@ -84,16 +110,17 @@ export async function dispatchSessionCreateInitialTurn(
     undefined,
   );
   params.assertCurrent();
-  // The initial turn must acquire its own writer, not the requesting session's.
-  await runWithoutOwnedSessionTranscriptWrites(async () => {
-    if (opening.internalInput) {
-      const { handleTrustedInternalChatSend } = await loadChatSendInternalEntry();
-      await handleTrustedInternalChatSend(sendOptions, undefined, { stageCreatedInput: true });
-    } else {
-      const { handleDirectExternalChatSend } = await loadChatSendExternalEntry();
-      await handleDirectExternalChatSend(sendOptions);
-    }
-  });
+  await runWithoutOwnedSessionTranscriptWrites(() =>
+    runWithoutSessionActorStorage(async () => {
+      if (opening.internalInput) {
+        const { handleTrustedInternalChatSend } = await loadChatSendInternalEntry();
+        await handleTrustedInternalChatSend(sendOptions, undefined, { stageCreatedInput: true });
+      } else {
+        const { handleDirectExternalChatSend } = await loadChatSendExternalEntry();
+        await handleDirectExternalChatSend(sendOptions);
+      }
+    }),
+  );
 }
 
 export function isFreshChatSendStarted(params: { cached?: boolean; payload: unknown }): boolean {
@@ -107,7 +134,6 @@ export function isFreshChatSendStarted(params: { cached?: boolean; payload: unkn
   return status === "started";
 }
 
-/** Validate the initial turn against the same child identity used by creation. */
 export async function validateSessionCreateInitialMentions(params: {
   client: GatewayClient | null;
   context: GatewayRequestContext;

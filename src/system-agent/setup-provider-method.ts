@@ -20,7 +20,6 @@ export type SetupProviderAuthMethod = {
   method: ProviderAuthMethod;
 };
 
-/** Import under the mutation lease; keep provider callbacks owned through their materialization. */
 export async function withSetupProviderAuthMethod<T>(
   params: {
     cfg: OpenClawConfig;
@@ -43,6 +42,7 @@ export async function withSetupProviderAuthMethod<T>(
           params.choice.pluginId,
           {
             workspaceDir: params.workspace,
+            preserveBundledDefaultEnablement: true,
             beforePersistentEffect: params.beforePersistentEffect,
             onCapabilityConsent: activation?.prompter
               ? createPluginCapabilityConsentPrompter(activation.prompter, () =>

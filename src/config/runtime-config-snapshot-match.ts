@@ -1,10 +1,8 @@
-// Config-snapshot comparison: byte-stable serialization plus resolution provenance.
 import { isDeepStrictEqual } from "node:util";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { getConfigResolutionFacts, serializeConfigResolutionFacts } from "./resolution-facts.js";
 import type { OpenClawConfig } from "./types.js";
 
-/** Serialize a value with object keys sorted, so equal data always yields the same bytes. */
 export function stableConfigStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value) ?? "null";
@@ -20,12 +18,17 @@ export function stableConfigStringify(value: unknown): string {
     .join(",")}}`;
 }
 
+export function orderedRuntimeConfig(config: OpenClawConfig) {
+  const providers = config.models?.providers;
+  return providers && Object.keys(providers).length > 1
+    ? { ...config, models: { ...config.models, providers: Object.entries(providers) } }
+    : config;
+}
+
 export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig): boolean {
   if (left === right) {
     return true;
   }
-  // Fresh reads allocate new facts. Compare their complete provenance, not object identity
-  // or just JSON config bytes: same-byte values can name different authored SecretRefs.
   if (
     getConfigResolutionFacts(left) !== getConfigResolutionFacts(right) &&
     !isDeepStrictEqual(serializeConfigResolutionFacts(left), serializeConfigResolutionFacts(right))
@@ -39,16 +42,15 @@ export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig
   }
 }
 
-// Frozen configs cannot change in place, so repeated comparisons reuse their bytes.
 const immutableConfigTexts = new WeakMap<OpenClawConfig, string>();
 
 function stableConfigText(config: OpenClawConfig): string {
   if (!isDeeplyFrozenPlainData(config)) {
-    return stableConfigStringify(config);
+    return stableConfigStringify(orderedRuntimeConfig(config));
   }
   let text = immutableConfigTexts.get(config);
   if (text === undefined) {
-    text = stableConfigStringify(config);
+    text = stableConfigStringify(orderedRuntimeConfig(config));
     immutableConfigTexts.set(config, text);
   }
   return text;

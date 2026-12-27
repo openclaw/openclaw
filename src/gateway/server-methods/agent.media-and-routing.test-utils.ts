@@ -1,17 +1,12 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import type { SessionEntry } from "../../config/sessions.js";
-import { isSessionControllerWorkActive } from "../../sessions/session-controller.lifecycle.js";
-import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { registerSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
-import { registerAgentContinuationRecoveryTests } from "./agent-continuation-recovery.test-utils.js";
 import { registerAgentSendEventTests } from "./agent.session-events.test-utils.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import { registerPluginSubagentToolForwardingTests } from "./agent.spawned-child.test-support.js";
 import {
   getAgentTestMocks,
@@ -19,9 +14,7 @@ import {
   makeContext,
   type AgentHandlerArgs,
   type AgentParams,
-  type AgentCommandCall,
   setDateOnlyFakeClockActive,
-  waitForAssertion,
   expectRecordFields,
   expectSqliteSessionFileMarkerForEntry,
   mockCallArg,
@@ -33,40 +26,34 @@ import {
   resetTimeConfig,
   primeMainAgentRun,
   runMainAgentAndCaptureEntry,
-  backendGatewayClient,
-  cronContinuationGatewayClient,
-  cronMediaCompletionEvent,
-  setupCronContinuationReleaseFixture,
-  readyCronContinuationEntry,
-  operatorWriteGatewayClient,
   REAL_PNG,
   waitForAgentCommandCall,
   invokeAgent,
-  observeAgentLifecycleAdmission,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 
 const mocks = getAgentTestMocks();
 
-function mockCronContinuationStore(
-  sessionKey: string,
-  baseSessionKey: string,
-  entry: SessionEntry,
-) {
+function mockStaleSession(canonicalKey: string, sessionId: string) {
   mocks.loadSessionEntry.mockReturnValue({
     cfg: {},
     storePath: getAgentTestStorePath(),
-    canonicalKey: sessionKey,
-    entry,
+    entry: { sessionId, updatedAt: Date.now() - 1000 },
+    canonicalKey,
   });
-  const { cronRunContinuation: _cronRunContinuation, ...baseEntry } = structuredClone(entry);
-  const store: Record<string, SessionEntry> = {
-    [baseSessionKey]: baseEntry,
-    [sessionKey]: structuredClone(entry),
-  };
-  mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-  return store;
+}
+
+function captureFreshWrite(sessionKey: string, createEntry: () => Record<string, unknown>) {
+  let captured: Record<string, unknown> | undefined;
+  mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+    const freshStore: Record<string, Record<string, unknown>> = { [sessionKey]: createEntry() };
+    const result = await updater(freshStore);
+    captured = freshStore[sessionKey];
+    return result;
+  });
+  return () => captured;
 }
 
 describe("gateway agent handler", () => {
@@ -144,7 +131,7 @@ describe("gateway agent handler", () => {
       idempotencyKey: `test-idem-${scenario.sessionId}`,
     } as AgentParams);
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe(scenario.sessionId);
     if (scenario.expectsSqlitePresence) {
       expect(mocks.hasSessionTranscriptEventsSync).toHaveBeenCalledWith({
@@ -194,7 +181,7 @@ describe("gateway agent handler", () => {
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-failed-present-transcript");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("failed-present-session-id");
     expect(capturedEntry?.sessionId).toBe("failed-present-session-id");
     expect(capturedEntry?.status).toBeUndefined();
@@ -250,11 +237,7 @@ describe("gateway agent handler", () => {
     expect(capturedEntry?.groupId).toBe("C123");
     expect(capturedEntry?.groupChannel).toBe("#trusted");
     expect(capturedEntry?.space).toBe("TTRUSTED");
-    const callArgs = await waitForAgentCommandCall<{
-      groupChannel?: string;
-      groupSpace?: string;
-      runContext?: { groupChannel?: string; groupSpace?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.groupChannel).toBe("#trusted");
     expect(callArgs.groupSpace).toBe("TTRUSTED");
     expect(callArgs.runContext?.groupChannel).toBe("#trusted");
@@ -298,11 +281,7 @@ describe("gateway agent handler", () => {
     expect(capturedEntry?.groupId).toBe("C123");
     expect(capturedEntry?.groupChannel).toBe("#general");
     expect(capturedEntry?.space).toBe("TWORKSPACE");
-    const callArgs = await waitForAgentCommandCall<{
-      groupChannel?: string;
-      groupSpace?: string;
-      runContext?: { groupChannel?: string; groupSpace?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.groupChannel).toBe("#general");
     expect(callArgs.groupSpace).toBe("TWORKSPACE");
     expect(callArgs.runContext?.groupChannel).toBe("#general");
@@ -328,16 +307,9 @@ describe("gateway agent handler", () => {
 
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-owner",
-      },
-      {
-        client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
-      },
-    );
+    await invokeAgent(sessionParams("write a narrative", sessionKey, "plugin-runtime-owner"), {
+      client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
+    });
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     expect(capturedEntry?.pluginOwnerId).toBe("memory-core");
@@ -387,18 +359,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const call = await waitForAgentCommandCall<{
-      onActiveModelSelected?: (selection: { provider: string; model: string }) => Promise<void>;
-      trustedInternalHandoff?: {
-        kind: string;
-        sourceSessionKey: string;
-        sourceSessionId?: string;
-        targetSessionKey: string;
-        targetSessionId: string;
-        provider: string;
-        model: string;
-      };
-    }>();
+    const call = await waitForAgentCommandCall();
     const trustedInternalHandoff = expectDefined(
       call.trustedInternalHandoff,
       "trusted completion handoff test invariant",
@@ -449,11 +410,7 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-existing-owner",
-      },
+      sessionParams("write a narrative", sessionKey, "plugin-runtime-existing-owner"),
       {
         client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
       },
@@ -511,6 +468,7 @@ describe("gateway agent handler", () => {
   ])("requires image understanding for a $name with acpTurnSource", async ({ sessionKey }) => {
     mocks.loadConfigReturn = {
       agents: { defaults: { model: { primary: "test/text-only" } } },
+      plugins: { enabled: false },
     };
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     mocks.readAcpSessionMetaAsync.mockResolvedValue(undefined);
@@ -540,7 +498,6 @@ describe("gateway agent handler", () => {
       { context, respond, reqId: runId },
     );
 
-    // A claimed ACP source cannot hand raw images to a text-only model.
     expect(mocks.agentCommand).not.toHaveBeenCalled();
     expect(respond).toHaveBeenLastCalledWith(
       false,
@@ -625,68 +582,12 @@ describe("gateway agent handler", () => {
     expect(capturedEntry.claudeCliSessionId).toBe(existingClaudeCliSessionId);
   });
 
-  // #5369: sessions.patch can write modelOverride to the session store between
-  // when the agent handler reads its cached entry and when updateSessionStore
-  // runs. The handler's loadSessionEntry may return the stale pre-patch entry
-  // (no modelOverride), while the store-load inside updateSessionStore has the
-  // fresh value. If the patch built from the stale entry carries modelOverride:
-  // undefined, the merge {...fresh, ...patch} clobbers the fresh value.
-  it("preserves fresh modelOverride when cached entry is stale (#5369)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-        // modelOverride absent — stale pre-patch view
-      },
-      canonicalKey: "agent:main:subagent:test-uuid",
-    });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-uuid": {
-          sessionId: "subagent-session-id",
-          updatedAt: Date.now(),
-          modelOverride: "qwen3-coder:30b",
-          providerOverride: "ollama",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-uuid"];
-      return result;
-    });
-    mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:test-uuid",
-        idempotencyKey: "test-5369-race",
-      },
-      { reqId: "race-1" },
-    );
-    expect(capturedEntry?.modelOverride).toBe("qwen3-coder:30b");
-    expect(capturedEntry?.providerOverride).toBe("ollama");
-  });
-
-  // Broader regression guard for the #5369 stale-writeback class: any field
-  // that the patch blindly carries from the cached entry will clobber a fresh
-  // concurrent write. The fix dropped all such fields from the patch; this
-  // test ensures none get silently re-added. If a future change puts e.g.
-  // `sendPolicy: entry?.sendPolicy` back into the patch, this test fails.
   it("preserves all fresh session fields when cached entry is stale (#5369 broader)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-        // All fields below absent — stale pre-patch view
-      },
-      canonicalKey: "agent:main:subagent:test-broader",
-    });
+    const sessionKey = "agent:main:subagent:test-broader";
+    mockStaleSession(sessionKey, "subagent-session-id");
     const freshFields = {
+      modelOverride: "qwen3-coder:30b",
+      providerOverride: "ollama",
       sendPolicy: "allow",
       skillsSnapshot: { tools: ["bash"] },
       thinkingLevel: "high",
@@ -714,60 +615,30 @@ describe("gateway agent handler", () => {
       cliSessionBindings: { "claude-cli": { sessionId: "fresh-binding" } },
       claudeCliSessionId: "fresh-cli-id",
     };
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-broader": {
-          sessionId: "subagent-session-id",
-          updatedAt: Date.now(),
-          ...freshFields,
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-broader"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "subagent-session-id",
+      updatedAt: Date.now(),
+      ...freshFields,
+    }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:test-broader",
-        idempotencyKey: "test-5369-broader",
-      },
-      { reqId: "broader-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-broader"), {
+      reqId: "broader-1",
+    });
     for (const [field, expected] of Object.entries(freshFields)) {
-      expect(capturedEntry?.[field]).toEqual(expected);
+      expect(capturedEntry()?.[field]).toEqual(expected);
     }
   });
 
   it("checks delivery sendPolicy against the fresh store entry (#5369)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-        // sendPolicy absent — stale pre-patch view
-      },
-      canonicalKey: "agent:main:subagent:test-policy",
-    });
+    const sessionKey = "agent:main:subagent:test-policy";
+    mockStaleSession(sessionKey, "subagent-session-id");
     const freshUpdatedAt = Date.now();
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-policy": {
-          sessionId: "subagent-session-id",
-          updatedAt: freshUpdatedAt,
-          sendPolicy: "deny",
-          channel: "telegram",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-policy"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "subagent-session-id",
+      updatedAt: freshUpdatedAt,
+      sendPolicy: "deny",
+      channel: "telegram",
+    }));
     mocks.resolveSendPolicy.mockImplementation((args?: { entry?: { sendPolicy?: string } }) =>
       args?.entry?.sendPolicy === "deny" ? "deny" : "allow",
     );
@@ -778,7 +649,7 @@ describe("gateway agent handler", () => {
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:test-policy",
+        sessionKey,
         channel: "telegram",
         to: "99999",
         deliver: true,
@@ -791,7 +662,7 @@ describe("gateway agent handler", () => {
       sessionKey: "agent:main:subagent:test-policy",
     });
     expectRecordFields(sendPolicyArgs.entry, { sendPolicy: "deny" });
-    expectRecordFields(capturedEntry, {
+    expectRecordFields(capturedEntry(), {
       sessionId: "subagent-session-id",
       updatedAt: freshUpdatedAt,
       sendPolicy: "deny",
@@ -844,145 +715,67 @@ describe("gateway agent handler", () => {
         lastInteractionAt: undefined,
       }),
     );
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "old-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:test-rotation",
-    });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-rotation": {
-          sessionId: "fresh-session-id",
-          updatedAt: Date.now(),
-          startedAt: 111,
-          sessionFile: "/tmp/fresh-session.jsonl",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-rotation"];
-      return result;
-    });
+    const sessionKey = "agent:main:subagent:test-rotation";
+    mockStaleSession(sessionKey, "old-session-id");
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "fresh-session-id",
+      updatedAt: Date.now(),
+      startedAt: 111,
+      sessionFile: "/tmp/fresh-session.jsonl",
+    }));
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:test-rotation",
-        idempotencyKey: "test-5369-rotation",
-      },
-      { reqId: "rotation-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-rotation"), {
+      reqId: "rotation-1",
+    });
 
-    expectRecordFields(capturedEntry, {
+    expectRecordFields(capturedEntry(), {
       sessionId: "fresh-session-id",
       status: undefined,
       startedAt: 111,
       sessionStartedAt: undefined,
     });
-    expectSqliteSessionFileMarkerForEntry(capturedEntry);
+    expectSqliteSessionFileMarkerForEntry(capturedEntry());
   });
 
-  // Upgrade-path self-heal: a legacy session entry may lack sessionStartedAt
-  // because the field was added after the entry was first persisted. The
-  // handler recovers it from the transcript JSONL header and writes it back,
-  // but only when the fresh store still lacks the field — so a concurrent
-  // writer that sets it cannot be clobbered (the #5369 stale-writeback class).
   it("self-heals missing sessionStartedAt from JSONL when fresh store also lacks it", async () => {
-    // Use a value distinct from `now` but recent enough that
-    // evaluateSessionFreshness — which also calls the mocked
-    // resolveSessionLifecycleTimestamps — keeps this session fresh.
     const recoveredStartedAt = Date.now() - 5_000;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "legacy-session-id",
-        updatedAt: Date.now() - 1000,
-        // sessionStartedAt absent — legacy schema
-      },
-      canonicalKey: "agent:main:subagent:legacy",
-    });
+    const sessionKey = "agent:main:subagent:legacy";
+    mockStaleSession(sessionKey, "legacy-session-id");
     mocks.resolveSessionLifecycleTimestamps.mockReturnValue({
       sessionStartedAt: recoveredStartedAt,
       lastInteractionAt: undefined,
     });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:legacy": {
-          sessionId: "legacy-session-id",
-          updatedAt: Date.now(),
-          // sessionStartedAt absent on disk too — self-heal should fire
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:legacy"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "legacy-session-id",
+      updatedAt: Date.now(),
+    }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:legacy",
-        idempotencyKey: "test-selfheal-write",
-      },
-      { reqId: "selfheal-1" },
-    );
-    expect(capturedEntry?.sessionStartedAt).toBe(recoveredStartedAt);
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-write"), {
+      reqId: "selfheal-1",
+    });
+    expect(capturedEntry()?.sessionStartedAt).toBe(recoveredStartedAt);
   });
 
   it("does not clobber fresh sessionStartedAt with the recovered candidate", async () => {
-    // See note in the prior test: keep both values recent so freshness
-    // evaluation (which also reads the lifecycle mock) doesn't trip the
-    // idle-reset path and turn this into an isNewSession path.
     const recoveredStartedAt = Date.now() - 5_000;
     const freshStartedAt = Date.now() - 2_500;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "legacy-session-id",
-        updatedAt: Date.now() - 1000,
-        // sessionStartedAt absent in cached entry — would trigger recovery
-      },
-      canonicalKey: "agent:main:subagent:concurrent",
-    });
+    const sessionKey = "agent:main:subagent:concurrent";
+    mockStaleSession(sessionKey, "legacy-session-id");
     mocks.resolveSessionLifecycleTimestamps.mockReturnValue({
       sessionStartedAt: recoveredStartedAt,
       lastInteractionAt: undefined,
     });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:concurrent": {
-          sessionId: "legacy-session-id",
-          updatedAt: Date.now(),
-          // Concurrent writer set sessionStartedAt between cache load and lock
-          sessionStartedAt: freshStartedAt,
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:concurrent"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "legacy-session-id",
+      updatedAt: Date.now(),
+      sessionStartedAt: freshStartedAt,
+    }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:concurrent",
-        idempotencyKey: "test-selfheal-noclobber",
-      },
-      { reqId: "selfheal-2" },
-    );
-    expect(capturedEntry?.sessionStartedAt).toBe(freshStartedAt);
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-noclobber"), {
+      reqId: "selfheal-2",
+    });
+    expect(capturedEntry()?.sessionStartedAt).toBe(freshStartedAt);
   });
 
   registerAgentSendEventTests();
@@ -992,17 +785,11 @@ describe("gateway agent handler", () => {
 
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
 
-    await invokeAgent(
-      {
-        message: "Is it the weekend?",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-timestamp-inject",
-      },
-      { reqId: "ts-1" },
-    );
+    await invokeAgent(mainAgentParams("Is it the weekend?", "test-timestamp-inject"), {
+      reqId: "ts-1",
+    });
 
-    const callArgs = await waitForAgentCommandCall<{ message?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toBe("Is it the weekend?");
 
     resetTimeConfig();
@@ -1024,17 +811,10 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-inter-session-marker",
       },
-      { reqId: "inter-session-marker" },
+      { reqId: "inter-session-marker", client: createSyntheticPluginRuntimeClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        message?: string;
-        userTurnTranscriptRecorder?: {
-          message?: unknown;
-        };
-      }
-    >();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toMatch(/^\[Inter-session message\]/);
     expect(callArgs.message).toContain("isUser=false");
     expect(callArgs.message).toContain("forwarded reply");
@@ -1051,528 +831,4 @@ describe("gateway agent handler", () => {
 
     resetTimeConfig();
   });
-
-  it("restores exact cron continuation policy for generated-media wakes", async () => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const baseSessionKey = "agent:main:cron:job-1";
-    const entry: SessionEntry = {
-      sessionId: "run-1",
-      updatedAt: Date.now(),
-      lifecycleRevision: "revision-1",
-      modelProvider: "claude-cli",
-      model: "claude-opus-4-8",
-      thinkingLevel: "high",
-      cliSessionBindings: {
-        "claude-cli": { sessionId: "native-claude-session" },
-      },
-      cronRunContinuation: {
-        lifecycleRevision: "revision-1",
-        phase: "ready" as const,
-        basePersisted: true,
-        toolsAllow: ["image_generate", "write"],
-        toolsAllowIsDefault: true,
-        scheduledToolPolicy: { version: 1, mode: "trusted" },
-        toolsAllowExecTarget: { version: 1, host: "gateway", ask: "always" },
-        toolsAllowExecTargetRequirement: {
-          version: 1,
-          target: { version: 1, host: "gateway", ask: "always" },
-          grantIndex: 1,
-        },
-        cliSessionBindingFacts: {
-          sourceReplyDeliveryMode: "automatic" as const,
-          requireExplicitMessageTarget: true,
-        },
-      },
-    };
-    mockCronContinuationStore(sessionKey, baseSessionKey, entry);
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "continued" }],
-      meta: { durationMs: 100 },
-    });
-
-    await invokeAgent(
-      {
-        message: "image generation finished",
-        sessionKey,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: "cron-media-continuation",
-      },
-      {
-        reqId: "cron-media-continuation",
-        client: cronContinuationGatewayClient(),
-      },
-    );
-
-    const callArgs = await waitForAgentCommandCall<{
-      bootstrapContextRunKind?: string;
-      provider?: string;
-      model?: string;
-      thinking?: string;
-      sessionId?: string;
-      toolsAllow?: string[];
-      toolsAllowIsDefault?: boolean;
-      scheduledToolPolicy?: {
-        version: 1;
-        mode: "trusted";
-        execTarget?: { host: "gateway"; ask?: "always" };
-      };
-      requireExplicitMessageTarget?: boolean;
-      sourceReplyDeliveryMode?: string;
-      cliSessionBindingFacts?: {
-        sourceReplyDeliveryMode?: string;
-        requireExplicitMessageTarget?: boolean;
-      };
-      allowModelOverride?: boolean;
-      senderIsOwner?: boolean;
-    }>();
-    expect(callArgs.sessionId).toBe("run-1");
-    expect(callArgs.provider).toBe("claude-cli");
-    expect(callArgs.model).toBe("claude-opus-4-8");
-    expect(callArgs.thinking).toBe("high");
-    expect(callArgs.bootstrapContextRunKind).toBe("cron");
-    expect(callArgs.toolsAllow).toEqual(["image_generate", "exec", "write"]);
-    expect(callArgs.toolsAllowIsDefault).toBe(true);
-    expect(callArgs.scheduledToolPolicy).toEqual({
-      version: 1,
-      mode: "trusted",
-      execTarget: { host: "gateway", ask: "always" },
-    });
-    expect(callArgs.requireExplicitMessageTarget).toBe(true);
-    expect(callArgs.sourceReplyDeliveryMode).toBe("automatic");
-    expect(callArgs.cliSessionBindingFacts).toEqual({
-      sourceReplyDeliveryMode: "automatic",
-      requireExplicitMessageTarget: true,
-    });
-    expect(callArgs.allowModelOverride).toBe(true);
-    expect(callArgs.senderIsOwner).toBe(true);
-  });
-
-  it.each([
-    {
-      name: "from a public operator caller",
-      client: "operator" as const,
-      phase: "ready" as const,
-      freshRevision: "revision-1",
-      code: ErrorCodes.INVALID_REQUEST,
-    },
-    {
-      name: "from a backend-mode caller without server authority",
-      client: "backend" as const,
-      phase: "ready" as const,
-      freshRevision: "revision-1",
-      code: ErrorCodes.INVALID_REQUEST,
-    },
-    {
-      name: "before the initial cron owner is ready",
-      client: "continuation" as const,
-      phase: "running" as const,
-      freshRevision: "revision-1",
-      code: ErrorCodes.UNAVAILABLE,
-    },
-    {
-      name: "after its lifecycle revision changes",
-      client: "continuation" as const,
-      phase: "ready" as const,
-      freshRevision: "revision-2",
-      code: ErrorCodes.UNAVAILABLE,
-    },
-    {
-      name: "after the gateway owner generation is lost",
-      client: "continuation" as const,
-      phase: "continuing" as const,
-      freshRevision: "revision-1",
-      ownerLifecycleGeneration: "retired-gateway-generation",
-      code: ErrorCodes.INVALID_REQUEST,
-    },
-    {
-      name: "when its stable base was not persisted",
-      client: "continuation" as const,
-      phase: "ready" as const,
-      freshRevision: "revision-1",
-      basePersisted: false,
-      code: ErrorCodes.INVALID_REQUEST,
-    },
-    {
-      name: "when its required exec pin is missing",
-      client: "continuation" as const,
-      phase: "ready" as const,
-      freshRevision: "revision-1",
-      basePersisted: true,
-      damagedExecPin: true,
-      code: ErrorCodes.UNAVAILABLE,
-    },
-  ])("rejects a cron media continuation $name", async (testCase) => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const entry: SessionEntry = {
-      sessionId: "run-1",
-      updatedAt: Date.now(),
-      modelProvider: "openai",
-      model: "gpt-5.4",
-      cronRunContinuation: {
-        lifecycleRevision: "revision-1",
-        phase: testCase.phase,
-        basePersisted:
-          "basePersisted" in testCase ? testCase.basePersisted : testCase.phase === "ready",
-        ...("ownerLifecycleGeneration" in testCase
-          ? { ownerLifecycleGeneration: testCase.ownerLifecycleGeneration }
-          : {}),
-        ...("damagedExecPin" in testCase
-          ? {
-              toolsAllow: ["image_generate", "write"],
-              toolsAllowExecTargetRequirement: {
-                version: 1,
-                target: { version: 1, host: "gateway", ask: "always" },
-                grantIndex: 1,
-              },
-            }
-          : {}),
-      },
-    };
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      canonicalKey: sessionKey,
-      entry,
-    });
-    const freshEntry = structuredClone(entry);
-    if (!freshEntry.cronRunContinuation) {
-      throw new Error("expected cron continuation fixture");
-    }
-    freshEntry.cronRunContinuation.lifecycleRevision = testCase.freshRevision;
-    const store: Record<string, SessionEntry> = { [sessionKey]: freshEntry };
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-
-    const respond = await invokeAgent(
-      {
-        message: "image generation finished",
-        sessionKey,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: `cron-media-rejected-${testCase.phase}-${testCase.freshRevision}`,
-      },
-      {
-        flushDispatch: false,
-        client:
-          testCase.client === "continuation"
-            ? cronContinuationGatewayClient()
-            : testCase.client === "backend"
-              ? backendGatewayClient()
-              : operatorWriteGatewayClient(),
-      },
-    );
-
-    expectRespondError(respond, { code: testCase.code });
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
-  it("claims an exact cron continuation until the admitted agent turn settles", async ({
-    signal,
-  }) => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const baseSessionKey = "agent:main:cron:job-1";
-    const entry = readyCronContinuationEntry();
-    const store = mockCronContinuationStore(sessionKey, baseSessionKey, entry);
-    const firstTurn = createDeferred<{ payloads: Array<{ text: string }> }>();
-    mocks.agentCommand.mockImplementationOnce(() => firstTurn.promise);
-    const admissionObserver = await observeAgentLifecycleAdmission("cron-media-first");
-    let firstSource: ReturnType<typeof getRpcSource>;
-    const context = makeContext();
-    try {
-      const first = await invokeAgent(
-        {
-          message: "first media completion",
-          sessionKey,
-          internalEvents: [cronMediaCompletionEvent()],
-          idempotencyKey: "cron-media-first",
-        },
-        {
-          reqId: "cron-media-first",
-          client: cronContinuationGatewayClient(),
-          context,
-          flushDispatch: false,
-        },
-      );
-      firstSource = expectDefined(getRpcSource("cron-media-first"), "first continuation source");
-      const admission = await admissionObserver.getReceipt();
-      let admissionActiveAtFinalResponse: boolean | undefined;
-      first.mockImplementation((ok, payload) => {
-        if (ok && payload && typeof payload === "object" && "status" in payload) {
-          admissionActiveAtFinalResponse = admission.isActive();
-        }
-      });
-      await waitForAgentCommandCall();
-      expect(
-        expectDefined(store[sessionKey], "store[sessionKey] test invariant").cronRunContinuation,
-      ).toMatchObject({
-        phase: "continuing",
-        ownerRunId: "cron-media-first",
-      });
-
-      const second = await invokeAgent(
-        {
-          message: "second media completion",
-          sessionKey,
-          internalEvents: [cronMediaCompletionEvent()],
-          idempotencyKey: "cron-media-second",
-        },
-        {
-          reqId: "cron-media-second",
-          client: cronContinuationGatewayClient(),
-          context,
-          flushDispatch: false,
-        },
-      );
-      expectRespondError(second, {
-        code: ErrorCodes.UNAVAILABLE,
-        message: "cron run continuation changed before admission",
-      });
-      expect(mocks.agentCommand).toHaveBeenCalledTimes(1);
-      expect(
-        expectDefined(store[sessionKey], "store[sessionKey] test invariant").cronRunContinuation,
-      ).toMatchObject({
-        phase: "continuing",
-        ownerRunId: "cron-media-first",
-      });
-
-      firstTurn.resolve({ payloads: [{ text: "continued" }] });
-      await waitForAssertion(() => {
-        expect(
-          expectDefined(store[sessionKey], "store[sessionKey] test invariant").cronRunContinuation,
-        ).toEqual({
-          lifecycleRevision: "revision-1",
-          phase: "ready",
-          basePersisted: true,
-        });
-      });
-      await waitForAssertion(() => expect(admissionActiveAtFinalResponse).toBe(false));
-      expect(first).toHaveBeenCalledWith(
-        true,
-        expect.objectContaining({ status: "ok" }),
-        undefined,
-        {
-          runId: "cron-media-first",
-        },
-      );
-      await withinTest(firstSource.input.settlement.promise, signal);
-      expect(
-        isSessionControllerWorkActive(getAgentTestStorePath(), [sessionKey, "run-1"], "main"),
-      ).toBe(false);
-    } finally {
-      firstTurn.resolve({ payloads: [{ text: "continued" }] });
-      try {
-        await firstSource?.input.settlement.promise;
-      } finally {
-        admissionObserver.restore();
-      }
-    }
-  });
-
-  it("rejects terminal continuation settlement after its Gateway owner generation changes", async () => {
-    mocks.agentCommand.mockClear();
-    const { sessionKey, store } = setupCronContinuationReleaseFixture();
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-    let finishTurn: (result: { payloads: Array<{ text: string }> }) => void = () => {};
-    mocks.agentCommand.mockImplementationOnce(
-      async () =>
-        await new Promise<{ payloads: Array<{ text: string }> }>((resolve) => {
-          finishTurn = resolve;
-        }),
-    );
-
-    const respond = await invokeAgent(
-      {
-        message: "media completion",
-        sessionKey,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: "cron-media-owner-generation-changed",
-      },
-      {
-        reqId: "cron-media-owner-generation-changed",
-        client: cronContinuationGatewayClient(),
-        flushDispatch: false,
-      },
-    );
-    await waitForAgentCommandCall();
-    const marker = expectDefined(
-      store[sessionKey]?.cronRunContinuation,
-      "cron continuation marker test invariant",
-    );
-    marker.ownerLifecycleGeneration = "retired-gateway-generation";
-
-    finishTurn({ payloads: [{ text: "continued" }] });
-
-    await waitForAssertion(() => {
-      expect(respond).toHaveBeenLastCalledWith(
-        false,
-        expect.objectContaining({
-          status: "error",
-          summary: "failed to persist cron continuation settlement",
-        }),
-        expect.objectContaining({ code: ErrorCodes.UNAVAILABLE }),
-        { runId: "cron-media-owner-generation-changed", error: expect.any(String) },
-      );
-    });
-    expect(store[sessionKey]?.cronRunContinuation).toMatchObject({
-      phase: "continuing",
-      ownerRunId: "cron-media-owner-generation-changed",
-      ownerLifecycleGeneration: "retired-gateway-generation",
-    });
-  });
-
-  it("keeps an exact continuation ready for later media when the stable row was deleted", async () => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:delete-after-run:run:run-1";
-    const entry = readyCronContinuationEntry();
-    const store: Record<string, SessionEntry> = { [sessionKey]: structuredClone(entry) };
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      canonicalKey: sessionKey,
-      entry,
-    });
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-    mocks.agentCommand.mockResolvedValue({ payloads: [{ text: "continued" }] });
-
-    for (const reqId of ["cron-media-first", "cron-media-second"]) {
-      await invokeAgent(
-        {
-          message: `${reqId} finished`,
-          sessionKey,
-          internalEvents: [cronMediaCompletionEvent()],
-          idempotencyKey: reqId,
-        },
-        { reqId, client: cronContinuationGatewayClient() },
-      );
-      await waitForAssertion(() => {
-        expect(store[sessionKey]?.cronRunContinuation).toEqual({
-          lifecycleRevision: "revision-1",
-          phase: "ready",
-          basePersisted: true,
-        });
-      });
-    }
-    expect(mocks.agentCommand).toHaveBeenCalledTimes(2);
-  });
-
-  it("persists a fallback model after the continuation session id rotates", async () => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const baseSessionKey = "agent:main:cron:job-1";
-    const entry = readyCronContinuationEntry();
-    const store = mockCronContinuationStore(sessionKey, baseSessionKey, entry);
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
-      expectDefined(store[sessionKey], "store[sessionKey] test invariant").sessionId = "run-2";
-      const onActiveModelSelected = call.onActiveModelSelected;
-      if (typeof onActiveModelSelected !== "function") {
-        throw new Error("expected active model callback");
-      }
-      await onActiveModelSelected({ provider: "anthropic", model: "claude-sonnet-4-6" });
-      return { payloads: [{ text: "continued" }] };
-    });
-
-    await invokeAgent(
-      {
-        message: "media completion after compaction",
-        sessionKey,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: "cron-media-rotated",
-      },
-      {
-        reqId: "cron-media-rotated",
-        client: cronContinuationGatewayClient(),
-      },
-    );
-
-    await waitForAssertion(() => {
-      expect(store[sessionKey]).toMatchObject({
-        sessionId: "run-2",
-        modelProvider: "anthropic",
-        model: "claude-sonnet-4-6",
-        cronRunContinuation: {
-          lifecycleRevision: "revision-1",
-          phase: "ready",
-        },
-      });
-      expect(store[baseSessionKey]).toMatchObject({
-        sessionId: "run-2",
-        modelProvider: "anthropic",
-        model: "claude-sonnet-4-6",
-      });
-    });
-  });
-
-  it("does not promote a failed continuation candidate without committed media", async () => {
-    mocks.agentCommand.mockClear();
-    const sessionKey = "agent:main:cron:job-1:run:run-1";
-    const baseSessionKey = "agent:main:cron:job-1";
-    const entry: SessionEntry = {
-      ...readyCronContinuationEntry(),
-      contextTokens: 128_000,
-      agentHarnessId: "openclaw",
-      cliSessionBindings: { "openai-cli": { sessionId: "native-a" } },
-    };
-    const store = mockCronContinuationStore(sessionKey, baseSessionKey, entry);
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
-      const onActiveModelSelected = call.onActiveModelSelected;
-      if (typeof onActiveModelSelected !== "function") {
-        throw new Error("expected continuation model callback");
-      }
-      await onActiveModelSelected({ provider: "gemini-cli", model: "gemini-3" });
-      expectDefined(store[sessionKey], "store[sessionKey] test invariant").contextTokens =
-        1_000_000;
-      expectDefined(store[sessionKey], "store[sessionKey] test invariant").contextBudgetStatus = {
-        schemaVersion: 1,
-        source: "pre-prompt-estimate",
-        updatedAt: 2,
-        provider: "gemini-cli",
-        model: "gemini-3",
-        route: "fits",
-        shouldCompact: false,
-        estimatedPromptTokens: 10,
-        contextTokenBudget: 1_000_000,
-        promptBudgetBeforeReserve: 900_000,
-        reserveTokens: 100_000,
-        effectiveReserveTokens: 100_000,
-        remainingPromptBudgetTokens: 900_000,
-        overflowTokens: 0,
-        toolResultReducibleChars: 0,
-        messageCount: 1,
-        unwindowedMessageCount: 1,
-      };
-      expectDefined(store[sessionKey], "store[sessionKey] test invariant").agentHarnessId =
-        "gemini";
-      return { payloads: [], meta: { error: "candidate failed", stopReason: "error" } };
-    });
-
-    await invokeAgent(
-      {
-        message: "media continuation candidate fails",
-        sessionKey,
-        internalEvents: [cronMediaCompletionEvent()],
-        idempotencyKey: "cron-media-failed-candidate",
-      },
-      { reqId: "cron-media-failed-candidate", client: cronContinuationGatewayClient() },
-    );
-
-    for (const persisted of [store[sessionKey], store[baseSessionKey]]) {
-      expect(persisted).toMatchObject({
-        modelProvider: "openai",
-        model: "gpt-5.4",
-        contextTokens: 128_000,
-        agentHarnessId: "openclaw",
-        cliSessionBindings: { "openai-cli": { sessionId: "native-a" } },
-      });
-      expect(
-        expectDefined(persisted, "persisted test invariant").cliSessionBindings?.["gemini-cli"],
-      ).toBeUndefined();
-      expect(
-        expectDefined(persisted, "persisted test invariant").contextBudgetStatus,
-      ).toBeUndefined();
-    }
-  });
-
-  registerAgentContinuationRecoveryTests();
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

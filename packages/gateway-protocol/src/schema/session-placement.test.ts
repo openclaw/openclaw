@@ -109,6 +109,29 @@ describe("session dispatch protocol schemas", () => {
     states.rejects("unknown");
   });
 
+  it("adds provider startup facts without widening the existing phase union", () => {
+    const provisioning = (startStatus: object) =>
+      placed("provisioning", { environmentId: "environment-1", startStatus });
+    for (const mode of [
+      { mode: "snapshot" },
+      { mode: "cold", reason: "no-snapshot-yet", phase: "provisioning" },
+    ]) {
+      placement.accepts(provisioning(mode));
+      for (const startupPhase of [
+        "allocating",
+        "booting",
+        "preparing-repository",
+        "enrolling",
+        "starting",
+        "saving",
+      ]) {
+        placement.accepts(provisioning({ ...mode, startupPhase }));
+      }
+      placement.rejects(provisioning({ ...mode, startupPhase: "invented" }));
+    }
+    placement.rejects(provisioning({ mode: "snapshot", phase: "booting" }));
+  });
+
   it("requires workspace identity while starting", () => {
     const starting = placed("starting", { ...environmentFields, ...workspaceFields });
     placement.accepts(starting);

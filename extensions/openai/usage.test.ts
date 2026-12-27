@@ -85,13 +85,12 @@ describe("OpenAI provider usage", () => {
     },
     {
       name: "the documented mixed-modality and cache-write response",
-      // https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions
       usage: {
         input_tokens: 1_000,
         input_cached_tokens: 400,
         input_cache_write_tokens: 75,
         input_cache_write_12h_tokens: 25,
-        input_uncached_tokens: 500,
+        input_uncached_tokens: 525,
         output_tokens: 500,
         input_text_tokens: 400,
         output_text_tokens: 400,
@@ -103,7 +102,19 @@ describe("OpenAI provider usage", () => {
         input_cached_image_tokens: 50,
         output_image_tokens: 50,
       },
-      tokens: tokenTotals(5, 500, 400, 100, 500, 1_500),
+      tokens: tokenTotals(5, 525, 400, 75, 500, 1_500),
+      projectId: undefined,
+    },
+    {
+      name: "cache-write lifetime details without an aggregate",
+      usage: {
+        input_tokens: 100,
+        input_cached_tokens: 20,
+        input_cache_write_30m_tokens: 20,
+        input_cache_write_12h_tokens: 10,
+        output_tokens: 5,
+      },
+      tokens: tokenTotals(5, 50, 20, 30, 5, 105),
       projectId: undefined,
     },
     {
@@ -170,7 +181,6 @@ describe("OpenAI provider usage", () => {
   });
 
   it("attaches the ChatGPT account email from the access-token claims", async () => {
-    // Assembled parts keep the fixture from reading as a real credential.
     const claims = Buffer.from(
       JSON.stringify({ "https://api.openai.com/profile": { email: "codex@example.com" } }),
       "utf8",

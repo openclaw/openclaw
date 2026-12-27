@@ -2,6 +2,7 @@ import type { SessionParticipantIdentity } from "../../../packages/gateway-proto
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { UserProfile } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { groupPresenceUsers, presenceUserKey } from "../../../src/shared/presence-user.ts";
+import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
 import type { PresenceEntry } from "../api/types.ts";
 import {
   readPresenceEntries,
@@ -21,7 +22,7 @@ export function profilePresenceViewer(profile: UserProfile): PresenceViewer {
   return {
     id: profile.id,
     identity: { type: "profile", id: profile.id },
-    name: profile.displayName ?? undefined,
+    name: userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login),
     avatarUrl: profileAvatarUrl(profile),
     watchedSessions: [],
     entries: [],
@@ -34,21 +35,30 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-let cachedPresencePayload: unknown;
-let cachedPresenceProjection: ReturnType<typeof groupPresenceUsers> | undefined;
+type PresenceProjection = ReturnType<typeof groupPresenceUsers>;
+const presenceGroups = new WeakMap<object, PresenceProjection>();
+const emptyPresence: PresenceProjection = Object.freeze({ users: Object.freeze([]) });
 
 export function projectPresencePayload(value: unknown) {
-  if (cachedPresenceProjection && cachedPresencePayload === value) {
-    return cachedPresenceProjection;
+  if (!value || typeof value !== "object") {
+    return emptyPresence;
   }
-  cachedPresencePayload = value;
-  cachedPresenceProjection = groupPresenceUsers(readPresenceEntries(value) ?? []);
-  return cachedPresenceProjection;
+  const cached = presenceGroups.get(value);
+  if (cached) {
+    return cached;
+  }
+  const entries = readPresenceEntries(value);
+  if (!entries?.length) {
+    return emptyPresence;
+  }
+  const projection = groupPresenceUsers(entries);
+  presenceGroups.set(value, projection);
+  return projection;
 }
 
 export function presenceUserLabel(
   user: Pick<PresenceViewer, "id" | "name" | "email">,
-  fallbackName = user.id,
+  fallbackName = t("presence.card.person"),
 ) {
   const isSharedOwner = user.id === GATEWAY_OWNER_PROFILE_ID;
   const ownerName = isSharedOwner ? user.name?.trim() : undefined;
@@ -57,7 +67,7 @@ export function presenceUserLabel(
       ? ownerName
         ? t("presence.sharedOwner.named", { name: ownerName })
         : t("presence.sharedOwner.name")
-      : (user.name ?? user.email ?? fallbackName),
+      : (user.name ?? fallbackName),
     isSharedOwner,
   };
 }

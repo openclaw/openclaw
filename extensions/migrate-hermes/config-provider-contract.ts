@@ -1,4 +1,5 @@
 import { asPositiveFiniteNumber as readPositiveNumber } from "openclaw/plugin-sdk/number-runtime";
+import { resolveDefaultModelMaxTokens } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asNonArrayRecord,
   isRecord,
@@ -64,7 +65,6 @@ const HERMES_SPECIAL_PROVIDER_ENV: Record<
   string,
   { baseUrlEnv: readonly string[]; apiKeyEnv?: string }
 > = {
-  // Hermes plain `custom` still reads OPENAI_BASE_URL in its runtime provider resolver.
   custom: { baseUrlEnv: ["CUSTOM_BASE_URL", "OPENAI_BASE_URL"], apiKeyEnv: "OPENAI_API_KEY" },
   "openai-api": { baseUrlEnv: ["OPENAI_BASE_URL"], apiKeyEnv: "OPENAI_API_KEY" },
   "xai-oauth": { baseUrlEnv: ["HERMES_XAI_BASE_URL", "XAI_BASE_URL"] },
@@ -143,7 +143,6 @@ export function resolveHermesImplicitBaseUrl(providerId: string | undefined): st
   if (provider && ["alibaba", "alibaba-cloud", "aliyun", "dashscope"].includes(provider)) {
     return HERMES_ALIBABA_BASE_URL;
   }
-  // OpenClaw's qwen default is already Hermes' coding-plan endpoint; no override needed.
   if (provider && ["kimi-coding-cn", "kimi-cn", "moonshot-cn"].includes(provider)) {
     return HERMES_MOONSHOT_CN_BASE_URL;
   }
@@ -169,8 +168,6 @@ export function resolveProviderApi(
   const parsed = URL.parse(baseUrl ?? "");
   const hostname = parsed?.hostname.toLowerCase() ?? "";
   const pathname = parsed?.pathname.toLowerCase().replace(/\/+$/u, "") ?? "";
-  // Hermes honors an explicit Responses mode for named providers. Plain
-  // `custom` is the exception: endpoint detection rejects stale Responses state.
   if (transport === "codex_responses" && sourceProvider !== "custom") {
     return "openai-responses";
   }
@@ -203,8 +200,6 @@ function normalizeProviderBaseUrl(baseUrl: string, api: OpenClawModelApi): strin
   if (!parsed) {
     return baseUrl;
   }
-  // The Anthropic SDK appends /v1/messages. Store the canonical base so
-  // imported proxy paths do not repeat the version segment.
   parsed.pathname = parsed.pathname.replace(/\/v1\/?$/u, "");
   return parsed.toString().replace(/\/$/u, "");
 }
@@ -306,7 +301,7 @@ export function providerConfig(entry: HermesProviderConfig): Record<string, unkn
       input: model.supportsVision ? ["text", "image"] : ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow ?? 128_000,
-      maxTokens: model.maxTokens ?? 8192,
+      maxTokens: model.maxTokens ?? resolveDefaultModelMaxTokens(model.contextWindow ?? 128_000),
       baseUrl,
       metadataSource: "models-add",
     })),

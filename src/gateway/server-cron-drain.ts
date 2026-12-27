@@ -10,7 +10,8 @@ import {
 } from "../cron/service/active-run-cancellation.js";
 import type { CronJob } from "../cron/types.js";
 import type { getChildLogger } from "../logging.js";
-import type { createCronStreamWatchers } from "./cron-stream-watchers.js";
+import { type createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
+import { measureGatewayCloseStep } from "./restart-trace.js";
 
 const CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS = 10_000;
 
@@ -19,11 +20,18 @@ export async function drainGatewayCron(params: {
   logger: Pick<ReturnType<typeof getChildLogger>, "warn">;
 }): Promise<void> {
   const abortedRuns = abortActiveCronTaskRuns();
-  // Payload cleanup precedes durable finalization; both retain the old state owner.
   const [activeRunDrain, activeJobDrain, settlements] = await Promise.all([
-    waitForActiveCronTaskRuns(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
-    waitForActiveCronJobs(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
-    Promise.allSettled(params.settlements),
+    measureGatewayCloseStep("restart.close.cron-active-runs", () =>
+      waitForActiveCronTaskRuns(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
+    ),
+    measureGatewayCloseStep("restart.close.cron-active-jobs", () =>
+      waitForActiveCronJobs(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
+    ),
+    Promise.allSettled(
+      params.settlements.map((settlement, index) =>
+        measureGatewayCloseStep(`restart.close.cron-settlement-${index}`, () => settlement),
+      ),
+    ),
   ]);
   if (!activeRunDrain.drained || !activeJobDrain.drained) {
     params.logger.warn(
@@ -38,7 +46,6 @@ export async function drainGatewayCron(params: {
   }
 }
 
-/** A teardown failure cannot turn an already committed update into a reported rollback. */
 async function settleCronStreamStopAfterCommit(params: {
   jobId: string;
   stop: Promise<void> | undefined;
@@ -47,7 +54,6 @@ async function settleCronStreamStopAfterCommit(params: {
   try {
     await params.stop;
   } catch (error) {
-    // The owner retains its terminal diagnostic; post-commit routing retries teardown.
     params.logger.warn(
       { jobId: params.jobId, err: String(error) },
       "cron-stream: source teardown failed after committed update",
@@ -63,8 +69,6 @@ export function withObservedCronStreamState<T extends CronJob>(
     return job;
   }
   const current = cron.getJob(job.id);
-  // Lifecycle routing can await teardown while another caller changes the job.
-  // Keep this mutation's saved definition, and attach only its own source facts.
   const matches =
     current &&
     current.state.streamSourceIdentity === job.state.streamSourceIdentity &&
@@ -77,7 +81,6 @@ export function withObservedCronStreamState<T extends CronJob>(
   };
 }
 
-/** Route only the committed update; rejected proposals keep their current source alive. */
 export function bindCronStreamUpdate({
   cron,
   streamWatchers,
@@ -103,16 +106,9 @@ export function bindCronStreamUpdate({
     ) {
       return undefined;
     }
-    // Commit rotates the source identity before old output can be admitted. Only
-    // now interrupt the process; a pending or denied proposal leaves it running.
-    // Adopt the committed identity so teardown failures belong to the saved job.
     return streamWatchers?.stop(
       current.id,
-      current.schedule.kind === "stream" && current.state.streamRestartExhausted
-        ? "restart-exhausted"
-        : current.schedule.kind === "stream" && !current.enabled
-          ? "disabled"
-          : "schedule-update",
+      resolveStreamStopReason(current) ?? "schedule-update",
       current,
     );
   };
@@ -146,7 +142,6 @@ export function bindCronStreamUpdate({
   };
 }
 
-/** Refuse stale removals before stopping; retain the job until source cleanup is confirmed. */
 export function bindCronStreamRemoval({
   cron,
   streamWatchers,
@@ -179,7 +174,6 @@ export function bindCronStreamRemoval({
       }
       return result;
     } catch (error) {
-      // Preserve the original stop/removal error; recovery routing is advisory.
       await reconcile(jobId);
       throw error;
     }

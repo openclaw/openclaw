@@ -22,7 +22,7 @@ const annotation = (number: number, rect: Rect, name?: string) =>
   );
 const refs = (count: number): Record<string, { role: string; name?: string }> =>
   Object.fromEntries(Array.from({ length: count }, (_, i) => [`e${i + 1}`, { role: "button" }]));
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const capture = (options: Partial<Parameters<typeof captureScreenshot>[0]> = {}) =>
   captureScreenshot({ ...target, refs: refs(1), ...options });
 beforeEach(() => {
@@ -31,7 +31,7 @@ beforeEach(() => {
   screenshot.mockReset().mockResolvedValue(Buffer.from("PNG"));
   boundingBox.mockReset().mockResolvedValue(box([0, 0, 1, 1]));
   harness.setPwToolsCoreCurrentPage({ evaluate, screenshot, url: () => "https://example.com" });
-  harness.setPwToolsCoreCurrentRefLocator({ boundingBox });
+  harness.setPwToolsCoreCurrentRefLocator({ boundingBox, waitFor: async () => {} });
 });
 
 it.each([false, true])(
@@ -80,6 +80,7 @@ it("captures the resolved element and projects annotations relative to it", asyn
   const elementScreenshot = vi.fn(async () => Buffer.from("ELEM"));
   harness.setPwToolsCoreCurrentRefLocator({
     boundingBox,
+    waitFor: async () => {},
     elementHandle: async () => ({
       screenshot: elementScreenshot,
       scrollIntoViewIfNeeded: async () => {},

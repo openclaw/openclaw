@@ -1,5 +1,3 @@
-// The real guard admits DNS answers before this Mac topology fixture maps the
-// transport onto loopback. This proves HTTP behavior, not native Podman routing.
 import type { LookupAddress } from "node:dns";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -23,10 +21,15 @@ const fixture = vi.hoisted(() => ({
   redirectLocation: "",
 }));
 
-vi.mock("node:dns/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:dns/promises")>()),
-  lookup: (hostname: string) => fixture.lookup(hostname),
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: (hostname: string) => fixture.lookup(hostname),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 vi.mock("../src/infra/net/runtime-fetch.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/infra/net/runtime-fetch.js")>();
@@ -38,8 +41,6 @@ vi.mock("../src/infra/net/runtime-fetch.js", async (importOriginal) => {
     ) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       fixture.attempts.push(url.toString());
-      // DNS policy and final authority run before replacing the unavailable
-      // Podman route with a real HTTP connection on this Mac.
       const { dispatcher: _dispatcher, ...requestInit } = init ?? {};
       return await fetch(`${fixture.transportBase}${url.pathname}${url.search}`, requestInit);
     },
@@ -124,7 +125,8 @@ it.each([undefined, baseUrl])("returns Podman vectors with remote override %s", 
   ]);
 });
 
-it.each<[string, string[], string?, string?]>([
+it.each<[string, string[]]>([
+  ["Podman host gateway", ["169.254.1.2"]],
   ["instance metadata", ["169.254.169.254"]],
   ["container credentials", ["169.254.170.2"]],
   ["container identity", ["169.254.170.23"]],
@@ -135,15 +137,13 @@ it.each<[string, string[], string?, string?]>([
   ["IPv4-mapped link-local", ["::ffff:169.254.1.2"]],
   ["NAT64 link-local", ["64:ff9b::169.254.1.2"]],
   ["mixed Podman and metadata DNS", ["169.254.1.2", "169.254.169.254"]],
-  ["another provider hostname", ["169.254.1.2"], "http://other.internal:11434"],
-  ["a separate remote override", ["169.254.1.2"], "http://other.internal:11434", baseUrl],
-])("rejects %s before any HTTP attempt", async (_name, addresses, providerBase, remoteBase) => {
+])("rejects separate remote %s before HTTP", async (_name, addresses) => {
   fixture.lookup = async () =>
     addresses.map((address) => ({
       address,
       family: address.includes(":") ? 6 : 4,
     }));
-  const { provider } = await createProvider(providerBase, remoteBase);
+  const { provider } = await createProvider("http://other.internal:11434", baseUrl);
   await expect(provider.embed("hello")).rejects.toThrow("Blocked");
   expect(fixture).toMatchObject({ attempts: [], requests: [] });
 });
@@ -181,7 +181,7 @@ it("rejects authority closed while DNS is pending before any HTTP attempt", asyn
     },
   );
   resolved.resolve([{ address: "169.254.1.2", family: 4 }]);
-  await expect(pending).rejects.toThrow("no longer active");
+  await expect(pending).rejects.toThrow("The guarded request ended.");
   expect(fixture).toMatchObject({ attempts: [], requests: [] });
 });
 

@@ -27,6 +27,7 @@ export type WorkerPendingTerminalTurnFence = WorkerProcessTurnBinding & {
 
 export type WorkerTurnRequest =
   | { kind: "inference" }
+  | { kind: "inference-cancel" }
   | { kind: "heartbeat" }
   | { kind: "live"; seq: number }
   | { kind: "transcript"; seq: number }
@@ -60,5 +61,5 @@ export type WorkerTurnRpcOptions = {
   inference: ReturnType<typeof createWorkerInferenceManager>;
   isStopping: () => boolean;
   now: () => number;
-  withLock: <T>(environmentId: string, task: () => Promise<T>) => Promise<T>;
+  withTurnLock: <T>(environmentId: string, task: () => Promise<T>) => Promise<T>;
 };

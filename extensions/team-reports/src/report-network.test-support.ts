@@ -7,7 +7,6 @@ const network = await vi.hoisted(async () => {
   return new AsyncLocalStorage<ReportFixtureFetch>();
 });
 
-// Keep the native mock installed through each suite's real afterEach resource cleanup.
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
@@ -25,7 +24,6 @@ beforeEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-// Native mocked-fetch guard route retains host/literal-IP checks and response lifetime, not DNS pinning.
 export function bindReportFetch<T extends object>(owner: T, fetch: ReportFixtureFetch): T {
   for (const key of Object.keys(owner)) {
     const operation: unknown = Reflect.get(owner, key);

@@ -7,26 +7,14 @@ title: "Feishu message types"
 sidebarTitle: "Message types"
 ---
 
-The Feishu message types OpenClaw can receive and send, sticker support, and thread-aware replies.
-
 ## Reading messages and chat information
 
-Official Feishu plugins installed from npm or ClawHub use the same Feishu access
-checks as the bundled plugin for message reads, reaction and pin lists, chat and
-member information, directory lists, and configured sticker searches. Existing
-account, action, and [access controls](/channels/feishu/access-control) still apply.
-Direct-chat member lookups remain limited to the current sender, and directory
-results remain filtered by the configured policy.
+The agent can read messages, reactions, pins, chat and member information, and the
+directory. [Access controls](/channels/feishu/access-control) apply. In a direct chat,
+member lookups return only the current sender.
 
-For live peer lookups, the `channel-list` action matches `query` against user IDs
-and names across provider pages. `limit` applies to matching peers and defaults
-to 50. The action reports a lookup failure if pagination cannot finish within
-100 pages or the provider returns an invalid continuation token.
-
-Delegated reads from an installed plugin require the current Feishu account and
-conversation context. Ending the originating action or retiring the plugin
-prevents later provider requests and rejects late results. Requests already sent
-to Feishu cannot be undone.
+The `channel-list` action matches `query` against user IDs and names. `limit`
+defaults to 50. A lookup that needs more than 100 pages fails.
 
 ## Supported message types
 
@@ -40,28 +28,10 @@ to Feishu cannot be undone.
 - ✅ Video/media
 - ✅ Stickers
 
-Received stickers expose their reusable `file_key` to the agent as
-`<sticker key="..."/>`. Feishu/Lark does not support downloading sticker
-resources, so OpenClaw preserves the key without fetching an attachment.
-
-A file sent with a caption, or multiple files in one message, arrives as a
-rich-text `post` with a top-level `files[]` array. OpenClaw downloads those
-files through the same inbound attachment path as a standalone `file` message.
-
-Merged-forward messages include each child's original sender and UTC timestamp
-when available. Sender names use the account's `resolveSenderNames` setting;
-if a name cannot be resolved or lookups are disabled, the sender ID is preserved.
-Child mentions remain attached to the original message. Name lookups are limited
-to the first 50 children in chronological order, matching the rendered history.
-
-Inbound Feishu/Lark audio messages are normalized as media placeholders instead
-of raw `file_key` JSON. When `tools.media.audio` is configured, OpenClaw
-downloads the voice-note resource and runs shared audio transcription before the
-agent turn, so the agent receives the spoken transcript. If Feishu includes
-transcript text directly in the audio payload, that text is used without another
-ASR call. Without an audio transcription provider, the agent still receives a
-`<media:audio>` placeholder plus the saved attachment, not the raw Feishu
-resource payload.
+- **Stickers:** the agent sees `<sticker key="..."/>`, not the image. Feishu/Lark does not support downloading stickers.
+- **Merged forwards:** the agent sees up to 50 messages with their original senders and UTC times.
+- **Voice notes:** the agent receives the transcript when Feishu supplies one or `tools.media.audio` is configured. Otherwise it receives a `<media:audio>` placeholder and the saved file.
+- **Commands:** slash commands and directives in forwarded cards, shared chats, and merged forwards are never run.
 
 ### Send
 
@@ -74,13 +44,13 @@ resource payload.
 - ✅ Stickers previously received by the same bot (requires `actions.sticker`)
 - ⚠️ Rich text (post-style formatting; doesn't support full Feishu/Lark authoring capabilities)
 
-Native Feishu/Lark audio bubbles use the Feishu `audio` message type and require
-Ogg/Opus upload media (`file_type: "opus"`). Existing `.opus` and `.ogg` media
-is sent directly as native audio. MP3/WAV/M4A and other likely audio formats are
-transcoded to 48kHz Ogg/Opus with `ffmpeg` only when the reply requests voice
-delivery (`audioAsVoice` / message tool `asVoice`, including TTS voice-note
-replies). Ordinary MP3 attachments stay regular files. If `ffmpeg` is missing or
-conversion fails, OpenClaw falls back to a file attachment and logs the reason.
+Ogg/Opus audio is sent as a native voice bubble. Other audio formats are converted
+only when the reply requests voice delivery (message tool `asVoice`, or a TTS voice
+note); otherwise they are sent as files. Conversion needs `ffmpeg`. If it is missing
+or fails, OpenClaw sends a file and logs the reason.
+
+Videos get a preview cover when `ffmpeg` is available. Otherwise the video is sent
+as a file attachment.
 
 ### Sticker replies
 
@@ -148,32 +118,24 @@ Then add keys and your own labels to the existing Feishu configuration:
 
 Replace `cli_work` with the bot's actual app ID and `file_received_key` with
 the key received by that bot. `stickerSets` belongs directly under
-`channels.feishu`, not inside an account. The selected account can search only
-the set matching its app ID; changing an account to a different bot does not
-reuse the previous bot's set. Accounts using the same bot share its set.
-Keep any existing account-level action gates as described above.
+`channels.feishu`, not inside an account. Each bot searches only its own set.
 
-Ask the agent to “send a thumbs up sticker.” It can use the shared `message`
-tool with `action: "sticker-search"`, `query: "thumbs up"`, and the intended
-`accountId`, then send a returned `fileId` with `action: "sticker"` on that
-same account. Search is available only when stickers are enabled and the bot
-has a nonempty configured set.
+Ask the agent to “send a thumbs up sticker.” It uses the `message` tool with
+`action: "sticker-search"`, `query: "thumbs up"`, and the intended `accountId`,
+then sends a returned `fileId` with `action: "sticker"` on that same account.
 
-Search matches a case-insensitive substring of an explicit keyword, including
-Chinese labels and emoji, in sticker-key order. It does not infer a sticker's
-meaning, search Feishu's store, or automatically collect received stickers.
-Results include the matching `keyword` and reusable `fileId`. No matches
-produce an empty list; `truncated: true` means matching entries were omitted
-by the result limit or output budget. Narrow the query to find other matches.
+Search matches any part of a keyword and ignores case. `truncated: true` means
+some matches were left out; use a narrower query.
 
-Limits: 32 bot sets, 256 stickers per set, and 1–8 keywords per sticker.
-Store keywords without leading or trailing whitespace; each must be nonempty
-and at most 64 Unicode characters. File keys must be the exact keys received from Feishu,
-at most 512 Unicode characters. Each key appears only once in its bot's map.
-Queries are nonempty and at most 128 Unicode characters. `limit` defaults to 5
-and accepts integers from 1 through 10; search results are also capped at
-3 KiB of JSON output. Removing a set removes it from search; no separate
-sticker database or cache is created.
+| Item                 | Limit                                      |
+| -------------------- | ------------------------------------------ |
+| Bot sets             | 32                                         |
+| Stickers per set     | 256                                        |
+| Keywords per sticker | 1–8, each 1–64 characters, no outer spaces |
+| File key             | 512 characters                             |
+| Query                | 1–128 characters                           |
+| `limit`              | 1–10, default 5                            |
+| Results              | 3 KiB of JSON                              |
 
 ### Threads and replies
 

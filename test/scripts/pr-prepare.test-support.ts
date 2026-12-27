@@ -45,7 +45,8 @@ export function runGatesBash(
     "common",
     "gates",
     ...(options.gatesOnly ? [] : ["review"]),
-    ...(options.sourcePush ? ["worktree", "push"] : []),
+    ...(options.sourcePush || options.sourcePrepareCore ? ["worktree"] : []),
+    ...(options.sourcePush ? ["push"] : []),
     ...(options.sourcePrepareCore ? ["prepare-core"] : []),
   ];
   const setup = options.gatesOnly
@@ -93,7 +94,6 @@ function createPublisherRepo(tempDirs: PublisherTempDirs) {
   const remote = join(root, "remote.git");
   mkdirSync(repoDir);
   const { env, git } = createPublisherGit(repoDir);
-  // A detached maintenance process must not mutate the seed while cases copy it.
   env.GIT_CONFIG_PARAMETERS =
     `${env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim();
   git("init", "-q", "-b", "prep");
@@ -113,7 +113,7 @@ function createPublisherRepo(tempDirs: PublisherTempDirs) {
   const sameTree = git("commit-tree", `${candidate}^{tree}`, "-p", source, "-m", "foreign");
   const advance = git("commit-tree", `${source}^{tree}`, "-p", source, "-m", "foreign advance");
   git("init", "-q", "--bare", remote);
-  git("remote", "add", "origin", remote);
+  git("remote", "add", "origin", "../remote.git");
   git("push", "-q", "origin", `${candidate}:refs/heads/objects`, `${source}:refs/heads/topic`);
   git("--git-dir", remote, "symbolic-ref", "refs/pull/4242/head", "refs/heads/topic");
   const local = join(repoDir, ".local");
@@ -174,11 +174,9 @@ export function createPublisherRepoFactory(dirs: {
     const repoDir = join(root, "repo");
     const remote = join(root, "remote.git");
     const copyOptions = { recursive: true, mode: fsConstants.COPYFILE_FICLONE };
-    // Each case owns complete refs, indexes and object stores, without alternates or hardlinks.
     cpSync(template.repoDir, repoDir, copyOptions);
     cpSync(template.remote, remote, copyOptions);
     const { env, git } = createPublisherGit(repoDir);
-    git("remote", "set-url", "origin", remote);
     return {
       ...template,
       ...artifactFiles(join(repoDir, ".local")),

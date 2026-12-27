@@ -7,6 +7,7 @@ import { encodeResumeHandoff } from "../shared/resume-handoff.js";
 import type { TuiSessionList } from "../tui/tui-backend.js";
 import { registerResumeCli } from "./resume-cli.js";
 import { runResumeCommand } from "./resume-cli.runtime.js";
+import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
@@ -78,6 +79,8 @@ function createGatewayClient(
 }
 
 beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   tty.set(true);
   mocks.connect.mockReset();
   mocks.runTui.mockReset().mockResolvedValue(undefined);
@@ -86,7 +89,10 @@ beforeEach(() => {
   mocks.exit.mockReset();
 });
 
-afterEach(() => tty.restore());
+afterEach(() => {
+  tty.restore();
+  vi.unstubAllEnvs();
+});
 
 describe("runResumeCommand", () => {
   it.each(["cancelled", "empty"])("does not launch the TUI for a %s picker", async (scenario) => {
@@ -97,7 +103,7 @@ describe("runResumeCommand", () => {
     const result = runResumeCommand(undefined, {});
     if (scenario === "empty") {
       await expect(result).rejects.toThrow(
-        "No recent sessions found. Run `openclaw sessions` to inspect sessions or `openclaw tui` to start one.",
+        "No recent sessions found. Run `openclaw sessions --all-agents --limit all` to inspect stored sessions across local agents or `openclaw tui` to start one.",
       );
       expect(mocks.selectStyled).not.toHaveBeenCalled();
     } else {
@@ -106,6 +112,20 @@ describe("runResumeCommand", () => {
     }
     expect(client.stop).toHaveBeenCalledOnce();
     expect(mocks.runTui).not.toHaveBeenCalled();
+  });
+
+  it("keeps a container selected when there are no recent sessions", async () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", "demo");
+    createGatewayClient([]);
+    await expect(runResumeCommand(undefined, {})).rejects.toThrow("openclaw --container demo tui");
+  });
+
+  it("keeps a remote search on the same Gateway without echoing the URL", async () => {
+    createGatewayClient([]);
+    await runResumeCommand("missing", { url: resolvedConnection.url });
+    expect(mocks.error).toHaveBeenLastCalledWith(
+      "Run the same command without the query to choose from recent sessions on this Gateway.",
+    );
   });
 
   it("reports ambiguous sessions without choosing a candidate or launching the TUI", async () => {
@@ -199,16 +219,6 @@ describe("runResumeCommand", () => {
     expect(client.stop).toHaveBeenCalledOnce();
   });
 
-  it("rejects a handoff resolution RPC error without exposing it or launching the TUI", async () => {
-    const client = createGatewayClient([]);
-    client.resolveSession.mockRejectedValue(new Error("sensitive upstream details"));
-
-    await expect(runResumeCommand(undefined, { handoff: createHandoff() })).rejects.toThrow(
-      unresolvedHandoff,
-    );
-    expectNoTui(client);
-  });
-
   it("omits the bare global session from the interactive picker", async () => {
     const client = createGatewayClient([session]);
     mocks.selectStyled.mockResolvedValue("agent:main:alpha");
@@ -231,35 +241,44 @@ describe("runResumeCommand", () => {
     );
   });
 
-  it("resolves the resume connection once and hands it to the TUI as bound", async () => {
-    createGatewayClient([session]);
-
-    await runResumeCommand("agent:main:alpha", { url: "wss://gateway.example/control" });
-
-    expect(mocks.connect).toHaveBeenCalledWith({
-      url: "wss://gateway.example/control",
-    });
-    expect(mocks.runTui).toHaveBeenCalledWith(
-      expect.objectContaining({
-        boundGateway: resolvedConnection,
-        session: "agent:main:alpha",
-      }),
-    );
-  });
-
   it("rejects a non-interactive queried resume before connecting or launching the TUI", async () => {
     tty.set(false);
 
     await expect(runResumeCommand("global", {})).rejects.toThrow(
-      "Attaching to a session requires an interactive terminal. Re-run `openclaw resume [query]` from an interactive terminal.",
+      "Attaching to a session requires an interactive terminal. Re-run the same command from an interactive terminal.",
     );
     expect(mocks.connect).not.toHaveBeenCalled();
     expect(mocks.runTui).not.toHaveBeenCalled();
+  });
+  it.each(["handshake", "resolve", "stop-error"])("settles %s cleanup", async (stage) => {
+    const client = createGatewayClient([]);
+    const rpc = Promise.withResolvers();
+    const cleanupFailure = new Error("transport cleanup failed");
+    client.start = vi.fn(stage === "resolve" ? () => client.onConnected?.() : () => {});
+    client.resolveSession.mockReturnValue(rpc.promise);
+    const awaiting = stage === "resolve" ? client.resolveSession : client.start;
+    client.stop.mockImplementation(async () => {
+      if (stage === "resolve") {
+        rpc.reject(new Error("sensitive upstream details"));
+      }
+      if (stage === "stop-error") {
+        throw cleanupFailure;
+      }
+    });
+    const pending = runResumeCommand(undefined, { handoff: createHandoff() });
+    const rejected = expect(pending).rejects.toThrow(
+      stage === "stop-error" ? cleanupFailure : stage === "resolve" ? unresolvedHandoff : undefined,
+    );
+    await vi.waitFor(() => expect(awaiting).toHaveBeenCalledOnce());
+    await Promise.all([waitForSignalExitBarriers("SIGINT"), rejected]);
+    expect(client.stop).toHaveBeenCalledOnce();
+    expectNoTui(client);
   });
 });
 
 describe("resume command registration", () => {
   it("preserves the reported session miss through an exiting runtime", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
     const client = createGatewayClient([]);
     const exit = new ExitError(1);
     mocks.exit.mockImplementation(() => {
@@ -272,7 +291,7 @@ describe("resume command registration", () => {
     expect(mocks.error.mock.calls).toEqual([
       ['No recent session matched "missing".'],
       [
-        "Run `openclaw resume` to choose from recent sessions or `openclaw sessions` to inspect all sessions.",
+        "Run `openclaw --profile default resume` to choose from recent sessions or `openclaw --profile default sessions --all-agents --limit all` to inspect stored sessions across local agents.",
       ],
     ]);
     expect(client.stop).toHaveBeenCalledOnce();

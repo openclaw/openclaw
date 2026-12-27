@@ -1,6 +1,5 @@
 #!/usr/bin/env -S pnpm tsx
 import { spawn } from "node:child_process";
-// Npm Update Smoke script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, readFile, rm } from "node:fs/promises";
@@ -46,7 +45,10 @@ import {
   type Provider,
   type ProviderAuth,
 } from "./common.ts";
-import { runWindowsBackgroundPowerShell } from "./guest-transports.ts";
+import {
+  runWindowsBackgroundPowerShell,
+  windowsBackgroundPowerShellTimeoutMs,
+} from "./guest-transports.ts";
 import { resolveMacosPrlctlInvocation, runMacosHostCommand } from "./macos-exec.ts";
 import { resolveMacosDesktopHome, resolveMacosDesktopUser } from "./macos-users.ts";
 import { linuxUpdateScript, macosUpdateScript, windowsUpdateScript } from "./npm-update-scripts.ts";
@@ -710,8 +712,6 @@ export class NpmUpdateSmoke {
       statuses[platform] = "retry";
       this.recordTiming(phase, job, "retry");
       this.dumpLogTail(job.logPath);
-      // Each fresh wrapper restores its baseline snapshot before running. Retry the
-      // whole lane so a failed install or guest session cannot leak partial state.
       say(`${job.label} ${failureLabel} failed; retrying once from restored snapshot`);
       const retry = job.retry?.();
       if (!retry) {
@@ -975,7 +975,13 @@ export class NpmUpdateSmoke {
         label,
         run: ({ signal }) => fn({ append, signal }),
         timeoutDescription: `${this.updateTimeouts.seconds}s plus cleanup backstop`,
-        timeoutMs: this.updateTimeouts.withCleanupMs,
+        timeoutMs:
+          platform === "windows"
+            ? (addTimerTimeoutGraceMs(
+                windowsBackgroundPowerShellTimeoutMs(this.updateTimeouts.timeoutMs),
+                updateCleanupBackstopMs,
+              ) ?? 1)
+            : this.updateTimeouts.withCleanupMs,
       });
     })().finally(() => {
       job.durationMs = Date.now() - job.startedAt;
@@ -1035,7 +1041,6 @@ export class NpmUpdateSmoke {
       { execArgs: macosUpdateExec.execArgs, mode: "700", runCommand: runMacosHostCommand },
     );
     const cleanup = () => this.removeGuestScript(this.macosVm, scriptPath, runMacosHostCommand);
-    // Checked host commands can exit the process; finally only handles thrown failures.
     process.once("exit", cleanup);
     try {
       runMacosHostCommand(
@@ -1135,7 +1140,8 @@ export class NpmUpdateSmoke {
       beforeLaunchAttempt: () => ensureVmRunning(this.windowsVm),
       label: "Windows update",
       script,
-      timeoutMs,
+      commandTimeoutMs: timeoutMs,
+      timeoutMs: windowsBackgroundPowerShellTimeoutMs(timeoutMs),
       vmName: this.windowsVm,
     });
   }
@@ -1217,9 +1223,7 @@ export class NpmUpdateSmoke {
         check: false,
         timeoutMs: 30_000,
       });
-    } catch {
-      // Cleanup must not hide the update failure that made the log useful.
-    }
+    } catch {}
   }
 
   private async runStreamingToJobLog(

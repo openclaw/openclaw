@@ -26,7 +26,7 @@ type CallDeliveryMessage = {
 type LiveCallDelivery = {
   call: CallRecord;
   cursor: number;
-  lines: TranscriptEntry[];
+  sent: WeakSet<TranscriptEntry>;
   start: number;
   timer?: ReturnType<typeof setTimeout>;
   work: Promise<void>;
@@ -41,7 +41,6 @@ function requesterSession(call: CallRecord, config: VoiceCallConfig): string | u
       : undefined;
 }
 
-/** Transcript index already handed to a live batch by an earlier process, if any. */
 function persistedLiveCursor(call: CallRecord): number {
   const delivery = call.metadata?.liveTranscriptDelivery;
   const cursor =
@@ -117,7 +116,6 @@ const REPORT_SUMMARY_INSTRUCTIONS = [
   "Include agreed date, time, price, reference, and person spoken to when recorded. State uncertainty clearly.",
 ].join("\n");
 
-/** Async Gateway route lookup and sends retain the service's existing plugin runtime authority. */
 export function createCallDeliveryRuntime(params: {
   config: VoiceCallConfig;
   coreConfig: OpenClawConfig;
@@ -140,7 +138,6 @@ export function createCallDeliveryRuntime(params: {
   };
   const deliver = async (message: CallDeliveryMessage) => {
     assertActive();
-    // The Gateway owns route lookup; the SDK owns worker-backed transcript writes.
     const session = await describeRequester(message.sessionKey);
     if (!session) {
       throw new Error("Requester session is unavailable");
@@ -152,8 +149,6 @@ export function createCallDeliveryRuntime(params: {
       if (!session.sessionId) {
         throw new Error("Requester session has no active transcript");
       }
-      // Local transcripts have no channel text limit. Append the full text through
-      // the guarded SDK writer; mirror helpers trim chunk-boundary whitespace.
       const result = await appendSessionTranscriptMessageByIdentityStrict({
         config: params.coreConfig,
         sessionKey: session.key,
@@ -289,10 +284,15 @@ export function createCallDeliveryRuntime(params: {
       clearTimeout(state.timer);
       state.timer = undefined;
     }
-    if (state.lines.length === 0) {
+    const entries = state.call.transcript.filter(
+      (entry) => entry.isFinal && !state.sent.has(entry),
+    );
+    if (entries.length === 0) {
       return state.work;
     }
-    const entries = state.lines.splice(0);
+    for (const entry of entries) {
+      state.sent.add(entry);
+    }
     const range = `${state.start}-${state.cursor}`;
     const cursor = state.cursor;
     state.start = state.cursor;
@@ -301,8 +301,6 @@ export function createCallDeliveryRuntime(params: {
       state.work.then(async () => {
         try {
           assertDeliveryActive();
-          // Persist the batch end before sending: after a restart the restored call resumes
-          // from this cursor, so a delivered or uncertain batch is never sent twice.
           await saveStatus(snapshot, "liveTranscriptDelivery", {
             status: "pending",
             cursor,
@@ -342,7 +340,6 @@ export function createCallDeliveryRuntime(params: {
     }
     try {
       assertDeliveryActive();
-      // Persist before inference or sending so a restart records the interrupted attempt.
       await saveStatus(call, "callReport", { status: "pending", at: Date.now() });
       assertDeliveryActive();
       let summary = "Outcome: needs follow-up. Summary unavailable; review the transcript.";
@@ -383,14 +380,23 @@ export function createCallDeliveryRuntime(params: {
     if (params.config.live.transcript && sessionKey) {
       if (!state) {
         const cursor = persistedLiveCursor(snapshot);
-        state = { call: snapshot, cursor, start: cursor, lines: [], work: Promise.resolve() };
+        state = {
+          call: snapshot,
+          cursor,
+          sent: new WeakSet(snapshot.transcript.slice(0, cursor)),
+          start: cursor,
+          work: Promise.resolve(),
+        };
         live.set(call.callId, state);
       }
       state.call = snapshot;
-      state.lines.push(...snapshot.transcript.slice(state.cursor).filter((entry) => entry.isFinal));
       state.cursor = snapshot.transcript.length;
-      if (state.lines.length > 0 && !state.timer && !TerminalStates.has(snapshot.state)) {
-        const current = state;
+      const current = state;
+      if (
+        !state.timer &&
+        !TerminalStates.has(snapshot.state) &&
+        snapshot.transcript.some((entry) => entry.isFinal && !current.sent.has(entry))
+      ) {
         state.timer = setTimeout(() => {
           void flush(current, sessionKey);
         }, params.config.live.minIntervalMs);

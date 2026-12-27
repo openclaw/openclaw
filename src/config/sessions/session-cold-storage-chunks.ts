@@ -13,6 +13,7 @@ import type {
 import {
   decodeSessionColdRecords,
   readVerifiedSessionColdArchiveSync,
+  SessionColdArchiveError,
   type SessionColdRecord,
 } from "./session-cold-storage-codec.js";
 const chunkMetadataColumns = [
@@ -27,7 +28,6 @@ const chunkMetadataColumns = [
   "archive_bytes",
 ] as const;
 
-/** Fixed field order binds the parent identity to every ordered chunk and its restore bounds. */
 export function hashSessionColdChunks(chunks: readonly SessionColdChunkMetadata[]): string {
   return createHash("sha256")
     .update(
@@ -77,44 +77,24 @@ export function readSessionColdChunks(
     hash !== archive.archive_sha256 ||
     `${hash}.jsonl.zst` !== archive.archive_name
   ) {
-    throw new Error("Cold transcript archive chunk metadata does not match its parent");
+    throw new SessionColdArchiveError(
+      "Cold transcript archive chunk metadata does not match its parent",
+    );
   }
   return chunks;
 }
 
-/** Verify the parent manifest and each compressed payload before restoration admission. */
-export function* readVerifiedSessionColdChunks(
+export function readVerifiedSessionColdChunk(
   database: EngineConnection,
   storePath: string,
   archive: Omit<SessionColdArchive, "archive_blob">,
-  newestFirst = false,
+  chunk?: SessionColdChunkMetadata,
 ) {
   const db = getNodeSqliteKysely<DB>(database);
-  const chunks = readSessionColdChunks(database, archive);
-  if (chunks.length === 0) {
-    const embedded =
-      archive.storage === "sqlite"
-        ? executeSqliteQueryTakeFirstSync(
-            database,
-            db
-              .selectFrom("session_transcript_cold_archives")
-              .select("archive_blob")
-              .where("session_id", "=", archive.session_id),
-          )?.archive_blob
-        : null;
-    yield {
-      bytes: readVerifiedSessionColdArchiveSync({
-        storePath,
-        archive: { ...archive, archive_blob: embedded ?? null },
-      }),
-      archive,
-    };
-    return;
-  }
-  for (let offset = 0; offset < chunks.length; offset++) {
-    const chunk = chunks[newestFirst ? chunks.length - 1 - offset : offset]!;
-    const embedded =
-      archive.storage === "sqlite"
+  const embedded =
+    archive.storage !== "sqlite"
+      ? null
+      : chunk
         ? executeSqliteQueryTakeFirstSync(
             database,
             db
@@ -123,18 +103,43 @@ export function* readVerifiedSessionColdChunks(
               .where("session_id", "=", archive.session_id)
               .where("chunk_index", "=", chunk.chunk_index),
           )?.archive_blob
-        : null;
-    yield {
-      bytes: readVerifiedSessionColdArchiveSync({
-        storePath,
-        archive: { ...chunk, storage: archive.storage, archive_blob: embedded ?? null },
-      }),
-      archive: { ...chunk, generation: archive.generation },
-    };
+        : executeSqliteQueryTakeFirstSync(
+            database,
+            db
+              .selectFrom("session_transcript_cold_archives")
+              .select("archive_blob")
+              .where("session_id", "=", archive.session_id),
+          )?.archive_blob;
+  return {
+    bytes: readVerifiedSessionColdArchiveSync({
+      storePath,
+      archive: { ...(chunk ?? archive), storage: archive.storage, archive_blob: embedded ?? null },
+    }),
+    archive: chunk ? { ...chunk, generation: archive.generation } : archive,
+  };
+}
+
+export function* readVerifiedSessionColdChunks(
+  database: EngineConnection,
+  storePath: string,
+  archive: Omit<SessionColdArchive, "archive_blob">,
+  newestFirst = false,
+) {
+  const chunks = readSessionColdChunks(database, archive);
+  if (chunks.length === 0) {
+    yield readVerifiedSessionColdChunk(database, storePath, archive);
+    return;
+  }
+  for (let offset = 0; offset < chunks.length; offset++) {
+    yield readVerifiedSessionColdChunk(
+      database,
+      storePath,
+      archive,
+      chunks[newestFirst ? chunks.length - 1 - offset : offset]!,
+    );
   }
 }
 
-/** Only one decompressed chunk and one parsed record are retained during restoration. */
 export function* iterateSessionColdRecords(
   database: EngineConnection,
   storePath: string,

@@ -1,5 +1,5 @@
 import {
-  createMemo,
+  createSignal,
   createUniqueId,
   Errored,
   lazy,
@@ -20,26 +20,18 @@ import {
   type MenuHandle,
 } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
-import { warmWhenIdle } from "../../../lib/idle-warmup.ts";
 import type { KeyboardShortcutCombo } from "../../../lib/keyboard-shortcut-contract.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { ClearCompanion, ExternalPanelLink } from "../chat-panel-header-actions.tsx";
+import { ExternalPanelLink } from "../chat-panel-header-actions.tsx";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import {
-  ensureSidebarConversation,
-  promoteSidebarPanel,
-  setSidebarDock,
-  setSidebarExpanded,
   sidebarActivePanel,
-  sidebarDock,
   sidebarMainPanel,
-  toggleSidebarPanelExpanded,
   type SidebarLayout,
   type SidebarSlotId,
 } from "../sidebar-layout.ts";
-import type { HeaderMenuQuickAction } from "./chat-header-session-menu.ts";
-import type { ChatQuickAction } from "./chat-quick-action.tsx";
+import type { HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { SidebarPanelDefinition } from "./chat-sidebar-region-types.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -50,7 +42,6 @@ const DashboardContent = lazy(() => import("./chat-header-panel-menu-content.tsx
 const LayoutContent = lazy(() => import("./chat-header-panel-menu-content.tsx"), {
   export: "ChatPaneLayoutMenuContent",
 });
-warmWhenIdle(DashboardContent.preload, LayoutContent.preload);
 
 export type HeaderPanelAction = HeaderMenuQuickAction & { shortcut?: KeyboardShortcutCombo };
 
@@ -72,152 +63,42 @@ export type ChatPaneLayoutMenuProps = {
   onClosePane?: (paneId: string) => void;
 };
 
-export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
-  const layout = props.sidebarLayout;
-  const definitions = props.panelDefinitions ?? [];
-  const side = layout ? sidebarActivePanel(layout) : undefined;
-  const mainSlot = layout ? (sidebarMainPanel(layout)?.slot ?? "conversation") : "conversation";
-  const mainDefinition = definitions.find((definition) => definition.slot === mainSlot);
-  const sideDefinition = definitions.find((definition) => definition.slot === side?.slot);
+export function readChatLayoutControls(input: ChatPaneLayoutMenuProps) {
+  const layout = input.sidebarLayout;
+  const mainSlot = layout && sidebarMainPanel(layout)?.slot;
+  const side = layout && sidebarActivePanel(layout);
+  const main = input.panelDefinitions?.find(
+    (definition) => definition.slot === (mainSlot ?? "conversation"),
+  );
+  const panel = side && input.panelDefinitions?.find((definition) => definition.slot === side.slot);
   const split = layout?.open === true && !layout.expanded;
-  const actions: ChatQuickAction[] = [];
-  if (layout && props.onLayoutChange && (split || layout.expanded)) {
-    actions.push({
-      id: "focus",
-      className: "chat-panel-focus",
-      label: t(layout.expanded ? "chat.sidePanel.restore" : "chat.sidePanel.expand"),
-      icon: layout.expanded ? "minimize" : "maximize",
-      active: layout.expanded === true,
-      onActivate: () =>
-        props.onLayoutChange?.(
-          setSidebarExpanded(ensureSidebarConversation(layout), layout.expanded !== true),
-          { dashboardPresentation: "personal" },
-        ),
-    });
-  }
-  if (layout && props.onLayoutChange && split && side && mainDefinition && sideDefinition) {
-    actions.push({
-      id: "swap",
-      className: "chat-panel-swap",
-      label: t("chat.sidePanel.swap", { main: mainDefinition.label, side: sideDefinition.label }),
-      icon: "arrowLeftRight",
-      onActivate: () => props.onLayoutChange?.(promoteSidebarPanel(layout, side.id)),
-    });
-  }
-  if (
-    layout &&
-    side &&
-    sideDefinition &&
-    !layout.expanded &&
-    !props.narrow &&
-    props.onLayoutChange
-  ) {
-    actions.push({
-      id: "expand-side-panel",
-      className: "side-panel__expand",
-      label: t("chat.sidePanel.expandPanel", { panel: sideDefinition.label }),
-      icon: "maximize",
-      onActivate: () =>
-        props.onLayoutChange?.(toggleSidebarPanelExpanded(layout, side.id), {
-          dashboardPresentation: "personal",
-        }),
-    });
-  }
-  if (side && sideDefinition && props.onCloseSidePanel) {
-    actions.push({
-      id: "close-side-panel",
-      label: t("chat.sidebarColumns.close", { panel: sideDefinition.label }),
-      icon: "x",
-      onActivate: async () => {
-        if (props.mobile === false && side.slot === "companion") {
-          const paneId = props.paneId;
-          const clear = sideDefinition.view?.onClearCompanion;
-          if (
-            !clear ||
-            !(await clear()) ||
-            props.paneId !== paneId ||
-            !props.sidebarLayout ||
-            sidebarActivePanel(props.sidebarLayout)?.id !== side.id
-          ) {
-            return;
-          }
-        }
-        props.onCloseSidePanel?.(side.slot);
-      },
-    });
-  }
-  if (props.onToggleSidePanel) {
-    actions.push({
-      id: "side-panel",
-      className: "chat-side-panel-toggle",
-      label: t(split ? "chat.sidePanel.minimize" : "chat.sidePanel.label"),
-      icon: split ? "panelRightClose" : "panelRightOpen",
-      active: split,
-      onActivate: props.onToggleSidePanel,
-    });
-  }
-  actions.push(...(props.layoutMenuActions ?? []));
-  for (const [id, label, icon, callback] of [
-    ["open-split-view", "chat.splitView.open", "columns2", props.onOpenSplitView],
-    ["split-down", "chat.splitView.splitDown", "panelBottomOpen", props.onSplitDown],
-    ["split-right", "chat.splitView.splitRight", "panelRightOpen", props.onSplitRight],
-    ["close-pane", "chat.splitView.closePane", "x", props.onClosePane],
-  ] as const) {
-    if (callback && (!props.narrow || (id !== "split-down" && id !== "split-right"))) {
-      actions.push({
-        id,
-        label: t(label),
-        className: id === "open-split-view" ? "chat-open-split-view" : `chat-pane__${id}`,
-        icon,
-        disabled: props.actionsDisabled,
-        onActivate: () =>
-          id === "open-split-view" ? props.onOpenSplitView?.() : callback(props.paneId),
-      });
-    }
-  }
-  if (layout && props.onLayoutChange && !props.narrow && split) {
-    for (const [dock, label, icon] of [
-      ["left", "dockLeft", "panelLeftOpen"],
-      ["right", "dockRight", "panelRightOpen"],
-      ["bottom", "dockBottom", "panelBottomOpen"],
-    ] as const) {
-      actions.push({
-        id: `dock-${dock}`,
-        label: t(`chat.sidePanel.${label}`),
-        icon,
-        active: sidebarDock(layout) === dock,
-        onActivate: () =>
-          props.onLayoutChange?.(setSidebarDock(layout, dock), { geometryOnly: true }),
-      });
-    }
-  }
-  const panelActions: ChatQuickAction[] = props.panelMenuActions ?? [];
-  const allActions = [...actions, ...panelActions];
-  return {
-    actions,
-    panelActions,
-    allActions,
-    mainHeaderActionView: mainDefinition?.headerActionView,
-    sideHeaderActionView: sideDefinition?.headerActionView,
-    mainHeaderLink: mainDefinition?.headerLink,
-    sideHeaderLink: sideDefinition?.headerLink,
+  const editable = input.onLayoutChange && layout;
+  const controls = {
+    focus: split || layout?.expanded ? editable : undefined,
+    expand: editable &&
+      !editable.expanded &&
+      !input.narrow &&
+      side &&
+      panel && { layout: editable, side, panel },
+    closeSide: input.onCloseSidePanel && side && panel && { side, panel },
+    toggle: input.onToggleSidePanel,
+    openSplit: input.onOpenSplitView,
+    splitDown: !input.narrow && input.onSplitDown,
+    splitRight: !input.narrow && input.onSplitRight,
+    closePane: input.onClosePane,
   };
+  return { controls, main, panel, side, split };
 }
-/** Renders definition-owned controls without mounting the panel's content/view. */
+
 export function ChatPanelHeaderActions(
-  props: Pick<SidebarPanelDefinition, "headerActionView" | "headerLink"> & {
+  props: Pick<SidebarPanelDefinition, "headerLink"> & {
     controls?: MenuControls;
   },
 ) {
   return (
-    <>
-      <Show when={props.headerActionView}>
-        {(view) => <ClearCompanion {...view()} actionRef={props.controls?.ref()} />}
-      </Show>
-      <Show when={props.headerLink}>
-        {(link) => <ExternalPanelLink {...link()} actionRef={props.controls?.ref()} />}
-      </Show>
-    </>
+    <Show when={props.headerLink}>
+      {(link) => <ExternalPanelLink {...link()} actionRef={props.controls?.ref()} />}
+    </Show>
   );
 }
 
@@ -230,18 +111,81 @@ export type ChatPanelMenuContentProps = {
   controls: MenuControls;
   readMenu: () => MenuHandle | undefined;
   onReady: (handlers: ChatPanelMenuHandlers | undefined) => void;
-  renderItems: (items: () => readonly MenuEntry[]) => Element;
 };
 
-/** Hand off initial keyboard focus only while the opening gesture still owns it. */
-function createPanelMenuFocusHandoff() {
+function createPanelMenu(
+  menuProps: ChatPanelMenuContentProps["menuProps"],
+  Content: (props: ChatPanelMenuContentProps) => Element,
+  id: string,
+) {
+  const controls = createMenuControls();
+  const [handlers, setHandlers] = createSignal<ChatPanelMenuHandlers>();
   let menu: MenuHandle | undefined;
   let openingFocus: globalThis.Element | null | undefined;
   let focusLast = false;
   let stopKeyboard: (() => void) | undefined;
   onSettled(() => () => stopKeyboard?.());
+  const focusReady = () => {
+    if (!menu?.overlay.open) {
+      return;
+    }
+    const active = menu.overlay.surface.ownerDocument.activeElement;
+    if (
+      active !== openingFocus &&
+      active !== menu.overlay.surface &&
+      active !== menu.overlay.surface.ownerDocument.body
+    ) {
+      return;
+    }
+    const last = focusLast ? menu.itemElements().at(-1) : undefined;
+    if (last) {
+      last.focus({ preventScroll: true });
+    } else {
+      menu.focusFirst();
+    }
+  };
+  const items = (): readonly MenuEntry[] =>
+    handlers()?.items() ?? [{ id: "loading", label: t("common.loading"), disabled: true }];
+  const entries: MenuEntry[] = [
+    {
+      kind: "group",
+      id,
+      get items() {
+        return items();
+      },
+      render: (renderItems) => (
+        <Errored
+          fallback={(error, reset) => {
+            onSettled(focusReady);
+            return (
+              <LazyViewError error={error()} onRetry={reset} retryRef={controls.ref()} inline />
+            );
+          }}
+        >
+          <Loading fallback={renderItems(items)}>
+            <Content
+              menuProps={menuProps}
+              controls={controls}
+              readMenu={() => menu}
+              onReady={(next) => {
+                setHandlers(next);
+                if (next) {
+                  onSettled(focusReady);
+                }
+              }}
+            />
+            {renderItems(items)}
+          </Loading>
+        </Errored>
+      ),
+    },
+  ];
   return {
-    read: () => menu,
+    controls,
+    items: entries,
+    get onSelect() {
+      return handlers()?.select;
+    },
     bind(this: void, handle: MenuHandle) {
       menu = handle;
       stopKeyboard?.();
@@ -268,61 +212,19 @@ function createPanelMenuFocusHandoff() {
         focusLast = false;
       }
     },
-    focusReady(this: void) {
-      if (!menu?.overlay.open) {
-        return;
-      }
-      const active = menu.overlay.surface.ownerDocument.activeElement;
-      if (
-        active !== openingFocus &&
-        active !== menu.overlay.surface &&
-        active !== menu.overlay.surface.ownerDocument.body
-      ) {
-        return;
-      }
-      const last = focusLast ? menu.itemElements().at(-1) : undefined;
-      if (last) {
-        last.focus({ preventScroll: true });
-      } else {
-        menu.focusFirst();
-      }
-    },
   };
 }
 
-function ChatPanelMenuBoundary(props: {
-  controls: MenuControls;
-  focusReady: () => void;
-  fallback: Element;
-  children: Element;
-}) {
-  return (
-    <Errored
-      fallback={(error, reset) => {
-        onSettled(props.focusReady);
-        return (
-          <LazyViewError error={error()} onRetry={reset} retryRef={props.controls.ref()} inline />
-        );
-      }}
-    >
-      <Loading fallback={props.fallback}>{props.children}</Loading>
-    </Errored>
-  );
-}
-
-/** External Dashboard controls reuse the layout and page-widget owners. */
 export function ChatDashboardMenu(
   props: ChatPaneLayoutMenuProps & {
     widgetMenu?: BoardWidgetPageMenu;
   },
 ) {
   const id = createUniqueId();
-  const controls = createMenuControls();
-  const focus = createPanelMenuFocusHandoff();
-  let handlers: ChatPanelMenuHandlers | undefined;
+  const menu = createPanelMenu(props, DashboardContent, "dashboard-content");
   return (
     <Menu
-      controls={controls}
+      controls={menu.controls}
       lazy="while-open"
       id={`chat-dashboard-${id}`}
       label={t("chat.sidePanel.dashboardOptions")}
@@ -337,69 +239,12 @@ export function ChatDashboardMenu(
           <Icon name="chevronDown" class="chat-dashboard-menu__chevron" />
         </>
       }
-      items={[
-        {
-          kind: "group",
-          id: "dashboard-content",
-          get items() {
-            return handlers?.items() ?? [];
-          },
-          render: (renderItems) => (
-            <ChatPanelMenuBoundary
-              controls={controls}
-              focusReady={focus.focusReady}
-              fallback={renderItems(() => [
-                { id: "loading", label: t("common.loading"), disabled: true },
-              ])}
-            >
-              <DashboardContent
-                menuProps={props}
-                controls={controls}
-                readMenu={focus.read}
-                onReady={(next) => {
-                  handlers = next;
-                  if (next) {
-                    onSettled(focus.focusReady);
-                  }
-                }}
-                renderItems={renderItems}
-              />
-            </ChatPanelMenuBoundary>
-          ),
-        },
-      ]}
-      ref={focus.bind}
-      onBeforeShow={focus.beforeShow}
-      onOpenChange={focus.openChange}
-      onSelect={(item, event) => handlers?.select(item, event)}
+      items={menu.items}
+      ref={menu.bind}
+      onBeforeShow={menu.beforeShow}
+      onOpenChange={menu.openChange}
+      onSelect={menu.onSelect}
     />
-  );
-}
-
-export function ChatPaneLayoutHeaderActions(props: {
-  model: ReturnType<typeof chatPaneLayoutModel>;
-  controls?: MenuControls;
-  /** Set only when the corresponding visible panel header supplies these controls. */
-  omitMain?: boolean;
-  omitSide?: boolean;
-}) {
-  return (
-    <>
-      <Show when={!props.omitMain}>
-        <ChatPanelHeaderActions
-          controls={props.controls}
-          headerActionView={props.model.mainHeaderActionView}
-          headerLink={props.model.mainHeaderLink}
-        />
-      </Show>
-      <Show when={!props.omitSide}>
-        <ChatPanelHeaderActions
-          controls={props.controls}
-          headerActionView={props.model.sideHeaderActionView}
-          headerLink={props.model.sideHeaderLink}
-        />
-      </Show>
-    </>
   );
 }
 
@@ -407,17 +252,18 @@ let nextLayoutId = 0;
 
 export function ChatPaneLayoutMenu(props: ChatPaneLayoutMenuProps) {
   const id = `chat-pane-layout-${++nextLayoutId}`;
-  const controls = createMenuControls();
-  const focus = createPanelMenuFocusHandoff();
-  const model = createMemo(() => chatPaneLayoutModel(props));
-  let handlers: ChatPanelMenuHandlers | undefined;
-
+  const menu = createPanelMenu(props, LayoutContent, "layout-content");
+  const available = () => {
+    if (props.panelMenuActions?.length || props.layoutMenuActions?.length) {
+      return true;
+    }
+    const { controls, main } = readChatLayoutControls(props);
+    return main?.headerLink || Object.values(controls).some(Boolean);
+  };
   return (
-    <Show
-      when={model().allActions.length > 0 || model().mainHeaderActionView || model().mainHeaderLink}
-    >
+    <Show when={available()}>
       <Menu
-        controls={controls}
+        controls={menu.controls}
         lazy
         id={id}
         class={[
@@ -435,41 +281,11 @@ export function ChatPaneLayoutMenu(props: ChatPaneLayoutMenuProps) {
             <Show when={!props.mobile}>{t("chat.sessionHeader.layout")}</Show>
           </>
         }
-        items={[
-          {
-            kind: "group",
-            id: "layout-content",
-            get items() {
-              return handlers?.items() ?? [];
-            },
-            render: (renderItems) => (
-              <ChatPanelMenuBoundary
-                controls={controls}
-                focusReady={focus.focusReady}
-                fallback={renderItems(() => [
-                  { id: "loading", label: t("common.loading"), disabled: true },
-                ])}
-              >
-                <LayoutContent
-                  menuProps={props}
-                  controls={controls}
-                  readMenu={focus.read}
-                  onReady={(next) => {
-                    handlers = next;
-                    if (next) {
-                      onSettled(focus.focusReady);
-                    }
-                  }}
-                  renderItems={renderItems}
-                />
-              </ChatPanelMenuBoundary>
-            ),
-          },
-        ]}
-        ref={focus.bind}
-        onBeforeShow={focus.beforeShow}
-        onOpenChange={focus.openChange}
-        onSelect={(item, event) => handlers?.select(item, event)}
+        items={menu.items}
+        ref={menu.bind}
+        onBeforeShow={menu.beforeShow}
+        onOpenChange={menu.openChange}
+        onSelect={menu.onSelect}
       />
     </Show>
   );

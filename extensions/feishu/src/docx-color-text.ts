@@ -2,9 +2,8 @@ import type * as Lark from "@larksuiteoapi/node-sdk";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { assertFeishuApiSuccess } from "./api-response.js";
 
-// Feishu uses the same values for these foreground and background colors.
 const COLORS: Record<string, number> = {
-  red: 1, // Pink (closest to red in Feishu)
+  red: 1,
   orange: 2,
   yellow: 3,
   green: 4,
@@ -21,8 +20,6 @@ type DocxTextElement = NonNullable<
 
 function parseColorMarkup(content: string): DocxTextElement[] {
   const elements: DocxTextElement[] = [];
-  // Restrict opening tags so literal brackets such as [Q1] cannot consume a later
-  // closing tag. Mismatched closing names retain the opening style.
   const KNOWN = "(?:bg:[a-z]+|bold|red|orange|yellow|green|blue|purple|gr[ae]y)";
   const tagPattern = new RegExp(
     `\\[(${KNOWN}(?:\\s+${KNOWN})*)\\](.*?)\\[\\/(?:[^\\]]+)\\]|([^[]+|\\[)`,
@@ -42,12 +39,12 @@ function parseColorMarkup(content: string): DocxTextElement[] {
       for (const tag of normalizeLowercaseStringOrEmpty(match[1]).split(/\s+/)) {
         if (tag.startsWith("bg:")) {
           const color = tag.slice(3);
-          if (COLORS[color]) {
+          if (Object.hasOwn(COLORS, color)) {
             bgColor = COLORS[color];
           }
         } else if (tag === "bold") {
           bold = true;
-        } else if (COLORS[tag]) {
+        } else if (Object.hasOwn(COLORS, tag)) {
           textColor = COLORS[tag];
         }
       }

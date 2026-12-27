@@ -1,17 +1,21 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { applyRemoteModelCatalogUpdate } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
-import type { createGatewayUpdateCheck } from "../infra/update-startup.js";
+import type { createGatewayUpdateCheck } from "../infra/update-startup-scheduler.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import {
   canReadDetailedUpdateMetadata,
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   projectUpdateAvailable,
+  projectUpdateSchedule,
+  supportsHostUpdateInstall,
   type GatewayUpdateAvailableEventPayload,
 } from "./events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
@@ -23,7 +27,6 @@ export function createDeferredGatewayUpdateCheck(params: {
   scheduler: GatewayScheduler;
   startupTrace?: GatewayStartupTrace;
   getConfig: () => OpenClawConfig;
-  /** Catalog republication borrows unchanged plugin instances from this live Gateway registry. */
   getPluginRegistry: () => PluginRegistry | undefined;
   log: {
     info: (msg: string) => void;
@@ -36,6 +39,7 @@ export function createDeferredGatewayUpdateCheck(params: {
   isClosing?: () => boolean;
   activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
 }): { start: () => void; stop: () => Promise<void> } {
+  const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
   let stopped = false;
   let started = false;
   let runWatcher: ReturnType<typeof startUpdateRunWatcher> | undefined;
@@ -49,26 +53,38 @@ export function createDeferredGatewayUpdateCheck(params: {
     if (stopped || params.isClosing?.()) {
       return;
     }
-    const detailedConnIds = params.getClientConnIds((client) =>
-      canReadDetailedUpdateMetadata(client.connect.role ?? "operator", client.connect.scopes ?? []),
-    );
-    const legacyConnIds = new Set(params.getClientConnIds());
-    for (const connId of detailedConnIds) {
-      legacyConnIds.delete(connId);
-    }
+    const detailedConnIds = new Set<string>();
+    const legacyConnIds = new Set<string>();
+    const publicConnIds = params.getClientConnIds(({ connect, connId }) => {
+      if (!canReadDetailedUpdateMetadata(connect.role ?? "operator", connect.scopes ?? [])) {
+        return true;
+      }
+      if (connId) {
+        const legacy =
+          payload.schedule?.install?.kind === "host" && !supportsHostUpdateInstall(connect.caps);
+        (legacy ? legacyConnIds : detailedConnIds).add(connId);
+      }
+      return false;
+    });
     params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, payload, detailedConnIds, {
       dropIfSlow: true,
     });
+    if (legacyConnIds.size && payload.schedule) {
+      params.broadcastToConnIds(
+        GATEWAY_EVENT_UPDATE_AVAILABLE,
+        { ...payload, schedule: projectUpdateSchedule(payload.schedule) },
+        legacyConnIds,
+        { dropIfSlow: true },
+      );
+    }
     params.broadcastToConnIds(
       GATEWAY_EVENT_UPDATE_AVAILABLE,
       { updateAvailable: projectUpdateAvailable(payload.updateAvailable, false) ?? null },
-      legacyConnIds,
+      publicConnIds,
       { dropIfSlow: true },
     );
   };
 
-  // Early RPC discovery shares the same cancellation and publication owner,
-  // even before the post-ready background factory has been admitted.
   const lifecycle = createGatewayUpdateLifecycle(params.scheduler, {
     onUpdateAvailableChange: (updateAvailable) => {
       latestUpdateAvailable = updateAvailable;
@@ -88,11 +104,9 @@ export function createDeferredGatewayUpdateCheck(params: {
     },
   });
 
-  const stop = () => {
+  const stopGatewayUpdateCheck = () => {
     stopped = true;
     return (stopPromise ??= (async () => {
-      // Fence immediately; a lazy factory that finishes later stops its own
-      // owner below. Never join the post-ready barrier during failed startup.
       const cleanup = Promise.all([lifecycle.stop(), runWatcher?.stop(), owner?.stop()]);
       await ownerReady;
       await cleanup;
@@ -106,6 +120,7 @@ export function createDeferredGatewayUpdateCheck(params: {
     started = true;
     runWatcher = startUpdateRunWatcher({
       lifecycle,
+      isClosing: params.isClosing,
       broadcast: (event, payload) =>
         params.broadcastToConnIds(event, payload, params.getClientConnIds()),
       log: params.log,
@@ -120,13 +135,17 @@ export function createDeferredGatewayUpdateCheck(params: {
       }
       ownerReady = (async () => {
         try {
-          owner = (await import("../infra/update-startup.js")).createGatewayUpdateCheck({
+          owner = (await import("../infra/update-startup-scheduler.js")).createGatewayUpdateCheck({
             lifecycle,
             getConfig: params.getConfig,
-            applyRemoteCatalogUpdate: (signal) =>
-              withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
+            applyRemoteCatalogUpdate: async (signal) => {
+              if (admissions) {
+                await racePromiseWithAbortSignal(admissions, signal);
+              }
+              return withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
                 applyRemoteModelCatalogUpdate(params.getConfig, signal),
-              ),
+              );
+            },
             onUpdateRunCreated: wakeUpdateRunWatcher,
             log: params.log,
             isNixMode: params.isNixMode,
@@ -165,5 +184,5 @@ export function createDeferredGatewayUpdateCheck(params: {
     });
   };
 
-  return { start, stop };
+  return { start, stop: stopGatewayUpdateCheck };
 }

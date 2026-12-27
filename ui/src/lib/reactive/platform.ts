@@ -15,16 +15,12 @@ type MediaSubscription = {
 const mediaQueries = new WeakMap<Document, Map<string, MediaSubscription>>();
 const visibility = new WeakMap<Document, BooleanSubscription>();
 
-/** Synchronous native reads share a query; only subscribers retain its change listener. */
-export function createMediaQuerySource(query: string, fallback = false) {
+export function createMediaQuerySource(query: string) {
   const ownerDocument = document;
   const queries = mediaQueries.get(ownerDocument) ?? new Map<string, MediaSubscription>();
   let subscription = queries.get(query);
   if (!subscription) {
-    const media = ownerDocument.defaultView?.matchMedia?.(query);
-    if (!media) {
-      return { read: () => fallback, subscribe: (_listener: BooleanListener) => () => {} };
-    }
+    const media = ownerDocument.defaultView!.matchMedia(query);
     subscription = { media, readers: 0, listeners: new Set() };
     queries.set(query, subscription);
     mediaQueries.set(ownerDocument, queries);
@@ -81,9 +77,8 @@ export function createMediaQuerySource(query: string, fallback = false) {
   };
 }
 
-/** A browser capability that follows changes after the owner settles. */
 export function createMediaQuery(query: string, fallback = false) {
-  const source = createMediaQuerySource(query, fallback);
+  const source = createMediaQuerySource(query);
   const [matches, setMatches] = createSignal(fallback);
   onSettled(() => {
     const stop = source.subscribe(setMatches);
@@ -93,7 +88,6 @@ export function createMediaQuery(query: string, fallback = false) {
   return matches;
 }
 
-/** Share native visibility events; initial delivery belongs to each consumer's lifecycle. */
 export function subscribeDocumentVisibility(
   ownerDocument: Document,
   notify: BooleanListener,
@@ -130,7 +124,6 @@ export function subscribeDocumentVisibility(
   };
 }
 
-/** Whether the document can present work; refresh on setup in case it changed before settlement. */
 export function createDocumentVisibility() {
   const ownerDocument = document;
   const [visible, setVisible] = createSignal(ownerDocument.visibilityState !== "hidden");

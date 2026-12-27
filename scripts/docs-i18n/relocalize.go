@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,11 +26,6 @@ func postprocessLocalizedDocs(docsRoot, targetLang string, localizedFiles []stri
 
 		frontMatter, body := splitFrontMatter(string(content))
 		rewrittenBody := routes.localizeBodyLinks(body)
-		updatedFrontMatter := setPostprocessVersion(frontMatter, localizedLinkPostprocessVersion)
-		output := rewrittenBody
-		if updatedFrontMatter != "" {
-			output = "---\n" + updatedFrontMatter + "\n---\n\n" + rewrittenBody
-		}
 		sourcePath, err := localizedSourcePath(docsRoot, targetLang, path)
 		if err != nil {
 			return err
@@ -37,6 +33,12 @@ func postprocessLocalizedDocs(docsRoot, targetLang string, localizedFiles []stri
 		source, err := os.ReadFile(sourcePath)
 		if err != nil {
 			return err
+		}
+		_, sourceBody := splitFrontMatter(string(source))
+		updatedFrontMatter := setPostprocessMetadata(frontMatter, sourceHeadingOutline(sourceBody, body))
+		output := rewrittenBody
+		if updatedFrontMatter != "" {
+			output = "---\n" + updatedFrontMatter + "\n---\n\n" + rewrittenBody
 		}
 		if !sameI18NProtocolMarkers(string(source), output) {
 			return fmt.Errorf("protocol token leaked after localized link postprocess: %s", path)
@@ -73,11 +75,19 @@ func localizedSourcePath(docsRoot, targetLang, localizedPath string) (string, er
 	return filepath.Join(docsRoot, relPath), nil
 }
 
-func setPostprocessVersion(frontMatter, version string) string {
+func setPostprocessMetadata(frontMatter string, outline []string) string {
 	if strings.TrimSpace(frontMatter) == "" {
 		return frontMatter
 	}
 
+	metadata := func(indent string) string {
+		value := indent + "postprocess_version: " + localizedLinkPostprocessVersion
+		if len(outline) != 0 {
+			encoded, _ := json.Marshal(outline)
+			value += "\n" + indent + "source_headings: " + string(encoded)
+		}
+		return value
+	}
 	lines := strings.Split(frontMatter, "\n")
 	inXI18N := false
 	xi18nLine := -1
@@ -105,7 +115,10 @@ func setPostprocessVersion(frontMatter, version string) string {
 		}
 		childIndent = indent
 		if strings.HasPrefix(trimmed, "postprocess_version:") {
-			lines[i] = indent + "postprocess_version: " + version
+			if trimmed == "postprocess_version: "+localizedLinkPostprocessVersion {
+				return frontMatter
+			}
+			lines[i] = metadata(indent)
 			return strings.Join(lines, "\n")
 		}
 	}
@@ -114,7 +127,7 @@ func setPostprocessVersion(frontMatter, version string) string {
 		return frontMatter
 	}
 
-	lines = append(lines[:insertAt], append([]string{childIndent + "postprocess_version: " + version}, lines[insertAt:]...)...)
+	lines = append(lines[:insertAt], append([]string{metadata(childIndent)}, lines[insertAt:]...)...)
 	return strings.Join(lines, "\n")
 }
 

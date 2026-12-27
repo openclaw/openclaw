@@ -18,7 +18,7 @@ Non-token durations in use (document when adding new ones):
 
 | Context                | Value                          | File              |
 | ---------------------- | ------------------------------ | ----------------- |
-| Shimmer animation      | `1500ms`                       | `base.css`        |
+| Shimmer tokens         | see below                      | `base.css`        |
 | Composer border/shadow | `var(--duration-fast)` = 100ms | `chat/layout.css` |
 
 ---
@@ -54,22 +54,44 @@ Every animation or transition **must** be suppressed when the user has requested
 }
 ```
 
-Light-DOM components get the `.skeleton` primitive and reduced-motion gate from `base.css`. Skeleton sweeps use `animation: none` under reduced motion, with the highlight parked offscreen; even a collapsed animation would briefly run during startup. A component rendered inside shadow roots, such as the panel loading skeleton hosted by the terminal, desktop, and browser panels, carries a declaration-identical copy of the primitive plus its own reduced-motion guard. `ui/src/components/panel-loading-skeleton.test.ts` guards the primitive against drift.
+Opt-in decorative motion that should vanish entirely belongs inside `@media (prefers-reduced-motion: no-preference)`.
 
-Opt-in decorative motion that should vanish entirely, such as text shimmers, belongs inside `@media (prefers-reduced-motion: no-preference)`. Reduced-motion users keep plain static text.
+---
+
+## Active Work
+
+Work can run for hours, so its marks must cost almost nothing. Rings breathe with `run-breathe`, and `.text-shimmer` shows a label in `--text`, without motion. `ui/src/lib/run-animation-sync.ts` moves every endless work animation on one shared 400ms beat, because a running CSS animation wakes the browser on every screen refresh, even while nothing changes. Add the keyframe name of a new one to its list, and make its duration and delays multiples of 400ms. Loading spinners (`btn-spinner-spin`) are for short waits only.
+
+---
+
+## Shimmer
+
+`base.css` owns the only shimmer. Do not add keyframes, gradients, or per-surface durations.
+
+| Family      | Use                                          | Keyframe  | Tokens                                                                                                                       |
+| ----------- | -------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Placeholder | `.skeleton`, for content that has not loaded | `shimmer` | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+
+Surfaces may set `--skeleton-base` to fit their background. Everything else is shared.
+
+| Mode                     | `.skeleton`                              |
+| ------------------------ | ---------------------------------------- |
+| `prefers-reduced-motion` | Static block, highlight parked offscreen |
+| `forced-colors`          | Static block, highlight parked offscreen |
+
+It animates `transform` only. Apply `.text-shimmer` conditionally from the state that means work is active.
 
 ---
 
 ## Animation Inventory
 
-| Name                   | File                       | Duration                              | Purpose                                                                                                          |
-| ---------------------- | -------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `shimmer`              | `base.css`                 | 1500ms, infinite                      | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts`                 |
-| `text-shimmer`         | `base.css`                 | 2.2s tool row; 2s dictation, infinite | Background-position sweep on a text-clipped gradient: running tool-row verb/command and dictation listening text |
-| `compaction-shimmer`   | `chat/composer-status.css` | 3.2s, infinite                        | Text-clipped gradient sweep with hold frames                                                                     |
-| Composer border/shadow | `chat/layout.css`          | 100ms (`--duration-fast`)             | Focus ring on input area                                                                                         |
-| Workboard card glass   | `workboard.css`            | —                                     | Static (no animation)                                                                                            |
-| Dreams diary reveal    | `dreams.css`               | 1.4s, cubic-bezier                    | Entry reveal keyframe with blur-to-clear effect                                                                  |
+| Name                   | File              | Duration                        | Purpose                                                                                          |
+| ---------------------- | ----------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shimmer`              | `base.css`        | `--skeleton-duration`, infinite | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
+| `run-breathe`          | `components.css`  | 4.8s, infinite                  | Active-work rings; opacity, moved by `ui/src/lib/run-animation-sync.ts`                          |
+| Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)       | Focus ring on input area                                                                         |
+| Workboard card glass   | `workboard.css`   | —                               | Static (no animation)                                                                            |
+| Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier              | Entry reveal keyframe with blur-to-clear effect                                                  |
 
 ---
 

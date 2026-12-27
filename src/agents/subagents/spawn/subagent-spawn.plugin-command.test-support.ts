@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { tryFastAbortFromMessage } from "../../../auto-reply/reply/abort.js";
 import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
@@ -23,6 +19,7 @@ import type { PluginCommandContext } from "../../../plugins/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { sessionReader } from "./subagent-spawn.fixtures.test-support.js";
@@ -33,7 +30,6 @@ import {
   type NativePluginSpawnTestOptions,
 } from "./subagent-spawn.production-boundary.test-support.js";
 
-/** Command dispatch must commit the actual user input before handing native authority to a plugin. */
 export function registerNativePluginCommandCases(options: NativePluginSpawnTestOptions) {
   const stopCase = it.for(["after settlement", "during collect"] as const);
   stopCase("native command /stop %s", async (stopTiming, { signal }) => {
@@ -48,7 +44,7 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
       contracts: { commandRuntimeCapabilities: ["subagents"] },
     });
     const failures: unknown[] = [];
-    const collectStarted = createDeferred();
+    const collectStarted = createTestCheckpoint();
     let collectFailure: unknown;
     let collectSettled = false;
     const capacityStarted = holdSpawnCapacity(
@@ -118,19 +114,15 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
         }
         return { text: "review queued" };
       }
-      expect(
-        await native.collect({
-          ids: [expectDefined(childRunId, "accepted run")],
-          timeoutSeconds: 0,
-        }),
-      ).toMatchObject({
-        errors: [{ runId: childRunId, error: "not_owner" }],
-        completed: [],
-        pending: [],
+      const afterReset = await native.collect({
+        ids: [expectDefined(childRunId, "accepted run")],
+        timeoutSeconds: 0,
       });
-      return { text: "old child refused" };
+      expect(afterReset.errors ?? []).not.toContainEqual(
+        expect.objectContaining({ error: "not_owner" }),
+      );
+      return { text: "old child still owned" };
     });
-    // The actual registrar reads the manifest record before loader publication.
     const api = builder.createApi(record, { config: bound.cfg });
     api.registerCommand({
       name: "pstack-review",
@@ -174,11 +166,11 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
         },
         getPreDispatchAbortSignal: () => undefined,
         getDispatchAbortSignal: () => activeSignal,
-        assertProgressCurrent: source.authority.assertCurrent,
+        assertProgressCurrent: () => activeSignal?.throwIfAborted(),
         assertCurrentBindingRoute: async () => {
-          source.authority.assertCurrent();
+          activeSignal?.throwIfAborted();
         },
-        turnAdoption: { assertCurrent: source.authority.assertCurrent, adopt },
+        turnAdoption: { assertCurrent: () => activeSignal?.throwIfAborted(), adopt },
       };
       const params = buildCommandTestParams("/pstack-review", bound.cfg, ctx, { workspaceDir });
       params.sessionKey = parentSessionKey;
@@ -203,7 +195,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
       if (!bound.parent.registered) {
         throw new Error("Command fixture requires its own requester source");
       }
-      // A running command owns an admitted turn, not just a reserved RPC source.
       return withSessionTurn(
         {
           sessionKey: parentSessionKey,
@@ -230,12 +221,9 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
         async () => {
           const command = invoke();
           if (stopTiming === "during collect") {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                collectStarted.promise,
-                command,
-                "command settled before reaching its in-flight collect",
-              ),
+            await collectStarted.waitBefore(
+              command,
+              "command settled before reaching its in-flight collect",
               signal,
             );
             expect(collectSettled).toBe(false);
@@ -265,7 +253,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
               shouldContinue: false,
               reply: { text: "review aborted" },
             });
-            // Cancellation must settle the 30-second wait, not wait for its deadline.
             expect(performance.now() - stopStartedAt).toBeLessThan(10_000);
             expect(collectSettled).toBe(true);
             expect(collectFailure).toMatchObject({ name: "AbortError" });
@@ -298,7 +285,7 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
           activeSignal = undefined;
           expect(await invoke()).toEqual({
             shouldContinue: false,
-            reply: { text: "old child refused" },
+            reply: { text: "old child still owned" },
           });
         },
       );

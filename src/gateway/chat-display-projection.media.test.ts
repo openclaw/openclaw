@@ -1,6 +1,7 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as markdown from "../../packages/markdown-core/src/markdown-code-regions.js";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -26,6 +27,9 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages as project } from "./chat-display-projection.js";
 import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "./chat-history-budget.js";
+import { publicSessionMessageText } from "./control-ui-public-session-message.js";
+import { normalizeLiveAssistantBufferedText } from "./live-chat-projector.js";
+import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 import { SessionHistorySseState } from "./session-history-state.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import { readRecentSessionMessagesWithStatsAsync } from "./session-transcript-readers.js";
@@ -62,6 +66,39 @@ function mirror(fields: Record<string, unknown> = {}) {
 }
 const payloadFor = (message: unknown) =>
   projectSessionMessagePayload({ sessionKey: "agent:main:main", message }).payload;
+
+it.each(["scalar", "block"])("bounds %s preview Markdown before parsing managed media", (shape) => {
+  const raw = "MEDIA:./proof.png\n```md\n" + "x".repeat(20_000) + "\n```";
+  const source = assistant({
+    content: shape === "scalar" ? raw : [text(raw)],
+    openclawDelivery: { mediaUrls: ["./proof.png"] },
+  });
+  const scan = vi.spyOn(markdown, "findMarkdownCodeRegions");
+  try {
+    const result = project([source], { maxChars: 128 });
+    expect(scan).toHaveBeenCalled();
+    expect(Math.max(...scan.mock.calls.map(([input]) => input.length))).toBeLessThanOrEqual(146);
+    expect(result[0]).toHaveProperty("__openclaw", {
+      id: "real-answer",
+      truncated: true,
+      reason: "display-cap",
+    });
+    expect(JSON.stringify(result)).toContain("...(truncated)...");
+    expect(JSON.stringify(result)).not.toContain("MEDIA:");
+    expect(source.content).toEqual(shape === "scalar" ? raw : [text(raw)]);
+  } finally {
+    scan.mockRestore();
+  }
+});
+
+it("does not turn a capped blank completion into a visible reply", () => {
+  expect(
+    project([assistant({ content: " ".repeat(128), stopReason: "stop" })], {
+      maxChars: 16,
+    }),
+  ).toEqual([]);
+});
+
 function expectPrepared(source: Record<string, unknown>, content: unknown[]) {
   const before = structuredClone(source);
   const expected = [{ ...source, display: true, content }];
@@ -97,6 +134,23 @@ it("caps commentary captions across an intervening image as one message", () => 
     }),
   );
   expect(source.content[2]).toMatchObject({ text: "B".repeat(20) });
+});
+
+it("keeps the delivered reply, not the model's tagged silent final", () => {
+  const delivered = mirror({
+    openclawDeliveryMirror: {
+      kind: "message-tool-source-reply",
+      sourceTurnId: "turn",
+      final: true,
+    },
+  });
+  const raw = "<think>Already sent.</think><final>NO_REPLY</final>";
+  const source = assistant({ content: [text(raw)], __openclaw: { runId: "turn" } });
+  expect(project([delivered, source])).toEqual([delivered]);
+  expect(payloadFor(source)).toBeUndefined();
+  expect(project([assistant({ content: "<final>NO_REPLY</final>" })])).toEqual([]);
+  expect(project([{ ...source, display: true }])).toEqual([{ ...source, display: true }]);
+  expectPrepared(assistant({ content: [text("<final>NO_REPLY\nREADY</final>")] }), [text("READY")]);
 });
 
 it("preserves nontext content beside control-looking text", () => {
@@ -163,7 +217,7 @@ it("prepares raw prefixes before the display cap and preserves prepared or forwa
   }
 });
 
-describe("commentary group visibility", () => {
+describe.each([undefined, "stop", "length"])("commentary group visibility (%s)", (stopReason) => {
   const progress = "Visible progress";
   const keyed = phased(progress, "commentary", "progress");
   const unkeyed = phased("Hidden thought", "commentary");
@@ -175,6 +229,7 @@ describe("commentary group visibility", () => {
   const facts = [{ url: "/media/proof.png", contentType: "image/png" }];
   type Visibility = [string, unknown[], string[], number, number, string?, typeof facts?];
   it.each<Visibility>([
+    ["keyed text only", [keyed], [progress], 0, 0],
     ["visible siblings", [control, image, tool, final], [controls, "Final reply"], 1, 1],
     ["media facts", [control], [controls], 0, 0, undefined, facts],
     ["unkeyed media", [text("Image caption"), image], ["Image caption"], 1, 0, "commentary"],
@@ -182,6 +237,7 @@ describe("commentary group visibility", () => {
     ["inherited phases", inheritedContent, [progress], 1, 1, "commentary"],
   ])("keeps visibility scoped to %s", (_name, content, texts, images, tools, phase, mediaFacts) => {
     const source = assistant({
+      ...(stopReason ? { stopReason } : {}),
       ...(phase ? { phase } : {}),
       content,
       __openclaw: { id: "row-identity", ...(mediaFacts ? { media: mediaFacts } : {}) },
@@ -204,6 +260,33 @@ describe("commentary group visibility", () => {
   });
 });
 
+it.each(["stop", "length"])(
+  "preserves completed commentary visibility authority (%s)",
+  (stopReason) => {
+    const progress = "Visible progress";
+    for (const [final, fields, expected] of [
+      ["", {}, [progress]],
+      ["NO_REPLY", {}, []],
+      ["NO_REPLY", { display: true }, [progress, "NO_REPLY"]],
+      ["Final reply", { display: false }, []],
+    ] as const) {
+      const source = assistant({
+        ...fields,
+        stopReason,
+        content: [phased(progress, "commentary", "progress"), finalText(final)],
+      });
+      const original = structuredClone(source);
+      const projected = project([source], { includeCommentaryFallbacks: true });
+      expect(
+        projected.flatMap((row) => row.content).map((block) => asOptionalRecord(block)?.text),
+      ).toEqual(expected);
+      expect(projected).toHaveLength(expected.length);
+      expect(project(projected, { includeCommentaryFallbacks: true })).toEqual(projected);
+      expect(source).toEqual(original);
+    }
+  },
+);
+
 it("preserves error-turn media after a later reply", () => {
   const question = user("hello");
   const failed = assistant({
@@ -221,6 +304,21 @@ it("preserves error-turn media after a later reply", () => {
 
 const managedUrl = "./attachment-catalog-tiny/demo.jpg";
 const delivery = { mediaUrls: [managedUrl] };
+it.each(["\u00a0**MEDIA:deliveries/clip.mp4", "`\u00a0MEDIA:deliveries/clip.mp4"])(
+  "holds an unfinished wrapped MEDIA path with Unicode whitespace: %s",
+  (line) => {
+    expect(normalizeLiveAssistantBufferedText(`Video\n${line}`).trimEnd()).toBe("Video");
+  },
+);
+
+it("hides a managed relative MEDIA line with emphasis before the attachment arrives", () => {
+  const source = assistant({
+    openclawDelivery: delivery,
+    content: [text(`Video\n**MEDIA:${managedUrl}**\nLearned`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Video\nLearned")] });
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",
@@ -274,6 +372,27 @@ describe("correlated channel mirrors in Gateway history", () => {
       openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))),
       scope.sessionId,
     );
+
+  it("projects stored wrapped media without rewriting the original transcript", async () => {
+    const caption = "Playback copy";
+    const example = "```md\n**MEDIA:deliveries/example.mp4**\n```";
+    const raw = `${caption}\n**MEDIA:deliveries/clip.mp4**\n${example}`;
+    await appendAssistant("wrapped", [text(raw)], 1000);
+    const before = storedRows();
+    const history = await readRecentSessionMessagesWithStatsAsync(scope, { maxMessages: 20 });
+    expect(history.messages).toHaveLength(1);
+    const message = asOptionalRecord(history.messages[0]);
+    expect(message).toBeDefined();
+    if (!message) {
+      throw new Error("Stored attachment message missing");
+    }
+    expect(message.content).toEqual([text(raw)]);
+    expect(sessionFileAttachmentMessage(message, new Map())?.content).toEqual([
+      text("MEDIA:deliveries/clip.mp4"),
+    ]);
+    expect(publicSessionMessageText(message)).toBe(`${caption}\n${example}`);
+    expect(storedRows()).toEqual(before);
+  });
 
   it("hides new correlated mirrors while preserving old bytes and distinct identical turns", async () => {
     const oldThinking = thinking("Checking the old timetable.");
@@ -346,7 +465,7 @@ describe("channel mirror display controls", () => {
     ],
     ["mirror attachment", [assistant(), attachedMirror], [{}, withAttachment]],
     ["forwarded content", [forwarded, mirror()], [forwardedReply, { model: "delivery-mirror" }]],
-    ["legacy identity", [legacy, fieldless], [{ __openclaw: identity }]],
+    ["legacy identity", [legacy, fieldless], [{ content: reply, __openclaw: identity }]],
   ])("preserves the mirror boundary for %s", (_name, messages, expected) => {
     const displayed = project(messages);
     expect(displayed).toHaveLength(expected.length);

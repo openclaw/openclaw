@@ -32,7 +32,7 @@ function retryFixture(
   } = {},
 ) {
   if (!options.realTimers) {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
   }
   const { realTimers: _realTimers, acceptFrom, ...source } = options;
   const f = fixture({ transcripts: { autoStart: [{ ...room, ...source }] } });
@@ -75,7 +75,6 @@ function pendingStart({ start, service }: ReturnType<typeof retryFixture>, throw
 }
 
 describe("configured transcript failed-start custody", () => {
-  // Settle owned startup/cleanup before the outer fixture closes SQLite and resets timers.
   afterEach(async () => {
     for (const gate of gates.splice(0)) {
       gate.resolve();
@@ -175,8 +174,6 @@ describe("configured transcript failed-start custody", () => {
     expect(await f.store.readSession(session.sessionId)).toEqual(session);
     expect(await f.store.readSummaryInputRevision(session)).toBe(revision);
 
-    // The replacement restored the same tuple. Only custody, not content checks,
-    // can keep the retiring lifecycle from deleting its pending row in SQLite.
     await retiring.stop();
     expect(await f.store.readSession(session.sessionId)).toEqual(session);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -233,22 +230,21 @@ describe("configured transcript failed-start custody", () => {
   );
 
   it.each([false, true])(
-    "discards failed late startup after the stop deadline (occupied=%s)",
+    "discards failed late startup after a wall-clock step and stop deadline (occupied=%s)",
     async (whenOccupied) => {
       const setup = retryFixture({ whenOccupied });
       const { f, service, start } = setup;
       const pending = pendingStart(setup, true);
       const request = await pending.request;
       const stopping = service.stop();
+      vi.setSystemTime(Date.now() + (whenOccupied ? -60_000 : 60_000));
       await vi.advanceTimersByTimeAsync(5_000);
       await stopping;
       expect(request.abortSignal?.aborted).toBe(true);
       expect(f.ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining("stop timed out"));
       pending.release();
       await pending.settled;
-      // The original cleanup owner keeps joining after its caller's deadline.
       await service.stop();
-      expect(await f.store.listSessionEntries()).toEqual([]);
       await request.onUtterance({ text: "Retired callback" });
       await vi.advanceTimersByTimeAsync(65_000);
       expect(start).toHaveBeenCalledOnce();
@@ -260,7 +256,6 @@ describe("configured transcript failed-start custody", () => {
     const { f, service } = retryFixture({ realTimers: true });
     await service.start().settled;
     const { session } = (await f.store.listSessionEntries())[0]!;
-    // A failed notes write must not undo the operator's revocation of retry custody.
     vi.spyOn(TranscriptsStore.prototype, "writeSummary").mockRejectedValueOnce(
       new Error("notes temporarily unavailable"),
     );

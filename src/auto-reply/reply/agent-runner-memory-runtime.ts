@@ -6,12 +6,34 @@ import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../../agents/model-context-window.js";
 import { isCliRuntimeAliasForProvider } from "../../agents/model-runtime-aliases.js";
 import { isCliProvider } from "../../agents/model-selection.js";
+import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-status.js";
 import { resolvePersistedSessionRuntimeId } from "../../agents/session-runtime-compat.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { resolveProjectedSessionContextTokens } from "../../config/sessions/context-token-provenance.js";
+import { isExplicitChatFork } from "../../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import type { FollowupRun } from "./queue.js";
+
+export function shouldEstimatePreflightTranscript(
+  entry: SessionEntry,
+  key: string | undefined,
+  runtimeId: string,
+  freshTokens: number | undefined,
+): boolean {
+  return (
+    freshTokens === undefined &&
+    !(
+      runtimeId === "openclaw" &&
+      key !== undefined &&
+      entry.forkSource !== undefined &&
+      entry.forkSource.entryId === undefined &&
+      isExplicitChatFork(key, entry.createdVia, entry.spawnDepth)
+    )
+  );
+}
 
 type FollowupRuntimeParams = {
   cfg: OpenClawConfig;
@@ -27,6 +49,34 @@ type FollowupRuntimeParams = {
   sessionKey?: string;
   agentHarnessId?: string;
 };
+
+export async function resolveMemoryFlushSandbox(
+  params: Pick<
+    MemoryFlushRunParams,
+    "cfg" | "followupRun" | "sessionKey" | "runtimePolicySessionKey"
+  >,
+  assertCurrent: () => void,
+) {
+  if (!params.sessionKey) {
+    return { writable: true, toolPolicy: undefined };
+  }
+  return await withSandboxRuntimeStatusInWorker(
+    {
+      cfg: params.cfg,
+      agentId: params.followupRun.run.agentId,
+      sessionKey: params.sessionKey,
+      classificationSessionKey:
+        params.runtimePolicySessionKey ?? params.followupRun.run.runtimePolicySessionKey,
+    },
+    { env: process.env, cwd: process.cwd(), assertCurrent },
+    async ({ sandboxed, toolPolicy, workspaceAccess: access, classificationAgentId: agentId }) => ({
+      writable:
+        !sandboxed ||
+        (access ?? resolveSandboxConfigForAgent(params.cfg, agentId).workspaceAccess) === "rw",
+      toolPolicy: sandboxed ? toolPolicy : undefined,
+    }),
+  );
+}
 
 export function followupUsesCliRuntime(params: FollowupRuntimeParams, runtimeId: string): boolean {
   const provider = params.followupRun.run.provider;
@@ -58,7 +108,6 @@ export function resolveFollowupAgentRuntimeId(params: FollowupRuntimeParams): st
     provider: params.followupRun.run.provider,
     modelId: params.followupRun.run.model,
     agentId: params.followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg),
-    // Model/runtime selection belongs to execution; sandbox policy has its own classification key.
     sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
     sessionEntry: matchingSessionEntry,
   });
@@ -68,8 +117,6 @@ export function followupOwnsNativeCompaction(
   params: FollowupRuntimeParams,
   runtimeId: string,
 ): boolean {
-  // Backends that persist resumable native transcripts must remain the sole
-  // compaction owner; OpenClaw maintenance would corrupt that runtime state.
   return (
     resolveCliBackendConfig(runtimeId, params.cfg, {
       agentId: params.followupRun.run.agentId,
@@ -116,7 +163,6 @@ export function resolveFollowupContextTokens(
     modelContextTokens: catalogModel?.contextTokens,
     fallbackContextTokens: catalogModel?.contextWindow,
     allowAsyncLoad: false,
-    // Maintenance consumes this run's admitted catalog, never another route's cache.
     allowCacheLookup: false,
   });
   const projected =
@@ -134,58 +180,4 @@ export function resolveFollowupContextTokens(
   return profile.contextWindow && profile.contextTokens
     ? Math.min(projected, profile.contextTokens)
     : projected;
-}
-
-export async function defersTokenCompactionToChatGPTBoundary(
-  run: FollowupRun["run"],
-): Promise<boolean> {
-  const [
-    { getPreparedRuntimeAuthProfileStoreSnapshot },
-    { prepareAgentRuntimeAuth },
-    { resolvePreparedExtraParams },
-    { isChatGPTV2CompactionEligible },
-  ] = await Promise.all([
-    import("../../agents/auth-profiles.js"),
-    import("../../agents/runtime-plan/prepare-auth.js"),
-    import("../../agents/embedded-agent-runner/extra-params.js"),
-    import("../../agents/embedded-agent-runner/run/chatgpt-v2-compaction.js"),
-  ]);
-  // Reuse the attempt's route planner with lifecycle-published metadata only.
-  // Maintenance must not load secrets or refresh credentials.
-  let route;
-  try {
-    route = prepareAgentRuntimeAuth({
-      provider: run.provider,
-      modelId: run.model,
-      config: run.config,
-      agentId: run.agentId,
-      agentDir: run.agentDir,
-      workspaceDir: run.workspaceDir,
-      authProfileStore: getPreparedRuntimeAuthProfileStoreSnapshot(run.agentDir),
-      sessionAuthProfileId: run.authProfileId,
-      sessionAuthProfileSource: run.authProfileIdSource,
-      harnessId: "openclaw",
-    }).plan.modelRoute;
-  } catch {
-    // A missing or stale route snapshot retains ordinary reply maintenance.
-    return false;
-  }
-  return (
-    route !== undefined &&
-    isChatGPTV2CompactionEligible({
-      config: run.config,
-      model: route,
-      extraParams: resolvePreparedExtraParams({
-        cfg: run.config,
-        provider: run.provider,
-        modelId: run.model,
-        agentId: run.agentId,
-        agentDir: run.agentDir,
-        workspaceDir: run.workspaceDir,
-      }),
-      compactionEnabled: run.config.agents?.defaults?.compaction?.enabled !== false,
-      // Native Responses always replays checkpoints, independent of credentials.
-      compactionReplayEnabled: true,
-    })
-  );
 }

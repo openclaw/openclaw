@@ -103,7 +103,7 @@ it("normalizes metadata without retaining bytes, URLs, or unknown fields", () =>
   const placement = { showOnNewSession: false, showInSessions: true, visibility: 0.2 };
   expect(selectBackgroundSource(replacement, { ...custom, ...placement })).toMatchObject(placement);
   expect(DEFAULT_BACKGROUND_PREFERENCE).toMatchObject({
-    source: { kind: "theme" },
+    source: { kind: "none" },
     showInSessions: true,
   });
   expect(selectBackgroundSource({ kind: "theme" }).showInSessions).toBe(true);
@@ -256,7 +256,6 @@ it("adopts atomic upload and removal receipts without another profile write", as
 
 it("does not adopt an old upload receipt over pending or already-acknowledged newer intent", () => {
   writer = createServerPrefsWriter(request, scope, false);
-  // A newer saved local intent is enough to fence the receipt even without an outbox key.
   patchSettings({ background: none });
   Object.assign(writer.state.client!, { connected: true });
   expect(adopt(custom)).toBe(false);

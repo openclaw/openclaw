@@ -3,12 +3,14 @@ import process from "node:process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestCommandAliasOwnerInRegistry } from "../plugins/manifest-command-aliases.js";
+import type * as ProcessSupervisorModule from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv } from "../test-utils/env.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
 import { resolveGatewayCommandPath } from "./gateway-run-argv.js";
 import {
   isGatewayRunFastPathArgv,
+  resolveBareRootLaunchPolicy,
   resolveMissingPluginCommandMessage,
   shouldUseRootHelpFastPath,
 } from "./run-main-policy.js";
@@ -17,12 +19,18 @@ import { runCli } from "./run-main.js";
 const cliArgs = (...args: string[]) => ["node", "openclaw", ...args];
 vi.mock("node:process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:process")>()),
-  // Stock Bun cannot clear its nonconfigurable native exitCode accessor after help sets zero.
   default: Object.create(globalThis.process, {
     exitCode: { value: undefined, writable: true, enumerable: true, configurable: true },
   }),
 }));
 const runGatewayCommand = vi.hoisted(() => vi.fn());
+const supervisorSpawn = vi.hoisted(() =>
+  vi.fn(async () => ({
+    cancel: vi.fn(),
+    wait: async () => ({ exitCode: 0, exitSignal: null }),
+    waitForExtinction: async () => {},
+  })),
+);
 const sqliteAdmission = vi.hoisted(() => ({
   initialize: vi.fn<() => Promise<void>>().mockResolvedValue(),
   selectGatewayEnvironment: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
@@ -32,8 +40,10 @@ vi.mock("../infra/sqlite-runtime-initialize.js", async (importOriginal) => ({
   initializeSqliteRuntime: sqliteAdmission.initialize,
 }));
 vi.mock("./gateway-cli/run.js", () => ({ runGatewayCommand }));
-// Keep Commander parsing independent of native startup; run-main.exit and
-// command-execution-startup tests own bootstrap and admission behavior.
+vi.mock("../process/supervisor/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof ProcessSupervisorModule>()),
+  getProcessSupervisor: () => ({ spawn: supervisorSpawn }),
+}));
 vi.mock("./gateway-cli/pre-bootstrap.js", () => ({
   selectGatewayRunEnvironment: sqliteAdmission.selectGatewayEnvironment,
   prepareGatewayRunBootstrap: async () => false,
@@ -63,6 +73,7 @@ describe("CLI host admission and Gateway fast-path parsing", () => {
   beforeEach(() => {
     process.exitCode = undefined;
     runGatewayCommand.mockClear();
+    supervisorSpawn.mockClear();
     sqliteAdmission.initialize.mockReset().mockResolvedValue();
     sqliteAdmission.selectGatewayEnvironment.mockClear();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -91,6 +102,34 @@ describe("CLI host admission and Gateway fast-path parsing", () => {
       await starting;
     }
     expect(sqliteAdmission.selectGatewayEnvironment).toHaveBeenCalledOnce();
+    expect(runGatewayCommand).toHaveBeenCalledOnce();
+  });
+
+  it.each([["gateway"], ["gateway", "run"]])(
+    "keeps the Windows task supervisor free of SQLite and Gateway state startup: %j",
+    async (...args) => {
+      vi.spyOn(globalThis.process, "platform", "get").mockReturnValue("win32");
+      sqliteAdmission.initialize.mockRejectedValueOnce(
+        new Error("Windows task supervisor entered SQLite startup"),
+      );
+      const argv = globalThis.process.argv;
+      globalThis.process.argv = cliArgs(...args, "--task-supervisor");
+      try {
+        await runCli(globalThis.process.argv);
+      } finally {
+        globalThis.process.argv = argv;
+      }
+      expect(sqliteAdmission.initialize).not.toHaveBeenCalled();
+      expect(sqliteAdmission.selectGatewayEnvironment).not.toHaveBeenCalled();
+      expect(supervisorSpawn).toHaveBeenCalledOnce();
+      expect(runGatewayCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not treat a Gateway option value as the task-supervisor flag", async () => {
+    await runCli(cliArgs("gateway", "--token=--task-supervisor"));
+    expect(supervisorSpawn).not.toHaveBeenCalled();
+    expect(sqliteAdmission.initialize).toHaveBeenCalledOnce();
     expect(runGatewayCommand).toHaveBeenCalledOnce();
   });
 
@@ -163,11 +202,24 @@ describe("root startup policy", () => {
   it("uses root help only for root invocations and aliases", () => {
     expect(shouldUseRootHelpFastPath(cliArgs("--help"))).toBe(true);
     expect(shouldUseRootHelpFastPath(cliArgs("help", "--help"))).toBe(true);
-    expect(shouldUseRootHelpFastPath(cliArgs("tools", "--help"))).toBe(true);
+    expect(shouldUseRootHelpFastPath(cliArgs("tools", "--help"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("status", "--help"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("--help", "status"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("help", "gateway"))).toBe(false);
   });
+});
+
+it.each([undefined, "work", "dev", "default"])("scopes recovery to profile %s", (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  const cli = profile ? `openclaw --profile ${profile}` : "openclaw";
+  const onboarding = (classic: boolean) =>
+    resolveBareRootLaunchPolicy({ kind: "onboarding", classic }).ttyMessage;
+  const resolveCommandAliasOwner = () => ({ name: "workboard", pluginId: "workboard" });
+  const plugin = resolveMissingPluginCommandMessage("workboard", {}, { resolveCommandAliasOwner });
+  expect.soft(onboarding(false)).toContain(`${cli} onboard --non-interactive --accept-risk ...`);
+  expect.soft(onboarding(true)).toContain(`${cli} doctor --fix`);
+  expect.soft(plugin).toContain(`${cli} plugins enable workboard`);
 });
 
 describe("plugin command policy", () => {

@@ -50,7 +50,6 @@ export class PlaceBrowserState {
     this.loading = Boolean(split && !this.draftInLoadedDirectory());
     if (split && this.loading) {
       const requestId = this.token;
-      // Mark loading before the debounce so an unloaded directory never flashes "no matches".
       this.readCompletion = new Promise((resolve) => {
         this.timer = globalThis.setTimeout(() => {
           this.timer = undefined;
@@ -103,7 +102,6 @@ export class PlaceBrowserState {
 
   async activate(): Promise<void> {
     const path = this.usablePath();
-    // A relative draft still shows the loaded listing; its highlight must not stand in for the draft.
     if (path === null) {
       return;
     }
@@ -130,7 +128,6 @@ export class PlaceBrowserState {
   }
 
   private cancelPending() {
-    // Retire in-flight responses immediately, including while the next load is still debouncing.
     this.token += 1;
     globalThis.clearTimeout(this.timer);
     this.timer = undefined;
@@ -152,22 +149,26 @@ export class PlaceBrowserState {
       if (mode !== "typing" && this.draft === draftAtRequest) {
         this.draft = listing.path;
       }
-      // Typed loads keep the requested spelling. A different Gateway-canonicalized write-scope
-      // symlink path intentionally shows "No matching folders" instead of children.
       this.activeIndex = -1;
       this.onListing?.(listing);
     } catch (error) {
       if (requestId !== this.token) {
         return null;
       }
-      // Typed directories may be incomplete; only explicit navigation reports a hard failure.
       if (mode === "initial" && path && isMissingFolderError(error)) {
         this.draft = "";
         return await this.load(undefined, "navigation", requestId);
       } else if (mode !== "typing") {
-        return readMissingScopeError(error)?.missingScope
+        const missingScope = readMissingScopeError(error)?.missingScope;
+        return missingScope === "operator.admin"
           ? t("newSession.browseRequiresAdmin")
-          : t("newSession.browserLoadFailed");
+          : missingScope === "operator.write"
+            ? t("newSession.browseRequiresWrite")
+            : missingScope === "operator.read"
+              ? t("newSession.browseRequiresRead")
+              : missingScope
+                ? t("newSession.browseAccessDenied")
+                : t("newSession.browserLoadFailed");
       }
     } finally {
       if (requestId === this.token) {

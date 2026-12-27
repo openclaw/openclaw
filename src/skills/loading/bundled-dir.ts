@@ -31,7 +31,6 @@ export function resolveBundledSkillsDir(
     return override;
   }
 
-  // bun --compile: ship a sibling `skills/` next to the executable.
   try {
     const execPath = opts.execPath ?? process.execPath;
     const execDir = path.dirname(execPath);
@@ -39,11 +38,8 @@ export function resolveBundledSkillsDir(
     if (fs.existsSync(sibling)) {
       return sibling;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 
-  // npm/dev: resolve `<packageRoot>/skills` relative to this module.
   try {
     const moduleUrl = opts.moduleUrl ?? import.meta.url;
     const moduleDir = path.dirname(fileURLToPath(moduleUrl));
@@ -72,9 +68,7 @@ export function resolveBundledSkillsDir(
       }
       current = next;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 
   return undefined;
 }

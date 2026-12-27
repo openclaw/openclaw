@@ -57,6 +57,7 @@ vi.mock("./node-worker-workspace.js", () => ({
   },
 }));
 
+// mock-isolation: lifecycle tests control plugin activity and availability without loading host plugins.
 vi.mock("./plugin-node-host.js", () => ({
   ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
   hasRegisteredNodeHostCommandActiveWork: mocks.pluginHasActiveWork,
@@ -67,12 +68,12 @@ vi.mock("./plugin-node-host.js", () => ({
     commands: ["test.duplex"],
     nodePluginTools: [],
   })),
+  watchRegisteredNodeHostCommandAvailability: vi.fn(() => async () => {}),
 }));
 
 // mock-isolation: runtime lifecycle tests have no host skills to discover.
 vi.mock("./skills.js", () => ({ scanNodeHostedSkills: vi.fn(() => []) }));
 
-// Retain local bindings after mock registration for Vitest's export transform.
 const { prepareNodeHostRuntime } = await import("./runtime.js");
 export { mocks };
 
@@ -99,23 +100,30 @@ export function createNodeHostClient(
 
 export async function startRuntime(
   client: NodeHostClient = createNodeHostClient(async () => ({ bins: [] })),
+  options: Pick<
+    Parameters<Awaited<ReturnType<typeof prepareNodeHostRuntime>>["start"]>[0],
+    "onManifestChanged"
+  > = {},
 ) {
   const prepared = await prepareNodeHostRuntime({
     config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled: true } } },
     env: { PATH: "/usr/bin" },
     enableAgentRuns: true,
   });
-  return prepared.start({ client });
+  return prepared.start({ client, ...options });
 }
 
 export function holdInvoke() {
   let context: { pluginCommandIo?: OpenClawPluginNodeHostCommandIo; signal?: AbortSignal } = {};
   const held = createDeferred();
+  const entered = createDeferred();
   mocks.handleInvoke.mockImplementationOnce(async (...args: unknown[]) => {
     context = args[4] as typeof context;
+    entered.resolve();
     await held.promise;
   });
   return {
+    entered: entered.promise,
     get io() {
       return context.pluginCommandIo;
     },

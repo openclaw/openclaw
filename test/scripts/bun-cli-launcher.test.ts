@@ -107,13 +107,11 @@ else { process.stdout.write(JSON.stringify(process.argv.slice(2))); process.exit
   it("preserves literal path bytes after released relocation", () => {
     const component = '$store `literal` "double" back\\slash apostrophe\'s two words *glob*';
     const target = fixture(component, "bunPath");
-    // A POSIX argv probe avoids Node's separate ESM restriction on backslash filenames.
     fs.writeFileSync(target.bunPath, '#!/bin/sh\n[ -f "$1" ] || exit 98\nprintf \'%s\\0\' "$@"\n', {
       mode: 0o755,
     });
     const content = render(target);
     const liveRoot = join(target.root, `live ${component}`);
-    // Published 2026.9.7 relocates raw sourceRoot + '/' bytes before retiring staging.
     fs.writeFileSync(target.path, content.replaceAll(`${target.packageRoot}/`, `${liveRoot}/`), {
       mode: 0o755,
     });
@@ -256,6 +254,9 @@ describe.skipIf(process.platform === "win32")("packaged Bun launcher lifecycle",
     const target = fixture("", "entryPath", true);
     const params = packageParams(target);
     postinstall(params);
+    expect(lifecycle.probeNode).toHaveBeenCalledWith(
+      expect.objectContaining({ allowUnavailableNodeFallback: true }),
+    );
     expect(inspect(target).state).toBe("current");
     const updatedBun = join(target.root, "updated-bun");
     params.env.OPENCLAW_PACKAGE_BUN_LAUNCHER = updatedBun;

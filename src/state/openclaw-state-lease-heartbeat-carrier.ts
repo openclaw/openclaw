@@ -11,17 +11,21 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   LEASE_CONTENTION_RETRY_MS,
+  LEASE_HEARTBEAT_START_TIMEOUT_MS,
+  leaseHeartbeatStartupPhase as startupPhase,
+  leaseHeartbeatState as state,
   type LeaseHeartbeatReply,
   type LeaseHeartbeatWorkerData,
 } from "./openclaw-state-lease-heartbeat-shared.js";
 
-type CarrierReply = LeaseHeartbeatReply | { closed: true } | { startupError: string } | null;
+type CarrierReply = LeaseHeartbeatReply | { startupError: string } | null;
 type Member = {
   channel: Worker | MessagePort;
   closed: ReturnType<typeof createDeferredCore<number>>;
   message?: (reply: CarrierReply) => void;
   failure?: (error: unknown, exitCode?: number, registrationClosed?: boolean) => void;
   stopping: boolean;
+  stopListening(): void;
 };
 type Carrier = {
   worker: Worker;
@@ -36,7 +40,6 @@ const carriers = resolveGlobalSingleton(
   () => new Map<string, Carrier>(),
 );
 
-/** Independent leases share native scheduling, never their ownership or expiry. */
 export function acquireLeaseHeartbeatCarrier(params: {
   key: string;
   data: LeaseHeartbeatWorkerData;
@@ -55,20 +58,25 @@ export function acquireLeaseHeartbeatCarrier(params: {
     const owned = carrier;
     void owned.online.promise.catch(() => {});
     carriers.set(params.key, owned);
-    worker.once("online", () => owned.online.resolve());
-    worker.once("error", (error) => {
+    const onOnline = () => owned.online.resolve();
+    const onError = (error: unknown) => {
       owned.online.reject(error);
       for (const member of owned.members) {
         member.failure?.(error);
       }
-    });
+    };
+    worker.once("online", onOnline);
+    worker.once("error", onError);
     worker.once("exit", (code) => {
+      worker.off("online", onOnline);
+      worker.off("error", onError);
       owned.exitCode = code;
       owned.online.reject(new Error("State lease heartbeat carrier exited before startup"));
       if (carriers.get(params.key) === owned) {
         carriers.delete(params.key);
       }
       for (const member of owned.members) {
+        member.stopListening();
         member.failure?.(
           new Error(`State lease heartbeat carrier exited (exitCode=${code})`),
           code,
@@ -82,10 +90,15 @@ export function acquireLeaseHeartbeatCarrier(params: {
   }
   const owned = carrier;
   const ports = primary ? undefined : new MessageChannel();
+  let closeFailure: ReturnType<typeof createDeferredCore<never>> | undefined;
   const member: Member = {
     channel: ports?.port1 ?? owned.worker,
     closed: createDeferredCore<number>(),
     stopping: false,
+    stopListening() {
+      member.channel.off("message", receive);
+      ports?.port1.off("close", closed);
+    },
   };
   owned.members.add(member);
   const stopCarrier = () => {
@@ -94,8 +107,6 @@ export function acquireLeaseHeartbeatCarrier(params: {
         carriers.delete(params.key);
       }
       owned.stopping = (async () => {
-        // Closed members admit no new SQLite work. Join the in-flight operation:
-        // terminating inside a native write can strand its connection's write lock.
         const progress = new BigInt64Array(owned.renewalProgress);
         let observed = Atomics.load(progress, 0);
         while (observed % 2n === 1n && owned.exitCode === undefined) {
@@ -114,7 +125,7 @@ export function acquireLeaseHeartbeatCarrier(params: {
     if (!owned.members.delete(member)) {
       return;
     }
-    member.channel.off("message", receive);
+    member.stopListening();
     if (!member.stopping) {
       member.failure?.(new Error("State lease heartbeat registration closed"), undefined, true);
     }
@@ -124,21 +135,29 @@ export function acquireLeaseHeartbeatCarrier(params: {
       member.closed.resolve(0);
     }
   };
-  const receive = (reply: CarrierReply) => {
+  const receive = (reply: CarrierReply | { closed: true } | { closeError: string }) => {
     if (primary && receiveWorkerMemoryPort(owned.worker, reply)) {
       return;
     }
     if (ports) {
       recordWorkerMessage("lifecycle", "from_worker");
     }
+    // The primary acknowledges close on the same channel as renewal failures,
+    // so teardown cannot detach the listener before the SQLite cause arrives.
     if (reply && "closed" in reply) {
       closed();
-    } else if (reply && "startupError" in reply && member.stopping) {
-      // A failed native close cannot strand this lease or leave shared custody uncertain.
-      void stopCarrier().catch(member.closed.reject);
-    } else {
-      member.message?.(reply);
+      return;
     }
+    if (reply && "closeError" in reply) {
+      const error = new Error(reply.closeError);
+      if (closeFailure) {
+        closeFailure.reject(error);
+      } else {
+        member.failure?.(error);
+      }
+      return;
+    }
+    member.message?.(reply);
   };
   member.channel.on("message", receive);
   ports?.port1.once("close", closed);
@@ -147,11 +166,13 @@ export function acquireLeaseHeartbeatCarrier(params: {
     try {
       owned.worker.postMessage({ registration: params.data, port: ports.port2 }, [
         params.data.databaseAdmissionPort,
+        params.data.lossPort,
         ...postgresPoolTransferList(params.data.postgresPool),
         ports.port2,
       ]);
     } catch (error) {
       owned.members.delete(member);
+      member.stopListening();
       ports.port1.close();
       ports.port2.close();
       throw error;
@@ -177,18 +198,36 @@ export function acquireLeaseHeartbeatCarrier(params: {
         recordWorkerMessage("lifecycle", "to_worker");
       }
     },
-    close(): Promise<number> {
+    async close(): Promise<number> {
       member.stopping = true;
-      if (owned.members.size === 0 || (owned.members.size === 1 && owned.members.has(member))) {
-        return stopCarrier();
-      }
-      if (owned.members.has(member)) {
-        member.channel.postMessage({ close: true }, []);
-        if (ports) {
-          recordWorkerMessage("lifecycle", "to_worker");
+      // Cancellation is visible before entry. Once the worker has entered, its
+      // connection must go through the close guard before we can terminate it.
+      const registered = owned.members.has(member);
+      const terminate =
+        owned.members.size === 0 ||
+        (registered &&
+          owned.members.size === 1 &&
+          Atomics.load(new BigInt64Array(params.data.shared), state.startupPhase) ===
+            startupPhase["entry-not-observed"]);
+      const failure = createDeferredCore<never>();
+      closeFailure = failure;
+      const deadline = setTimeout(() => {
+        failure.reject(new Error("State lease heartbeat database close timed out"));
+      }, LEASE_HEARTBEAT_START_TIMEOUT_MS);
+      try {
+        if (registered && !terminate) {
+          member.channel.postMessage({ close: true }, []);
+          if (ports) {
+            recordWorkerMessage("lifecycle", "to_worker");
+          }
         }
+        // A retry after the last acknowledgement still owes the same worker exit.
+        const settled = terminate ? stopCarrier() : member.closed.promise;
+        return await Promise.race([settled, failure.promise]);
+      } finally {
+        clearTimeout(deadline);
+        closeFailure = undefined;
       }
-      return member.closed.promise;
     },
   };
 }

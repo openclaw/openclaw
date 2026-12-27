@@ -47,7 +47,6 @@ it.each([false, true])(
         plugins: { allow: [id], load: { paths: [root] }, slots: { memory: "none" } },
       };
       mocks.config.mockReturnValue(cfg);
-      // Copy-owner tests cover fs-safe translation; Doctor consumes this capture boundary.
       const copy = pluginSourceFiles.copyPluginSourceFile;
       vi.spyOn(pluginSourceFiles, "copyPluginSourceFile").mockImplementation((...args) => {
         if (args[0] === source) {
@@ -80,7 +79,6 @@ it.each([false, true])(
       );
       expect(runtime.error.mock.calls.flat().join("\n")).toContain(source);
       expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
-      // A later invocation must not inherit released inspection failures.
       mocks.runContributions.mockResolvedValue(undefined);
       runtime.exit.mockClear();
       runtime.error.mockClear();
@@ -90,3 +88,43 @@ it.each([false, true])(
     });
   },
 );
+
+it("keeps an advisory plugin warning nonfatal", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    stubDoctorEnv({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" });
+    mocks.packageRoot.mockReturnValue(undefined);
+    mocks.outro.mockClear();
+    const id = "doctor-warning-fixture";
+    const root = state.statePath("plugin");
+    await state.writeText(
+      "plugin/index.cjs",
+      `module.exports = { id: "${id}", register(api) {
+        api.registerTool({
+          name: "metadata",
+          label: "Metadata",
+          description: "Store metadata",
+          parameters: { type: "object", properties: { payload: { type: "object" } } },
+          execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+        });
+      } };`,
+    );
+    await state.writeJson("plugin/openclaw.plugin.json", {
+      id,
+      configSchema: { type: "object", properties: {} },
+      contracts: { tools: ["metadata"] },
+    });
+    const cfg = {
+      plugins: { allow: [id], load: { paths: [root] }, slots: { memory: "none" } },
+    };
+    mocks.config.mockReturnValue(cfg);
+    mocks.runContributions.mockImplementation(async () => {
+      const registry = loadPluginRegistryHandle({ config: cfg, cache: false });
+      expect(registry.diagnostics).toMatchObject([{ level: "warn", pluginId: id }]);
+      await disposePluginRegistryInstances(registry);
+    });
+    const runtime = createDoctorRuntime();
+    await doctorCommand(runtime, { nonInteractive: true });
+    expect([runtime.exit.mock.calls, runtime.error.mock.calls]).toEqual([[], []]);
+    expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
+  });
+});

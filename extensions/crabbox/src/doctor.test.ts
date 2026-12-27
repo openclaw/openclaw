@@ -101,7 +101,7 @@ describe("Crabbox worker doctor", () => {
               target: "sandbox",
               ocPath: "plugins.entries.crabbox.config.sandbox.binary",
               message: expect.stringContaining("Crabbox sandbox uses outdated Crabbox 0.76.0"),
-              requirement: "Crabbox 0.79.2 or newer",
+              requirement: outdated.requirement,
             }
           : kind === "wsl2"
             ? { ...outdated, target: "worker" }
@@ -287,10 +287,16 @@ describe("Crabbox warm-image doctor", () => {
       } else if (operation === "scrubbing") {
         expectText(
           findings[0]?.fixHint,
-          ["may still be"],
+          ["may still be", "no allocation for its source lease"],
           ["--recover", "Stop the owning Gateway"],
         );
         expect(findings[0]?.message).not.toContain("paused");
+      } else if (operation === "creating") {
+        expectText(
+          findings[0]?.fixHint,
+          ["may still be preparing"],
+          ["no allocation for its source lease"],
+        );
       }
       await check.repair?.(ctx, findings);
       expect(store.lookup("profile")).toEqual(record);
@@ -361,6 +367,27 @@ describe("Crabbox setup secret migration", () => {
       expectText(result.warnings?.join(" "), [problem, "allowed hosts"]);
     },
   );
+
+  it("explains reserved-name recovery before inspecting the store", async () => {
+    const inspect = vi.fn(async () => {
+      throw new Error("Reserved names must be rejected before store inspection");
+    });
+    const check = captureCrabboxDoctorCheck(CRABBOX_SETUP_SECRETS_CHECK_ID, inspect);
+    const ctx = context({
+      setup: "use $OPENCLAW_CW_TS_AUTHKEY",
+      setupEnv: ["OPENCLAW_CW_TS_AUTHKEY"],
+    });
+    const before = structuredClone(ctx.cfg);
+    const findings = await check.detect(ctx);
+    const result = await check.repair!(ctx, findings);
+
+    expect(inspect).not.toHaveBeenCalled();
+    expect(findings).toMatchObject([{ message: expect.stringContaining("reserved") }]);
+    expectText(findings[0]?.fixHint, ["setupSecrets", "setup command", "store IDs", "setupEnv"]);
+    expectText(result.warnings?.join(" "), ["reserved", "setup command", "store IDs"]);
+    expect(result).toMatchObject({ status: "skipped", config: before, changes: [] });
+    expect(ctx.cfg).toEqual(before);
+  });
 
   it.each(["conflicting", "compatible"])("preserves %s mappings during migration", async (kind) => {
     const conflict = kind === "conflicting";

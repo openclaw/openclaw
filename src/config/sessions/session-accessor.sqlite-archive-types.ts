@@ -6,7 +6,10 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { SessionLifecycleArchivedTranscript } from "./session-accessor.lifecycle-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
+import type { SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionArchivePruningRead } from "./session-history-archive-pruning.types.js";
+
+export const SQLITE_COLD_PREPARATION_CHILD = "--openclaw-sqlite-cold-preparation";
 
 export type SessionColdArchive = Selectable<DB["session_transcript_cold_archives"]>;
 type SessionColdChunk = Selectable<DB["session_transcript_cold_archive_chunks"]>;
@@ -32,7 +35,19 @@ type SessionColdOversized = {
   sessionId: string;
   lowerBoundBytes: number;
 };
+export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
+export type SessionColdCleanupMarkVerdict = {
+  sessionId: string;
+  archiveSha256: string;
+  archivedAt: number;
+  maxSeq: number;
+  observedEpoch: number | null;
+};
 export type SessionColdBatchInput = {
+  detachBeforeMs?: number;
+  detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
+  cleanupCursor?: SessionColdCleanupCursor;
+  cleanupIdleFingerprint?: string;
   databaseOptions: OpenClawAgentDatabaseOptions & { path: string };
   admissionIdentities: string[];
   liveSessionKeys: string[];
@@ -42,7 +57,15 @@ export type SessionColdBatchInput = {
   maxBytes: number;
 };
 export type SessionColdBatchPrepared = {
+  detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
+  cleanupCursor?: SessionColdCleanupCursor;
+  cleanupFingerprint?: string;
+  cleanupSkipped?: boolean;
   freePages: number;
+  cleanupSessionIds: string[];
+  cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[];
+  installCleanupMarks: boolean;
+  needsReconcile: boolean;
   protectionKeys: string[];
   prepared: SessionColdPrepared[];
   externalizations: SessionColdExternalization[];
@@ -172,7 +195,11 @@ export type TranscriptArchivePageResult = {
 };
 
 export type SqliteArchiveOperation =
-  | { operation: "cold-prepare"; input: SessionColdBatchInput }
+  | {
+      operation: "cold-prepare";
+      input: SessionColdBatchInput & { source: SessionColdSource };
+      commitGate: SharedArrayBuffer;
+    }
   | { operation: "materialize"; plans: readonly TranscriptArchiveWorkerPlan[] }
   | { operation: "publish"; plans: readonly TranscriptArchivePublishPlan[] }
   | { operation: "read-page"; plans: readonly TranscriptArchivePagePlan[] }
@@ -180,7 +207,18 @@ export type SqliteArchiveOperation =
 
 export type SqliteArchiveOneShotWorkerData = (
   | Extract<SqliteArchiveOperation, { operation: "materialize" | "publish" }>
-  | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
+  | {
+      operation: "legacy-worker-prompts";
+      sourceStorePath: string;
+      snapshot: DatabasePathIdentity | undefined;
+      sessionIds: string[];
+    }
+  | {
+      operation: "cold-embed-snapshot";
+      snapshotPath: string;
+      sourceStorePath: string;
+      trajectoryDirectory?: string;
+    }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {

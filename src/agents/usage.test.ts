@@ -117,6 +117,19 @@ it.each([
 it.each([
   [undefined, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }],
   [
+    { input: 10, cacheRead: 0 },
+    { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 },
+  ],
+  [
+    { input: 10, cacheRead: 0, cacheTelemetry: { state: "available" } },
+    {
+      prompt_tokens: 10,
+      completion_tokens: 0,
+      total_tokens: 10,
+      prompt_tokens_details: { cached_tokens: 0 },
+    },
+  ],
+  [
     { input: 5, output: 1, cacheRead: 30, cacheWrite: 0, total: 36 },
     {
       prompt_tokens: 35,
@@ -168,9 +181,41 @@ it.each([
       lastCallUsage: { input: 1, output: 3, cacheRead: 2, total: 6 },
       usage: { input: 10, output: 30, cacheRead: 20, total: 60 },
     },
-    3,
+    6,
   ],
-  ["explicit context", { usage: { input: 1, contextUsage } }, 10],
+  ["explicit context", { usage: { input: 1, contextUsage } }, 12],
+  [
+    "measured zero before cumulative usage",
+    {
+      lastCallUsage: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      usage: { input: 42_000 },
+    },
+    0,
+  ],
+  ["unmarked zero", { lastCallUsage: { input: 0, output: 0, total: 0 } }, undefined],
+  [
+    "missing input and output",
+    { lastCallUsage: { total: 0, usageReport: { state: "available" } } },
+    undefined,
+  ],
+  [
+    "unavailable context despite measured zero billing",
+    {
+      lastCallUsage: {
+        input: 0,
+        output: 0,
+        total: 0,
+        usageReport: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      },
+    },
+    undefined,
+  ],
+  [
+    "measured empty context",
+    { lastCallUsage: { contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 } } },
+    0,
+  ],
   [
     "unavailable context",
     { usage: { input: 1, contextUsage: { state: "unavailable" } } },

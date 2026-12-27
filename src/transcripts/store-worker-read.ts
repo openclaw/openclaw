@@ -1,15 +1,14 @@
-import { ok } from "@openclaw/normalization-core/result";
+import { runOwnedReadSnapshotSync } from "../infra/database-engine/owned-read-snapshot.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
+import { TranscriptLibraryError } from "./store-errors.js";
 import {
   queryTranscriptReadEntries,
   readLatestTranscriptEntry,
   readStoredTranscriptNotes,
   readTranscriptEntry,
   readTranscriptLibraryEntry,
-  TranscriptLibraryError,
 } from "./store-read.js";
 import {
   readTranscriptCanonicalSessionRow,
@@ -30,7 +29,6 @@ import {
 } from "./store-sqlite.js";
 import type { TranscriptReadOperations, TranscriptReadRequests } from "./store-worker-contract.js";
 
-/** Expected reader refusals retain their domain type; native failures use the shared codec. */
 function readTranscript<Key extends keyof TranscriptReadRequests>(
   read: (
     database: EngineConnection,
@@ -48,15 +46,12 @@ function readTranscript<Key extends keyof TranscriptReadRequests>(
       readOnly: input.readOnly,
     });
     try {
-      return ok(read(database.db, input.params));
+      return { ok: true, value: read(database.db, input.params) };
     } catch (error) {
       if (!(error instanceof TranscriptLibraryError)) {
         throw error;
       }
-      return {
-        ok: false as const,
-        error: { type: error.type, message: error.message, maxBytes: error.maxBytes },
-      };
+      return error.toReadFailure();
     }
   };
 }
@@ -76,16 +71,16 @@ export const transcriptReadOperations = {
     (db, { exportKey }) => readTranscriptExportPathOwners(db, exportKey),
   ),
   "transcripts.summarySnapshot": readTranscript<"transcripts.summarySnapshot">(
-    (db, { session, maxUtterances }) =>
-      runSqliteReadSnapshotSync(db, () =>
-        readTranscriptSummarySnapshot(db, session, maxUtterances),
+    (db, { session, maxUtterances, minimumNextSequence }) =>
+      runOwnedReadSnapshotSync(db, () =>
+        readTranscriptSummarySnapshot(db, session, maxUtterances, minimumNextSequence),
       ),
   ),
   "transcripts.sessionEntries": readTranscript<"transcripts.sessionEntries">(
     readTranscriptSessionEntries,
   ),
   "transcripts.matches": readTranscript<"transcripts.matches">((db, { value }) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
   ),
   "transcripts.session": readTranscript<"transcripts.session">((db, { session }) =>
     readTranscriptSessionByIdentity(db, session),
@@ -98,7 +93,7 @@ export const transcriptReadOperations = {
     readStoredTranscriptNotes(db, session),
   ),
   "transcripts.libraryEntry": readTranscript<"transcripts.libraryEntry">((db, params) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
   ),
   "transcripts.recentStopped": readTranscript<"transcripts.recentStopped">(
     (db, { source, stoppedAfter, stoppedBefore }) =>

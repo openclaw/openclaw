@@ -1,6 +1,11 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createNodeMeetingRealtimeAudioTransport } from "./realtime-node-audio-transport.js";
 
@@ -86,6 +91,40 @@ describe("node meeting realtime audio transport", () => {
     await transport.stop();
   });
 
+  it("keeps pulling after the joining request has responded", async () => {
+    let responded = false;
+    const join = {
+      isWebchatConnect: () => false,
+      signal: new AbortController().signal,
+      hasCurrentClientAuthority: () => !responded,
+    };
+    const pulls: ReturnType<typeof createDeferredCore<object>>[] = [];
+    const invoke = vi.fn(async ({ params }: { params: { action: string } }) => {
+      if (getPluginRuntimeGatewayRequestScope()?.hasCurrentClientAuthority?.() === false) {
+        throw new Error("Gateway client authority closed before dispatching node.invoke.");
+      }
+      if (params.action !== "pullAudio") {
+        return {};
+      }
+      pulls.push(createDeferredCore<object>());
+      return await pulls.at(-1)!.promise;
+    });
+    const owner = createOwnedTestInstance("meeting-owner");
+    const transport = withPluginRuntimeGatewayRequestScope(join, () =>
+      owner.run(() => {
+        const created = createTransport(invoke);
+        created.startInput(vi.fn());
+        return created;
+      }),
+    );
+    await vi.waitFor(() => expect(pulls).toHaveLength(1));
+    responded = true;
+    pulls.shift()?.resolve({});
+    await vi.waitFor(() => expect(pulls).toHaveLength(1));
+    pulls.shift()?.resolve({});
+    await transport.stop();
+  });
+
   it("cannot verify stopped output from a pending input pull", async () => {
     const pendingPull = createDeferredCore<{ base64: string }>();
     const invoke = vi.fn(async ({ params }: { params: { action: string } }) =>
@@ -128,7 +167,6 @@ describe("node meeting realtime audio transport", () => {
       await transport.clearOutput();
       expectCommand(invoke, 2, { action: "clearAudio", bridgeId: "bridge-1", outputGeneration: 1 });
     } else {
-      // A queued legacy clear must remain blocked until the push settles.
       await setImmediate();
       expect(invoke).toHaveBeenCalledTimes(1);
       if (action === "clear") {

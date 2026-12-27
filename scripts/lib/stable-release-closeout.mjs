@@ -4,6 +4,7 @@ import { evaluateStableRollbackDrill } from "./release-publish-gates.mts";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
+  isStableReleaseVersionAtLeast,
   parseReleaseVersion,
 } from "./release-version.mjs";
 
@@ -45,14 +46,6 @@ export function requiresThinMacArtifacts(tag) {
   return compareReleaseVersions(tagVersion, THIN_MAC_RELEASE_MINIMUM) >= 0;
 }
 
-function isStableMainVersionAtLeast(mainVersion, shippedVersion) {
-  return (
-    parseReleaseVersion(mainVersion)?.channel === "stable" &&
-    (compareReleaseVersions(mainVersion, shippedVersion) ?? -1) >= 0
-  );
-}
-
-// GitHub commit list entries; the first `Refs #NNN` line (or the subject) is the reason.
 export function findAppcastWithdrawal(commits, version) {
   const subject = `chore(release): withdraw the ${version} macOS build from the Sparkle feed`;
   for (const entry of commits) {
@@ -164,7 +157,7 @@ export function verifyStableMainCloseout(params) {
     );
   }
 
-  if (mainVersion && !isStableMainVersionAtLeast(mainVersion, version)) {
+  if (mainVersion && !isStableReleaseVersionAtLeast(mainVersion, version)) {
     errors.push(
       `main package.json version is ${mainVersion}, expected shipped version ${version} or a later stable OpenClaw CalVer.`,
     );
@@ -320,8 +313,6 @@ export function verifyStableMainCloseout(params) {
       digest: typeof asset.digest === "string" ? asset.digest : null,
     }));
   if (existingManifest) {
-    // Keep the publication-time snapshot. Only the independently validated
-    // updater selector may change; recorded bundles and evidence are immutable.
     for (const recorded of releaseAssets) {
       const observed = observedAssets.find((asset) => asset.name === recorded.name);
       if (recorded.name === "latest.json" && verifiedLinuxSelector) {
@@ -351,8 +342,6 @@ export function verifyStableMainCloseout(params) {
       (!Object.hasOwn(existingManifest, "appcast") &&
         Object.hasOwn(existingManifest, "appcastSha256"))
     : macAttachedAtCloseout;
-  // Fresh closeout must validate the same main snapshot it hashes. Only a
-  // pending recorded closeout may use the current feed for late publication.
   const feed = (name) =>
     existingManifest && !appcastVerifiedAtCloseout
       ? (params[`published${name}`] ?? params[`main${name}`])
@@ -366,8 +355,6 @@ export function verifyStableMainCloseout(params) {
       asset: `OpenClaw-${macAssetVersion}-${arch}.zip`,
     })),
   ];
-  // A deliberately withdrawn macOS build keeps an older newest Sparkle entry;
-  // only its explicit withdrawal commit on main replaces the feed contracts.
   const appcastWithdrawnAtCloseout = existingManifest?.appcast === "withdrawn";
   const checksAppcast =
     macPublished &&
@@ -473,8 +460,6 @@ export function verifyStableMainCloseout(params) {
     mainSha: params.mainSha,
     mainPackageVersion: mainVersion,
     releaseTagPackageVersion: tagPackageVersion,
-    // This receipt binds the shipped release. Later approved docs prose may
-    // evolve, while the independent frozen contribution record must not.
     changelogSha256: sha256(tagChangelog),
     ...(existingManifest
       ? copyOwnFields(

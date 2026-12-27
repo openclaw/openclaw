@@ -14,7 +14,6 @@ const TOKEN_FIELD = "_pluginCommandCreation";
 type Creation = {
   token: string;
   envelope: PluginCommandSchedule;
-  /** Code identity of the admitting instance; absent without captured plugin source. */
   sourceDigest?: string;
   input: CronJobCreate;
   assertCurrent: () => void;
@@ -26,7 +25,6 @@ const creationScope = resolveGlobalSingleton(
   () => new AsyncLocalStorage<Creation>(),
 );
 
-/** Core-only custody accompanying the real native automations tool and cron.add handler. */
 export async function withPluginCommandScheduleCreation(
   envelope: PluginCommandSchedule,
   input: CronJobCreate,
@@ -47,12 +45,10 @@ export async function withPluginCommandScheduleCreation(
     try {
       await execute();
     } catch (error) {
-      // Optional post-effect hooks cannot take back accepted native schedule IDs.
       if (!creation.committed) {
         throw error;
       }
     }
-    // A hook's return value cannot manufacture native scheduler acceptance.
     if (!creation.committed) {
       throw new Error("Native command schedule was not accepted.");
     }
@@ -60,7 +56,10 @@ export async function withPluginCommandScheduleCreation(
   });
 }
 
-/** Native tool transport only. Missing in-process custody refuses before any RPC/effect. */
+export function hasPluginCommandScheduleCreation(): boolean {
+  return Boolean(creationScope.getStore());
+}
+
 export function attachPluginCommandCreation(method: string, params: unknown, inProcess: boolean) {
   const creation = creationScope.getStore();
   if (!creation) {
@@ -77,7 +76,6 @@ export function attachPluginCommandCreation(method: string, params: unknown, inP
   return { ...input, [TOKEN_FIELD]: creation.token };
 }
 
-/** Redeemed only by the normal authenticated cron.add producer, never from public arguments. */
 export function readPluginCommandCreation(params: Record<string, unknown>) {
   const input = asOptionalRecord(params);
   const payload = asOptionalRecord(input?.payload);
@@ -118,7 +116,6 @@ export function readPluginCommandCreation(params: Record<string, unknown>) {
   ) {
     throw new Error("Native command schedule changed after requester admission.");
   }
-  // The normal native creator may narrow the tool ceiling, never enlarge it.
   creation.envelope.toolsAllow = [...new Set(cap)];
   creation.consumed = true;
   return {

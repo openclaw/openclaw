@@ -11,10 +11,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   protected memoryWatcherReady: Promise<void> = Promise.resolve();
   private remoteWatchRetirement: Promise<void> | undefined;
   private remoteWatchCloseFailure: { error: unknown } | undefined;
-  protected get memoryWatchCapacityDegraded(): boolean {
-    return this.fileWatcher?.capacityDegraded ?? false;
-  }
-
   protected get memoryWatcherHealth() {
     return this.fileWatcher?.health();
   }
@@ -35,7 +31,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
         }
         this.markMemoryWatchDirty();
         this.memoryWatchUnavailable ||= event === "unavailable";
-        // Remote notifications have already passed native file settling on the host.
         this.syncInBackground({ reason: "watch" });
       };
       this.remoteWatchRetirement = this.memoryFiles
@@ -44,6 +39,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             agentId: this.agentId,
             settings: {
               extraPaths: this.settings.extraPaths,
+              excludePaths: this.settings.excludePaths,
               multimodal: this.settings.multimodal,
               sync: { watchDebounceMs: this.settings.sync.watchDebounceMs },
             },
@@ -58,8 +54,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             if (!subscription.signal.aborted) {
               log.warn(`memory workspace watcher unavailable: ${String(error)}`);
             } else if (error !== subscription.signal.reason) {
-              // Cancellation is expected; a distinct transport retirement failure
-              // must survive shutdown instead of being mistaken for a joined worker.
               materializeErrorStack(error);
               this.remoteWatchCloseFailure = { error };
             }
@@ -77,22 +71,17 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       settings: this.settings,
       onDirty: () => this.markMemoryWatchDirty(),
       onChange: () => {
-        this.markMemoryWatchDirty();
+        if (!this.dirty) {
+          return undefined;
+        }
         return this.syncBackground({ reason: "watch" });
       },
-      onState: ({ health }) => {
-        if (health.length && health.every((entry) => entry.state === "ready")) {
-          this.memoryWatchUnavailable = false;
-        }
-      },
       onUnavailable: () => {
-        this.memoryWatchUnavailable = true;
         this.dirty = true;
       },
     });
     this.memoryWatcherReady = this.fileWatcher.start().catch((error: unknown) => {
       if (!this.closed) {
-        this.memoryWatchUnavailable = true;
         this.dirty = true;
         log.warn(`memory workspace watcher unavailable: ${String(error)}`);
       }
@@ -108,8 +97,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
     this.memoryWatchSubscription = undefined;
     const results = await Promise.allSettled([
       (async () => {
-        // Abort only requests remote cancellation. Its transport owns and joins
-        // the worker; retain the subscription until that physical join settles.
         await this.remoteWatchRetirement;
         if (this.remoteWatchCloseFailure) {
           throw this.remoteWatchCloseFailure.error;
@@ -118,7 +105,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       })(),
       (async () => {
         await this.fileWatcher?.close();
-        // A failed observer retains its rejected retirement join.
         this.fileWatcher = undefined;
       })(),
       (async () => {
@@ -142,9 +128,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       log.warn(`memory sync failed (${failureReason}): ${String(err)}`);
     };
     try {
-      this.runInBackgroundContext(() => {
-        void this.runInBackgroundContext(() => this.syncBackground(params)).catch(failed);
-      });
+      void this.runInBackgroundContext(() => this.syncBackground(params)).catch(failed);
     } catch (err) {
       failed(err);
     }

@@ -99,7 +99,7 @@ export function resolveLobsterCwd(cwdRaw: unknown): string {
   if (typeof cwdRaw !== "string" || !cwdRaw.trim()) {
     return process.cwd();
   }
-  const cwd = cwdRaw.trim();
+  const cwd = cwdRaw;
   if (path.isAbsolute(cwd)) {
     throw new Error("cwd must be a relative path");
   }
@@ -157,7 +157,7 @@ function normalizeEnvelope(
       ? { requiresInput: { ...envelope.requiresInput, type: "input_request" as const } }
       : {}),
   };
-  if (Buffer.byteLength(JSON.stringify(normalized, null, 2), "utf8") > maxStdoutBytes) {
+  if (Buffer.byteLength(JSON.stringify(normalized), "utf8") > maxStdoutBytes) {
     throw new Error("lobster runtime result exceeded maxStdoutBytes");
   }
   return normalized;
@@ -168,7 +168,7 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
   if (!trimmed || trimmed.includes("|") || !workflowExts.has(path.extname(trimmed).toLowerCase())) {
     return null;
   }
-  const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed);
+  const resolved = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
   try {
     if (!(await stat(resolved)).isFile()) {
       throw new Error("Workflow path is not a file");
@@ -185,11 +185,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  // Joined specifier keeps bundlers from statically resolving
-  // @clawdbot/lobster/core; the plugin's declared @clawdbot/lobster dependency
-  // provides it at runtime, so it is a used direct dependency.
-  const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
-  const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   if (profile !== "embedded-aot") {
     return runtime;
   }
@@ -205,7 +202,7 @@ async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime
 export function createEmbeddedLobsterRunner() {
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
   return {
-    async run(params: LobsterRunnerParams) {
+    async run(params: LobsterRunnerParams, signal?: AbortSignal) {
       runtimePromise ??= loadEmbeddedToolRuntimeFromPackage();
       const runtime = await runtimePromise;
       const controller = new AbortController();
@@ -219,13 +216,13 @@ export function createEmbeddedLobsterRunner() {
             stdin: Readable.from([]),
             stdout: createLimitedSink(maxStdoutBytes, "stdout"),
             stderr: createLimitedSink(maxStdoutBytes, "stderr"),
-            signal: controller.signal,
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
           };
           let envelope: EmbeddedToolEnvelope;
 
           if (params.action === "run") {
-            const pipeline = params.pipeline?.trim() ?? "";
-            if (!pipeline) {
+            const pipeline = params.pipeline ?? "";
+            if (!pipeline.trim()) {
               throw new Error("pipeline required");
             }
 

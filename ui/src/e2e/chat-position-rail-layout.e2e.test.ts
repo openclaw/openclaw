@@ -1,6 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import {
   controlUiBundledSettingsStorageKey,
   defaultControlUiFeatureMethods,
@@ -78,10 +78,8 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
   await page.goto(`${suite.server.baseUrl}chat`);
   await page.locator(`.chat-text[dir="${direction}"]`).first().waitFor();
   if (count === 1 || count === 5) {
-    // These fixtures end with a clamped user message; expose its scrollable content.
     await page.getByRole("button", { name: "Show more", exact: true }).click();
     await waitForChatScrollIdle(page);
-    // Expanding a message preserves the reader position, so establish the baseline explicitly.
     await page.locator(".chat-thread").focus();
     await page.keyboard.press("End");
     await waitForChatScrollIdle(page);
@@ -109,6 +107,24 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
   const bounds = () => track.evaluate((element) => element.getBoundingClientRect().toJSON());
   const collapsed = await bounds();
   const transcriptBounds = (await transcript.boundingBox())!;
+  const contentEdges = await transcript.evaluate((element) => {
+    const left = element.getBoundingClientRect().left + element.clientLeft;
+    return { left, right: left + element.clientWidth };
+  });
+  expect(
+    direction === "rtl" ? contentEdges.right - collapsed.right : collapsed.left - contentEdges.left,
+  ).toBeCloseTo(4, 1);
+  expect((await markers.first().boundingBox())!.height).toBe(10);
+  if (count > 1) {
+    const [first, second] = await markers.evaluateAll((elements) =>
+      elements.slice(0, 2).map((element) => ({
+        top: element.getBoundingClientRect().top,
+        index: Number(element.parentElement!.getAttribute("aria-posinset")),
+      })),
+    );
+    assert(first && second, "Expected two rendered rail markers");
+    expect((second.top - first.top) / (second.index - first.index)).toBe(10);
+  }
   expect(collapsed.left).toBeGreaterThanOrEqual(transcriptBounds.x);
   expect(collapsed.right).toBeLessThanOrEqual(transcriptBounds.x + transcriptBounds.width);
   const collapsedComposer = (await composer.boundingBox())!;
@@ -117,11 +133,11 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
     await page.mouse.wheel(0, -4);
     await expect
       .poll(() =>
-        transcript.evaluate(
-          (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+        transcript.evaluate((element) =>
+          Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop - 4),
         ),
       )
-      .toBe(4);
+      .toBeLessThanOrEqual(1);
   }
   const anchorIndex = await markers.evaluateAll((elements) => {
     const viewport = elements[0]!.closest(".chat-position-rail__marks")!.getBoundingClientRect();

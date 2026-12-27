@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -8,13 +8,16 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { readCodexSessionMeta } from "../session-catalog-provenance.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import { codexUpstreamBaseline } from "../session-upstream-marker.js";
+import { CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { prepareCanonicalCodexFork } from "./canonical-fork-preparation.js";
 import { claimCodexAppServerLiveThread, hasCodexAppServerLiveThread } from "./client-runtime.js";
+import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
 import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
+import type { CodexAppServerClient } from "./client.js";
 import { parseCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { checkCodexThreadAppAvailability } from "./plugin-thread-attestation.js";
 import { assertCodexThreadForkResponse } from "./protocol-validators.js";
-import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
 import { CodexAppServerScopedRequestRejectedError } from "./request.js";
 import {
   sessionBindingIdentity,
@@ -34,7 +37,31 @@ type Boundary = Extract<CodexUpstreamForkBoundaryResult, { ok: true }> & {
   canonical: NonNullable<Extract<CodexUpstreamForkBoundaryResult, { ok: true }>["canonical"]>;
 };
 
-/** Native history stays native; only the verified local display prefix is copied. */
+function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (unloaded: boolean) => {
+      clearTimeout(timer);
+      stopNotifications();
+      stopClose();
+      resolve(unloaded);
+    };
+    const timer = setTimeout(() => finish(false), CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS);
+    const stopNotifications = client.addNotificationHandler((notification) => {
+      if (
+        notification.method === "thread/closed" &&
+        isJsonObject(notification.params) &&
+        notification.params.threadId === threadId
+      ) {
+        finish(true);
+      }
+    });
+    const stopClose = client.addCloseHandler(() => finish(true));
+    if (wasCodexAppServerThreadClosed(client, threadId) || client.getCloseError()) {
+      finish(true);
+    }
+  });
+}
+
 export async function forkCanonicalCodexSession(params: {
   fork: Parameters<NonNullable<AgentHarnessV2["sessionForkV2"]>["fork"]>[0];
   resolved: Boundary;
@@ -90,8 +117,6 @@ export async function forkCanonicalCodexSession(params: {
               config,
             }),
             assertCleanupAllowed: () => {
-              // Unsubscribe/archive ACK cannot prove an in-flight injection stopped.
-              // Keep the host's existing non-ready cleanup outcome for inspection.
               if (policyWriteUncertain) {
                 throw new Error(
                   "Fresh Codex policy delivery is uncertain; cleanup could not be verified. Inspect the retained thread before retrying.",
@@ -126,7 +151,6 @@ export async function forkCanonicalCodexSession(params: {
                     { cause },
                   );
                 }
-                // Archive completed; its later notification owns local claim removal.
                 subscriptionReleased = true;
                 assertCurrent();
               });
@@ -173,6 +197,7 @@ export async function forkCanonicalCodexSession(params: {
             raw = await control.forkThread(
               {
                 ...prepared.request,
+                config: { ...prepared.request.config, thread_unload_delay_secs: 0 },
                 threadId: sourceBinding.threadId,
                 beforeTurnId: resolved.boundary.beforeTurnId,
                 model,
@@ -183,7 +208,6 @@ export async function forkCanonicalCodexSession(params: {
               assertCurrent,
             );
           } catch (error) {
-            // Rejected ownership never entered the wire; an unknown native outcome must retire it.
             if (!(error instanceof CodexAppServerScopedRequestRejectedError)) {
               control.retireConnection?.();
             }
@@ -212,7 +236,6 @@ export async function forkCanonicalCodexSession(params: {
             throw new Error("Codex fork subscription ownership could not be acquired");
           }
           assertCurrent();
-          // The initial selection and the child's current live settings must both match.
           if (
             response.model !== model ||
             response.thread.model !== model ||
@@ -310,15 +333,22 @@ export async function forkCanonicalCodexSession(params: {
             historyCoveredThrough: new Date().toISOString(),
           });
           assertCurrent();
-          await ownership.release(freshThreadId, assertCurrent);
+          const unloaded = waitForCodexForkUnload(context.client, freshThreadId);
+          await ownership.release(freshThreadId, () => {
+            fork.assertCurrent();
+            initialization.assertCurrent();
+          });
           subscriptionReleased = true;
+          if (!(await unloaded)) {
+            embeddedAgentLog.warn("codex canonical fork did not unload before readiness", {
+              threadId: freshThreadId,
+            });
+          }
           initialization.assertCurrent();
           return { pluginExtensions: created.entry.pluginExtensions };
         },
       })
       .finally(() => {
-        // Host rollback may lose archive authority. Retire the captured subscription separately;
-        // archive notifications already clear ordinary cleanup, and sibling leases still drain.
         if (
           freshThreadId &&
           !subscriptionReleased &&

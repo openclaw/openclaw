@@ -1,4 +1,3 @@
-// Tests ACP command bypass detection before normal dispatch.
 import { beforeEach, describe, expect, it } from "vitest";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -60,8 +59,12 @@ describe("shouldBypassAcpDispatchForCommand", () => {
     expect(shouldBypassAcpDispatchForCommand(ctx, { commands: { text: false } })).toBe(true);
   });
 
-  it("returns true for authorized bang-prefixed commands when text commands are enabled", () => {
-    const ctx = commandContext("!poll", { CommandAuthorized: true, CommandSource: "text" });
-    expect(shouldBypassAcpDispatchForCommand(ctx, { commands: { bash: true } })).toBe(true);
+  it.each([
+    ["!poll", true],
+    ["!?? Anyone there?", false],
+    ["![diagram](image.png)", false],
+  ] as const)("bypasses ACP only for bang commands: %s", (body, expected) => {
+    const ctx = commandContext(body, { CommandAuthorized: true, CommandSource: "text" });
+    expect(shouldBypassAcpDispatchForCommand(ctx, { commands: { bash: true } })).toBe(expected);
   });
 });

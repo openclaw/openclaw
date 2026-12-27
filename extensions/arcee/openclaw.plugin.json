@@ -1,11 +1,17 @@
 {
   "id": "arcee",
   "categories": ["models"],
+  "homepage": "https://www.arcee.ai/",
+  "privacyPolicyUrl": "https://www.arcee.ai/privacy-policy",
+  "termsOfServiceUrl": "https://www.arcee.ai/terms-of-service",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["arcee"],
+  "providerNames": {
+    "arcee": "Arcee AI"
+  },
   "providerAuthAliases": {
     "arcee": {
       "provider": "openrouter",

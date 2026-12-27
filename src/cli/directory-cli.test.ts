@@ -91,7 +91,7 @@ function secretFixture() {
   const sourceConfig = { channels: { slack: { botToken: tokenRef } } };
   const runtimeConfig = { ...sourceConfig, messages: { responsePrefix: "runtime-default" } };
   configSnapshot(sourceConfig, runtimeConfig);
-  return { tokenRef, sourceConfig, runtimeConfig };
+  return { tokenRef, runtimeConfig };
 }
 
 function resolveSecrets(config: Parameters<typeof createTestConfigSnapshot>[0]) {
@@ -163,8 +163,11 @@ describe("registerDirectoryCli", () => {
       };
     });
 
-    await runDirectory(["self", "--channel", "slack", "--json"]);
+    await runDirectory(["self", "--channel", "slack"]);
 
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "slack", allowInstall: true, json: false }),
+    );
     expect(mocks.replaceConfigFile).toHaveBeenCalledTimes(1);
     const replaceArgs = firstRecordArg(mocks.replaceConfigFile);
     expect(replaceArgs.sourceConfig).toEqual({
@@ -186,16 +189,62 @@ describe("registerDirectoryCli", () => {
         cfg: { ...runtimeConfig, channels: { slack: { botToken: "resolved-directory-token" } } },
       }),
     );
-    expect(runtimeState.defaultRuntime.log).toHaveBeenCalledWith(
-      JSON.stringify({ id: "self-1", name: "Family Phone" }, null, 2),
-    );
+    expect(runtimeState.runtimeLogs.join("\n")).toContain("Family Phone");
+    expect(runtimeState.defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(runtimeState.defaultRuntime.error).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string[]]>([
+    ["self", ["self", "--channel", "telegram", "--json"]],
+    ["peers list", ["peers", "list", "--channel", "telegram", "--json"]],
+  ])("keeps %s plugin installation out of JSON output", async (_label, args) => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+      cfg: { channels: {} },
+      channelId: "telegram",
+      catalogEntry: { id: "telegram" },
+      plugin: undefined,
+      configChanged: false,
+    });
+    const message =
+      'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+
+    await expect(runDirectory(args)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message,
+    });
+
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "telegram", allowInstall: true, json: true }),
+    );
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    expect(runtimeState.defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(runtimeState.defaultRuntime.exit).not.toHaveBeenCalled();
+  });
+
+  it("fails cleanly when an explicit channel plugin is missing without a terminal", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+      cfg: { channels: {} },
+      channelId: "telegram",
+      catalogEntry: { id: "telegram" },
+      plugin: undefined,
+      configChanged: false,
+    });
+    const message =
+      'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+
+    await expect(runDirectory(["self", "--channel", "telegram"])).rejects.toThrow("exit:1");
+
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "telegram", json: false }),
+    );
+    expect(runtimeState.runtimeErrors.join("\n")).toContain(message);
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
   });
 
   it("rejects blank group IDs before setup writes", async () => {
     await expect(
       runDirectory(["groups", "members", "--channel", "slack", "--group-id", "", "--json"]),
-    ).rejects.toThrow("Missing --group-id");
+    ).rejects.toMatchObject({ name: "ExpectedCliError", message: "Missing --group-id" });
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
     expect(mocks.resolveInstallableChannelPlugin).not.toHaveBeenCalled();
     expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
@@ -439,37 +488,37 @@ describe("registerDirectoryCli", () => {
     }
   });
 
-  it("reports unsupported directory capability instead of continuing setup for installed plugins", async () => {
-    mocks.resolveInstallableChannelPlugin.mockResolvedValue({
-      cfg: { channels: { "openclaw-weixin": {} } },
-      channelId: "openclaw-weixin",
-      plugin: { id: "openclaw-weixin" },
-      configChanged: false,
-      pluginInstalled: false,
-    });
-
-    await expect(runDirectory(["peers", "list", "--channel", "openclaw-weixin"])).rejects.toThrow(
-      "exit:1",
-    );
-
-    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
-    expect(
-      runtimeState.runtimeErrors.some((message) =>
-        message.includes("Channel openclaw-weixin does not support directory peers"),
-      ),
-    ).toBe(true);
-  });
-
-  it("bubbles JSON errors for unsupported directory self", async () => {
+  it.each([
+    ["self", "directory self"],
+    ["peers list", "directory peers"],
+    ["groups members --group-id group-1", "group members listing"],
+  ])("preserves diagnostics for unsupported %s", async (args, operation) => {
     installDirectory({});
-
-    await expect(runDirectory(["self", "--channel", "demo-directory", "--json"])).rejects.toThrow(
-      "Channel demo-directory does not support directory self",
-    );
-
+    const message = `Channel demo-directory does not support ${operation}`;
+    await expect(runDirectory(`${args} --channel demo-directory --json`)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message,
+    });
     expect(runtimeState.defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(runtimeState.defaultRuntime.error).not.toHaveBeenCalled();
-    expect(runtimeState.defaultRuntime.exit).not.toHaveBeenCalled();
+    await expect(runDirectory(`${args} --channel demo-directory`)).rejects.toThrow("exit:1");
+    expect(runtimeState.runtimeErrors.join("\n")).toContain(message);
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+  });
+
+  it("preserves the JSON-mode remedy when the selected channel has no plugin", async () => {
+    mocks.resolveMessageChannelSelection.mockResolvedValue({ channel: "unavailable" });
+    await expect(runDirectory(["self", "--json"])).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "Unsupported channel: unavailable",
+    });
+  });
+
+  it("leaves unexpected plugin failures with their original classification", async () => {
+    const failure = new Error("unexpected lookup failure");
+    installDirectory({ self: vi.fn().mockRejectedValue(failure) });
+
+    await expect(runDirectory("self --channel demo-directory --json")).rejects.toBe(failure);
   });
 
   it("rejects invalid directory limit", async () => {

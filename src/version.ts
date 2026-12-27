@@ -36,9 +36,7 @@ function readStringFromJsonCandidates(
           continue;
         }
         return value;
-      } catch {
-        // ignore missing or unreadable candidate
-      }
+      } catch {}
     }
     return null;
   } catch {
@@ -68,10 +66,6 @@ export function readBuildIdFromBuildInfoForModuleUrl(moduleUrl: string): string 
   return readBuildProvenanceForModuleUrl(moduleUrl)?.buildId ?? null;
 }
 
-/**
- * The loaded build's record: its ID, the version, commit and build time recorded beside it (an
- * explicit UI build ID can replace the ID, never these), and the file when it resolves to one.
- */
 export type BuildProvenance = {
   buildId: string;
   version?: string;
@@ -98,25 +92,16 @@ export function readBuildProvenanceForModuleUrl(moduleUrl: string): BuildProvena
           }
           try {
             provenance.buildInfoPath = require.resolve(candidate);
-          } catch {
-            // The ID stands on its own; only consumers that need the location lose it.
-          }
+          } catch {}
           return provenance;
         }
-      } catch {
-        // ignore missing or unreadable candidate
-      }
+      } catch {}
     }
-  } catch {
-    // Invalid module URL means no loaded build metadata is available.
-  }
+  } catch {}
   return null;
 }
 
 export function resolveVersionFromModuleUrl(moduleUrl: string): string | null {
-  // build-info.json records the version this artifact was built from, so it wins:
-  // a git checkout whose source moved ahead of dist must not report the unbuilt
-  // source version. Source runs have no build-info and fall back to package.json.
   return (
     readVersionFromBuildInfoForModuleUrl(moduleUrl) ||
     readVersionFromPackageJsonForModuleUrl(moduleUrl)
@@ -141,8 +126,6 @@ type RuntimeVersionPreference = "env-first" | "runtime-first";
 
 export function resolveUsableRuntimeVersion(version: string | undefined): string | undefined {
   const trimmed = normalizeOptionalString(version);
-  // "0.0.0" is the resolver's hard fallback when module metadata cannot be read.
-  // Prefer explicit runtime/package markers in that edge case.
   if (!trimmed || trimmed === "0.0.0") {
     return undefined;
   }
@@ -176,8 +159,6 @@ export function resolveRuntimeServiceVersion(
   });
 }
 
-// Loaded build provenance is immutable for a process. Resolve it once so a
-// checkout update cannot change the identity reported by the running service.
 const RUNTIME_SERVICE_BUILD = readBuildProvenanceForModuleUrl(import.meta.url);
 const RUNTIME_SERVICE_COMMIT = resolveLoadedCommitHash({ moduleUrl: import.meta.url });
 
@@ -185,13 +166,17 @@ export function resolveRuntimeServiceBuildId(): string | null {
   return RUNTIME_SERVICE_BUILD?.buildId ?? null;
 }
 
-/** Build provenance captured when this process loaded, never re-read after a rebuild. */
 export function resolveRuntimeServiceBuildProvenance(): BuildProvenance | null {
   return RUNTIME_SERVICE_BUILD;
 }
 
 export function resolveRuntimeServiceCommit(): string | null {
   return RUNTIME_SERVICE_COMMIT;
+}
+
+export function resolveRuntimeServiceBuiltAt(): string | null {
+  const builtAt = Date.parse(RUNTIME_SERVICE_BUILD?.builtAt ?? "");
+  return Number.isFinite(builtAt) ? new Date(builtAt).toISOString() : null;
 }
 
 export function resolveCompatibilityHostVersion(
@@ -209,9 +194,6 @@ export function resolveCompatibilityHostVersion(
   });
 }
 
-// Single source of truth for the current OpenClaw version.
-// - Embedded/bundled builds: bundled-version env var.
-// - Dev/npm builds: package.json.
 export const VERSION = resolveBinaryVersion({
   moduleUrl: import.meta.url,
   bundledVersion: process.env.OPENCLAW_BUNDLED_VERSION,

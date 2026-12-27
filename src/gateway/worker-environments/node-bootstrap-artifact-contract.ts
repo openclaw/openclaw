@@ -21,11 +21,17 @@ export type NodeBootstrapArtifact = Readonly<{
   tarballBytes: number;
   openclawVersion: string;
   buildId: string;
+  manifestSha256?: string;
+  install?: "bundle" | "npm";
+  platforms?: readonly { platform: string; arch: string }[];
   enabledPluginIds: readonly string[];
-  installLock?: TransferArtifact;
+  installLock?: Promise<TransferArtifact | undefined>;
 }>;
 
+export type NodeBootstrapTarget = { platform: string; arch?: string };
+
 export type NodeBootstrapArtifactOptions = {
+  install?: "bundle" | "npm";
   packageRoot: string;
   runningBuildId: string | null;
   plugins: readonly { id: string; root: string }[];

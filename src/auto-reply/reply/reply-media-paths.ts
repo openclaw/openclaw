@@ -1,5 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
+import { isWindowsNetworkPath } from "@openclaw/fs-safe/advanced";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
@@ -8,10 +9,12 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
+  mapContainerPathToWorkspaceRoot,
   resolvePathFromInput,
   resolveSandboxPathMapping,
   toRelativeWorkspacePath,
 } from "../../agents/path-policy.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createSandboxBridgeReadFile } from "../../agents/sandbox-media-paths.js";
 import {
   assertMediaNotDataUrl,
@@ -19,10 +22,6 @@ import {
   resolveSandboxedMediaSource,
 } from "../../agents/sandbox-paths.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
-import {
-  ensureSandboxWorkspaceForSession,
-  resolveSandboxContext,
-} from "../../agents/sandbox/context.js";
 import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-status.js";
 import type { SandboxContext, SandboxWorkspaceAccess } from "../../agents/sandbox/types.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
@@ -30,7 +29,9 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
@@ -39,6 +40,7 @@ import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedHostOutboundMediaAccess } from "../../media/read-capability.js";
 import { saveMediaFile } from "../../media/store.js";
+import { SaveMediaSourceError } from "../../media/store.shared.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import {
   appendReplyMediaFailures,
@@ -63,20 +65,24 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
   if (SCHEME_RE.test(trimmed)) {
     try {
       source = new URL(trimmed).pathname;
-    } catch {
-      // Fall through to path-style basename handling for malformed sources.
-    }
+    } catch {}
   }
-  return truncateUtf16Safe(
-    sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
-    MAX_FAILURE_LABEL_LENGTH,
-  );
+  const label = basenameFromAnyPath(source)
+    .replace(/\p{Cc}/gu, "")
+    .trim();
+  return truncateUtf16Safe(label || `Attachment ${index + 1}`, MAX_FAILURE_LABEL_LENGTH);
 }
 
 function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"] {
   let current: unknown = error;
-  // Media loaders wrap filesystem/policy errors; bound cause traversal so malformed cycles fail safe.
   for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    if (
+      ((current instanceof FsSafeError || current instanceof SaveMediaSourceError) &&
+        current.code === "too-large") ||
+      current instanceof ImageOptimizationLimitError
+    ) {
+      return "file-too-large";
+    }
     if (
       (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
       current.code === "not-found"
@@ -122,7 +128,6 @@ type PreparedReplyMediaSource = {
   mimeType?: string;
 };
 
-/** Delivery facts only; contains no live reader or transcript changes. */
 export type PreparedReplyMedia = readonly {
   source: string;
   outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
@@ -138,9 +143,7 @@ type ReplyMediaSourcePreparationParams = {
   allowHostWorkspace?: boolean;
   messageProvider?: string;
   accountId?: string;
-  groupId?: string;
-  groupChannel?: string;
-  groupSpace?: string;
+  requesterOrigin?: RequesterOrigin;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -149,11 +152,8 @@ type ReplyMediaSourcePreparationParams = {
   sandboxContainerWorkdir?: string;
   mediaAccess?: OutboundMediaAccess;
   workspaceMediaAccess?: OutboundMediaAccess;
-  /** Supplied only by the explicit current-source send owner, never by reply text. */
   htmlPublication?: "explicit";
-  /** Physical remote alias of the captured logical workspace. */
   workspaceMediaRoot?: string;
-  /** Streams local audio/video up to this size instead of the channel cap. */
   localMediaMaxBytes?: number;
 };
 
@@ -161,9 +161,6 @@ export function createReplyMediaSourcePreparer(
   params: ReplyMediaSourcePreparationParams,
   readSource?: CapturedSessionEntryReadSource,
 ): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
-  // Prefer an explicit agentId so callers without a resolved sessionKey (e.g.
-  // `openclaw agent --deliver` with `--reply-channel/--reply-to`) still get
-  // the stricter agent-scoped file-read policy applied during staging.
   const agentId =
     params.agentId ??
     (params.sessionKey
@@ -188,30 +185,34 @@ export function createReplyMediaSourcePreparer(
     ? Promise.resolve({
         root: explicitSandboxRoot,
         containerWorkdir: params.sandboxContainerWorkdir,
-        // A caller-held workspace reader is proof of a mounted read path; otherwise fail closed.
         workspaceAccess: params.workspaceMediaAccess?.readFile ? "ro" : "none",
       })
     : undefined;
-  const persistedMediaBySource = new Map<string, Promise<{ path: string; contentType?: string }>>();
+  const persistedMediaBySource = new Map<
+    string,
+    { version?: string; saved: Promise<{ path: string; contentType?: string }> }
+  >();
 
   const resolveSandboxWorkspace = async () => {
-    sandboxWorkspacePromise ??= ensureSandboxWorkspaceForSession(
-      {
-        config: params.cfg,
-        agentId,
-        sessionKey: params.sessionKey,
-        workspaceDir: params.workspaceDir,
+    sandboxWorkspacePromise ??= import("../../agents/sandbox/context.js").then(
+      async ({ ensureSandboxWorkspaceForSession }) => {
+        const sandbox = await ensureSandboxWorkspaceForSession(
+          {
+            config: params.cfg,
+            agentId,
+            sessionKey: params.sessionKey,
+            workspaceDir: params.workspaceDir,
+          },
+          readSource,
+        );
+        return sandbox
+          ? {
+              root: sandbox.workspaceDir,
+              containerWorkdir: sandbox.containerWorkdir,
+              workspaceAccess: sandbox.workspaceAccess ?? "none",
+            }
+          : undefined;
       },
-      readSource,
-    ).then((sandbox) =>
-      sandbox
-        ? {
-            root: sandbox.workspaceDir,
-            containerWorkdir: sandbox.containerWorkdir,
-            // Fail closed when access metadata is absent: treat as unmounted.
-            workspaceAccess: sandbox.workspaceAccess ?? "none",
-          }
-        : undefined,
     );
     return await sandboxWorkspacePromise;
   };
@@ -220,8 +221,9 @@ export function createReplyMediaSourcePreparer(
     media: string,
     sessionWorkspaceDir?: string,
     workspaceDir?: string,
+    sourceRoot?: string,
   ): Promise<{ path: string; contentType?: string }> => {
-    const managedMediaPath = await resolveAllowedManagedMediaPath(media);
+    const managedMediaPath = sourceRoot ? undefined : await resolveAllowedManagedMediaPath(media);
     if (managedMediaPath) {
       return {
         path: managedMediaPath,
@@ -235,9 +237,17 @@ export function createReplyMediaSourcePreparer(
     ) {
       throw new Error("Attachment path is outside the remote workspace.");
     }
-    const cached = persistedMediaBySource.get(media);
-    if (cached) {
-      return await cached;
+    const cacheKey = JSON.stringify([media, sessionWorkspaceDir, workspaceDir, sourceRoot]);
+    const sandboxed = Boolean(await resolveSandboxWorkspace());
+    const sourcePath = resolveLocalMediaPath(media);
+    const stat =
+      sourcePath &&
+      !isWindowsNetworkPath(sourcePath) &&
+      (await fs.stat(sourcePath, { bigint: true }).catch(() => undefined));
+    const version = stat ? `${stat.size}:${stat.mtimeNs}` : undefined;
+    const cached = persistedMediaBySource.get(cacheKey);
+    if (cached && (!version || version === cached.version)) {
+      return await cached.saved;
     }
     const mediaAccess = resolveAgentScopedHostOutboundMediaAccess({
       cfg: params.cfg,
@@ -246,7 +256,8 @@ export function createReplyMediaSourcePreparer(
       sessionWorkspaceDir: sessionWorkspaceDir ?? params.sessionWorkspaceDir,
       workspaceOnly: params.workspaceOnly,
       allowHostWorkspace: params.allowHostWorkspace,
-      mediaSources: [media],
+      mediaSources: sandboxed ? undefined : [media],
+      ...(sourceRoot ? { sourceRoot } : {}),
       mediaAccess: params.mediaAccess,
       workspaceMediaAccess: params.workspaceMediaAccess,
       sessionKey: params.sessionKey,
@@ -256,9 +267,7 @@ export function createReplyMediaSourcePreparer(
       requesterSenderName: params.requesterSenderName,
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
-      groupId: params.groupId,
-      groupChannel: params.groupChannel,
-      groupSpace: params.groupSpace,
+      requesterOrigin: params.requesterOrigin,
     });
     const localMediaMaxBytes = params.localMediaMaxBytes;
     const persistPromise = (async () => {
@@ -274,7 +283,6 @@ export function createReplyMediaSourcePreparer(
           maxBytes: localMediaMaxBytes,
         });
         if (opened) {
-          // Native host media keeps the same magic-byte requirement as buffered host reads.
           const header = Buffer.alloc(8192);
           const { bytesRead } = await opened.handle.read(header, 0, header.length, 0);
           const prefix = header.subarray(0, bytesRead);
@@ -297,6 +305,7 @@ export function createReplyMediaSourcePreparer(
       return await resolveOutboundAttachmentFromUrl(media, maxBytes, {
         mediaAccess,
         htmlPublication: params.htmlPublication,
+        ...(sourceRoot ? { sourceRoot } : {}),
       });
     })()
       .then((saved) => ({
@@ -304,10 +313,10 @@ export function createReplyMediaSourcePreparer(
         contentType: saved.contentType ?? mimeTypeFromFilePath(media) ?? "application/octet-stream",
       }))
       .catch((err: unknown) => {
-        persistedMediaBySource.delete(media);
+        persistedMediaBySource.delete(cacheKey);
         throw err;
       });
-    persistedMediaBySource.set(media, persistPromise);
+    persistedMediaBySource.set(cacheKey, { version, saved: persistPromise });
     return await persistPromise;
   };
 
@@ -315,8 +324,14 @@ export function createReplyMediaSourcePreparer(
     media: string,
     sessionWorkspaceDir?: string,
     workspaceDir?: string,
+    sourceRoot?: string,
   ): Promise<PreparedReplyMediaSource> => {
-    const persisted = await persistLocalReplyMedia(media, sessionWorkspaceDir, workspaceDir);
+    const persisted = await persistLocalReplyMedia(
+      media,
+      sessionWorkspaceDir,
+      workspaceDir,
+      sourceRoot,
+    );
     return {
       mediaUrl: persisted.path,
       trustedLocalMedia: true,
@@ -345,7 +360,6 @@ export function createReplyMediaSourcePreparer(
 
   const normalizeMediaSource = async (raw: string): Promise<PreparedReplyMediaSource> => {
     const trimmed = raw.trim();
-    // Canonical references from history must pass the same policy as their stored file.
     const source = /^media:\/\//i.test(trimmed)
       ? ((await resolveInboundMediaReference(trimmed))?.physicalPath ?? trimmed)
       : trimmed;
@@ -363,15 +377,17 @@ export function createReplyMediaSourcePreparer(
       return { mediaUrl: media, trustedLocalMedia: false };
     }
     const sandboxWorkspace = await resolveSandboxWorkspace();
-    // A sandboxed session whose workspace is not mounted into the sandbox
-    // (workspaceAccess "none") must not read host-workspace files through media
-    // staging; the sandbox branch below owns those paths and fails closed.
     const workspaceMounted = !sandboxWorkspace || sandboxWorkspace.workspaceAccess !== "none";
     const absoluteWorkspaceMedia = workspaceMounted
       ? resolveAbsoluteWorkspaceMedia(media)
       : undefined;
     if (absoluteWorkspaceMedia) {
-      return prepareLocalReplyMedia(absoluteWorkspaceMedia);
+      return prepareLocalReplyMedia(
+        absoluteWorkspaceMedia,
+        sandboxWorkspace?.root,
+        undefined,
+        sandboxWorkspace ? params.workspaceDir : undefined,
+      );
     }
     const isRelativeLocalMedia =
       isLikelyLocalMediaSource(media) &&
@@ -379,14 +395,23 @@ export function createReplyMediaSourcePreparer(
       !media.startsWith("~") &&
       !path.isAbsolute(media) &&
       !WINDOWS_DRIVE_RE.test(media);
-    // Use the remote reader for relative workspace output only when sandbox policy
-    // permits workspace access; otherwise keep the sandbox's fail-closed path.
     const useRemoteWorkspace =
       workspaceMounted &&
       isRelativeLocalMedia &&
       params.workspaceMediaRoot &&
       params.workspaceMediaAccess?.readFile;
     if (sandboxWorkspace && !useRemoteWorkspace) {
+      const sandboxSource = resolvePathFromInput(
+        mapContainerPathToWorkspaceRoot({
+          filePath: media,
+          root: sandboxWorkspace.root,
+          containerWorkdir: sandboxWorkspace.containerWorkdir ?? "/workspace",
+        }),
+        sandboxWorkspace.root,
+      );
+      const sourceRoot = isPathInside(sandboxWorkspace.root, sandboxSource)
+        ? sandboxWorkspace.root
+        : undefined;
       let sandboxResolvedMedia: string;
       try {
         sandboxResolvedMedia = await resolveSandboxedMediaSource({
@@ -401,15 +426,19 @@ export function createReplyMediaSourcePreparer(
         throw err;
       }
       return prepareLocalReplyMedia(
-        sandboxResolvedMedia,
+        sourceRoot ? sandboxSource : sandboxResolvedMedia,
         sandboxWorkspace.root,
-        // Without a mounted workspace, the session's media workspace is its sandbox,
-        // never the host agent workspace.
         workspaceMounted ? undefined : sandboxWorkspace.root,
+        sourceRoot,
       );
     }
     if (isRelativeLocalMedia) {
-      return prepareLocalReplyMedia(resolveWorkspaceRelativeMedia(media));
+      return prepareLocalReplyMedia(
+        resolveWorkspaceRelativeMedia(media),
+        sandboxWorkspace?.root,
+        undefined,
+        sandboxWorkspace ? params.workspaceDir : undefined,
+      );
     }
     if (!isLikelyLocalMediaSource(media)) {
       return { mediaUrl: media, trustedLocalMedia: false };
@@ -430,7 +459,11 @@ export function createReplyMediaSourcePreparer(
         prepared.push({ source, outcome: await normalize(source) });
       } catch (error) {
         const failure = createReplyMediaFailure(source, index, error);
-        if (params.workspaceMediaRoot && isLikelyLocalMediaSource(source)) {
+        if (
+          failure.code !== "file-too-large" &&
+          params.workspaceMediaRoot &&
+          isLikelyLocalMediaSource(source)
+        ) {
           failure.label = truncateUtf16Safe(
             `Remote file: ${failure.label}`,
             MAX_FAILURE_LABEL_LENGTH,
@@ -462,14 +495,18 @@ export function createReplyMediaSourcePreparer(
       async (preparedRuntimeStatus) => {
         let sandbox: SandboxContext | null = null;
         try {
-          sandbox = await resolveSandboxContext({
-            config: params.cfg,
-            agentId,
-            sessionKey: params.sessionKey,
-            workspaceDir: params.workspaceDir,
-            preparedRuntimeStatus,
-            assertCurrent,
-          });
+          if (preparedRuntimeStatus.sandboxed) {
+            const { resolveSandboxContext } = await import("../../agents/sandbox/context.js");
+            assertCurrent();
+            sandbox = await resolveSandboxContext({
+              config: params.cfg,
+              agentId,
+              sessionKey: params.sessionKey,
+              workspaceDir: params.workspaceDir,
+              preparedRuntimeStatus,
+              assertCurrent,
+            });
+          }
           if (sandbox && !sandbox.fsBridge) {
             throw new Error("SSH sandbox has no filesystem bridge for reply media");
           }
@@ -517,7 +554,6 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
-/** Applies already-prepared bytes after final answer selection, without reopening files. */
 export function applyPreparedReplyMedia(
   payload: ReplyPayload,
   prepared: PreparedReplyMedia,
@@ -534,6 +570,7 @@ export function applyPreparedReplyMedia(
   const seen = new Set<string>();
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
+  const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList);
   for (const { url: media, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
@@ -542,6 +579,7 @@ export function applyPreparedReplyMedia(
     };
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
+      failureSources.set(normalized.failure, media);
       continue;
     }
     if (!normalized.mediaUrl) {
@@ -606,7 +644,9 @@ export function applyPreparedReplyMedia(
   });
   return setReplyPayloadMetadata(normalized, {
     replyMediaSourceUrls,
-    ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
+    ...(mediaFailures.length > 0
+      ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
+      : {}),
   });
 }
 

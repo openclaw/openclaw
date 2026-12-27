@@ -8,23 +8,13 @@ read_when:
   - You are registering a widget presenter or Computer Use provider
 ---
 
-Registrars for agent-visible tools, custom commands, node-host commands, and
-widget presenters. Part of the [Plugin SDK overview](/plugins/sdk-overview).
+How to register agent tools, custom commands, node-host commands, and widget
+presenters. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Tools and commands
 
-Use [`defineToolPlugin`](/plugins/tool-plugins) for simple tool-only plugins
-with fixed tool names. Use `api.registerTool(...)` directly for mixed plugins
-or fully dynamic tool registration.
-
-When OpenClaw invokes a plugin tool with an `AbortSignal` inside a managed
-operation, cancellation callbacks retain the executing plugin's runtime context
-and the original cancellation reason. The tool can return a result before
-already-started SDK work finishes; that work remains owned until its cleanup
-settles. Cancellation cleanup does not authorize a new invocation after the
-plugin or operation has closed. Return or join background work your tool starts
-outside SDK-managed operations. Direct programmatic callers without a managed
-operation continue to own their signal and work lifetime.
+Use [`defineToolPlugin`](/plugins/tool-plugins) for simple tool-only plugins with
+fixed tool names. Use `api.registerTool(...)` for mixed plugins or dynamic tools.
 
 | Method                                   | What it registers                                                                                                                        |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -33,43 +23,91 @@ operation continue to own their signal and work lifetime.
 | `api.registerNodeHostCommand(command)`   | Command handled by `openclaw node run`; optional `agentTool` metadata can expose it as an agent-visible tool while the node is connected |
 | `api.registerWidgetPresenter(presenter)` | Explicit or current-channel destination behind the core `show_widget` tool                                                               |
 
-Explicit widget presenters declare a unique model-visible target such as `node_panel`. Current-channel presenters use `target: "current_channel"`, provide a synchronous `match(context)` predicate over trusted delivery facts, and declare supported source kinds and delivery limits. Multiple transport presenters may coexist, but core selects an implicit route only when exactly one matches.
+### Tools
 
-Core validates the shared `show_widget` schema, composes the bounded HTML document, and passes immutable HTML plus an optional hosted URL to `present(...)`. Presenters return either a generic message receipt or a node receipt. Expected availability and presentation failures use the closed error result instead of throwing; core falls back inline only for an actual `inline-widgets` client and otherwise surfaces the failure.
+When OpenClaw passes an `AbortSignal`, stop your work on abort. Return or await any
+background work your tool starts itself.
 
-Computer Use providers use `registerComputerUseProvider(api, provider)` from
-`openclaw/plugin-sdk/computer-use`. It registers the shared
-`screen.snapshot`/`computer.act` node-host envelope once while the provider
-keeps its driver, frame, availability, and execution lifecycle local.
-Its optional `prepare(context)` hook settles native startup before the node's
-first capability declaration, without opening a Computer Use execution.
+### Widget presenters
 
-Plugin commands can set `agentPromptGuidance` when the agent needs a short,
-command-owned routing hint. Keep that text about the command itself; do not add
-provider- or plugin-specific policy to core prompt builders.
+An explicit presenter declares a unique target that the model can choose, such as
+`node_panel`. A current-channel presenter uses `target: "current_channel"`, a
+synchronous `match(context)` predicate, and its supported source kinds and delivery
+limits. Core picks one implicitly only when exactly one presenter matches.
 
-Commands that receive `senderIsOwner` also receive the host's optional
-`assertOwnerCurrent` callback when admitted as an owner. Capture that callback
-before awaiting preparation and pass it to the mutation owner's current-authority
-check. A boolean owner snapshot does not authorize a later write after the
-linked profile is demoted, unlinked, or reassigned. The callback is bound to the
-original identity and command invocation; retaining it cannot start new work
-after the handler returns. Already accepted operations still finish their
-settlement and cleanup. Ordinary authorized read commands and explicit Gateway
-scope checks retain their existing behavior.
+`present(...)` receives the finished HTML and an optional hosted URL. Return a
+message receipt or a node receipt. For an expected failure, return the error result
+instead of throwing. Core then shows the widget inline when the client supports
+`inline-widgets`; otherwise it reports the failure.
+
+### Computer Use
+
+Computer Use providers call `registerComputerUseProvider(api, provider)`; see
+[Computer Use providers](/plugins/sdk-entrypoints/native-providers#computer-use-providers).
+The optional `prepare(context)` hook runs native startup before the node first
+declares its capabilities.
+
+## Custom commands
+
+### Reply or hand over to the agent
+
+A command that sends its own response returns `{ suppressReply: true }`. OpenClaw
+then sends no reply for it.
+
+A command can also hand the turn to the agent. `{ continueAgent: true }` runs the
+agent on the original message. `{ continueAgent: { prompt } }` sends `prompt` to the
+model as this turn's message:
+
+```ts
+api.registerCommand({
+  name: "recall",
+  description: "Recall what we did",
+  acceptsArgs: true,
+  handler: async (ctx) =>
+    ctx.args?.trim() === "list"
+      ? { text: "Nothing saved yet." }
+      : {
+          continueAgent: {
+            prompt: `Recall request (JSON string): ${JSON.stringify(ctx.args ?? "")}`,
+          },
+        },
+});
+```
+
+Treat user arguments as data inside the prompt (for example, JSON-quote them). An
+empty `prompt` fails the command. Continuation works for text commands and native
+slash commands; scheduled command turns refuse it. The transcript shows the typed
+command when it was saved before the command ran, as with Gateway chat input.
+Otherwise it shows `prompt`.
+
+A channel that runs native commands itself calls `dispatch.execute(...)`. When
+`pluginCommandResultContinuesAgent(result)` (from
+`openclaw/plugin-sdk/plugin-command-runtime`) is true, skip your own reply and pass the
+same dispatch to the reply pipeline. The pipeline checks the command's authorization
+(`requireAuth`, `requiredScopes`) again and does not run the command twice.
+
+### Owner-only changes
+
+A command that receives `senderIsOwner` also receives `assertOwnerCurrent` when the
+sender is an owner and the host supports it. Take that callback before you await
+anything, and call it right before each change. `senderIsOwner` alone does not
+authorize a later write, because the owner can lose access in the meantime.
+
+### Native names
 
 For native Discord commands, OpenClaw lowercases the selected command name and
 skips names longer than 32 characters with a diagnostic. Use
 `nativeNames: { discord: "short-name" }` when the primary name is longer. Slack
 retains its selected alias spelling.
 
-Commands may also declare a bounded client presentation action for parsed no-argument
-invocations:
+### Client actions
+
+A command can open a client flow when it is called without arguments:
 
 ```ts
 api.registerCommand({
   name: "pair",
-  description: "Pair a device",
+  description: "Connect a device",
   clientPresentation: {
     when: "no-arguments",
     action: { kind: "device-pairing" },
@@ -78,14 +116,15 @@ api.registerCommand({
 });
 ```
 
-The action union is closed and intentionally does not accept routes, callbacks,
-URLs, or arbitrary client data. Supporting clients handle the action only when
-they can complete it; otherwise the command follows its normal remote path.
-This metadata expresses presentation intent, not authorization: the Gateway
-remains authoritative for every RPC the client flow performs.
+`device-pairing` is a fixed action type; routes, callbacks, and URLs are not
+accepted. A client that cannot complete the action runs the command normally. This
+does not authorize anything: the Gateway still checks every request.
 
-Guidance entries may be legacy strings, which apply to every prompt surface, or
-structured entries:
+### Agent prompt guidance
+
+Set `agentPromptGuidance` when the agent needs a short hint about your command. A
+string applies to every prompt surface except Codex. Use a structured entry to choose
+surfaces:
 
 ```ts
 api.registerCommand({
@@ -99,57 +138,42 @@ api.registerCommand({
 });
 ```
 
-Structured `surfaces` may include `openclaw_main`, `codex_app_server`,
-`cli_backend`, `acp_backend`, or `subagent`. `pi_main` remains a deprecated alias
-for `openclaw_main`; the compatibility registry deprecated it on 2026-07-25 with
-a `removeAfter` date of 2026-10-01 (see the
-[removal timeline](/plugins/sdk-migration/removal-timeline)). Omit `surfaces` for
-intentional all-surface guidance. Do
-not pass an empty `surfaces` array; it is rejected so accidental scope loss does
-not become global prompt text.
+`surfaces` may include `openclaw_main`, `codex_app_server`, `cli_backend`,
+`acp_backend`, or `subagent`. `pi_main` is a deprecated alias for `openclaw_main` with a
+`removeAfter` date of 2026-10-01.
+Omit `surfaces` for all surfaces; an empty array is rejected. Codex app-server
+instructions include only guidance scoped to `codex_app_server`.
 
-Native Codex app-server developer instructions are stricter than other prompt
-surfaces: only guidance explicitly scoped to `codex_app_server` is promoted into
-that higher-priority lane. Legacy string guidance and unscoped structured
-guidance remain available to non-Codex prompt surfaces for compatibility.
+## Node-host commands
 
-Node-host commands run on the connected node host, not inside the Gateway
-process. If `agentTool` is present, the node publishes a descriptor after a
-successful Gateway connect; the Gateway exposes it to agent runs only while that
-node is connected and only if the descriptor's `command` is in the node's
-approved command surface. Set `agentTool.defaultPlatforms` to opt a
-non-dangerous command into the default node command allowlist; otherwise require
-explicit `gateway.nodes.commands.allow` or a node-invoke policy. `agentTool.name`
-must be provider-safe: start with a letter, use only letters, digits,
-underscores, or hyphens, and stay within 64 characters. MCP-backed node tools
-can set `agentTool.mcp` metadata so catalog and tool-search surfaces can show
-the remote MCP server/tool identity, but execution still goes through the
-advertised node command.
+Node-host commands run on the connected node, not inside the Gateway. With
+`agentTool`, agents can use the command as a tool while the node is connected and
+the command is in the node's approved command surface.
 
-Node-host commands must provide `hasActiveWork(): boolean` to allow automatic node
-updates. Read already-owned state synchronously and return `false` only when
-background processes, retained streams, and their cleanup have settled. Commands
-whose work finishes within `handle(...)` can declare `hasActiveWork: () => false`;
-the node host separately tracks in-flight invocations.
-`createSessionCatalogNodeHostBindings` forwards its `hasActiveWork` option to
-each generated command.
+| `agentTool` field  | Use                                                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`             | Starts with a letter; letters, digits, underscores, or hyphens; at most 64 characters                                                           |
+| `defaultPlatforms` | Adds a non-dangerous command to the default node allowlist. Otherwise the operator needs `gateway.nodes.commands.allow` or a node-invoke policy |
+| `mcp`              | For MCP-backed tools: shows the remote server and tool identity in catalogs and tool search                                                     |
 
-An absent hook, a thrown error, or any result other than `false` defers activation.
-This preserves work owned by older plugins that predate the idle hook. The query
-also runs for unavailable commands because availability can change while work is
-still retained. Keep teardown in the command's existing lifecycle, such as
-`onDisconnect`, and report idle only after that work settles. `onDisconnect` alone
-does not establish idleness. Update older plugins to add the hook or use
-`openclaw update` and an operator-controlled node restart.
+### Allow automatic node updates
 
-ACP-backed catalogs can use `createAcpSessionCatalogAdoption` from
-the private-local `openclaw/plugin-sdk/session-catalog-runtime` to share
-adopted-session lookup and creation. Supply the catalog ID, local host ID,
-session-key prefix, plugin marker keys, and transcript reader. The helper preserves
-the marker shape, creates the ACP binding, and imports history before the session
-entry finishes initialization.
+Provide `hasActiveWork(): boolean`. Return `false` only when background processes,
+open streams, and their cleanup have finished. If all work ends within `handle(...)`,
+use `hasActiveWork: () => false`. The check must be synchronous.
 
-Append-only JSONL catalogs can use `readSessionCatalogJsonlActivity` from the same
-private runtime seam for bounded upstream activity reads. The helper owns file
-opening, the one-MiB scan window, and offset advancement; the catalog classifies
-complete rows and retains its own timestamp and user-message semantics.
+A missing hook, a thrown error, or any other result postpones the update. Without the
+hook, the operator must run `openclaw update` and restart the node.
+`createSessionCatalogNodeHostBindings` passes its `hasActiveWork` option to each
+command it generates.
+
+Set `readsLocalAgentSessions: true` on a command that reads the machine's own agent
+databases. While that command is available, the node waits to update until the new
+release can read those databases.
+
+## Bundled session catalog helpers
+
+The private `openclaw/plugin-sdk/session-catalog-runtime` has two helpers for bundled
+catalogs. `createAcpSessionCatalogAdoption` finds and creates adopted sessions for
+ACP-backed catalogs. `readSessionCatalogJsonlActivity` reads upstream activity from
+append-only JSONL files, up to 1 MiB per scan.

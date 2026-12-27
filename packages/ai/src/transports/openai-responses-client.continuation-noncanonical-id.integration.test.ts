@@ -3,13 +3,13 @@ import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { listenLoopback } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import * as fixtures from "./openai-responses-prompt-observer.test-support.js";
 import { normalizeOpenAIResponsesFunctionCallId } from "./openai-responses-tool-call-id-shape.js";
 
-// Proxy backends can return noncanonical IDs; replay must restore their raw wire IDs.
 class ScriptedResponsesServer {
   readonly requests: Array<Record<string, unknown>> = [];
   private server: Server | undefined;
@@ -102,6 +102,7 @@ async function run(
   const stream = await createOpenAIResponsesTransportStreamFn()(model, { messages, tools: [] }, {
     apiKey: "test-key",
     sessionId,
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
     transport: "sse",
     reasoningEffort: "low",
     onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
@@ -130,7 +131,6 @@ describe("HTTP continuation across a non-canonical replayed tool-call id (loopba
     assert(toolCall, "Expected a completed tool call");
     expect(toolCall.id).toBe(`${RAW_CALL_ID}|${RAW_ITEM_ID}`);
 
-    // Match the agent's transcript normalization without importing its wrapper.
     const reshapedId = normalizeOpenAIResponsesFunctionCallId(toolCall.id);
     expect(reshapedId).not.toBe(toolCall.id);
     expect(reshapedId.endsWith(`|${RAW_ITEM_ID}`)).toBe(true);
@@ -200,6 +200,7 @@ describe("HTTP continuation across a non-canonical replayed tool-call id (loopba
       const options = {
         apiKey: "test-key",
         sessionId: "real-sse-store-policy",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("real-sse-store-policy"),
         transport: "sse",
         reasoningEffort: "low",
       } satisfies OpenAIResponsesOptions;

@@ -40,6 +40,7 @@ export {
   focusPageByTargetIdViaPlaywright,
   forceDisconnectPlaywrightForTarget,
   getDocumentIdentitiesViaPlaywright,
+  getCurrentHistoryUrlViaPlaywright,
   getObservedBrowserStateViaPlaywright,
   listPagesViaPlaywright,
   refLocator,

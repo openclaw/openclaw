@@ -7,7 +7,6 @@ import { normalizeComparablePath, readRegularFile, statRegularFile } from "./fs-
 import { createSubsystemLogger } from "./openclaw-runtime-io.js";
 import { isCronRunSessionKey } from "./openclaw-runtime-paths.js";
 import {
-  assertBoundIncognitoMemorySyncAccess,
   captureIncognitoMemoryReader,
   isDreamingNarrativeSessionStoreKey,
   extractAgentIdFromSessionPath,
@@ -15,22 +14,18 @@ import {
   isCompactionCheckpointTranscriptFileName,
   isSessionArchiveArtifactName,
   isUsageCountedSessionTranscriptFileName,
-  materializeSessionArchiveForRead,
+  readSessionArchiveText,
   parseUsageCountedSessionIdFromFileName,
-  prepareSessionEntryInWorker,
-  prepareSessionEntriesInWorker,
-  prepareAssistantTranscriptText,
-  readSessionEntrySnapshotInWorker,
   readRestoredSessionTranscript,
   readTranscriptStatsAsync,
   readTranscriptStatsSync,
-  readTranscriptExportSnapshotReadOnlySync,
   resolveSessionTranscriptsDirForAgent,
   SessionTranscriptColdError,
+  type SessionEntrySnapshot,
+  streamSessionEntriesInWorker,
   warnPluginSdkDeprecation,
 } from "./openclaw-runtime-session.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
-import { hashSessionEntrySnapshot, projectSessionEntryRecord } from "./session-entry-projection.js";
 import {
   attachSessionEntryResetRecallCutoff,
   isUsageCountedSessionArchiveTranscriptPath,
@@ -38,46 +33,43 @@ import {
   renderSessionEntry,
   renderSessionEntrySnapshot,
   sqliteSessionFileState,
+  type SessionEntryRenderSink,
+  type SessionEntryRenderedPage,
 } from "./session-entry-render.js";
 import { resolveBuildSessionSqliteIdentity } from "./session-entry-source.js";
+import { assertBoundIncognitoMemorySyncAccess } from "./session-memory-authority.js";
 import {
   listSessionTranscriptCorpusEntriesForAgent,
   type SessionTranscriptCorpusEntry,
 } from "./session-transcript-corpus.js";
-import type { MemorySessionSyncTarget, MemoryEntryProvenance, MemorySessionKind } from "./types.js";
+import type {
+  MemorySessionSyncTarget,
+  MemoryEntryProvenance,
+  MemoryOriginClass,
+  MemorySessionKind,
+} from "./types.js";
 
-export {
-  readSessionEntryResetRecallCutoff,
-  sessionPathForSessionIdentity,
-} from "./session-entry-render.js";
+export { sessionPathForSessionIdentity } from "./session-entry-render.js";
 export {
   listSessionTranscriptCorpusEntriesForAgent,
   type SessionTranscriptCorpusEntry,
   type SessionTranscriptCorpusOptions,
 } from "./session-transcript-corpus.js";
-export {
-  readTranscriptStatsBatchReadOnlyAsync,
-  readTranscriptStatsBatchReadOnlySync,
-} from "./openclaw-runtime-session.js";
+export { readTranscriptStatsBatchReadOnlyAsync } from "./openclaw-runtime-session.js";
+export { readTranscriptStatsBatchReadOnlySync } from "./session-transcript-stats-read.js";
 
 export type SessionFileEntry = {
   path: string;
   absPath: string;
   mtimeMs: number;
-  /** Canonical SQLite mutation watermark, independent of source activity. */
   revisionMs?: number;
   size: number;
   hash: string;
   content: string;
-  /** Maps each content line (0-indexed) to its 1-indexed JSONL source line. */
   lineMap: number[];
-  /** Maps each content line (0-indexed) to epoch ms; 0 means unknown timestamp. */
   messageTimestampsMs: number[];
-  /** Provenance aligned one-for-one with exported content lines. */
   lineProvenance: MemoryEntryProvenance[];
-  /** True when this transcript belongs to an internal dreaming narrative run. */
   generatedByDreamingNarrative?: boolean;
-  /** True when this transcript belongs to an isolated cron run session. */
   generatedByCronRun?: boolean;
   sessionKind: MemorySessionKind;
 };
@@ -87,27 +79,45 @@ export type SessionFileState = Pick<
   "path" | "absPath" | "mtimeMs" | "revisionMs" | "size"
 >;
 
-export type SessionEntrySnapshot = NonNullable<
-  ReturnType<typeof readTranscriptExportSnapshotReadOnlySync>
->;
+export type SessionEntryPage = {
+  startLine: number;
+  lines: string[];
+  corpusLines?: Record<number, string>;
+  lineMap: number[];
+  entryIds?: Array<string | null>;
+  messageTimestampsMs: number[];
+  lineProvenance: MemoryEntryProvenance[];
+};
+
+export type SessionEntrySummary = SessionFileState &
+  Pick<
+    SessionFileEntry,
+    "hash" | "generatedByDreamingNarrative" | "generatedByCronRun" | "sessionKind"
+  > & {
+    lineCount: number;
+    lineOriginClasses: MemoryOriginClass[];
+    prefixHash?: string;
+  };
+
+export type SessionEntryStream = {
+  prefixLineCount?: number;
+  onPage?: (page: SessionEntryPage) => void | Promise<void>;
+  onReset?: () => void | Promise<void>;
+};
+
+export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
 
 export type BuildSessionEntryOptions = {
-  /** Optional preclassification from a caller-managed dreaming transcript lookup. */
   generatedByDreamingNarrative?: boolean;
-  /** Optional preclassification from a caller-managed cron transcript lookup. */
   generatedByCronRun?: boolean;
   sessionKind?: MemorySessionKind;
-  /** Session key for identity-backed transcript readers. */
   sessionKey?: string;
-  /** Direct SQLite identity for live runtime transcripts. */
   agentId?: string;
   sessionId?: string;
   storePath?: string;
-  /** Activity timestamp for transcript sources that do not have filesystem stats. */
   updatedAtMs?: number;
-  /** Override for tests or specialized callers that need a tighter parse yield cadence. */
+  forIngestion?: boolean;
   parseYieldEveryLines?: number;
-  /** Observe persisted messages before memory indexing drops tool-only content. */
   onTranscriptMessage?: (message: unknown, observedAt: number) => void;
 };
 
@@ -116,26 +126,6 @@ type SessionTranscriptClassification = {
   cronRunTranscriptPaths: ReadonlySet<string>;
 };
 
-export function matchesSessionEntryPrefixHash(
-  entry: SessionFileEntry,
-  lineCount: number,
-  expectedHash: string,
-): boolean {
-  const lines = entry.content ? entry.content.split("\n") : [];
-  if (!Number.isInteger(lineCount) || lineCount < 0 || lineCount > lines.length) {
-    return false;
-  }
-  const resetRecallCutoff = readSessionEntryResetRecallCutoff(entry);
-  const prefix = {
-    content: lines.slice(0, lineCount).join("\n"),
-    lineMap: entry.lineMap.slice(0, lineCount),
-    messageTimestampsMs: entry.messageTimestampsMs.slice(0, lineCount),
-    lineProvenance: entry.lineProvenance.slice(0, lineCount),
-  };
-  // Content alone is insufficient: rewrites and resets can retain the same rendered text.
-  return hashSessionEntrySnapshot({ ...prefix, resetRecallCutoff }) === expectedHash;
-}
-
 type SessionTranscriptStoreEntry = {
   sessionFile?: unknown;
   sessionId?: unknown;
@@ -143,22 +133,15 @@ type SessionTranscriptStoreEntry = {
 
 function shouldSkipTranscriptFileForDreaming(absPath: string): boolean {
   const fileName = path.basename(absPath);
-  // Compaction checkpoints are always skipped: they are derived snapshots of an
-  // active session and would double-index the same content.
   if (isCompactionCheckpointTranscriptFileName(fileName)) {
     return true;
   }
-  // Legacy backups and `.jsonl.bak.<iso>` rotations are opaque pre-archive
-  // copies, not a user-facing session artifact; skip them too.
   if (
     isSessionArchiveArtifactName(fileName) &&
     !isUsageCountedSessionTranscriptFileName(fileName)
   ) {
     return true;
   }
-  // Usage-counted archives (`.jsonl.reset.<iso>` / `.jsonl.deleted.<iso>`) are
-  // the rotated-but-retained copies of real sessions and must stay indexed so
-  // `memory_search` can surface hits on post-reset / post-delete history.
   return false;
 }
 
@@ -282,10 +265,6 @@ export function sessionPathForFile(absPath: string): string {
     .replace(/\\/g, "/");
 }
 
-/**
- * Parses a deprecated path-shaped memory sync hint only when it points at an
- * OpenClaw-owned usage-counted transcript in the canonical agent sessions dir.
- */
 export function parseCanonicalSessionSyncTargetFromPath(
   sessionFile: string,
 ): MemorySessionSyncTarget | null {
@@ -348,7 +327,6 @@ export function statSessionEntrySync(
     : null;
 }
 
-/** Read transcript metadata through its worker without loading transcript bodies. */
 export async function statSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -362,111 +340,225 @@ export async function statSessionEntry(
   return sqliteSessionFileState(absPath, identity, stats, opts.updatedAtMs);
 }
 
-export async function buildSessionEntry(
-  absPath: string,
-  opts: BuildSessionEntryOptions = {},
-): Promise<SessionFileEntry | null> {
-  const identity = resolveBuildSessionSqliteIdentity(absPath, opts);
-  const incognito = identity && captureIncognitoMemoryReader(identity);
-  if (incognito) {
-    return incognito.memoryEntry(absPath, opts);
-  }
-  const prepare = async () => {
-    if (identity) {
-      const { onTranscriptMessage, parseYieldEveryLines, ...options } = { ...opts, ...identity };
-      if (onTranscriptMessage || parseYieldEveryLines !== undefined) {
-        const snapshot = await readSessionEntrySnapshotInWorker(
-          absPath,
-          options,
-          Boolean(onTranscriptMessage),
-        );
-        return snapshot ? buildSessionEntryFromSource(absPath, opts, snapshot) : null;
-      }
-      const prepared = await prepareSessionEntryInWorker(absPath, options);
-      return prepared.entry
-        ? attachSessionEntryResetRecallCutoff(prepared.entry, prepared.resetRecallCutoff)
-        : null;
-    }
-    return buildSessionEntryInProcess(absPath, opts);
+type SessionEntryStreamInput = {
+  absPath: string;
+  options?: BuildSessionEntryOptions;
+  stream?: SessionEntryStream;
+};
+
+function renderSink(
+  stream: SessionEntryStream | undefined,
+  signal?: AbortSignal,
+): SessionEntryRenderSink {
+  return {
+    prefixLineCount: stream?.prefixLineCount,
+    page:
+      stream?.onPage || signal
+        ? (page) => {
+            signal?.throwIfAborted();
+            return stream?.onPage?.(page);
+          }
+        : undefined,
+    reset:
+      stream?.onReset || signal
+        ? () => {
+            signal?.throwIfAborted();
+            return stream?.onReset?.();
+          }
+        : undefined,
   };
-  try {
-    return await prepare();
-  } catch (error) {
-    if (!(error instanceof SessionTranscriptColdError) || identity?.sessionId !== error.sessionId) {
-      throw error;
-    }
-    return readRestoredSessionTranscript(identity, prepare);
-  }
 }
 
-/** Prepare a bounded indexing group in one background transcript-worker request. */
-export async function buildSessionEntries(
-  inputs: readonly { absPath: string; options?: BuildSessionEntryOptions }[],
-): Promise<(SessionFileEntry | null)[]> {
-  const results: (SessionFileEntry | null)[] = inputs.map(() => null);
-  const workerInputs: Parameters<typeof prepareSessionEntriesInWorker>[0] = [];
+export async function streamSessionEntry(
+  absPath: string,
+  opts: BuildSessionEntryOptions = {},
+  stream?: SessionEntryStream,
+  signal?: AbortSignal,
+): Promise<SessionEntrySummary | null> {
+  const [summary] = await streamSessionEntries([{ absPath, options: opts, stream }], signal);
+  return summary ?? null;
+}
+
+export async function streamSessionEntries(
+  inputs: readonly SessionEntryStreamInput[],
+  signal?: AbortSignal,
+): Promise<(SessionEntrySummary | null)[]> {
+  signal?.throwIfAborted();
+  const results: (SessionEntrySummary | null)[] = inputs.map(() => null);
   const workerIndexes: number[] = [];
   const otherEntries: Promise<void>[] = [];
   for (const [index, input] of inputs.entries()) {
     const options = input.options ?? {};
     const identity = resolveBuildSessionSqliteIdentity(input.absPath, options);
     const incognito = identity && captureIncognitoMemoryReader(identity);
-    if (
-      identity &&
-      !incognito &&
-      !options.onTranscriptMessage &&
-      options.parseYieldEveryLines === undefined
-    ) {
-      workerInputs.push({ absPath: input.absPath, options: { ...options, ...identity } });
+    if (identity && !incognito) {
       workerIndexes.push(index);
-    } else {
-      otherEntries.push(
-        (incognito
-          ? incognito.memoryEntry(input.absPath, options)
-          : buildSessionEntry(input.absPath, options)
-        ).then((entry) => {
-          results[index] = entry;
-        }),
-      );
+      continue;
     }
+    otherEntries.push(
+      (incognito
+        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream, signal))
+        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream, signal))
+      ).then((summary) => {
+        results[index] = summary;
+      }),
+    );
   }
+  const streamWorkerEntries = async (indexes: readonly number[]) => {
+    const workerInputs = indexes.map((index) => inputs[index]!);
+    const pendingMessages = workerInputs.map(
+      (): NonNullable<SessionEntryRenderedPage["messages"]> => [],
+    );
+    return await streamSessionEntriesInWorker(
+      workerInputs.map(({ absPath, options = {}, stream }) => {
+        const { onTranscriptMessage, ...rest } = options;
+        return {
+          absPath,
+          options: { ...rest, ...resolveBuildSessionSqliteIdentity(absPath, options)! },
+          pages: Boolean(stream?.onPage),
+          messages: Boolean(onTranscriptMessage),
+          ...(stream?.prefixLineCount !== undefined
+            ? { prefixLineCount: stream.prefixLineCount }
+            : {}),
+        };
+      }),
+      async (offset, update) => {
+        const { options, stream } = workerInputs[offset]!;
+        if ("value" in update) {
+          if ("summary" in update.value && update.value.summary) {
+            for (const { message, observedAt } of pendingMessages[offset]!) {
+              options?.onTranscriptMessage?.(message, observedAt);
+            }
+          }
+          pendingMessages[offset] = [];
+          return;
+        }
+        if ("reset" in update) {
+          if (update.resetMessages) {
+            pendingMessages[offset] = [];
+          }
+          await stream?.onReset?.();
+          return;
+        }
+        const { messages, ...page } = update.page;
+        for (const message of messages ?? []) {
+          pendingMessages[offset]!.push(message);
+        }
+        if (page.lines.length > 0) {
+          await stream?.onPage?.(page);
+        }
+      },
+      signal,
+    );
+  };
   const prepareWorkerEntries = async () => {
-    if (workerInputs.length === 0) {
+    if (workerIndexes.length === 0) {
       return;
     }
-    const prepared = await prepareSessionEntriesInWorker(workerInputs);
-    const restored: Promise<void>[] = [];
+    const prepared = await streamWorkerEntries(workerIndexes);
     for (const [offset, result] of prepared.entries()) {
+      signal?.throwIfAborted();
       const index = workerIndexes[offset]!;
-      if ("cold" in result) {
-        const input = inputs[index]!;
-        restored.push(
-          buildSessionEntry(input.absPath, input.options).then((entry) => {
-            results[index] = entry;
-          }),
-        );
-      } else {
-        results[index] = result.entry
-          ? attachSessionEntryResetRecallCutoff(result.entry, result.resetRecallCutoff)
-          : null;
+      if (!("cold" in result)) {
+        results[index] =
+          result.summary &&
+          attachSessionEntryResetRecallCutoff(result.summary, result.resetRecallCutoff);
+        continue;
       }
+      const input = inputs[index]!;
+      const identity = resolveBuildSessionSqliteIdentity(input.absPath, input.options ?? {})!;
+      results[index] = await readRestoredSessionTranscript(
+        identity,
+        async () => {
+          const [restored] = await streamWorkerEntries([index]);
+          if (!restored || "cold" in restored) {
+            throw new SessionTranscriptColdError(identity.sessionId);
+          }
+          return (
+            restored.summary &&
+            attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
+          );
+        },
+        undefined,
+        signal,
+      );
     }
-    await Promise.all(restored);
   };
-  await Promise.all([...otherEntries, prepareWorkerEntries()]);
+  const pending = [...otherEntries, prepareWorkerEntries()];
+  try {
+    await Promise.all(pending);
+  } catch (error) {
+    await Promise.allSettled(pending);
+    throw error;
+  }
+  signal?.throwIfAborted();
   return results;
 }
 
-/** The shared transcript worker runs the same projection as inline readers. */
-async function buildSessionEntryInProcess(
-  absPath: string,
-  opts: BuildSessionEntryOptions = {},
-  snapshot?: SessionEntrySnapshot,
-): Promise<SessionFileEntry | null> {
-  return buildSessionEntryFromSource(absPath, opts, snapshot);
+function collectSessionEntry() {
+  let content: string[] = [];
+  let lineMap: number[] = [];
+  let messageTimestampsMs: number[] = [];
+  let lineProvenance: MemoryEntryProvenance[] = [];
+  return {
+    stream: {
+      onPage(page: SessionEntryPage) {
+        content.push(page.lines.join("\n"));
+        for (let index = 0; index < page.lines.length; index++) {
+          lineMap.push(page.lineMap[index]!);
+          messageTimestampsMs.push(page.messageTimestampsMs[index]!);
+          lineProvenance.push(page.lineProvenance[index]!);
+        }
+      },
+      onReset() {
+        content = [];
+        lineMap = [];
+        messageTimestampsMs = [];
+        lineProvenance = [];
+      },
+    } satisfies SessionEntryStream,
+    finish(summary: SessionEntrySummary | null): SessionFileEntry | null {
+      if (!summary) {
+        return null;
+      }
+      const {
+        lineCount: _lineCount,
+        lineOriginClasses: _lineOriginClasses,
+        prefixHash: _prefixHash,
+        ...state
+      } = summary;
+      return attachSessionEntryResetRecallCutoff(
+        {
+          ...state,
+          content: content.join("\n"),
+          lineMap,
+          messageTimestampsMs,
+          lineProvenance,
+        },
+        readSessionEntryResetRecallCutoff(summary),
+      );
+    },
+  };
 }
 
-/** Project an actor-owned snapshot without reopening its physical store on the caller. */
+export async function buildSessionEntry(
+  absPath: string,
+  opts: BuildSessionEntryOptions = {},
+): Promise<SessionFileEntry | null> {
+  const [entry] = await buildSessionEntries([{ absPath, options: opts }]);
+  return entry ?? null;
+}
+
+export async function buildSessionEntries(
+  inputs: readonly { absPath: string; options?: BuildSessionEntryOptions }[],
+): Promise<(SessionFileEntry | null)[]> {
+  const collectors = inputs.map(() => collectSessionEntry());
+  const summaries = await streamSessionEntries(
+    inputs.map((input, index) => ({ ...input, stream: collectors[index]!.stream })),
+  );
+  return summaries.map((summary, index) => collectors[index]!.finish(summary));
+}
+
 export async function buildSessionEntryFromSnapshot(
   absPath: string,
   opts: BuildSessionEntryOptions & {
@@ -476,9 +568,10 @@ export async function buildSessionEntryFromSnapshot(
   },
   snapshot: SessionEntrySnapshot,
   assertCurrent: () => void,
-): Promise<SessionFileEntry | null> {
+  sink: SessionEntryRenderSink = {},
+): Promise<SessionEntrySummary | null> {
   const { onTranscriptMessage, ...options } = opts;
-  const result = await buildSessionEntryFromSource(
+  const result = await renderSessionEntrySnapshot(
     absPath,
     {
       ...options,
@@ -492,6 +585,21 @@ export async function buildSessionEntryFromSnapshot(
         : {}),
     },
     snapshot,
+    {
+      ...sink,
+      page: sink.page
+        ? (page) => {
+            assertCurrent();
+            return sink.page!(page);
+          }
+        : undefined,
+      reset: sink.reset
+        ? () => {
+            assertCurrent();
+            return sink.reset!();
+          }
+        : undefined,
+    },
   );
   assertCurrent();
   return result;
@@ -500,23 +608,10 @@ export async function buildSessionEntryFromSnapshot(
 async function buildSessionEntryFromSource(
   absPath: string,
   opts: BuildSessionEntryOptions,
-  preparedSnapshot?: SessionEntrySnapshot,
-): Promise<SessionFileEntry | null> {
-  const sqliteIdentity = resolveBuildSessionSqliteIdentity(absPath, opts);
+  sink: SessionEntryRenderSink,
+): Promise<SessionEntrySummary | null> {
+  let source: Parameters<typeof renderSessionEntry>[2];
   try {
-    if (sqliteIdentity) {
-      const snapshot =
-        preparedSnapshot ??
-        readTranscriptExportSnapshotReadOnlySync(sqliteIdentity, {
-          // Observers require original messages and run only after the snapshot closes.
-          projectEvent: opts.onTranscriptMessage
-            ? undefined
-            : (event) => projectSessionEntryRecord(event, prepareAssistantTranscriptText),
-        });
-      return snapshot
-        ? await renderSessionEntrySnapshot(absPath, { ...opts, ...sqliteIdentity }, snapshot)
-        : null;
-    }
     const regularFile = await statRegularFile(absPath);
     if (regularFile.missing) {
       return null;
@@ -529,29 +624,23 @@ async function buildSessionEntryFromSource(
         mtimeMs: stat.mtimeMs,
         size: stat.size,
         hash: sha256Hex("\n\n"),
-        content: "",
-        lineMap: [],
-        messageTimestampsMs: [],
-        lineProvenance: [],
+        lineCount: 0,
+        lineOriginClasses: [],
         sessionKind: opts.sessionKind ?? "unknown",
       };
     }
-    const raw = (
-      await retryTransientMemoryRead(
-        () =>
-          readRegularFile({
-            filePath: isUsageCountedSessionArchiveTranscriptPath(absPath)
-              ? materializeSessionArchiveForRead(absPath)
-              : absPath,
-          }),
-        `read session transcript ${absPath}`,
-      )
-    ).buffer.toString("utf-8");
+    const raw = await retryTransientMemoryRead(
+      async () =>
+        isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
+          ? readSessionArchiveText(absPath)
+          : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8"),
+      `read session transcript ${absPath}`,
+    );
     const classification =
       opts.generatedByDreamingNarrative === undefined || opts.generatedByCronRun === undefined
         ? await classifySessionTranscriptFromSessionStore(absPath)
         : null;
-    return await renderSessionEntry(absPath, opts, {
+    source = {
       kind: "file",
       raw,
       classification,
@@ -559,12 +648,10 @@ async function buildSessionEntryFromSource(
       path: sessionPathForFile(absPath),
       mtimeMs: stat.mtimeMs,
       size: stat.size,
-    });
+    };
   } catch (err) {
-    if (sqliteIdentity) {
-      throw err;
-    }
     createSubsystemLogger("memory").debug(`Failed reading session file ${absPath}: ${String(err)}`);
     return null;
   }
+  return await renderSessionEntry(absPath, opts, source, sink);
 }

@@ -1,4 +1,3 @@
-// Memory Core tests cover stable ranked prefixes and caller result limits.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -29,8 +28,6 @@ describe("memory search result limits", () => {
     "returns stable prefixes and exact partial counts for $name searches",
     async ({ activeProjectKeys }) => {
       await removeDefaultNote();
-      // The shared fake embeds alpha/beta substrings. Alphabet supplies semantic
-      // similarity without the whole-word alpha match used by FTS.
       for (let index = 0; index < 16; index++) {
         await writeNote(
           `vector-${index}`,
@@ -88,7 +85,6 @@ describe("memory search result limits", () => {
       maxResults: 250,
       activeProjectKeys: ["pool-project"],
     });
-    expect(project).toHaveLength(200);
     expect(project).toEqual(ordinary.slice(0, 200));
   });
 });

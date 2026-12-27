@@ -1,22 +1,6 @@
-/**
- * Warm history-image sanitation: real owner, synthetic PNGs, no Gateway or provider.
- * Run from the checkout: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/prompt-image-sanitation-measure.ts cpu [owner-path]
- * Repeat with allocation for a separate 4 KiB allocation sampling pass (including
- * collected objects). Optional owner-path is a pristine baseline module beside
- * tool-images.ts so its relative imports resolve against the same dependencies.
- * Compare five alternating base/candidate runs per mode. Each run prepares twelve
- * distinct 96x96 PNGs, warms 50 turns, then sanitizes 2,000 turns. Canonical and
- * whitespace-bearing history are separate cases. Output bytes are checked before
- * timing. Accept reduced CPU/allocation with identical outputs and changed-input
- * regression proof; report host load and absolute GC deltas, not tiny percentages.
- * Add --responses after owner-path to include Responses request construction and
- * sanitation over 48 user messages and twelve retained images. Compare wireSha256
- * between revisions; this exercises source identity across the sanitation boundary.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import { PerformanceObserver, performance } from "node:perf_hooks";
@@ -26,6 +10,7 @@ import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/ope
 import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/responses-image-payload-sanitizer.js";
 import type { Context, ImageContent, Model } from "../../packages/llm-core/src/types.js";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2];
 assert(mode === "cpu" || mode === "allocation", "mode must be cpu or allocation");
@@ -55,9 +40,6 @@ const images = Array.from({ length: 12 }, (_, index) => ({
 }));
 const inspector = new Session();
 inspector.connect();
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 for (const dialect of ["canonical", "whitespace"] as const) {
   const blocks = images.map((image) =>
     Object.freeze({
@@ -121,11 +103,7 @@ for (const dialect of ["canonical", "whitespace"] as const) {
   });
   observer.observe({ entryTypes: ["gc"] });
   if (mode === "allocation") {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpuStart = process.cpuUsage();
   const started = performance.now();
@@ -136,7 +114,7 @@ for (const dialect of ["canonical", "whitespace"] as const) {
   const cpu = process.cpuUsage(cpuStart);
   const sampledBytes =
     mode === "allocation"
-      ? allocated((await inspector.post("HeapProfiler.stopSampling")).profile.head)
+      ? sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
       : undefined;
   await setImmediate();
   await setImmediate();

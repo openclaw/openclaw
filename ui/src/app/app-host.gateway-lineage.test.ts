@@ -137,7 +137,6 @@ afterEach(async () => {
   for (const dispose of mountedSurfaces.splice(0)) {
     dispose();
   }
-  // Standalone startup views load their panel registration while the splash is visible.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -274,7 +273,6 @@ describe("Control UI Gateway target lineage", () => {
         expect(gateway.snapshot.phase).toBe("reconnecting");
         await drawShell();
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
-        // Hello alone cannot authorize access to the old owner's correction.
         admit(1, hello);
         expect.soft(activeQueuedMessageEdit(state)).toBeNull();
         expect.soft(cancelQueuedMessageEdit(state)).toBe(false);
@@ -306,7 +304,6 @@ describe("Control UI Gateway target lineage", () => {
             "chat.send",
           );
         }
-        // Account isolation preserves the original owner's unsent bytes.
         expect(listStoredChatOutboxes(state)).toEqual(sameOwner ? outboxes : []);
         expect(sessionStorage.getItem(originalTarget.key)).toBe(originalBytes);
         expect(listStoredChatOutboxes(originalScope)).toEqual(outboxes);
@@ -341,7 +338,7 @@ describe("Control UI Gateway target lineage", () => {
     },
   );
 
-  it("returns to the login gate when a newly selected Gateway's first attempt fails", async () => {
+  it("shows the shell while a newly selected Gateway's first attempt retries", async () => {
     const { gateway, hello, close } = createGatewayHarness();
     gateway.start();
     hello();
@@ -349,14 +346,16 @@ describe("Control UI Gateway target lineage", () => {
     close(1, "remote refused");
 
     const { container } = await createGatewaySurface(gateway);
-    expect(container.innerHTML).toContain("<openclaw-login-gate");
-    expect(container.innerHTML).not.toContain("<openclaw-app-shell");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
   });
 
   it("re-scopes credentials when the login draft changes Gateway", async () => {
     const { gateway, clients, close } = createGatewayHarness();
     gateway.connect({ token: "old-token", password: "old-password" });
-    close();
+    close(0, "login required", false);
     const { container } = await createGatewaySurface(gateway);
     const login = container.querySelector<LoginGateElement>("openclaw-login-gate")!;
 
@@ -370,10 +369,10 @@ describe("Control UI Gateway target lineage", () => {
     ]);
   });
 
-  it("shows startup progress after a manual connection attempt", async () => {
+  it("shows the shell during startup after a manual connection attempt", async () => {
     const { gateway, hello, close, starting } = createGatewayHarness();
     gateway.start();
-    close(0, "manual connection required");
+    close(0, "manual connection required", false);
     const { container, draw } = await createGatewaySurface(gateway);
     const login = container.querySelector<LoginGateElement>("openclaw-login-gate")!;
 
@@ -381,10 +380,12 @@ describe("Control UI Gateway target lineage", () => {
     starting(1);
     await draw();
 
-    expect(container.innerHTML).toContain("Gateway starting…");
-    expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
 
-    hello(1);
+    hello(1, { ...HELLO, auth: { role: "operator", scopes: ["operator.read"] } });
     await draw();
     await vi.dynamicImportSettled();
     await settleRootContent();

@@ -4,6 +4,7 @@ import {
   snapshotPluginRecoverySourceResolver,
   type PluginRecoverySourceResolverSnapshot,
 } from "./plugin-generation-source-lookup.js";
+import { isPluginSourcePreparationOperation } from "./plugin-instance-error.js";
 import {
   isOwnedPluginNativeRecovery,
   restorePluginNativeRecovery,
@@ -36,7 +37,6 @@ export type GenerationWireValue =
   | { kind: "native-root"; id: number; rootId: number }
   | { kind: "native"; id: number; snapshot: GenerationWireValue };
 
-/** Internal owner-to-owner codec. Stateful functions remain in their producing isolate. */
 export class GenerationCodec {
   private next = 0;
   private readonly handles = new Map<number, object>();
@@ -64,7 +64,6 @@ export class GenerationCodec {
     }
   }
 
-  /** Successful owner disposal releases callbacks, including nested capture state. */
   releaseResource(resource: object): void {
     for (const id of this.resources.get(resource) ?? []) {
       const owners = this.owners.get(id)!;
@@ -86,6 +85,11 @@ export class GenerationCodec {
     return released;
   }
 
+  isSourcePreparationCall(handle: number): boolean {
+    const operation = this.handles.get(handle);
+    return typeof operation === "function" && isPluginSourcePreparationOperation(operation);
+  }
+
   releaseReceivedHandles(handles: readonly number[]): void {
     for (const id of handles) {
       const value = this.received.get(id);
@@ -101,7 +105,6 @@ export class GenerationCodec {
     return values.map((value) => this.encode(value, seen));
   }
 
-  /** Method replies share their producer's lifetime; returned resources own themselves. */
   encodeResult(value: unknown, handle: number): GenerationWireValue {
     const owners = this.owners.get(handle);
     if (!owners || owners.unowned) {
@@ -158,8 +161,6 @@ export class GenerationCodec {
     const nativeRoot = snapshotPluginNativeRootLease(value);
     if (nativeRoot) {
       const rootId = this.nativeRoots.exportRoot(nativeRoot.root);
-      // The host already holds preparation custody. Consume the sender's
-      // temporary lease without retaining RPC methods or a worker resource.
       nativeRoot.release();
       return { kind: "native-root", id, rootId };
     }
@@ -302,7 +303,6 @@ export class GenerationCodec {
     } else if (value.kind === "native-root") {
       result = this.nativeRoots.importRoot(value.rootId);
     } else if (value.kind === "native") {
-      // Both endpoints use this codec and the native admission owner's descriptor.
       result = restorePluginNativeRecovery(
         // SAFETY: the internal native encoder emits snapshotPluginNativeRecovery's descriptor.
         this.decode(value.snapshot, message) as PluginNativeRecoverySnapshot,
@@ -344,8 +344,6 @@ export class GenerationCodec {
         if (typeof dispose === "function" && typeof disposeAsync === "function") {
           let disposed = false;
           let disposing: Promise<void> | undefined;
-          // Native leases consume custody before cleanup completes. A failed retry
-          // could otherwise no-op and hide the original cleanup failure.
           let nativeFailure: Error | undefined;
           const failNativeCleanup = (error: unknown): never => {
             nativeFailure = error instanceof Error ? error : new Error(String(error));

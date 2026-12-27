@@ -1,4 +1,4 @@
-import { jsonResponse } from "openclaw/plugin-sdk/test-env";
+import { jsonResponse, withServer } from "openclaw/plugin-sdk/test-env";
 import { bufferedOversizedJsonResponse as oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,4 +90,41 @@ describe("vydra image-generation provider", () => {
       "Vydra job status request failed: JSON response exceeds 16777216 bytes",
     );
   });
+});
+
+it("closes an in-flight job status request when image generation is cancelled", async () => {
+  const { imageProvider } = vydra.registerVydraProviders();
+  const controller = new AbortController();
+  const disconnected = Promise.withResolvers<boolean>();
+  await withServer(
+    (request, response) => {
+      if (request.method === "POST") {
+        response.setHeader("Content-Type", "application/json");
+        response.end(JSON.stringify({ jobId: "fixture", status: "queued" }));
+        return;
+      }
+      response.setTimeout(3_000, () => {
+        disconnected.resolve(false);
+        response.destroy();
+      });
+      response.once("close", () => disconnected.resolve(true));
+      controller.abort(new Error("cancelled while polling"));
+    },
+    async (origin) => {
+      await expect(
+        imageProvider.generateImage({
+          provider: "vydra",
+          model: "grok-imagine",
+          prompt: "draw a cat",
+          cfg: {
+            models: { providers: { vydra: { baseUrl: origin, apiKey: "fixture", models: [] } } },
+          },
+          ssrfPolicy: { allowedOrigins: [origin] },
+          signal: controller.signal,
+          timeoutMs: 30_000,
+        }),
+      ).rejects.toThrow("cancelled while polling");
+      expect(await disconnected.promise).toBe(true);
+    },
+  );
 });

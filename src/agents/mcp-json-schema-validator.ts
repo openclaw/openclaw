@@ -17,6 +17,7 @@ import fastUri from "fast-uri";
 import { Compile } from "typebox/compile";
 import { getRuntimeExecutionProfile } from "../../standalone-runtime-profile.mjs";
 import { toErrorObject } from "../infra/errors.js";
+import { logDebug } from "../logger.js";
 import { findJsonSchemaShapeError } from "../shared/json-schema-defaults.js";
 import {
   createJsonSchemaValidatorProvider,
@@ -26,10 +27,6 @@ import {
 const DRAFT_2020_12_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
 const annotationFormats = new Map<string, JsonSchemaRefinement>();
 type McpFormats = Readonly<InstanceType<typeof Ajv>["formats"]>;
-
-function isDraft202012Schema(schema: JsonSchemaType): boolean {
-  return (schema as { $schema?: unknown }).$schema === DRAFT_2020_12_SCHEMA;
-}
 
 function formatTypeBoxErrors(errors: Array<{ instancePath?: string; message?: string }>): string {
   return (
@@ -42,15 +39,14 @@ function formatTypeBoxErrors(errors: Array<{ instancePath?: string; message?: st
   );
 }
 
-/** MCP SDK validator with draft-2020-12 support for external tool schemas. */
 export function createMcpJsonSchemaValidator(): jsonSchemaValidator {
-  // Preserve the legacy draft-07 default and the workspace URI resolver; the SDK bundles its own.
   const ajv = new Ajv({
     strict: false,
     validateFormats: true,
     validateSchema: false,
     allErrors: true,
     uriResolver: fastUri,
+    logger: { log: console.log, warn: logDebug, error: console.error },
   });
   addFormats(ajv);
   if (getRuntimeExecutionProfile() === "embedded-aot") {
@@ -60,7 +56,7 @@ export function createMcpJsonSchemaValidator(): jsonSchemaValidator {
 
   return {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
-      if (!isDraft202012Schema(schema)) {
+      if (schema.$schema !== DRAFT_2020_12_SCHEMA) {
         return defaultValidator.getValidator<T>(schema);
       }
       let validator: ReturnType<typeof Compile>;
@@ -128,7 +124,6 @@ function createFormatRefinement(
       if (validate instanceof RegExp) {
         return validate.test(value);
       }
-      // Ajv's optional format type does not discriminate its callback union.
       const accepted: unknown = Reflect.apply(validate, undefined, [value]);
       return accepted === true;
     },
@@ -150,7 +145,6 @@ function createFormatRefinements(formats: McpFormats): ReadonlyMap<string, JsonS
   return refinements;
 }
 
-/** Code-generation-free MCP validation with the existing draft and format policies. */
 function createInterpretedMcpJsonSchemaValidator(formats: McpFormats): jsonSchemaValidator {
   let draft7Provider: JsonSchemaValidatorProvider | undefined;
   return {

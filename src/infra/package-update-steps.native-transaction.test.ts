@@ -11,6 +11,7 @@ import { PACKAGE_DIST_INVENTORY_RELATIVE_PATH } from "./package-dist-inventory.j
 import { runGlobalPackageUpdateSteps } from "./package-update-steps.js";
 import { packageUpdateStepResult, writePackageRoot } from "./package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "./package-update-swap-contract.js";
+import { publishWithoutPathExchange } from "./package-update-swap.assertions.test-support.js";
 import type { ResolvedGlobalInstallTarget } from "./update-global.js";
 
 const readText = (file: string) => fs.readFile(file, "utf8");
@@ -169,6 +170,8 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
         let cleanupRejected = false;
         const originalRename = fs.rename.bind(fs);
         const originalUnlink = fs.unlink.bind(fs);
+        const exchangeSpy =
+          rollbackFailure === "backup-cleanup" ? publishWithoutPathExchange() : undefined;
         const backupRenameSpy = vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
           if (rollbackFailure === "backup-cleanup" && String(args[0]) === project) {
             throw Object.assign(new Error("cross-device move"), { code: "EXDEV" });
@@ -274,8 +277,6 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           onTransaction: (transaction) => {
             retained = transaction;
             if (shimFailure) {
-              // Lose a prepared launcher after backup, so publication fails only
-              // after the new native project has replaced the old package path.
               unlinkSync(stagedLauncher);
             }
           },
@@ -299,6 +300,7 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           }
         }
         const result = await update.finally(() => {
+          exchangeSpy?.mockRestore();
           backupRenameSpy.mockRestore();
           backupUnlinkSpy.mockRestore();
         });
@@ -309,14 +311,11 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           expect(result.recovery?.serviceRestartSafe).toBe(false);
           assert(retained, "transaction missing");
           expect(await retained.rollback(() => {})).toMatchObject({
-            exitCode: 1,
-            activePackageRoot: null,
+            exitCode: 0,
+            activePackageRoot: packageRoot,
           });
-          await expect(
-            fs.readFile(path.join(packageRoot, "dist", "index.js")),
-          ).rejects.toMatchObject({ code: "ENOENT" });
-          const backupPackage = path.join(retained.backupRoot, path.relative(project, packageRoot));
-          await expectText(path.join(backupPackage, "dist", "index.js"), "export {};\n");
+          await expectVersion(packageRoot, "1.0.0");
+          await expectText(path.join(packageRoot, "dist", "index.js"), "export {};\n");
           return;
         }
         if (shimFailure) {
@@ -352,8 +351,6 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           return;
         }
         if (siblingChange === "before") {
-          // Exercise normal confirmation too: a stale project swap must not hide
-          // the sibling in a backup that successful cleanup subsequently deletes.
           await retained?.complete({ activationVerified: false }, () => {});
           await expectText(siblingEntry, "concurrent sibling package\n");
           await expectText(siblingManifest, concurrentManifest);
@@ -400,7 +397,6 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           await expectPresent(retained.backupRoot);
           return;
         }
-        // Verification may repair only the candidate payload without changing sibling ownership.
         await fs.writeFile(
           path.join(result.activePackageRoot!, "package.json"),
           '{"name":"openclaw","version":"2.0.1"}',
@@ -458,8 +454,6 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
                 );
               })
               .map(([entry]) => String(entry));
-            // Launcher staging and the candidate are removed before restoration;
-            // neither gives a revoked executor authority to retire its backup.
             expect(
               cleanupBeforePublication.filter(
                 (entry) =>
@@ -537,7 +531,6 @@ describe.runIf(process.platform !== "win32")("native package transactions", () =
           await expectPresent(retained.backupRoot);
         } else {
           await expectVersion(packageRoot, "1.0.0");
-          // Failed staging leaves the previously published launcher unchanged.
           await expect(fs.readlink(launcher)).resolves.toBe(publishedLauncher);
         }
       });

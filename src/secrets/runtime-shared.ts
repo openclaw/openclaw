@@ -1,4 +1,3 @@
-/** Shared secrets runtime resolver context, assignments, and warning helpers. */
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -6,6 +5,7 @@ import {
   isLegacySecretRefWithoutProvider,
   type SecretRef,
 } from "../config/types.secrets.js";
+import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { secretRefKey } from "./ref-contract.js";
 import type { SecretRefResolveCache } from "./resolve-types.js";
@@ -38,10 +38,8 @@ export type SecretAssignment = {
   ownerId: string;
   requiredForGateway: boolean;
   disposition: SecretAssignmentDisposition;
-  /** Digest of the complete owner config captured before secret materialization. */
   ownerContractDigest?: string;
   apply: (value: unknown) => void;
-  /** Applies the canonical unavailable state when this owner must start cold. */
   applyUnavailable?: () => void;
 };
 
@@ -62,7 +60,6 @@ class SecretAssignmentValidationError extends Error {
   }
 }
 
-/** Returns every assignment whose resolved value failed its target shape contract. */
 export function getSecretAssignmentValidationFailures(
   error: unknown,
 ): SecretAssignmentValidationFailure[] {
@@ -76,7 +73,6 @@ export type SecretAssignmentOwner = Pick<
   SecretAssignment,
   "ownerKind" | "ownerId" | "requiredForGateway" | "disposition"
 > & {
-  /** Complete config that controls where/how this owner uses the credential. */
   contract?: unknown;
 };
 
@@ -93,9 +89,6 @@ export type ResolverContext = {
 
 export type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
 
-/**
- * Creates the mutable collection context used while preparing a secrets runtime snapshot.
- */
 export function createResolverContext(params: {
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -112,16 +105,10 @@ export function createResolverContext(params: {
   };
 }
 
-/**
- * Records a SecretRef assignment that should be resolved and applied later.
- */
 export function pushAssignment(context: ResolverContext, assignment: SecretAssignment): void {
   context.assignments.push(assignment);
 }
 
-/**
- * Records a resolver warning once per code/path/message tuple.
- */
 export function pushWarning(context: ResolverContext, warning: SecretResolverWarning): void {
   const warningKey = `${warning.code}:${warning.path}:${warning.message}`;
   if (context.warningKeys.has(warningKey)) {
@@ -131,9 +118,6 @@ export function pushWarning(context: ResolverContext, warning: SecretResolverWar
   context.warnings.push(warning);
 }
 
-/**
- * Emits the standard warning for refs configured on currently inactive surfaces.
- */
 export function pushInactiveSurfaceWarning(params: {
   context: ResolverContext;
   path: string;
@@ -149,9 +133,6 @@ export function pushInactiveSurfaceWarning(params: {
   });
 }
 
-/**
- * Converts an inline SecretInput value into a deferred assignment when its surface is active.
- */
 export function collectCanonicalSecretInputAssignment(params: {
   value: unknown;
   path: string;
@@ -188,7 +169,9 @@ export function collectCanonicalSecretInputAssignment(params: {
     ref,
     path: params.path,
     expected: params.expected,
-    ownerKind: params.owner?.ownerKind ?? "unknown",
+    ownerKind:
+      params.owner?.ownerKind ??
+      (resolveUpdateRehearsalRoot(params.context.env) ? "capability" : "unknown"),
     ownerId: params.owner?.ownerId ?? params.path,
     requiredForGateway: params.owner?.requiredForGateway ?? false,
     disposition: params.owner?.disposition ?? "isolate",
@@ -204,7 +187,6 @@ export function collectCanonicalSecretInputAssignment(params: {
   });
 }
 
-/** The public channel SDK collector retains providerless input; core config uses Doctor. */
 export function collectSecretInputAssignment(
   params: Parameters<typeof collectCanonicalSecretInputAssignment>[0],
 ): void {
@@ -216,7 +198,6 @@ export function collectSecretInputAssignment(
   });
 }
 
-/** Binds core config collection to one snapshot and defers writes to its selected property. */
 export function createConfigSecretInputCollector({
   defaults,
   context,
@@ -247,9 +228,6 @@ export function createConfigSecretInputCollector({
   };
 }
 
-/**
- * Applies resolved SecretRef values to their collected config targets with shape validation.
- */
 export function applyResolvedAssignments(params: {
   assignments: SecretAssignment[];
   resolved: Map<string, unknown>;
@@ -286,16 +264,10 @@ export function applyResolvedAssignments(params: {
   }
 }
 
-/**
- * Own-property helper used by config collectors that receive unknown object shapes.
- */
 export function hasOwnProperty(record: Record<string, unknown>, key: string): boolean {
   return Object.hasOwn(record, key);
 }
 
-/**
- * Treats missing or non-object enabled state as enabled by default.
- */
 export function isEnabledFlag(value: unknown): boolean {
   if (!isRecord(value)) {
     return true;
@@ -303,9 +275,6 @@ export function isEnabledFlag(value: unknown): boolean {
   return value.enabled !== false;
 }
 
-/**
- * Returns whether both a channel and one account are enabled for secret resolution.
- */
 export function isChannelAccountEffectivelyEnabled(
   channel: Record<string, unknown>,
   account: Record<string, unknown>,

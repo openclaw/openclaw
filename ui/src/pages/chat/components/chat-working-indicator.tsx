@@ -1,4 +1,4 @@
-import { onSettled, Show } from "solid-js";
+import { onSettled, Show, useContext } from "solid-js";
 import type {
   ThemeBranding,
   ThemeMascot,
@@ -6,18 +6,21 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import "../../../components/working-phrase-solid.tsx";
+import { WorkingPhrase } from "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../../lib/reactive/theme-branding.ts";
 import type { ChatSubagentWait, HandoffSessionLinks } from "../chat-subagent-wait.ts";
-import { ChatSubagentWaitLine } from "./chat-handoff-sessions.tsx";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
+import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { outputTokensLabel, WorkingBrandGlyph } from "./chat-working-indicator-branding.tsx";
 import { selectWorkingClawSurprise } from "./chat-working-indicator-surprise.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 type ReadingIndicator = Extract<ChatItem, { kind: "reading-indicator" }>;
 type ChatWorkingIndicatorOptions = {
@@ -39,19 +42,17 @@ type ChatWorkingIndicatorOptions = {
 
 type WorkingProps = { part: ReadingIndicator; options: ChatWorkingIndicatorOptions };
 
-// The New Session preview hands its claw to Chat, and keyed rerenders replace
-// it in place. A claw that mounts right after another retired continues that
-// work instead of popping in again.
 const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
+  const messageElements = useContext(TranscriptMessageElementsContext);
   const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
   onSettled(() => () => {
     clawRetiredAt = performance.now();
   });
   const waitingApproval = () => props.options.waitingApproval === true;
-  const waitingSubagents = () => (props.options.waitingSubagents?.sessions.length ?? 0) > 0;
+  const waitingSubagents = () => Boolean(props.options.waitingSubagents);
   const working = () => !waitingApproval() && !waitingSubagents() && !props.options.startupLabel;
   const continuation = () => props.options.presentation === "continuation";
   const indicator = () =>
@@ -72,6 +73,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
       : props.options.startupLabel || t("common.working");
   return (
     <div
+      ref={elementRef<HTMLDivElement>(messageElements?.workingIndicator)}
       class={[
         "chat-working-indicator",
         {
@@ -106,7 +108,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           <Show
             when={indicator() === "dots"}
             fallback={
-              <Show when={indicator() === "brand"} fallback={<Icon name="claw" />}>
+              <Show when={indicator() === "brand"} fallback={<Icon name="workingClaw" />}>
                 <WorkingBrandGlyph branding={props.branding} claw="lobster" />
               </Show>
             }
@@ -117,15 +119,9 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           </Show>
         </div>
       </Show>
-      {/* A handoff's wait names what it waits on instead of the working text. */}
+      {}
       <Show when={!waitingApproval() && waitingSubagents() && props.options.waitingSubagents}>
-        {(wait) => (
-          <ChatSubagentWaitLine
-            wait={wait()}
-            startMs={wait().startedAt}
-            links={props.options.sessionLinks}
-          />
-        )}
+        <span class="chat-working-indicator__status">{t("sessionsView.waitingForSubagents")}</span>
       </Show>
       <Show when={waitingApproval() || !waitingSubagents()}>
         <span class="chat-working-indicator__status">
@@ -161,11 +157,11 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
             />
           </Show>
           <Show when={props.options.outputTokens == null && working() && !props.options.bubbleMode}>
-            <openclaw-working-phrase
+            <WorkingPhrase
               aria-hidden="true"
-              prop:startMs={props.part.startedAt}
-              prop:seed={props.part.key}
-              prop:phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
+              startMs={props.part.startedAt}
+              seed={props.part.key}
+              phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
             />
           </Show>
           <Show when={runningSubagents() > 0}>
@@ -189,6 +185,31 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   );
 }
 
+export function ChatTranscriptStatus(props: { reason: "background-command" | "message" }) {
+  const command = () => props.reason === "background-command";
+  function Status() {
+    return (
+      <div class="chat-working-indicator" role="status" aria-live="off">
+        <span class="chat-working-indicator__status">
+          <Show when={command()} fallback={t("chat.waitingForMessage")}>
+            <Icon name="terminal" class="chat-working-indicator__icon" />
+            {t("sessionsView.waitingForBackgroundProcess")}
+          </Show>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <Show when={command()} fallback={<Status />}>
+      <div class="chat-group assistant chat-group--working">
+        <div class="chat-group-messages">
+          <Status />
+        </div>
+      </div>
+    </Show>
+  );
+}
+
 export function ChatWorkingIndicator(props: WorkingProps) {
   const branding = themeBrandingProjection;
   const attention = () => props.options.waitingApproval || props.options.retryAt !== undefined;
@@ -206,7 +227,6 @@ export function ChatWorkingIndicator(props: WorkingProps) {
                 ? t("chat.waitingForApproval")
                 : t("chat.view.workingDetails")
             }
-            title={t("chat.view.activityDetails")}
           >
             <Show when={!attention()}>
               <span class="chat-bubble-dots chat-bubble-dots--working" aria-hidden="true">

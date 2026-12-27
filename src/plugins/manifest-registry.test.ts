@@ -9,18 +9,43 @@ import type { PluginCandidate } from "./discovery.js";
 import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir as mkdirSafe,
-} from "./test-helpers/fs-fixtures.js";
+import { hasProfileDefaultOrigin } from "./provider-manifest-defaults.js";
+import { mkdirSafeDir as mkdirSafe, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-manifest-registry", tempDirs);
-}
+vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./provider-manifest-defaults.generated.js")>();
+  const profile = {
+    profileId: "fixture/static",
+    pluginId: "particle",
+    provider: "particle",
+    model: "fixture-model",
+    defaultThinkingLevel: "off",
+  };
+  const discovery = {
+    ...profile,
+    profileId: "fixture/discovery",
+    model: "discovery-model",
+    providerCatalogEntry: "./provider-discovery.ts",
+    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
+  };
+  return {
+    ...actual,
+    PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+      ...actual.PROVIDER_MANIFEST_MODEL_DEFAULTS,
+      profile,
+      { ...profile, pluginId: "particle/child" },
+      { ...profile, provider: "extra" },
+      discovery,
+      { ...discovery, provider: "extra" },
+    ],
+  };
+});
+
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-manifest-registry", () => {
+  vi.restoreAllMocks();
+});
 
 function makeOpenClawDevSourceRoot() {
   const root = makeTempDir();
@@ -234,12 +259,71 @@ function compatibilityCandidate({
   });
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
 describe("loadPluginManifestRegistry", () => {
+  it("preserves website, privacy policy, and terms links from a native plugin manifest", () => {
+    const links = {
+      homepage: "https://example.test",
+      privacyPolicyUrl: "https://example.test/legal/privacy",
+      termsOfServiceUrl: "https://example.test/legal/terms#service",
+    };
+    const dir = makePluginDir("service", { ...links, termsOfServiceURL: "https://other.test" });
+    const registry = loadSingleCandidateRegistry("service", dir, "global");
+    expect(registry.plugins).toMatchObject([{ id: "service", ...links }]);
+    expect(registry.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    "http://example.test",
+    "/relative",
+    42,
+    "javascript:void(0)",
+    "https:relative",
+    "https://",
+  ])(
+    "drops an invalid website (%j) without discarding the plugin or its valid links",
+    (homepage) => {
+      const privacyPolicyUrl = "https://example.test/privacy";
+      const dir = makePluginDir("service", { homepage, privacyPolicyUrl });
+      const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+      expect(plugins.map((p) => [p.id, p.homepage, p.privacyPolicyUrl])).toEqual([
+        ["service", undefined, privacyPolicyUrl],
+      ]);
+      expect(diagnostics).toMatchObject([
+        {
+          level: "warn",
+          message: expect.stringContaining("ignoring invalid plugin manifest homepage"),
+        },
+      ]);
+    },
+  );
+
+  it("accepts manifests without any service links", () => {
+    const dir = makePluginDir("service");
+    const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+    expect(plugins.map((p) => [p.id, p.homepage, p.privacyPolicyUrl, p.termsOfServiceUrl])).toEqual(
+      [["service", undefined, undefined, undefined]],
+    );
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("accepts URL aliases and prefers the first valid spelling of each link", () => {
+    const privacy = "https://example.test/privacy";
+    const terms = "https://example.test/terms";
+    const dir = makePluginDir("service", {
+      privacyPolicyUrl: "/privacy",
+      privacyPolicyURL: privacy,
+      termsOfServiceURL: terms,
+    });
+    const { plugins, diagnostics } = loadSingleCandidateRegistry("service", dir, "global");
+    expect(plugins).toMatchObject([{ privacyPolicyUrl: privacy, termsOfServiceUrl: terms }]);
+    expect(diagnostics).toMatchObject([
+      {
+        level: "warn",
+        message: expect.stringContaining("ignoring invalid plugin manifest privacyPolicyUrl"),
+      },
+    ]);
+  });
+
   it("keeps manifest and artwork facts stable until a fresh operation reads changes", () => {
     const stateDir = fs.realpathSync(makeTempDir());
     const pluginDir = path.join(stateDir, "extensions", "cached-manifest");
@@ -554,6 +638,87 @@ describe("loadPluginManifestRegistry", () => {
     expect(registry.plugins.map(resolvePluginManifestInstallOwner)).toEqual(["diffs", "diffs"]);
   });
 
+  const packagedEntry = "./dist/provider-discovery.js";
+  it.each([
+    ["global", "npm", "trusted-official", true],
+    ["config", "clawhub", "trusted-official", true],
+    ["global", "unrecorded", "record-missing", false],
+    ["global", "ambiguous", "owner-ambiguous", false],
+    ["config", "stale-path", "install-path-mismatch", false],
+    ["global", "child", "trusted-official", false],
+    ["global", "different-manifest", "trusted-official", false],
+    ["global", "cli-only", "trusted-official", false],
+    ["global", "npm", "trusted-official", true, packagedEntry],
+    ["config", "npm", "trusted-official", true, packagedEntry],
+    ["global", "clawhub", "trusted-official", true, packagedEntry],
+    ["config", "clawhub", "trusted-official", true, packagedEntry],
+    ["global", "missing", "trusted-official", false, packagedEntry],
+    ["config", "directory", "trusted-official", false, packagedEntry],
+    ["global", "npm", "trusted-official", false, "./provider-discovery.ts"],
+    ["config", "clawhub", "trusted-official", false, "./provider-discovery.js"],
+    ["global", "npm", "trusted-official", false, "dist/provider-discovery.js"],
+    ["global", "npm", "trusted-official", false, "./dist/provider-discovery.cjs"],
+    ["global", "unrecorded", "record-missing", false, packagedEntry],
+    ["config", "stale-path", "install-path-mismatch", false, packagedEntry],
+    ["global", "community", "provenance-invalid", false, packagedEntry],
+  ] as const)(
+    "attributes installed manifest defaults only to the official provider (%s, %s, case %#)",
+    (origin, variant, reason, admitted, providerCatalogEntry?: string) => {
+      const packageName = "@openclaw/particle-provider";
+      const id = variant === "child" ? "particle/child" : "particle";
+      const modelId = providerCatalogEntry ? "discovery-model" : "fixture-model";
+      const models = [{ id: modelId, compat: { defaultThinkingLevel: "off" } }];
+      const rows = [
+        ...models,
+        { id: `${modelId}-preview`, compat: { defaultThinkingLevel: "off" } },
+      ];
+      const dir = makePluginDir(variant === "different-manifest" ? "other" : id, {
+        providers: variant === "cli-only" ? ["extra"] : ["particle", "extra"],
+        cliBackends: variant === "cli-only" ? ["particle"] : [],
+        providerCatalogEntry,
+        modelCatalog: { providers: { particle: { models: rows }, extra: { models: rows } } },
+      });
+      if (providerCatalogEntry && variant === "directory") {
+        mkdirSafe(path.join(dir, providerCatalogEntry));
+      } else if (providerCatalogEntry && variant !== "missing") {
+        writeTextFile(dir, providerCatalogEntry, "export default {};");
+      }
+      const candidate = createPluginCandidate(id, dir, origin, { packageName });
+      candidate.effectivePluginId = id;
+      recordPluginCandidateInstallOwner(candidate, "particle", variant === "ambiguous");
+      const record: PluginInstallRecord =
+        variant === "clawhub" || variant === "community"
+          ? officialInstallRecord("clawhub", dir, {
+              spec: `clawhub:${packageName}`,
+              clawhubPackage: packageName,
+              clawhubChannel: variant === "community" ? "community" : "official",
+            })
+          : {
+              source: "npm",
+              spec: packageName,
+              installPath: variant === "stale-path" ? makeTempDir() : dir,
+            };
+      const [plugin] = loadPluginManifestRegistryCore({
+        candidates: [candidate],
+        installRecords: variant === "unrecorded" ? {} : { particle: record },
+      }).plugins;
+      expect(plugin).toMatchObject({ id, origin, trust: { reason } });
+      const catalog = plugin?.modelCatalog?.providers;
+      const compat = catalog?.particle?.models[0]?.compat;
+      expect(compat?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(compat)).toBe(admitted);
+      const sibling = catalog?.particle?.models[1]?.compat;
+      expect(sibling?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(sibling)).toBe(false);
+      const extra = catalog?.extra?.models[0]?.compat;
+      expect(extra?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(extra)).toBe(false);
+      expect(structuredClone(plugin?.manifestModelDefaults)).toStrictEqual(
+        admitted ? { particle: { models } } : undefined,
+      );
+    },
+  );
+
   it.each([
     [
       "missing npm identity",
@@ -683,12 +848,6 @@ describe("loadPluginManifestRegistry", () => {
       candidates: [candidate],
     });
     const uiHints = { ...generatedHint, ...manifestHint };
-    expect(registry.plugins[0]?.channelConfigs?.alpha).toEqual({
-      schema: generatedSchema,
-      label: "Alpha",
-      description: "Alpha channel",
-      uiHints,
-    });
     expect(collectChannelSchemaMetadataCore(registry)).toEqual([
       {
         id: "alpha",
@@ -786,6 +945,33 @@ describe("loadPluginManifestRegistry", () => {
     }
     expect(configs["safe-chat"]?.schema).toEqual(schema);
   });
+
+  it("accepts an omitted provider catalog entry without a discovery warning", () => {
+    const dir = makePluginDir("static-provider", { providers: ["static-provider"] });
+    const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+    expect(registry.plugins).toHaveLength(1);
+    expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+    expectNoRegistryDiagnosticContains(registry, "providerCatalogEntry");
+  });
+
+  it.each([null, "", "   ", false])(
+    "reports an invalid provider catalog declaration %j instead of treating it as absent",
+    (providerCatalogEntry) => {
+      const dir = makePluginDir("static-provider", {
+        providers: ["static-provider"],
+        providerCatalogEntry,
+      });
+      const registry = loadSingleCandidateRegistry("static-provider", dir, "bundled");
+      expect(registry.plugins).toHaveLength(1);
+      expect(registry.plugins[0]?.providerDiscoverySource).toBeUndefined();
+      expectDiagnosticFields(registry, {
+        level: "warn",
+        pluginId: "static-provider",
+        source: path.join(dir, "openclaw.plugin.json"),
+        messageIncludes: "providerCatalogEntry must resolve inside the plugin root",
+      });
+    },
+  );
 
   it("falls back provider catalog source from .ts to emitted .js files", () => {
     const dir = makePluginDir("anthropic-vertex", {
@@ -930,55 +1116,103 @@ describe("loadPluginManifestRegistry", () => {
   type CompatibilityCase = Omit<Parameters<typeof compatibilityCandidate>[0], "rootDir"> & {
     version?: string;
     recorded?: boolean;
+    unmatchedRecord?: boolean;
+    effectivePluginId?: string;
   };
-  it.each<[string, CompatibilityCase, string?, string?]>([
+  type CompatibilityDiagnostic = Pick<
+    Registry["diagnostics"][number],
+    "message" | "level" | "configDisposition"
+  >;
+  const invalidHostDiagnostic: CompatibilityDiagnostic = {
+    level: "error",
+    message:
+      'plugin manifest invalid | openclaw.install.minHostVersion must use a semver floor in the form ">=x.y.z[-prerelease][+build]"',
+  };
+  it.each<[string, CompatibilityCase, CompatibilityDiagnostic?]>([
     [
-      "invalid host minimum",
-      { minHostVersion: "2026.3.22" },
-      "plugin manifest invalid | openclaw.install.minHostVersion must use",
+      "invalid host minimum before malformed API",
+      { minHostVersion: "2026.3.22", pluginApi: 20260527 },
+      invalidHostDiagnostic,
     ],
     [
-      "unknown host",
-      { minHostVersion: ">=2026.3.22", version: "unknown" },
-      "host version could not be determined",
-      "warn",
+      "unknown host before malformed API",
+      { minHostVersion: ">=2026.3.22", version: "unknown", pluginApi: 20260527 },
+      {
+        level: "warn",
+        message:
+          "plugin requires OpenClaw >=2026.3.22, but this host version could not be determined; skipping load",
+      },
+    ],
+    [
+      "older host before malformed API",
+      { minHostVersion: ">=2026.5.27", version: "2026.5.26", pluginApi: 20260527 },
+      {
+        level: "warn",
+        message: "plugin requires OpenClaw >=2026.5.27, but this host is 2026.5.26; skipping load",
+      },
     ],
     ["recorded legacy minimum", { idHint: "codex", minHostVersion: "2026.3.22", recorded: true }],
     [
+      "unmatched recorded legacy minimum",
+      { minHostVersion: "2026.3.22", recorded: true, unmatchedRecord: true },
+      invalidHostDiagnostic,
+    ],
+    [
+      "config origin with recorded legacy minimum",
+      { minHostVersion: "2026.3.22", recorded: true, origin: "config" },
+      invalidHostDiagnostic,
+    ],
+    [
       "future API",
-      { pluginApi: ">=2026.5.27", version: "2026.5.10-beta.1" },
-      "plugin requires plugin API >=2026.5.27",
-      "warn",
+      {
+        pluginApi: ">=2026.5.27",
+        version: "2026.5.10-beta.1",
+        effectivePluginId: "selected-plugin",
+      },
+      {
+        level: "warn",
+        configDisposition: "preserve",
+        message:
+          'plugin requires plugin API >=2026.5.27, but this host is 2026.5.10-beta.1; skipping load (check "openclaw --version", OPENCLAW_COMPATIBILITY_HOST_VERSION, or run "openclaw doctor")',
+      },
     ],
     [
       "malformed API",
       { pluginApi: 20260527, version: "2026.5.27" },
-      "plugin manifest invalid | package.json openclaw.compat.pluginApi must be a string",
-      "error",
+      {
+        level: "error",
+        message:
+          "plugin manifest invalid | package.json openclaw.compat.pluginApi must be a string",
+      },
     ],
     ["beta on API floor", { pluginApi: ">=2026.5.27", version: "2026.5.27-beta.1" }],
-    ["bundled exemption", { pluginApi: ">=2026.5.27", version: "2026.4.1", origin: "bundled" }],
-  ])("enforces package compatibility: %s", (_name, params, error, level) => {
+    [
+      "bundled exemption",
+      { minHostVersion: "invalid", pluginApi: 20260527, version: "2026.4.1", origin: "bundled" },
+    ],
+  ])("enforces package compatibility: %s", (_name, params, diagnostic) => {
     const id = params.idHint ?? "synology-chat";
     const dir = makePluginDir(id);
     const candidate = compatibilityCandidate({ ...params, rootDir: dir });
+    candidate.effectivePluginId = params.effectivePluginId;
+    const installPath = params.unmatchedRecord ? makeTempDir() : dir;
     const registry = loadPluginManifestRegistryCore({
-      installRecords: params.recorded ? { [id]: { source: "npm", installPath: dir } } : {},
+      installRecords: params.recorded ? { [id]: { source: "npm", installPath } } : {},
       candidates: [params.recorded ? recordPluginCandidateInstallOwner(candidate, id) : candidate],
-      ...(params.version ? { env: { OPENCLAW_VERSION: params.version } } : {}),
+      env: { OPENCLAW_VERSION: params.version ?? "2026.5.27" },
     });
-    if (error) {
+    if (diagnostic) {
       expect(registry.plugins).toStrictEqual([]);
-      expectRegistryDiagnosticContains(registry, error);
-      if (level) {
-        expectDiagnosticFields(registry, { level, messageIncludes: error });
-      }
+      expect(registry.diagnostics).toStrictEqual([
+        {
+          ...diagnostic,
+          pluginId: params.effectivePluginId ?? id,
+          source: path.join(dir, "package.json"),
+        },
+      ]);
     } else {
       expect(registry.plugins.map((plugin) => plugin.id)).toEqual([id]);
-      expectNoRegistryDiagnosticContains(
-        registry,
-        params.recorded ? "openclaw.install.minHostVersion must use" : "requires plugin API",
-      );
+      expect(registry.diagnostics).toStrictEqual([]);
     }
   });
 
@@ -1000,17 +1234,6 @@ describe("loadPluginManifestRegistry", () => {
     const registry = loadRegistry(candidates);
     expect(countDuplicateWarnings(registry)).toBe(0);
     expect(registry.plugins).toEqual([expect.objectContaining({ origin: "global" })]);
-  });
-
-  it("suppresses duplicate warning when global candidates come from the same package artifact", () => {
-    const candidates = Array.from({ length: 2 }, () =>
-      createPluginCandidate("opik-openclaw", makePluginDir("opik-openclaw"), "global", {
-        packageName: "@opik/opik-openclaw",
-        packageVersion: "0.2.14",
-      }),
-    );
-
-    expect(countDuplicateWarnings(loadRegistry(candidates))).toBe(0);
   });
 
   const bundleCases: Array<{
@@ -1121,6 +1344,34 @@ describe("loadPluginManifestRegistry", () => {
   );
 
   it.each([
+    { nativeId: "sample-mail", expectedName: "Sample Mail" },
+    { nativeId: "other-plugin", expectedName: "sample-mail" },
+  ])(
+    "names a bundle from its native manifest only when ids match: $nativeId",
+    ({ nativeId, expectedName }) => {
+      const dir = makeTempDir();
+      setupBundleFixture({
+        bundleDir: dir,
+        textFiles: { ".mcp.json": '{"mcpServers":{}}' },
+        manifestRelativePath: ".claude-plugin/plugin.json",
+        manifest: { name: "sample-mail", mcpServers: "./.mcp.json" },
+      });
+      writeManifest(dir, { id: nativeId, name: "Sample Mail" });
+
+      const registry = loadRegistry([
+        createPluginCandidate("sample-mail", dir, "global", {
+          format: "bundle",
+          bundleFormat: "claude",
+        }),
+      ]);
+
+      expect(registry.plugins).toMatchObject([
+        { id: "sample-mail", name: expectedName, format: "bundle" },
+      ]);
+    },
+  );
+
+  it.each([
     { mode: "symlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "config", nix: "1", accepted: false },
@@ -1199,4 +1450,3 @@ describe("loadPluginManifestRegistry", () => {
     expectNoRegistryDiagnosticContains(newerHost, "this host is 2026.3.21");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

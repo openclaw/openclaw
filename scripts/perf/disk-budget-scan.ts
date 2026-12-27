@@ -1,14 +1,3 @@
-/**
- * Disk-budget owner benchmark using real synthetic files; no Gateway or operator state.
- * Run on each revision with the same Node flags and fixture path:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/disk-budget-scan.ts \
- *   --state-dir "$PWD/.local/disk-budget-bench" --files 10000 --iterations 5
- * Timing is untraced; allocation sampling is a separate pass and includes collected objects.
- * Compare counterbalanced base/candidate runs. Fixture creation is outside every sample.
- * --module can select a prepared baseline module exporting readSessionPhysicalDiskUsage.
- * --profile writes the allocation profile for attribution; peak heap is sampled every 5 ms.
- * --worker runs the same scan owner in a worker isolate (RSS remains process-wide).
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -20,6 +9,7 @@ import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { isMainThread, Worker } from "node:worker_threads";
 import { readSessionPhysicalDiskUsage } from "../../src/config/sessions/disk-budget-files.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 async function main() {
   const { values } = parseArgs({
@@ -132,12 +122,7 @@ async function main() {
   globalThis.gc();
   const retainedAfter = process.memoryUsage();
   const inspector = new Session();
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
   for (let index = 0; index < iterations; index++) {
     await scan();
   }

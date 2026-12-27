@@ -1,0 +1,235 @@
+import fs from "node:fs";
+import { formatCliCommand } from "../../cli/command-format.js";
+import { repairLegacyStartupSessionEntries } from "../../commands/doctor/shared/session-entry-rewrite.js";
+import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
+import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
+import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
+import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
+import { prepareAgentDatabaseDeletionSnapshotRead } from "../../state/agent-deletion-journal.read.js";
+import { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "../../state/openclaw-agent-db-contract.js";
+import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  isOpenClawAgentDatabaseOpen,
+  openOpenClawAgentDatabase,
+  withOpenClawAgentDatabaseAsync,
+  resolveOpenClawAgentSqlitePath,
+  type OpenClawAgentDatabaseOptions,
+} from "../../state/openclaw-agent-db.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
+import type { OpenClawConfig } from "../types.openclaw.js";
+import { gatewayDiscoveryReadOptions } from "./combined-store-paths.js";
+import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-read.js";
+import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
+import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
+import {
+  isConfiguredAgentDatabaseTarget,
+  resolveAllAgentSessionStoreTargetsSync,
+  type SessionStoreTarget,
+  resolveConfiguredAgentDatabaseCandidatePaths,
+} from "./targets.js";
+
+export type SessionStartupMigrationLogger = Record<"info" | "warn", (message: string) => void>;
+
+export async function runSessionStartupMigration(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  agentIds?: ReadonlySet<string>;
+  assertCurrent?: () => void;
+  log: SessionStartupMigrationLogger;
+  handoffDatabase?: (database: OpenClawAgentDatabaseOptions) => Promise<void>;
+}): Promise<void> {
+  params.assertCurrent?.();
+  const env = cloneEnvWithPlatformSemantics(params.env ?? process.env);
+  const { snapshot } = await prepareAgentDatabaseDeletionSnapshotRead(
+    { env },
+    "runtime-discovery",
+  ).read();
+  params.assertCurrent?.();
+  const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
+  const registeredDatabaseRows = discovery.registeredDatabases ?? [];
+  const legacyOnly: SessionStoreTarget[] = [];
+  const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+    ...discovery,
+    onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    agentIds: params.agentIds,
+    excludeTarget: (target) => {
+      if (discovery.excludeTarget(target)) {
+        params.log.info(
+          `session: skipping held agent database for ${target.agentId}; run "${formatCliCommand("openclaw doctor --fix", env)}" for explicit restoration guidance`,
+        );
+        return true;
+      }
+      return Boolean(readAgentDatabaseAdmissionRefusal(target.agentId, { env }));
+    },
+  });
+  withEngineStoreAdmission(() =>
+    assertSessionStoreMigrationComplete({
+      cfg: params.cfg,
+      env,
+      targets: [...targets, ...legacyOnly],
+      registeredDatabases: registeredDatabaseRows,
+    }),
+  );
+  const { assertAcpSessionKeysMigratedForStartup, assertEmbeddedAcpMetadataMigratedForStartup } =
+    await import("../../acp/runtime/session-meta-startup.js");
+  const { migrateLegacyMainSessionKeys } = await import("./legacy-main-session-migration.js");
+  const [, result] = await settleCurrentReadPreparations([
+    params.agentIds
+      ? undefined
+      : assertAcpSessionKeysMigratedForStartup(
+          params.cfg,
+          env,
+          targets.map((target) => target.agentId),
+          undefined,
+          params.assertCurrent,
+          discovery.excludeTarget,
+        ),
+    params.agentIds
+      ? undefined
+      : migrateLegacyMainSessionKeys({ cfg: params.cfg, env, mode: "detect" }),
+  ] as const);
+  params.assertCurrent?.();
+  if (result && result.warnings.length > 0) {
+    params.log.warn(
+      `session: retired main-agent session migration warnings:\n${result.warnings.map((warning) => `- ${warning}`).join("\n")}`,
+    );
+  }
+
+  const databases = new Set<string>();
+  const coldCloses = new Set<string>();
+  let repairedSessions = 0;
+  const terminalUnmatched = new Map<string, number>();
+  const registeredDatabases = new Set(
+    registeredDatabaseRows.map((entry) => `${entry.agentId}\0${entry.path}`),
+  );
+  const configuredTargets = resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, {
+    env,
+  }).map((pathname) => ({ path: pathname }));
+  const tasks = targets.map((target) => async () => {
+    params.assertCurrent?.();
+    const options = toDatabaseOptions(resolveSqliteReadScope({ ...target, env }));
+    const databasePath = resolveOpenClawAgentSqlitePath(options);
+    if (databases.has(databasePath) || !fs.existsSync(databasePath)) {
+      return;
+    }
+    databases.add(databasePath);
+    if (
+      registeredDatabases.has(`${options.agentId}\0${databasePath}`) &&
+      !isConfiguredAgentDatabaseTarget(configuredTargets, options.agentId, databasePath)
+    ) {
+      return;
+    }
+    let alreadyOpen: boolean | undefined;
+    let handedOff = false;
+    try {
+      params.assertCurrent?.();
+      alreadyOpen = isOpenClawAgentDatabaseOpen(databasePath);
+      const mainKey = params.cfg.session?.mainKey;
+      try {
+        if (
+          !registeredDatabases.has(`${options.agentId}\0${databasePath}`) ||
+          !isCanonicalSqliteSessionMainKeyCurrent(options, mainKey)
+        ) {
+          if (agentEngineInput()) {
+            withEngineStoreAdmission(() => {
+              params.assertCurrent?.();
+              setCanonicalSqliteSessionMainKey(openOpenClawAgentDatabase(options), mainKey);
+            });
+          } else {
+            await withOpenClawAgentDatabaseAsync(
+              options,
+              (database) => setCanonicalSqliteSessionMainKey(database, mainKey),
+              params.assertCurrent,
+            );
+          }
+        }
+      } catch (error) {
+        params.assertCurrent?.();
+        params.log.warn(
+          `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
+        );
+      }
+      const repaired = await repairLegacyStartupSessionEntries(
+        { agentId: options.agentId, env, storePath: databasePath },
+        () => params.assertCurrent?.(),
+        params.log.warn,
+      );
+      repairedSessions += repaired.repaired;
+      if (repaired.terminalUnmatched > 0) {
+        terminalUnmatched.set(
+          options.agentId,
+          (terminalUnmatched.get(options.agentId) ?? 0) + repaired.terminalUnmatched,
+        );
+      }
+      const { certifySessionCanonicalValidationPending } =
+        await import("./session-canonical-validation-readiness.js");
+      const { withSqliteCanonicalValidationWorker } =
+        await import("./session-accessor.sqlite-reclamation-worker.js");
+      params.assertCurrent?.();
+      await withSqliteCanonicalValidationWorker((withWorker) =>
+        certifySessionCanonicalValidationPending(options, withWorker, params.assertCurrent),
+      );
+      params.assertCurrent?.();
+      if (params.agentIds) {
+        await assertAcpSessionKeysMigratedForStartup(
+          params.cfg,
+          env,
+          targets.map((admittedTarget) => admittedTarget.agentId),
+          options,
+          params.assertCurrent,
+          discovery.excludeTarget,
+        );
+      }
+      assertEmbeddedAcpMetadataMigratedForStartup(options, repaired.embeddedAcpSessionKey);
+      const handoffDatabase = params.handoffDatabase;
+      if (handoffDatabase) {
+        params.assertCurrent?.();
+        await handoffDatabase(options);
+        params.assertCurrent?.();
+        handedOff = true;
+      }
+    } finally {
+      if (alreadyOpen === false && !handedOff) {
+        coldCloses.add(databasePath);
+      }
+    }
+  });
+  const { withSqliteCanonicalValidationWorkerPool } =
+    await import("./session-accessor.sqlite-canonical-worker-pool.js");
+  const errors = new Set<unknown>();
+  try {
+    await withSqliteCanonicalValidationWorkerPool(env, async () => {
+      const { hasError, firstError } = await runTasksWithConcurrency({
+        tasks,
+        limit: AGENT_DATABASE_PREFLIGHT_CONCURRENCY,
+        errorMode: "stop",
+      });
+      if (hasError) {
+        errors.add(firstError);
+        throw firstError;
+      }
+    });
+  } catch (error) {
+    errors.add(error);
+  }
+  for (const databasePath of coldCloses) {
+    try {
+      await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+    } catch (error) {
+      errors.add(error);
+    }
+  }
+  for (const [agentId, count] of terminalUnmatched) {
+    params.log.warn(
+      `session: agent ${agentId} has ${count} terminal unmatched legacy restart custody row(s); openclaw doctor --fix retires them.`,
+    );
+  }
+  throwSqliteLifecycleErrors([...errors], "Session startup migration and cleanup failed");
+  if (repairedSessions > 0) {
+    params.log.info(`session: repaired ${repairedSessions} legacy session(s)`);
+  }
+  params.assertCurrent?.();
+}

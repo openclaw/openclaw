@@ -156,10 +156,27 @@ beforeEach(() => {
   );
 });
 
+it.each(["config.patch", "config.set", "config.apply"])(
+  "%s keeps the saved SSH machine when its replacement fails verification",
+  async (method) => {
+    const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+    using verify = vi.spyOn(ssh, "runSshMachineCommand");
+    verify.mockResolvedValue({ success: false, timedOut: true });
+    const machine = { host: "lab.example", user: "operator", port: 22 };
+    mockPreviousConfig({ gateway: { nodes: { ssh: { Lab: machine } } } });
+    const { respond } = await runWrite(method, {
+      gateway: { nodes: { ssh: { Lab: { ...machine, port: 2222 } } } },
+    });
+    expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+  },
+);
+
 describe("config shared auth disconnects", () => {
   it.each([
     { method: "config.patch", claimed: true },
     { method: "config.apply", claimed: true },
+    { method: "config.set", claimed: true },
     { method: "config.patch", claimed: false },
     { method: "config.apply", claimed: false },
     { method: "config.set", claimed: false },
@@ -177,11 +194,17 @@ describe("config shared auth disconnects", () => {
         { enforceSharedGatewayAuthGenerationForConfigWrite: enforceGeneration },
       );
       expect(respond).toHaveBeenCalledWith(
-        claimed || method === "config.set",
-        claimed || method === "config.set" ? expect.objectContaining({ ok: true }) : undefined,
-        claimed || method === "config.set"
+        claimed,
+        claimed ? expect.objectContaining({ ok: true }) : undefined,
+        claimed
           ? undefined
-          : expect.objectContaining({ message: expect.stringContaining("unclaimed") }),
+          : expect.objectContaining({
+              code: "UNAVAILABLE",
+              message: expect.stringContaining("unclaimed"),
+              details: expect.objectContaining({
+                persistedConfig: expect.objectContaining({ hash: "next-hash" }),
+              }),
+            }),
       );
       expect(enforceGeneration).toHaveBeenCalledTimes(claimed ? 0 : 1);
       expect(disconnectClientsUsingSharedGatewayAuth).toHaveBeenCalledTimes(

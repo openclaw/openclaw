@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createCompiledSdkHost } from "./compiled-sdk-host.test-support.js";
+import { prepareCompiledSdkHost } from "./compiled-sdk-host.test-support.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { publishedSdkBridgeEntrypoints } from "./loader-sdk-bridge-artifacts.test-support.js";
 import { loadOpenClawPlugins } from "./loader.js";
@@ -15,7 +15,6 @@ function writePreSplitSdkBridgeConsumerFixture() {
   const pluginRoot = tempDirs.make("openclaw-plugin-loader-");
   const write = (name: string, content: string) =>
     fs.writeFileSync(path.join(pluginRoot, name), content, "utf-8");
-  // Native ESM default imports retain raw CommonJS exports despite transpiler markers.
   write(
     "dependency.cjs",
     "module.exports = { __esModule: true, default: { answer: 17 }, answer: 42 };",
@@ -31,7 +30,6 @@ function writePreSplitSdkBridgeConsumerFixture() {
     id: "sdk-bridge-consumer",
     configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
-  // Published 2026.7.2-beta.7 imports: private-local doctor and public channel aliases.
   const imports = {
     "runtime-doctor":
       "archiveLegacyStateSource, detectOpenClawStateDatabaseSchemaMigrations, repairOpenClawStateDatabaseSchema, detectPluginInstallPathIssue, formatPluginInstallPathIssue, removePluginFromConfig, createPluginStateSyncKeyedStore",
@@ -65,10 +63,8 @@ afterEach(() => {
 
 it("loads published pre-split SDK bridge imports (doctor repair, WhatsApp ack, Slack render)", () => {
   const pluginRoot = writePreSplitSdkBridgeConsumerFixture();
-  const hostRoot = createCompiledSdkHost(
-    publishedSdkBridgeEntrypoints,
+  const hostRoot = prepareCompiledSdkHost(publishedSdkBridgeEntrypoints, { mode: "link" })(
     (prefix) => tempDirs.make(prefix),
-    { mode: "link" },
   );
   if (hostRoot) {
     vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", hostRoot);

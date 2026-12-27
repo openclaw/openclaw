@@ -17,8 +17,6 @@ export function trackSolidRoot(dispose: () => void): () => void {
   return unmount;
 }
 
-// The registry outlives vi.resetModules(); the worker must retire roots before
-// clearing either the document or the module graph that created their effects.
 export function cleanupSolid(): void {
   const errors: unknown[] = [];
   for (const unmount of roots()) {

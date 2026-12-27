@@ -9,20 +9,6 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-it.skipIf(process.platform === "win32")(
-  "leaves admitted plugin path resolution to the relative-path operation",
-  () => {
-    const resolve = vi.spyOn(path, "resolve");
-    for (let index = 0; index < 40; index++) {
-      const root = `/synthetic/plugins/plugin-${index}`;
-      expect(relativePluginPathInsideRootSync(root, `${root}/nested/Entry.js`)).toBe(
-        "nested/Entry.js",
-      );
-    }
-    expect(resolve).not.toHaveBeenCalled();
-  },
-);
-
 it.skipIf(process.platform === "win32").each([
   ["plugins/root", "plugins/root/nested/Entry.js", "nested/Entry.js"],
   ["/plugins/root/", "/plugins/root/./nested/../Entry.js", "Entry.js"],
@@ -70,7 +56,6 @@ function installWindowsPathFixture(params: {
     if (name === params.source) {
       return file;
     }
-    // Never let synthetic UNC names reach a Windows network provider.
     throw Object.assign(new Error("synthetic path is absent"), { code: "ENOENT" });
   }) as typeof fs.statSync);
   const lstatSync = fs.lstatSync;

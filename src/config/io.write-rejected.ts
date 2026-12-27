@@ -5,13 +5,6 @@ import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 import { createConfigWriteSafetyRejectionError } from "./io.write-errors.js";
 import { formatConfigArtifactTimestamp } from "./io.write-safety.js";
 
-/**
- * Reject a blocked write: persist the rejected payload, audit, and throw.
- *
- * The rejected payload is saved with an exclusive create next to the config so
- * operators can inspect the exact bytes that were refused; the write audit
- * records the rejection before the caller-visible error propagates.
- */
 export async function rejectConfigWriteForBlockingReasons(params: {
   deps: NormalizedConfigIoDeps;
   configPath: string;
@@ -26,7 +19,6 @@ export async function rejectConfigWriteForBlockingReasons(params: {
     return;
   }
   const rejectedPath = `${configPath}.rejected.${formatConfigArtifactTimestamp(new Date().toISOString())}`;
-  // Only the completed exclusive create proves this payload is available for inspection.
   params.assertConfigPathForWrite?.();
   const rejectedSave = await deps.fs.promises
     .writeFile(rejectedPath, json, { encoding: "utf-8", mode: 0o600, flag: "wx" })

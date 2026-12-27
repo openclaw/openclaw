@@ -41,7 +41,6 @@ let root: string;
 
 beforeEach(async () => {
   vi.mocked(spawnSync).mockReset();
-  // A UNC spelling also resolves to a real fixture directory on POSIX hosts.
   root = await fs.mkdtemp(
     nativePlatform === "win32"
       ? path.join(os.tmpdir(), "openclaw-startup-")
@@ -202,7 +201,7 @@ describe("Startup entries", () => {
           listeners: [{ pid: 4343, commandLine: foreignCommand }],
           hints: [],
         });
-        vi.spyOn(gatewayProcesses, "findVerifiedGatewayListenerPidsOnPortSync").mockReturnValue([
+        vi.spyOn(gatewayProcesses, "findVerifiedGatewayListenerPidsOnPort").mockResolvedValue([
           4343,
         ]);
       }
@@ -300,7 +299,6 @@ describe("Startup entries", () => {
     for (const [key, value] of Object.entries(environment())) {
       vi.stubEnv(key, value);
     }
-    // Keep the synthetic account eligible; discovery, parsing, and reporting stay real.
     vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
     vi.spyOn(doctorServicePolicy, "shouldManageGatewayService").mockResolvedValue(true);
     const notes = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
@@ -721,6 +719,7 @@ describe("inventory projections", () => {
       expectedService("\\Custom Service"),
     ]);
     expect(renderGatewayServiceCleanupHints(result.services).join("\n")).not.toContain("Monitor");
+    expect(renderGatewayServiceCleanupHints(result.services).join("\n")).not.toContain("/Delete");
     const managed = await listManagedOpenClawGatewayServices(nativeEnv);
     expect(managed.errors).toEqual([]);
     expect(managed.services.map((service) => service.label)).toEqual([
@@ -788,4 +787,145 @@ describe("inventory projections", () => {
       expect(await listManagedOpenClawGatewayServices(env)).toEqual(result);
     }
   });
+
+  it("reports a recovery task only when its launcher file is gone", async () => {
+    const missing =
+      "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
+    const present = path.join(
+      tempDirs.make("openclaw-recovery-present-"),
+      "openclaw-gateway-recovery.exe",
+    );
+    await fs.writeFile(present, "");
+    const orphan = "\\OpenClaw Gateway OpenClawFoundation.OpenClawGateway_example";
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task("\\OpenClaw Gateway"),
+      task(orphan, `"${missing}"`, ""),
+      task("\\OpenClaw Gateway Recovery Present", present, ""),
+      task("\\OpenClaw Gateway (dev)", missing, ""),
+    ]);
+
+    const result = await findExtraGatewayServices(nativeEnv, { deep: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toEqual([
+      expect.objectContaining({
+        label: orphan,
+        marker: "openclaw",
+        legacy: false,
+        detail: `missing recovery launcher: ${missing}`,
+      }),
+    ]);
+    expect(renderGatewayServiceCleanupHints(result.services)).toEqual([
+      `schtasks /Query /TN "${orphan}" /V /FO LIST`,
+    ]);
+    const managed = await listManagedOpenClawGatewayServices(nativeEnv);
+    expect(managed.errors).toEqual([]);
+    expect(managed.services.map((service) => service.label)).toEqual(["\\OpenClaw Gateway"]);
+  });
+
+  it("reports a mixed-action recovery task with its missing launcher", async () => {
+    const missing =
+      "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
+    const label = "\\OpenClaw Gateway OpenClawFoundation.OpenClawGateway_example";
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task(label, [action(missing, ""), action("C:\\Tools\\backup.exe", "")]),
+    ]);
+
+    const result = await findExtraGatewayServices(nativeEnv, { deep: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toEqual([
+      expect.objectContaining({
+        label,
+        detail: `missing recovery launcher: ${missing}`,
+      }),
+    ]);
+    expect(renderGatewayServiceCleanupHints(result.services)).toEqual([
+      `schtasks /Query /TN "${label}" /V /FO LIST`,
+    ]);
+  });
+
+  it("reports an unreadable recovery launcher as an inspection error", async () => {
+    const launcher =
+      "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
+    const label = "\\OpenClaw Gateway OpenClawFoundation.OpenClawGateway_unreadable";
+    vi.spyOn(fs, "access").mockRejectedValue(
+      Object.assign(new Error("denied"), { code: "EACCES" }),
+    );
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task(label, launcher, "")]);
+
+    await expect(findExtraGatewayServices(nativeEnv, { deep: true })).resolves.toEqual({
+      services: [],
+      errors: [{ source: label, message: "Gateway recovery launcher could not be inspected." }],
+    });
+  });
+
+  it.each([
+    "openclaw-gateway-recovery.exe",
+    ".\\openclaw-gateway-recovery.exe",
+    "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe",
+    "%TEMP%\\openclaw-gateway-recovery.exe",
+    "%LOCALAPPDATA%\\..\\openclaw-gateway-recovery.exe",
+    "\\\\server\\share\\openclaw-gateway-recovery.exe",
+  ])("reports %s as unresolved instead of missing", async (launcher) => {
+    const label = "\\OpenClaw Gateway Recovery Unresolved";
+    const access = vi
+      .spyOn(fs, "access")
+      .mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task(label, launcher, "")]);
+
+    const result = await findExtraGatewayServices(
+      { ...nativeEnv, LOCALAPPDATA: "C:\\AliasFixture" },
+      { deep: true },
+    );
+
+    expect(access).not.toHaveBeenCalled();
+    expect(result.services).toEqual([]);
+    expect(result.errors).toEqual([
+      {
+        source: label,
+        message:
+          "Gateway recovery launcher path is unresolved, so it was not classified as missing.",
+      },
+    ]);
+    expect(renderGatewayServiceCleanupHints(result.services)).toEqual([]);
+  });
+
+  it("ignores a recovery filename outside the supported alias names", async () => {
+    const launcher =
+      "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery-this-name-is-too-long.exe";
+    const access = vi.spyOn(fs, "access");
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task("\\OpenClaw Gateway Recovery Other", launcher, ""),
+    ]);
+
+    await expect(findExtraGatewayServices(nativeEnv, { deep: true })).resolves.toEqual({
+      services: [],
+      errors: [],
+    });
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it("finishes recovery inventory when the launcher probe never settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const launcher =
+      "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
+    const label = "\\OpenClaw Gateway Recovery Slow";
+    vi.spyOn(fs, "access").mockImplementation(() => new Promise(() => {}));
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task(label, launcher, "")]);
+
+    const inventory = findExtraGatewayServices(nativeEnv, { deep: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(inventory).resolves.toEqual({
+      services: [],
+      errors: [
+        {
+          source: "schtasks",
+          message:
+            "Scheduled Task inventory deadline expired; some services could not be inspected.",
+        },
+      ],
+    });
+  }, 2_500);
 });

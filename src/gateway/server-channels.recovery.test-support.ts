@@ -49,7 +49,7 @@ export function registerChannelAutostartRecoveryTests({
     manager.setAutostartSuppression(suppression);
     return { manager, startAccount, suppression };
   }
-  it.each(["exited-run abort", "manual stop", "recovery stop"] as const)(
+  it.each(["exited-run abort", "manual stop", "recovery stop", "gateway close"] as const)(
     "settles restart backoff after %s",
     async (cause) => {
       const createLifetime = accountLifetime.createChannelAccountLifetime;
@@ -61,13 +61,17 @@ export function registerChannelAutostartRecoveryTests({
           controllers.push(lifetime.abort);
           return lifetime;
         });
-      const { manager, startAccount } = install(async (context) => {
-        if (controllers.length === 1) {
-          return;
-        }
-        context.setStatus(channelReadyPatch({ accountId: context.accountId }));
-        await stayRunning(context);
-      });
+      let closing = false;
+      const { manager, startAccount } = install(
+        async (context) => {
+          if (controllers.length === 1) {
+            return;
+          }
+          context.setStatus(channelReadyPatch({ accountId: context.accountId }));
+          await stayRunning(context);
+        },
+        { isClosing: () => closing },
+      );
 
       try {
         await manager.startChannels();
@@ -82,6 +86,8 @@ export function registerChannelAutostartRecoveryTests({
         }
         if (cause === "exited-run abort") {
           exitedRun.abort();
+        } else if (cause === "gateway close") {
+          closing = true;
         } else {
           await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
             manual: cause === "manual stop",
@@ -185,6 +191,34 @@ export function registerChannelAutostartRecoveryTests({
     } finally {
       monitor.shutdown();
     }
+  });
+
+  it("does not start deferred channel accounts after stop wins the startup handoff", async () => {
+    const releaseAccountStart = createDeferred();
+    const measureMock = vi.fn(async (_name: string, run: () => unknown) => await run());
+    const startupTrace = {
+      measure: async <T>(name: string, run: () => T | Promise<T>) =>
+        (await measureMock(name, run)) as T,
+    };
+    const { manager, startAccount } = install(async () => {}, {
+      startupTrace,
+      deferStartupAccountStartsUntil: releaseAccountStart.promise,
+    });
+
+    await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
+    expect(startAccount).not.toHaveBeenCalled();
+
+    await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+    await manager.startChannels();
+    expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+    releaseAccountStart.resolve();
+    await flushMicrotasks();
+
+    expect(startAccount).not.toHaveBeenCalled();
+    expect(measureMock.mock.calls.map(([name]) => name)).not.toContain(
+      "channels.discord.start-account-handoff",
+    );
+    expect(snapshot(manager)?.running).not.toBe(true);
   });
 
   describe("crash-loop channel autostart recovery", () => {

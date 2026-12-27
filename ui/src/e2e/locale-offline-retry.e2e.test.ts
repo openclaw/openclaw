@@ -1,4 +1,3 @@
-// Control UI tests prove locale chunk recovery through a real browser reconnect.
 import type { BrowserContext, Page, Route } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -72,6 +71,10 @@ suite.define(() => {
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
     await expect.poll(() => heading.textContent()).toBe("外观");
     expect(localeRequests).toBe(1);
+
+    await selectPickerValue(picker, "ca");
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("ca");
+    expect(await picker.locator(".picker-select__trigger").textContent()).toContain("Català");
 
     await selectPickerValue(picker, "en");
     await expect.poll(() => heading.textContent()).toBe("Appearance");

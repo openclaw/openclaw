@@ -1,32 +1,45 @@
-import { For, Show, action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
-import { Icon } from "../../../components/solid/icon.tsx";
-import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
-import { formatCompactTokenCount } from "../../../lib/format.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
-import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
-import { createTimeout } from "../../../lib/reactive/timers.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
-import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
+import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import {
-  buildChatContextCategories,
+  buildContextBudgetCategories,
   buildDeferredContextGroups,
   type ContextCategory,
   type ContextEntry,
   type ContextGroup,
-} from "./chat-context-breakdown-model.ts";
+} from "../../../../../src/shared/context-budget-categories.js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
+import { Icon } from "../../../components/solid/icon.tsx";
+import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
+import { resolveToolCallView } from "../../../lib/chat/tool-call-view.ts";
+import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
+import { formatCompactTokenCount } from "../../../lib/format.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
+import { contextGrowthSteps } from "../chat-context-growth.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
+import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
+import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
+import { ContextCompactButton, type ContextCompactProps } from "./chat-context-compact.tsx";
 import {
   ChatContextReport,
   contextLabelKeys,
   contextGroupLabelKeys,
 } from "./chat-context-report.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
+import { commandPreview, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 import "../../../styles/chat/context-breakdown.css";
+
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type ContextPageDetails = Pick<
   ChatDetailsProps,
   "selectedSession" | "currentAgentId" | "pullRequestsGateway" | "runActive" | "onCompact"
->;
+> &
+  Pick<ContextCompactProps, "compactionStatus"> & { messages?: readonly unknown[] };
 type Usage = NonNullable<ReturnType<typeof getContextNoticeViewModel>>;
 
 function ContextEmpty(props: { message: string; onRetry?: () => void }) {
@@ -46,8 +59,71 @@ function ContextEmpty(props: { message: string; onRetry?: () => void }) {
   );
 }
 
-function ContextEntries(props: { entries: ContextEntry[]; group?: ContextGroup }) {
-  const name = (entry: ContextEntry) => {
+type EntryKey = string | object;
+
+function unpositionedStepKey(source: object) {
+  const key = transcriptMessageSourceKey(source);
+  const seq = key?.startsWith("id:") ? readSessionMessageSequence(source) : null;
+  return seq === null ? key : `seq-id:${seq}:${key}`;
+}
+
+function stepGroups({
+  steps,
+  latestStart,
+}: ReturnType<typeof contextGrowthSteps>): ContextGroup<EntryKey>[] {
+  return (
+    [
+      ["latest-steps", steps.slice(latestStart)],
+      ["earlier-steps", steps.slice(0, latestStart)],
+    ] as const
+  ).map(([kind, group]) => {
+    const firstByKey = new Map<string, { source: object; entry: ContextEntry<EntryKey> }>();
+    const entries = group
+      .toSorted((a, b) => b.tokens - a.tokens)
+      .map(({ source, cards, tokens }) => {
+        const card = cards[0]!;
+        const view = resolveToolCallView(card);
+        const verb = resolveToolRowVerb(view, "succeeded");
+        const name =
+          verb && view.target
+            ? `${verb} ${view.target}`
+            : view.command
+              ? t("chat.toolCards.ranCommand", { command: commandPreview(view.command) })
+              : resolveToolDisplay(card).label;
+        const entry: ContextEntry<EntryKey> = {
+          key: source,
+          name:
+            cards.length > 1
+              ? t("chat.sessionDetails.contextStepMore", { name, count: String(cards.length - 1) })
+              : name,
+          tokens,
+        };
+        const position = nativeHistoryMessagePosition(source);
+        if (position) {
+          entry.key = `position:${position.rawSeq}:${position.source}`;
+        } else {
+          const key = unpositionedStepKey(source);
+          if (key !== null) {
+            const first = firstByKey.get(key);
+            if (first) {
+              first.entry.key = first.source;
+            } else {
+              firstByKey.set(key, { source, entry });
+              entry.key = key;
+            }
+          }
+        }
+        return entry;
+      });
+    return { key: kind, kind, tokens: null, entries };
+  });
+}
+
+function ContextEntries(props: {
+  entries: ContextEntry<EntryKey>[];
+  group?: ContextGroup<EntryKey>;
+}) {
+  const name = (entry: ContextEntry<EntryKey>) => {
     const prefix = props.group?.kind === "mcp" && props.group.name ? props.group.name + "." : "";
     return prefix && entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
   };
@@ -74,8 +150,8 @@ function ContextEntries(props: { entries: ContextEntry[]; group?: ContextGroup }
 }
 
 function ContextList(props: {
-  entries: ContextEntry[];
-  groups?: ContextGroup[];
+  entries: ContextEntry<EntryKey>[];
+  groups?: ContextGroup<EntryKey>[];
   category: string;
   kind: string;
 }) {
@@ -84,7 +160,8 @@ function ContextList(props: {
   let search: HTMLInputElement | undefined;
   const long = () => props.entries.length > 20;
   const groups = createMemo(() => {
-    const needle = long() && all() ? query().trim().toLocaleLowerCase() : "";
+    const needle =
+      long() && all() ? foldSearchCase(query().trim().toLocaleLowerCase()).normalize("NFC") : "";
     let remaining = long() && !all() ? 8 : Infinity;
     return (props.groups ?? [{ key: "", entries: props.entries }])
       .map((group) => {
@@ -92,7 +169,9 @@ function ContextList(props: {
           .filter(
             (entry) =>
               !needle ||
-              (entry.name + " " + (entry.path ?? "")).toLocaleLowerCase().includes(needle),
+              foldSearchCase((entry.name + " " + (entry.path ?? "")).toLocaleLowerCase())
+                .normalize("NFC")
+                .includes(needle),
           )
           .slice(0, remaining);
         remaining -= entries.length;
@@ -169,17 +248,14 @@ function ContextList(props: {
 
 function ContextInspector(props: {
   usage: Usage;
-  categories: ContextCategory[];
-  deferred: ContextGroup[];
+  categories: ContextCategory<EntryKey>[];
+  deferred: ContextGroup<EntryKey>[];
   loading: boolean;
   refreshing: boolean;
-  runActive: boolean;
   connected: boolean;
-  compacting: boolean;
-  canCompact: boolean;
+  compaction: ContextPageDetails;
   reserve?: number;
   onRefresh: () => void;
-  onCompact: () => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 }) {
   const [open, setOpen] = createSignal<string | null>(null);
@@ -267,7 +343,6 @@ function ContextInspector(props: {
             type="button"
             class="chat-context__refresh"
             aria-label={t("common.refresh")}
-            title={t("common.refresh")}
             disabled={!props.connected || props.loading}
             onClick={() => props.onRefresh()}
           >
@@ -276,29 +351,14 @@ function ContextInspector(props: {
               class={props.refreshing ? "chat-context__refreshing" : undefined}
             />
           </button>
-          <Show when={props.canCompact}>
-            <button
-              type="button"
-              class={[
-                "chat-context__compact",
-                {
-                  "chat-context__compact--high": props.usage.warning,
-                },
-              ]}
-              disabled={!props.connected || props.compacting || props.loading || props.runActive}
-              onClick={() => props.onCompact()}
-              title={t("chat.sessionDetails.contextCompactDescription")}
-            >
-              <Show when={props.compacting}>
-                <span class="btn__spinner" aria-hidden="true" />
-              </Show>
-              {t(
-                props.compacting
-                  ? "chat.sessionDetails.contextCompacting"
-                  : "chat.sessionDetails.contextCompactShort",
-              )}
-            </button>
-          </Show>
+          <ContextCompactButton
+            onCompact={props.compaction.onCompact}
+            compactionStatus={props.compaction.compactionStatus}
+            runActive={props.compaction.runActive}
+            connected={props.connected}
+            busy={props.loading}
+            warning={props.usage.warning}
+          />
         </div>
         <div class="chat-context-page__numbers">
           <strong
@@ -458,14 +518,6 @@ function ChatContextPage(props: {
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 }) {
   const usage = createMemo(() => getContextNoticeViewModel(props.details.selectedSession));
-  const [compacting, setCompacting] = createOptimistic(false);
-  const compact = action(function* () {
-    if (!props.presented || compacting() || props.details.runActive) {
-      return;
-    }
-    setCompacting(true);
-    yield props.details.onCompact?.();
-  });
   return (
     <Show
       when={usage() && props.details.selectedSession && props.details.pullRequestsGateway}
@@ -485,9 +537,19 @@ function ChatContextPage(props: {
         presented={props.presented}
       >
         {(result, refresh) => {
-          const categories = createMemo<ContextCategory[]>(() =>
+          const steps = createMemo(() =>
+            stepGroups(contextGrowthSteps(props.details.messages ?? [])),
+          );
+          const categories = createMemo<ContextCategory<EntryKey>[]>(() =>
             result().report
-              ? buildChatContextCategories(result().report!, usage()!.used)
+              ? buildContextBudgetCategories(result().report!, usage()!.used).map((category) =>
+                  category.id === "messages"
+                    ? Object.assign(category, {
+                        entries: steps().flatMap((group) => group.entries),
+                        groups: steps(),
+                      })
+                    : category,
+                )
               : (["messages", "files", "tools", "skills", "system"] as const).map((id) => ({
                   id,
                   tokens: null,
@@ -502,13 +564,16 @@ function ChatContextPage(props: {
               when={result().report || result().loading}
               fallback={
                 <ContextEmpty
-                  message={t(
-                    result().offline
-                      ? "chat.sessionDetails.contextOffline"
-                      : result().failed
-                        ? "chat.sessionDetails.contextError"
-                        : "chat.sessionDetails.contextUnavailable",
-                  )}
+                  message={
+                    result().blockedReason ??
+                    t(
+                      result().offline
+                        ? "chat.sessionDetails.contextOffline"
+                        : result().failed
+                          ? "chat.sessionDetails.contextError"
+                          : "chat.sessionDetails.contextUnavailable",
+                    )
+                  }
                   onRetry={result().failed ? () => void refresh() : undefined}
                 />
               }
@@ -519,12 +584,9 @@ function ChatContextPage(props: {
                 deferred={deferred()}
                 loading={result().loading && !result().report}
                 refreshing={result().loading}
-                runActive={Boolean(props.details.runActive)}
                 connected={props.presented && !result().offline}
-                compacting={compacting()}
-                canCompact={Boolean(props.details.onCompact)}
+                compaction={props.details}
                 reserve={props.details.selectedSession?.contextBudgetStatus?.effectiveReserveTokens}
-                onCompact={() => void compact()}
                 onRefresh={() => void refresh()}
                 onScrollPortRef={props.onScrollPortRef}
               />

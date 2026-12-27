@@ -7,28 +7,26 @@ export function sha256Hex(input: string | Uint8Array): string {
   return hash("sha256", input, "hex");
 }
 
-export function sha256StableValue(value: unknown): { digest: string; byteWeight: number } {
+export function sha256StableValue(
+  value: unknown,
+  normalizeString?: (value: string) => string,
+): { digest: string; byteWeight: number } {
   let digest: Hash | undefined;
-  let chunks: string[] = [];
-  let characterCount = 0;
+  let text = "";
   let byteWeight = 0;
-  writeStableStringify(value, (chunk) => {
-    if (chunk.length === 0) {
-      return;
-    }
-    chunks.push(chunk);
-    characterCount += chunk.length;
-    if (characterCount >= 16_384) {
-      const text = chunks.join("");
-      digest ??= createHash("sha256");
-      digest.update(text);
-      byteWeight += Buffer.byteLength(text);
-      chunks = [];
-      characterCount = 0;
-    }
-  });
-  // Whole JSON string tokens keep surrogate pairs together at every UTF-8 boundary.
-  const text = chunks.join("");
+  writeStableStringify(
+    value,
+    (chunk) => {
+      text += chunk;
+      if (text.length >= 16_384) {
+        digest ??= createHash("sha256");
+        digest.update(text);
+        byteWeight += Buffer.byteLength(text);
+        text = "";
+      }
+    },
+    normalizeString,
+  );
   byteWeight += Buffer.byteLength(text);
   return {
     digest: digest ? digest.update(text).digest("hex") : sha256Hex(text),
@@ -40,7 +38,6 @@ export function sha256HexPrefixCore(input: string | Uint8Array, length: number):
   return sha256Hex(input).slice(0, length);
 }
 
-/** Redacts an identifier to a stable hash label, or "-" for missing values. */
 export function redactIdentifier(value: string | undefined, opts?: { len?: number }): string {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {

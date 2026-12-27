@@ -15,6 +15,7 @@ import {
   parseJson,
   readReleaseRun,
 } from "./release-stable-workflows.mts";
+import { isStableReleaseVersionAtLeast } from "./release-version.mjs";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -201,37 +202,7 @@ function workflowCommand(repo: string, workflow: string, inputs: string[]): stri
 
 export async function macos(ctx: ReleaseContext): Promise<void> {
   const { state } = ctx;
-  ctx.log("macos", "checking update compatibility before completing the macOS lanes");
-  await fetchReleaseMain(ctx);
-  const inventory = await ctx.run(
-    "git",
-    ["show", "origin/main:scripts/lib/update-compat-inventory.json"],
-    {
-      allowFailure: true,
-      dryRunStdout: JSON.stringify({ releases: [{ version: state.release }] }),
-    },
-  );
-  if (inventory.exitCode !== 0 || !inventory.stdout.includes(JSON.stringify(state.release))) {
-    const integrity = await ctx.run("npm", ["view", `openclaw@${state.release}`, "dist.integrity"]);
-    throw new ReleaseRefusal(
-      `Update compatibility inventory on main is missing ${state.release}.`,
-      [
-        shellCommand("pnpm", [
-          "update:compat:gen",
-          "--release",
-          `<unpacked-dir>=${integrity.stdout.trim()}`,
-        ]),
-        shellCommand("git", ["add", "scripts/lib/update-compat-inventory.json"]),
-        shellCommand("git", [
-          "commit",
-          "-m",
-          `fix(release): record the ${state.release} npm release in the update compatibility inventory`,
-        ]),
-        `# Open and land the update compatibility inventory PR on main.`,
-        ctx.resume("macos"),
-      ],
-    );
-  }
+  ctx.log("macos", "waiting for macOS validation and publication lanes");
   state.macos.validateRunId ??= state.publish.macosValidateRunId;
   state.macos.preflightRunId ??= state.publish.macosPreflightRunId;
   const validateId = required(state.macos.validateRunId, "macOS validate run");
@@ -390,16 +361,12 @@ async function closeoutAssetsPresent(ctx: ReleaseContext): Promise<boolean> {
 async function verifyWebsite(ctx: ReleaseContext): Promise<void> {
   const repo = "openclaw/openclaw.ai";
   const workflow = "companion-downloads-deployed.yml";
-  // A phase restart retains prior receipts. A completed verification is history,
-  // not proof of the current download service; retain IDs only while unfinished.
   if (ctx.state.closeout.verifiedAt) {
     delete ctx.state.closeout.websiteRunId;
     delete ctx.state.closeout.verifiedAt;
     ctx.save();
   }
   if (!ctx.state.closeout.websiteRunId) {
-    // Verification only reads production. Repeating
-    // an unacknowledged dispatch is safe; the website serializes its verification job.
     const result = await ctx.run(
       "gh",
       [
@@ -457,7 +424,7 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
       `Publish parent ${publishId} concluded ${String(parent.conclusion)}.`,
       [
         shellCommand("gh", ["run", "view", publishId, "--repo", state.repo, "--log-failed"]),
-        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in docs/reference/RELEASING.md.",
+        "# allow_failed_publish_recovery=true requires verified npm + Docker publication; follow Stable main closeout in contributing/reference/RELEASING.md.",
         ctx.resume("closeout"),
       ],
     );
@@ -479,13 +446,14 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
   const manifest = pkg.exitCode === 0 ? parseJson(pkg.stdout, "main package.json") : undefined;
   if (
     !isRecord(manifest) ||
-    manifest.version !== state.release ||
+    typeof manifest.version !== "string" ||
+    !isStableReleaseVersionAtLeast(manifest.version, state.release) ||
     mainNotes.exitCode !== 0 ||
     tagNotes.exitCode !== 0 ||
     mainNotes.stdout !== tagNotes.stdout
   ) {
     throw new ReleaseRefusal(
-      "Main does not carry the shipped version and exact changelog.",
+      "Main must carry the shipped or a later stable version and the exact shipped changelog.",
       closeoutMainRecovery(ctx),
     );
   }

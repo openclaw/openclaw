@@ -1,7 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { sanitizeChatHistoryMessages } from "../../../src/gateway/chat-display-projection.sanitize.ts";
-import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { selectChatModel, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import {
   newChatPage,
   controlUiSessionUrl,
@@ -80,13 +80,12 @@ suite.define(() => {
     await expect.poll(() => attr(picker, "model-select").textContent()).toContain("Demo model A");
     await attr(picker, "model-select").tap();
     await picker.locator('[data-chat-model-option="openai/demo-b"]').waitFor();
-    await expect.poll(() => picker.locator("[data-chat-model-selection-target]").count()).toBe(0);
 
     await picker.locator('[data-chat-model-option="openai/demo-b"]').tap();
     const dialog = page.getByRole("dialog", { name: "Switch to Demo model B?", exact: true });
     await dialog.waitFor();
     await dialog
-      .getByText("This conversation is cached for Demo model A.", { exact: false })
+      .getByText("Switching re-sends the whole conversation to Demo model B", { exact: false })
       .waitFor();
     await dialog.getByRole("checkbox", { name: "Don’t ask again", exact: true }).check();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -193,7 +192,6 @@ suite.define(() => {
     await page.locator(".agent-chat__composer-combobox textarea").tap();
     await attr(picker, "model-select").tap();
     await attr(picker, "model-default").waitFor();
-    await expect.poll(() => picker.locator("[data-chat-model-selection-target]").count()).toBe(0);
 
     const defaultRow = attr(picker, "model-default");
     await expect
@@ -235,6 +233,89 @@ suite.define(() => {
     expect(new URL(page.url()).searchParams.get("provider")).toBe("openai");
     expect(new URL(page.url()).searchParams.has("connect")).toBe(false);
     await page.locator('[data-provider-id="openai"]').waitFor({ state: "visible" });
+  });
+
+  it("keeps historical work with its author when switching routed models", async () => {
+    const page = await newChatPage(suite);
+    const key = "agent:main:dashboard:routed-history";
+    const claude = modelInfo("anthropic/claude-sonnet", "Claude", "clawrouter");
+    const gpt = modelInfo("openai/gpt-5", "GPT", "clawrouter");
+    const history = [claude, gpt].flatMap(({ id, name, provider }, i) => {
+      const runId = `run-${i}`;
+      const start = i * 100_000;
+      return [
+        {
+          role: "user",
+          timestamp: start + 1_000,
+          content: `Check the ${name} example.`,
+          __openclaw: { idempotencyKey: `${runId}:user` },
+        },
+        {
+          role: "assistant",
+          timestamp: start + 2_000,
+          content: [
+            { type: "text", text: `Finding from ${name}.` },
+            { type: "toolCall", name: "read", id: runId, arguments: { path: "retry.yaml" } },
+          ],
+          stopReason: "toolUse",
+          phase: "commentary",
+          provider,
+          model: id,
+          __openclaw: { runId },
+        },
+        {
+          role: "toolResult",
+          timestamp: start + 3_000,
+          content: "retries: 3",
+          toolName: "read",
+          toolCallId: runId,
+          __openclaw: { runId },
+        },
+        {
+          role: "assistant",
+          timestamp: start + 4_000,
+          content: `Answer from ${name}.`,
+          provider,
+          model: id,
+          stopReason: "stop",
+          __openclaw: { runId },
+        },
+      ];
+    });
+    const gateway = await installMockGateway(page, {
+      sessionKey: key,
+      agentModel: `clawrouter/${claude.id}`,
+      sessions: [
+        {
+          key,
+          kind: "direct",
+          sessionId: "routed-history",
+          modelProvider: "clawrouter",
+          model: claude.id,
+          updatedAt: 3000,
+        },
+      ],
+      models: [claude, gpt],
+      historyMessages: history,
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+    const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+    const worked = thread.getByRole("button", { name: /^Worked/ });
+    const expectHistory = async () => {
+      await thread.getByText("Finding from Claude.", { exact: true }).waitFor();
+      await thread.getByText("Answer from GPT.", { exact: true }).waitFor();
+      expect(await worked.count()).toBe(1);
+      expect(await thread.getByText("Finding from GPT.", { exact: true }).isVisible()).toBe(false);
+    };
+    await expectHistory();
+    const selected = `clawrouter/${gpt.id}`;
+    await selectChatModel(page, selected);
+    await page.getByRole("button", { name: "Switch model", exact: true }).click();
+    await expectPatch(gateway, { key, model: selected });
+    await expect.poll(() => selectedModel(pickerFor(page))).toBe(selected);
+    await expectHistory();
+    await worked.click();
+    await thread.getByText("Finding from GPT.", { exact: true }).waitFor();
   });
 
   it("applies provider-specific reasoning after the selected model is saved", async () => {
@@ -314,13 +395,7 @@ suite.define(() => {
       .toContain("ultra");
     await expect.poll(() => thinkingSlider.isEnabled()).toBe(true);
 
-    await thinkingSlider.evaluate((input) => {
-      const slider = input as HTMLInputElement;
-      const values = (slider.dataset.chatThinkingValues ?? "").split(",");
-      slider.value = String(values.indexOf("ultra"));
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-      slider.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await thinkingSlider.press("End");
     await expectPatch(gateway, { key: sessionKey, thinkingLevel: "ultra" }, 1);
     await expect.poll(() => page.getByText(/not supported for/u).count()).toBe(0);
   });
@@ -394,7 +469,6 @@ suite.define(() => {
       expect(await effort.getAttribute("aria-disabled")).toBe("true");
       await gateway.resolveDeferred("sessions.patch");
       await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("false");
-      // Execution metadata belongs to the existing run, not the preference selector.
       const saved = await gateway.getSessionRow(key);
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: key,
@@ -412,7 +486,6 @@ suite.define(() => {
       });
       await effort.click();
       const slider = main.locator("[data-chat-thinking-slider]");
-      // The mounted slider is enabled before the popup can receive keyboard focus.
       await expect.poll(() => slider.isVisible()).toBe(true);
       await expect.poll(() => slider.isEnabled()).toBe(true);
       const speed = main.locator("[data-chat-speed-option=on]");
@@ -429,13 +502,14 @@ suite.define(() => {
       await expect.poll(() => model.textContent()).toContain("Example B");
       await expect.poll(() => effort.textContent()).toContain("High");
       expect(await gateway.getSessionRow(key)).toMatchObject({
-        model: "example/example-b",
+        model: "example-b",
+        modelProvider: "example",
         thinkingLevel: "high",
         fastMode: true,
       });
       expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
       expect(await stop.count()).toBe(1);
       await gateway.emitChatFinal({ runId, text: "The first reply finished normally." });
       await bubble(page, "The first reply finished normally.");

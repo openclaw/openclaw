@@ -52,16 +52,12 @@ const RETIRED_COMMITMENTS_ADDITIVE_COLUMNS = [
 ] as const;
 
 function deriveRetiredCommitmentsContract() {
-  // Keep the generated contract lazy so diagnostics do not load the full catalog.
   const indexFingerprints = new Map(
     getCanonicalSqliteNamedIndexContracts(RETIRED_COMMITMENTS_SCHEMA_SQL).map(
       ({ fingerprint, name }) => [name, JSON.stringify(fingerprint)],
     ),
   );
   const compatibility: SqliteSchemaCompatibility = {
-    // These defaults shipped as independent same-version additive repairs, so
-    // supported databases may mix canonical and defaulted definitions. The
-    // surrounding exact-object check still rejects every other schema change.
     allowedColumnDefinitions: {
       "commitments.attempts": ["attempts INTEGER NOT NULL DEFAULT 0"],
       "commitments.confidence": ["confidence REAL NOT NULL DEFAULT 0"],
@@ -192,8 +188,6 @@ function assertNoRetiredCommitmentsSchemaDependencies(db: DatabaseSync): void {
     changedObject = [...before].find(([object, sql]) => after.get(object) !== sql)?.[0];
   } catch (error) {
     db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint};`);
-    // A broken retained object makes dependency resolution ambiguous. Refuse
-    // rather than discard rows that object may still own indirectly.
     throw new Error(
       "Could not prove retained SQLite views and triggers independent of commitments; refusing destructive migration.",
       { cause: error },
@@ -237,8 +231,6 @@ function migrateRetiredCommitmentsSchema(db: DatabaseSync, previousVersion: numb
   if (!tableExists(db, "commitments")) {
     return false;
   }
-  // The commitments runtime was removed before v7; retained rows are inert
-  // migration debt and have no remaining product owner or export contract.
   assertRecognizedRetiredCommitmentsSchema(db);
   assertNoRetiredCommitmentsForeignKeys(db);
   assertNoRetiredCommitmentsSchemaDependencies(db);
@@ -246,7 +238,6 @@ function migrateRetiredCommitmentsSchema(db: DatabaseSync, previousVersion: numb
   const savepoint = "openclaw_retire_commitments_v7";
   db.exec(`SAVEPOINT ${savepoint};`);
   try {
-    // DROP TABLE removes only the validated table's indexes and sqlite_stat rows.
     db.exec("DROP TABLE commitments;");
     assertVirtualTablesUsable(db, "after");
     db.exec(`RELEASE ${savepoint};`);
@@ -261,8 +252,6 @@ function migrateRetiredDeadStateTablesV10(db: DatabaseSync, previousVersion: num
   if (previousVersion >= 10) {
     return false;
   }
-  // These tables shipped without writers except for rebuildable model-catalog
-  // cache rows, so unlike commitments they need no shape or dependency proof.
   let dropped = false;
   for (const tableName of RETIRED_DEAD_STATE_TABLES_V10) {
     if (tableExists(db, tableName)) {
@@ -292,23 +281,18 @@ function migrateRetiredSkillCuratorTablesV11(db: DatabaseSync, previousVersion: 
         .prepare("SELECT COUNT(*) AS archived_count FROM skill_lifecycle WHERE state = 'archived'")
         .get()?.archived_count,
     );
-    // Archiving hid skills from every snapshot, so dropping the table changes what
-    // the operator sees; say so rather than silently widening the collection.
     if (archivedCount > 0) {
       stateDbLog.info(
         `${archivedCount} previously archived workshop skills are live again; archive any you no longer want`,
       );
     }
   }
-  // Lifecycle rows are legacy v2026.7.1 sweep state; proposal origin runs were never read.
   for (const table of retiredTables) {
     db.exec(`DROP TABLE IF EXISTS ${table};`);
   }
   return true;
 }
 
-// Same-version retirement in state schema 20. Doctor drops these only after
-// exporting pending proposal drafts, so the ordinary open path never runs this.
 const RETIRED_SKILL_WORKSHOP_PROPOSAL_TABLES = [
   "skill_workshop_proposal_events",
   "skill_workshop_proposal_rollbacks",
@@ -316,13 +300,11 @@ const RETIRED_SKILL_WORKSHOP_PROPOSAL_TABLES = [
   "skill_workshop_proposals",
 ] as const;
 
-/** Drops the retired proposal tables, children first, inside the caller's write transaction. */
 export function dropRetiredSkillWorkshopProposalTables(db: DatabaseSync): boolean {
   const present = RETIRED_SKILL_WORKSHOP_PROPOSAL_TABLES.filter((table) => tableExists(db, table));
   if (present.length === 0) {
     return false;
   }
-  // Legacy builds left indexes naming retired columns; drop dependents before their tables.
   const dependents = db
     .prepare(
       `SELECT type, name FROM sqlite_schema
@@ -341,11 +323,6 @@ export function dropRetiredSkillWorkshopProposalTables(db: DatabaseSync): boolea
   return true;
 }
 
-/**
- * Runs every retired-table migration in schema order and names what it changed.
- * Both the repair path and the ordinary open path go through here so the order
- * and the operator-visible labels cannot drift apart.
- */
 export function runRetiredStateTableMigrations(
   db: DatabaseSync,
   previousVersion: number,

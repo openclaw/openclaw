@@ -11,6 +11,10 @@ import {
   configHealthReadOperations,
   patchConfigHealthEntryInDatabase,
 } from "../../config/io.health-state.kernel.js";
+import {
+  finishLocalWorkspaceSweepInDatabase,
+  requestLocalWorkspaceSweepInDatabase,
+} from "../../gateway/worker-environments/local-workspace-cas.kernel.js";
 import { isMissingPluginStateTableError } from "../../plugin-state/plugin-state-store.database.js";
 import { DebugProxyCaptureKernel } from "../../proxy-capture/store.kernel.js";
 import {
@@ -101,7 +105,7 @@ it.skipIf(!connection)(
       using anchor = openNodeSqliteDatabase(":memory:");
       const namespace = `features_${randomUUID().replaceAll("-", "")}`;
       const remote = new PostgresSyncConnection(connection!, namespace, anchor, namespace);
-      // Shared feature signatures retain DatabaseSync until the separate state-owner cutover.
+
       // @ts-expect-error -- The bridge intentionally omits SQLite-only methods.
       const db: DatabaseSync = remote;
       try {
@@ -122,8 +126,6 @@ it.skipIf(!connection)(
         const prepared = new Set<string>();
         vi.spyOn(remote, "query").mockImplementation(
           (sql, parameters = [], readBigInts = false) => {
-            // PREPARE the actual owner statement, then execute it normally with its bound values.
-            // This adds parser/type-inference proof without maintaining a second SQL implementation.
             if (/^(?:insert|select)\b/i.test(sql) && !prepared.has(sql)) {
               query(`PREPARE feature_statement AS ${preparePostgresQuery(sql).sql}`);
               query("DEALLOCATE feature_statement");
@@ -133,13 +135,25 @@ it.skipIf(!connection)(
           },
         );
 
-        // Shared-state opening is a separate cutover: replay this real owner insert only.
         const progressInsert = remote.prepare(progress.sql);
         expect(progressInsert.all(...progress.parameters)).toEqual([{ sequence: 1 }]);
         expect(progressInsert.all(...progress.parameters)).toEqual([]);
         expect(
           remote.query("SELECT count(*) AS count FROM outbound_message_progress").rows,
         ).toEqual([{ count: 1 }]);
+
+        const pendingSweep = remote.prepare(
+          "SELECT value_json FROM config_machine_state WHERE state_key = 'workspace.manifest.pendingSweepEpoch'",
+        );
+        requestLocalWorkspaceSweepInDatabase(remote, 0);
+        requestLocalWorkspaceSweepInDatabase(remote, 0);
+        expect(pendingSweep.get()?.value_json).toBe("2");
+        finishLocalWorkspaceSweepInDatabase(remote, 1);
+        expect(pendingSweep.get()?.value_json).toBe("2");
+        finishLocalWorkspaceSweepInDatabase(remote, 2);
+        expect(pendingSweep.get()?.value_json).toBe("0");
+        requestLocalWorkspaceSweepInDatabase(remote, 2);
+        expect(pendingSweep.get()?.value_json).toBe("4");
 
         const configPath = "/synthetic/openclaw.json";
         const patchHealth = patchConfigHealthEntryInDatabase.bind(null, remote, configPath);
@@ -240,7 +254,6 @@ it.skipIf(!connection)(
           { agent_id: "main", last_sequence: batch.rows[2]!.sequence, updated_at: 500 },
           { agent_id: "other", last_sequence: batch.rows[1]!.sequence, updated_at: 400 },
         ]);
-        // Expire events recorded before 450; the watermarks must compare as bigint, not text.
         runSqliteImmediateTransactionSync(db, () =>
           pruneSessionStateEventsInDatabase(db, 450 + 30 * 24 * 60 * 60_000),
         );

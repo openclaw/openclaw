@@ -66,7 +66,7 @@ describe("AppSidebar delegated activity", () => {
     await waitForFast(() => expect(parent().querySelector(".session-glyph__ring")).toBeNull());
   });
 
-  it("keeps subagent runs out of the session tree while preserving parent activity and failure attention", async () => {
+  it("keeps subagent runs out of the session tree while preserving live parent activity without inherited failures", async () => {
     const parentKey = "agent:main:dashboard:release";
     const childKey = "agent:main:subagent:review";
     const sessions = createSessionsHarness("main", [parentKey, childKey]);
@@ -117,15 +117,7 @@ describe("AppSidebar delegated activity", () => {
     });
     await settleLitElement(sidebar);
     expect(parent().querySelector(".session-glyph__ring")).toBeNull();
-    const parentAttention = parent().querySelector('[data-session-attention="error"]')!;
-    expect(parentAttention).not.toBeNull();
-    await parentAttention.closest<HTMLElementTagNameMap["openclaw-tooltip"]>("openclaw-tooltip")!
-      .updateComplete;
-    const parentDescription = (parentAttention.getAttribute("aria-describedby") ?? "")
-      .split(/\s+/u)
-      .map((id) => parentAttention.ownerDocument.getElementById(id)?.textContent ?? "")
-      .join(" ");
-    expect(parentDescription).toContain("Child session Review changes failed: Review failed");
+    expect(parent().querySelector('[data-session-attention="error"]')).toBeNull();
     expect(sidebar.querySelector(`[data-session-key="${childKey}"]`)).toBeNull();
     expect(
       sidebar.querySelector("[data-child-session-toggle], [data-show-more-children]"),
@@ -169,8 +161,7 @@ describe("AppSidebar delegated activity", () => {
         ).not.toBeNull(),
       { timeout: 5_000 },
     );
-    expect(mixed.sidebar.querySelector("[data-agent-collapse]")).toBeNull();
-    expect(mixed.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
+    expect(agent().querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
     expect(mixed.sidebar.querySelector(`[data-session-key="${childKey}"]`)).toBeNull();
     expect(mixed.sidebar.querySelector(`[data-session-key="${persistentKey}"]`)).toBeNull();
 
@@ -247,7 +238,7 @@ describe("AppSidebar delegated activity", () => {
     );
   });
 
-  it("keeps session actions out of the agent-only roster", async () => {
+  it("shows persistent sessions but not background runs as rows in Show all", async () => {
     const parentKey = "agent:main:dashboard:release";
     const runKey = "agent:main:subagent:review";
     const rosterRows = [
@@ -282,7 +273,7 @@ describe("AppSidebar delegated activity", () => {
     await waitForFast(() =>
       expect(mounted.sidebar.querySelector('[data-agent-group="main"]')).not.toBeNull(),
     );
-    expect(mounted.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
+    expect(mounted.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
     expect(mounted.sidebar.querySelector(`[data-session-key="${runKey}"]`)).toBeNull();
     expect(mounted.sidebar.querySelector("openclaw-session-menu")).toBeNull();
   });

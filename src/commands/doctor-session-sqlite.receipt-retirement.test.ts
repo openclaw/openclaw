@@ -9,7 +9,7 @@ import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
-import { databaseIdentity } from "../infra/deferred-plugin-session-verification.js";
+import { databaseIdentity } from "../infra/deferred-plugin-session-source-read.js";
 import * as directoryDurability from "../infra/directory-durability.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -86,11 +86,9 @@ it.each([
       expect(readReceipt(target)).toBeUndefined();
       const transcript = path.join(path.dirname(target.storePath), "legacy-kept.jsonl");
       const move = archivedSource(archived, transcript);
-      // Older interrupted settlements can leave a pointer beside an archived transcript.
       if (leftoverPointer) {
         fs.writeFileSync(pointer, pointerBytes);
       }
-      // Recreate the unfinished receipt left by a published version after successful archival.
       reactivateArchivedReceipt(state.env);
       if (damage === "missing") {
         fs.unlinkSync(move.archivePath);
@@ -132,7 +130,6 @@ it("supersedes an archived receipt bound to a replaced database before importing
     await run();
     expect(receipt.sources.every((source) => !fs.existsSync(source.path))).toBe(true);
     expect(readReceipt(target)).toBeUndefined();
-    // Published releases left the archived receipt active across later database restores.
     reactivateArchivedReceipt(state.env);
     await closeOpenClawAgentDatabasesAsync();
     fs.copyFileSync(target.sqlitePath, `${target.sqlitePath}.replacement`);
@@ -181,7 +178,6 @@ it("preserves canonical edits when an indexless receipt meets a recreated legacy
       await completePluginMigration(state.env);
       await run();
       expectMissing(storePath);
-      // Older indexless receipts can outlive archival; a later index is unverified input.
       reactivateArchivedReceipt(
         state.env,
         JSON.stringify({
@@ -243,7 +239,6 @@ it.each(["completed", "disabled", "uninstalled", "globally-disabled"] as const)(
       if (completion === "completed") {
         await completePluginMigration(state.env);
       } else {
-        // Uninstall persists the same explicit disable marker after removing its package.
         cfg.plugins = {
           ...(completion === "globally-disabled"
             ? { enabled: false }
@@ -269,7 +264,6 @@ it.each(["completed", "disabled", "uninstalled", "globally-disabled"] as const)(
       expect(readDeferredPluginMigrations({ env: state.env })).toEqual([]);
       expect(receipt()).toBeUndefined();
       expectFiles(contents, transcript);
-      // Published versions left archived receipts active indefinitely.
       reactivateArchivedReceipt(state.env);
       expect(receipt()).toBeDefined();
       const later = await run();

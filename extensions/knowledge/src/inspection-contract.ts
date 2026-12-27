@@ -14,6 +14,7 @@ export const Summary = Type.Object({
   path: text(500),
   lifecycle: text(20),
   revision: Type.Integer(),
+  hash: Type.Optional(text(64)),
   valid: Type.Boolean(),
   writtenByAgentId: Type.Optional(text(64)),
   recordedAt: Type.Optional(text(40)),
@@ -33,8 +34,6 @@ export const Summary = Type.Object({
   identityContext: Type.Optional(text(1000)),
   sourceEvent: Type.Optional(Type.Boolean()),
 });
-// Bounded card data, projected from the same authorized scan as the list.
-// Evidence files and full metadata are deliberately loaded only on disclosure.
 export const ClaimCard = Type.Object(
   {
     hash: text(64),
@@ -81,7 +80,9 @@ export const CompactMetadata = Type.Object(
     attribution: Envelope.properties.attribution,
     assertion_origin: Envelope.properties.assertion_origin,
     claim_kind: Envelope.properties.claim_kind,
+    subject_hint: Envelope.properties.subject_hint,
     aliases: Envelope.properties.aliases,
+    tags: Envelope.properties.tags,
     fields: Envelope.properties.fields,
     updated_at: Type.Optional(Envelope.properties.updated_at),
     supersedes: Envelope.properties.supersedes,

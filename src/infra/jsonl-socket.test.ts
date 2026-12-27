@@ -1,5 +1,4 @@
 import { getEventListeners } from "node:events";
-import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import timers from "node:timers";
@@ -9,11 +8,21 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { requestExecHostViaSocket } from "./exec-host.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
+vi.mock("node:timers", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:timers") & { default: typeof import("node:timers") }
+  >();
+  const overrides = {
+    setTimeout: vi.fn(actual.setTimeout),
+    clearTimeout: vi.fn(actual.clearTimeout),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
+
 async function withSocketServer(
   server: net.Server,
   run: (socketPath: string) => Promise<void>,
 ): Promise<void> {
-  // macOS sockaddr_un cannot hold the test runner's nested temporary path.
   await withTestDir({ prefix: "oc-jsonl-", parentDir: "/tmp" }, async (dir) => {
     const socketPath = path.join(dir, "socket.sock");
     const sockets: net.Socket[] = [];
@@ -44,20 +53,16 @@ async function withSocketServer(
   });
 }
 
-// Bind the module's node:timers imports to Vitest's fake clock so deadlines only
-// advance when a test says so.
 async function withControlledTimers(run: () => Promise<void>): Promise<void> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const schedule = vi.spyOn(timers, "setTimeout").mockImplementation(setTimeout);
-  const clear = vi.spyOn(timers, "clearTimeout").mockImplementation(clearTimeout);
-  syncBuiltinESMExports();
+  const schedule = vi.mocked(timers.setTimeout).mockImplementation(setTimeout);
+  const clear = vi.mocked(timers.clearTimeout).mockImplementation(clearTimeout);
   try {
     await run();
   } finally {
-    schedule.mockRestore();
-    clear.mockRestore();
+    schedule.mockReset();
+    clear.mockReset();
     vi.useRealTimers();
-    syncBuiltinESMExports();
   }
 }
 
@@ -229,8 +234,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
           controller.abort();
           await expect.poll(() => completed.mock.calls.length, { timeout: 1_000 }).toBe(1);
           expect(completed).toHaveBeenCalledWith(null);
-          // EOF already arrived from the normal half-close. A failed peer write
-          // proves cancellation also closed the client's remaining read side.
           const writeError = vi.fn();
           socket.once("error", writeError);
           socket.write(replyLine(success));
@@ -250,7 +253,7 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
   });
 
   it.each([
-    { commandTimeoutMs: undefined, timeoutMs: 50, responseTimeoutMs: 50 },
+    { commandTimeoutMs: null, timeoutMs: 50, responseTimeoutMs: 50 },
     { commandTimeoutMs: 30_000, timeoutMs: undefined, responseTimeoutMs: 50_000 },
     { commandTimeoutMs: 1_000, timeoutMs: undefined, responseTimeoutMs: 21_000 },
     { commandTimeoutMs: undefined, timeoutMs: undefined, responseTimeoutMs: 20_000 },
@@ -276,7 +279,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
   it("classifies an oversized reply as response loss after submission", async () => {
     const server = replyServer((socket) => {
       socket.on("error", () => {});
-      // Leave the response open: the byte bound, not peer EOF, must settle the request.
       socket.write("x".repeat(16 * 1024 * 1024 + 1));
     }, true);
     await withSocketServer(server, async (socketPath) => {
@@ -284,11 +286,11 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
     });
   });
 
-  it("can wait without a transport deadline when command timeoutMs is zero", async () => {
+  it.each([0, null])("waits without a deadline for timeoutMs=%s", async (timeoutMs) => {
     await withWaitingClock(async (socketPath, received) => {
       const completed = vi.fn();
       const pending = requestExec(socketPath, {
-        request: { ...request, timeoutMs: 0 },
+        request: { ...request, timeoutMs },
         timeoutMs: undefined,
       }).then(completed);
       const socket = await received;
@@ -304,7 +306,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
   it("settles response loss without waiting for the deadline and clears its timer", async () => {
     const server = replyServer((socket) => socket.destroy());
     await withSocketServer(server, async (socketPath) => {
-      // Leave the deadline frozen: only the real socket close can settle this request.
       await withControlledTimers(async () => {
         const pending = requestExec(socketPath, { timeoutMs: 250 });
         expect(vi.getTimerCount()).toBe(1);

@@ -8,7 +8,6 @@ export function isCommandCancellation(error: unknown) {
   );
 }
 
-/** Keep the command owner alive through leaf cleanup and asynchronous ownership release. */
 export async function runCancelableCommand(run: (signal: AbortSignal) => Promise<number>) {
   const controller = new AbortController();
   let received: NodeJS.Signals | undefined;
@@ -16,7 +15,6 @@ export async function runCancelableCommand(run: (signal: AbortSignal) => Promise
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     const handler = () => {
       received ??= signal;
-      // Let active leaves receive the original OS signal before generic abort.
       queueMicrotask(() => controller.abort());
     };
     handlers.set(signal, handler);
@@ -26,7 +24,6 @@ export async function runCancelableCommand(run: (signal: AbortSignal) => Promise
     const status = await run(controller.signal);
     return received ? signalExitCode(received) : status;
   } catch (error) {
-    // Unverified extinction must reach artifact ownership, never become an exit code.
     if (!received || !isCommandCancellation(error)) {
       throw error;
     }

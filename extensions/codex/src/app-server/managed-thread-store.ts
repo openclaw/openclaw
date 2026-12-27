@@ -31,7 +31,6 @@ function managedThreadStoreKey(sourceHomeId: string, threadId: string): string {
     .digest("hex")}`;
 }
 
-/** Durable ownership index for Codex threads created by OpenClaw. */
 export function createCodexManagedThreadStore(
   state: Pick<PluginStateKeyedStore<StoredCodexManagedThread>, "entries" | "registerIfAbsent">,
 ): CodexManagedThreadStore {
@@ -74,8 +73,6 @@ export function createCodexManagedThreadStore(
             marked.delete(remember(parsed.data));
           }
         }
-        // Marks absent from the loaded snapshot arrived during hydration. Append
-        // those only; marking an existing key must not refresh its eviction age.
         for (const membership of marked.values()) {
           remember(membership);
         }
@@ -107,8 +104,6 @@ export function createCodexManagedThreadStore(
         remember(value);
         return true;
       } catch (error) {
-        // Catalog ownership is advisory bookkeeping. Losing an old catalog exclusion is safer
-        // than aborting a real Codex session start when plugin state is full or unavailable.
         embeddedAgentLog.warn("failed to record Codex managed thread ownership", { error });
         return false;
       }

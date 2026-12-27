@@ -3,15 +3,15 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureInput } from "openclaw/plugin-sdk/feature-contract";
 import { expect, it } from "vitest";
-import { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
 import type { ExtractSectionInput } from "./mutation-contract.js";
 import { PAGE_BUDGET_CHARS } from "./page-budget.js";
 import { createKnowledgeService } from "./service.js";
 import { storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
+const byText = (a: string, b: string) => a.localeCompare(b);
 
-// One isolated private vault driven through the agent tool handlers.
 async function fixture() {
   const { api, root } = await storeFixture(tempDirs.make("knowledge-page-budget-"), {
     policy: { writesEnabled: true, operatorRead: true },
@@ -20,14 +20,14 @@ async function fixture() {
     owner = toolContext(api);
   const call = async <K extends keyof typeof service>(
     op: K,
-    input: FeatureInput<typeof contract, K>,
+    input: FeatureInput<FullOutputContract, K>,
   ) => service[op](input, owner);
   const vaultId = (await call("status", {})).vault,
     fingerprint = (await call("ontology", {})).fingerprint;
   const save = (title: string, type: string, body: string, extra = {}) =>
     call("save_page", { requestId: randomUUID(), title, type, body, ...extra });
   const read = async (id: string, extra = {}) =>
-    (await call("record", { id, view: "summary", metadataView: "full", ...extra })).record!;
+    (await call("record_detail", { id, view: "summary", metadataView: "full", ...extra })).record!;
   const fence = async (id: string) => {
     const r = await read(id);
     return { id, expectedRevision: r.revision, expectedHash: r.hash };
@@ -35,7 +35,6 @@ async function fixture() {
   const file = (relative: string) => readFile(path.join(root, "private", relative), "utf8");
   const body = async (relative: string) =>
     (await file(relative)).replace(/^---\n[\s\S]*?\n---\n/, "");
-  // Oversized pages exist only through external Markdown edits, as before budgets.
   const inflate = async (relative: string, next: string) => {
     const raw = await file(relative);
     await writeFile(
@@ -75,7 +74,7 @@ async function fixture() {
     mediaType: "text/plain",
     attribution: "Synthetic chat",
     offset: 0,
-    data: Buffer.from("Alex: We chose option B.").toString("base64"),
+    data: Buffer.from("Alex: We chose option B.\nUser: Atlas ships Friday.").toString("base64"),
     final: true,
   });
   const cite = { ...upload.evidence!, start_line: 1, end_line: 1, quote: "We chose option B." };
@@ -126,6 +125,8 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
     ["Timeline", 20010, 10013],
   ]);
   expect(grown.message).toMatch(/knowledge_extract_section/);
+  expect(grown.message).toMatch(/Never extract a written Timeline section/);
+  expect(grown.message).toMatch(/dated event claim for every other entry/);
   expect((await f.call("mutation", { requestId: grown.requestId })).receipt).toBe(null);
   const big = "b".repeat(PAGE_BUDGET_CHARS + 1);
   const left = await f.save("Sam", "person", "s".repeat(13000)),
@@ -155,19 +156,18 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
   ]) {
     expect(result.state).toBe("rejected");
   }
+  expect((await f.save("Too big again", "concept", big)).message).not.toMatch(/Timeline/);
   expect(await f.file(atlas.path)).toBe(bytes);
 
-  // Facts about an oversized page are always saved as claims.
   const remembered = await f.call("remember", {
     requestId: randomUUID(),
-    attribution: "user in test session",
+    attribution: { source: f.cite.source!, start_line: 2, end_line: 2 },
     excerpt: "User: Atlas ships Friday.",
     items: [{ text: "Atlas ships Friday.", kind: "commitment", subject: "Atlas" }],
   });
   expect(remembered.items[0]).toMatchObject({ status: "inserted", subjectId: atlas.id });
   expect((await f.claim("Atlas size", "x".repeat(40000), [atlas.id])).state).toBe("published");
 
-  // Same-size and shrinking edits pass, and extracting a section shrinks it further.
   expect((await f.edit(atlas.id, 9, 10, "b")).state).toBe("published");
   expect((await f.edit(atlas.id, 9, 109, "")).state).toBe("published");
   const timeline = (await f.body(atlas.path)).indexOf("## Timeline");
@@ -201,7 +201,6 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
     bytes = await f.file(atlas.path),
     sourceBefore = await f.read(atlas.id);
 
-  // Unconnected destinations, non-heading offsets and stale fences change nothing.
   await expect(
     f.extract(atlas.id, start, { destination: await f.fence(orphan.id) }),
   ).rejects.toThrow(/not connected/);
@@ -211,7 +210,6 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
       source: { ...(await f.fence(atlas.id)), expectedHash: "0".repeat(64) },
     }),
   ).rejects.toThrow(/conflict/);
-  // The destination's own budget applies.
   await f.inflate(ledger.path, "l".repeat(PAGE_BUDGET_CHARS - 100));
   expect(await f.extract(atlas.id, start, { destination: await f.fence(ledger.id) })).toMatchObject(
     { state: "rejected", id: ledger.id },
@@ -232,7 +230,6 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
   expect(await f.call("extract_section", request)).toStrictEqual(receipt);
   const destination = receipt.items!.find((i) => i.key === "destination")!;
 
-  // The section moves verbatim with its relative link rewritten; the source keeps a summary link.
   const rewritten = path.posix.relative(path.posix.dirname(destination.path), ledger.path);
   expect(rewritten).not.toBe("ledger.md");
   expect(await f.body(destination.path)).toBe(billing.replace("](ledger.md)", `](${rewritten})`));
@@ -242,25 +239,25 @@ it("extracts a section with its links, evidence, claim subjects and history, or 
       text.slice(start + billing.length),
   );
   const links = async (id: string) =>
-    (await f.call("connections", { id, direction: "links" })).connections
-      .map((c) => c.record.id)
-      .toSorted();
-  expect(await links(destination.id)).toStrictEqual([ledger.id, owner.id, provider.id].toSorted());
+    (await f.call("connections_detail", { id, direction: "links" })).connections
+      .map((c: any) => c.id)
+      .toSorted(byText);
+  expect(await links(destination.id)).toStrictEqual(
+    [ledger.id, owner.id, provider.id].toSorted(byText),
+  );
   expect(await links(atlas.id)).toStrictEqual([destination.id, ledger.id, search.id].toSorted());
-  const carried = await f.call("record", {
+  const carried = await f.call("record_detail", {
     id: destination.id,
     includeEvidence: true,
     view: "summary",
   });
   expect(JSON.stringify(carried.evidence)).toContain("We chose option B.");
 
-  // Cited claims gain the destination as primary subject and keep their established subjects.
   const entities = async (id: string) => (await f.read(id)).metadata!.entities;
   expect(await entities(provider.id)).toStrictEqual([destination.id, atlas.id]);
   expect(await entities(owner.id)).toStrictEqual([destination.id, atlas.id]);
   expect(await entities(search.id)).toStrictEqual([atlas.id]);
 
-  // The original text stays in history.
   const history = await f.call("history", { id: atlas.id });
   const previous = history.entries.find((e) => e.revision === sourceBefore.revision)!;
   expect(
@@ -283,7 +280,6 @@ it("moves only parsed links, checks them in both complete pages, and keeps a sho
     body: text,
   });
   const bytes = await f.file(ai.path);
-  // The reference definition stays behind, and the runbook ends inside an open code block.
   await expect(f.extract(ai.id, text.indexOf("## Billing"))).rejects.toThrow(/would not lead/);
   await expect(
     f.extract(ai.id, text.indexOf("## Inference"), { destination: await f.fence(runbook.id) }),
@@ -295,7 +291,6 @@ it("moves only parsed links, checks them in both complete pages, and keeps a sho
   });
   const destination = receipt.items!.find((i) => i.key === "destination")!;
   const rewritten = path.posix.relative(path.posix.dirname(destination.path), ledger.path);
-  // Code, inline code and escaped text keep their bytes; only the parsed link moves.
   expect(await f.body(destination.path)).toBe(inference.replace("](ledger.md)", `](${rewritten})`));
   expect((await f.read(local.id)).metadata!.entities).toStrictEqual([destination.id, ai.id]);
 });

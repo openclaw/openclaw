@@ -1,4 +1,3 @@
-/** Tests command registry definitions, native specs, aliases, and argument menus. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -18,6 +17,7 @@ import {
   parseCommandArgs,
   resolveCommandArgChoices,
   resolveCommandArgMenu,
+  resolveCommandArgMenuAsync,
   resolveTextCommand,
   shouldHandleTextCommands,
 } from "./commands-registry.js";
@@ -203,6 +203,37 @@ describe("commands registry", () => {
     },
   );
 
+  it.each(["native", "text"] as const)(
+    "lets only ACP cancel and read-only ACP actions run beside an active run (%s)",
+    (source) => {
+      setActivePluginRegistry(createNativeCommandsRegistry("discord"));
+      for (const [body, expected] of [
+        ["/acp cancel", true],
+        ["/acp CANCEL agent:main:acp:other", true],
+        ["/acp sessions", true],
+        ["/acp", true],
+        ["/acp help", true],
+        ["/acp steer go on", false],
+        ["/acp close", false],
+        ["/acp spawn codex", false],
+        ["/acp status", false],
+        ["/acp doctor", false],
+        ["/acp set-mode plan", false],
+      ] as const) {
+        for (const authorized of [true, false]) {
+          const commandTurn = createCommandTurnContext(source, {
+            authorized,
+            commandName: "acp",
+            body,
+          });
+          expect(isActiveRunSafeCommandTurn({ commandTurn, cfg: {}, provider: "discord" })).toBe(
+            authorized && expected,
+          );
+        }
+      }
+    },
+  );
+
   it("filters commands based on config flags", () => {
     const disabled = listChatCommandsForConfig(restrictedConfig(false));
     expectSetMembers(commandKeySet(disabled), ["config", "plugins", "debug"], false);
@@ -320,6 +351,50 @@ describe("commands registry", () => {
     }
   });
 
+  it("uses the routed model and agent for fast mode cutoffs without leaking cached choices", async () => {
+    const command = chatCommand("fast");
+    const cfg = {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: {
+          model: "fixture/global",
+          models: {
+            "fixture/global": { params: { fastAutoOnSeconds: 30 } },
+            "fixture/agent": { params: { fastAutoOnSeconds: 25 } },
+          },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            model: "fixture/agent",
+            models: {
+              "fixture/agent": { params: { fast_seconds: 15 } },
+              "fixture/session": { params: { fastAutoOnSeconds: 5 } },
+            },
+          },
+          beta: { model: "fixture/agent" },
+        },
+      },
+    };
+    for (const [agentId, model, seconds] of [
+      ["alpha", undefined, 15],
+      ["beta", undefined, 25],
+      ["alpha", "session", 5],
+      ["alpha", "global", 30],
+      [undefined, undefined, 30],
+    ] as const) {
+      const params = {
+        cfg,
+        command,
+        session: agentId ? { agentId, sessionKey: `agent:${agentId}:main` } : undefined,
+        ...(model ? { provider: "fixture", model } : {}),
+      };
+      const expected = { value: "auto", label: `auto (${seconds} sec)` };
+      expect((await resolveCommandArgMenuAsync(params))?.choices).toContainEqual(expected);
+      expect(argMenu(params).choices).toContainEqual(expected);
+    }
+  });
+
   it("registers fast mode as a first-class options command", () => {
     const fast = chatCommand("fast");
     expect(fast).toMatchObject({ nativeName: "fast", textAliases: ["/fast"], category: "options" });
@@ -386,6 +461,21 @@ describe("commands registry", () => {
 });
 
 describe("commands registry args", () => {
+  it("leaves bare ACP to its help handler instead of offering incomplete actions", () => {
+    const command = chatCommand("acp");
+    expect(resolveCommandArgMenu({ command, cfg: {} })).toBeNull();
+    expect(buildCommandTextFromArgs(command, parseCommandArgs(command, "spawn claude"))).toBe(
+      "/acp spawn claude",
+    );
+    const action = expectDefined(
+      command.args?.find((arg) => arg.name === "action"),
+      "ACP action",
+    );
+    expect(resolveCommandArgChoices({ command, arg: action })).toContainEqual({
+      value: "spawn",
+      label: "spawn",
+    });
+  });
   it("parses positional args and captureRemaining", () => {
     const command = commandFixture("debug", [
       commandArg("action"),
@@ -424,6 +514,7 @@ describe("commands registry args", () => {
     });
     const menu = argMenu({
       command,
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } } },
       agentRuntime: "codex",
     });
     expect(menu.arg.name).toBe("level");
@@ -439,8 +530,10 @@ describe("commands registry args", () => {
       command: { key: "think" },
       arg: { name: "level" },
       agentRuntime: "codex",
-      catalog: [],
     });
+    expect(seenChoice.catalog).toEqual([
+      expect.objectContaining({ provider: seenChoice.provider, id: seenChoice.model }),
+    ]);
     expect(typeof seenChoice.provider).toBe("string");
     expect(seenChoice.provider?.trim().length).toBeGreaterThan(0);
     expect(typeof seenChoice.model).toBe("string");
@@ -460,6 +553,15 @@ describe("commands registry args", () => {
       agentRuntime,
     });
     expect(menu.choices.some((choice) => choice.value === "ultra")).toBe(true);
+  });
+  it("builds the /think menu for the configured default model's bundled row", () => {
+    const command = nativeCommand("think");
+    const menu = argMenu({
+      command,
+      cfg: { agents: { defaults: { model: { primary: "moonshot/kimi-k3" } } } },
+    });
+    expect(menuValues(menu)).toContain("max");
+    expect(menuValues(menu)).not.toContain("low");
   });
   it.each<[unknown, CommandArgChoiceContext["catalog"]]>([
     [modelConfig("ollama", ollamaModel), undefined],

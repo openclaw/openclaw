@@ -1,8 +1,36 @@
+import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
-import type { PostgresSqlConnection } from "../sql-connection.js";
-import { withSqlitePostCommitPublications } from "../sqlite-post-commit.js";
+import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
+import {
+  discardSqliteTransactionState,
+  prepareSqliteTransactionCommit,
+  withSqlitePostCommitPublications,
+} from "../sqlite-post-commit.js";
 import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
+
+const committingReads = new WeakSet<PostgresSqlConnection>();
+
+export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
+  try {
+    assertPostgresOperationCurrent();
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  committingReads.add(db);
+  try {
+    // sqlite-allow-raw: Only a successful owned PostgreSQL read snapshot commits.
+    db.exec("COMMIT");
+  } finally {
+    committingReads.delete(db);
+  }
+}
+
+export function isCommittingPostgresReadSnapshot(db: PostgresSqlConnection): boolean {
+  return committingReads.has(db);
+}
 
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
@@ -11,19 +39,54 @@ function assertPostgresOperationCurrent(): void {
   }
 }
 
+export function tryReservePostgresTransactionSync(db: PostgresSqlConnection): boolean {
+  db.exec("BEGIN ISOLATION LEVEL READ COMMITTED");
+  return (
+    db.prepare("SELECT pg_try_advisory_xact_lock(?) AS acquired").get(db.advisoryLockKey)
+      ?.acquired === 1
+  );
+}
+
 export function runPostgresTransactionSync<T>(
   db: PostgresSqlConnection,
   operation: () => T,
-  options?: { withCommit?: (commit: () => void) => void },
+  options?: PostgresTransactionOptions,
   readOnly = false,
   reserved = false,
 ): T {
+  return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
+}
+
+type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+  shouldCommit?: (result: T) => boolean;
+};
+
+export function runPostgresReadSnapshotSync<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options?: ReadSnapshotOptions<T>,
+): T {
+  return runTransaction(db, operation, options, "snapshot", false);
+}
+
+function runTransaction<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options: ReadSnapshotOptions<T> | undefined,
+  mode: "write" | "isolated" | "snapshot",
+  reserved: boolean,
+): T {
+  const readOnly = mode !== "write";
   assertPostgresOperationCurrent();
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
+    let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
+      if (readOnly && !nested) {
+        closeReadScope = beginPostgresReadSnapshotScope(db);
+      }
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
@@ -33,18 +96,34 @@ export function runPostgresTransactionSync<T>(
             : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`,
         );
       }
-      if (readOnly && !nested) {
-        closeReadScope = beginPostgresReadSnapshotScope(db);
+      const previousTimeout =
+        options?.maintenance && nested
+          ? String(db.prepare("SHOW statement_timeout").get()!.statement_timeout)
+          : undefined;
+      if (options?.maintenance) {
+        db.exec(`SET LOCAL statement_timeout = '${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms'`);
       }
       const result = operation();
       assertSyncTransactionResult(result);
       if (nested) {
+        if (previousTimeout !== undefined) {
+          db.prepare("SELECT set_config('statement_timeout', ?, true)").get(previousTimeout);
+        }
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } else {
         const commit = () => {
+          if (mode === "snapshot" && options?.shouldCommit?.(result) !== false) {
+            commitPostgresReadSnapshot(db);
+            return;
+          }
           assertPostgresOperationCurrent();
-          // End read snapshots without publishing the connection's COMMIT write receipt.
-          db.exec(readOnly ? "ROLLBACK" : "COMMIT");
+          if (readOnly) {
+            db.exec("ROLLBACK");
+          } else {
+            prepareSqliteTransactionCommit(db);
+            db.exec("COMMIT");
+            writeCommitted = true;
+          }
         };
         if (options?.withCommit) {
           assertSyncTransactionResult(options.withCommit(commit));
@@ -54,19 +133,26 @@ export function runPostgresTransactionSync<T>(
       }
       return result;
     } catch (error) {
-      try {
-        if (nested) {
-          db.exec("ROLLBACK TO SAVEPOINT openclaw_tx_nested");
-          db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
-        } else if (db.isTransaction) {
-          db.exec("ROLLBACK");
-        }
-      } catch {
-        // An unjoinable rollback cannot leave a reusable connection behind.
+      let unsafe = hasSqliteWorkerOutcomeUnknown(error) || writeCommitted;
+      if (!unsafe) {
         try {
-          db.close();
+          if (nested) {
+            db.exec("ROLLBACK TO SAVEPOINT openclaw_tx_nested");
+            db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
+          } else if (db.isTransaction) {
+            db.exec("ROLLBACK");
+          }
         } catch {
-          // Retain the operation failure after retiring the connection.
+          unsafe = true;
+        }
+      }
+      if (unsafe) {
+        try {
+          discardSqliteTransactionState(db, error, "unknown");
+        } finally {
+          try {
+            db.close();
+          } catch {}
         }
       }
       throw error;
@@ -74,4 +160,39 @@ export function runPostgresTransactionSync<T>(
       closeReadScope?.();
     }
   });
+}
+
+export function beginPostgresReadOnlyTransaction(
+  db: PostgresSqlConnection,
+): (success: boolean) => void {
+  if (db.isTransaction) {
+    throw new Error("A held PostgreSQL read snapshot requires an idle connection");
+  }
+  assertPostgresOperationCurrent();
+  const closeReadScope = beginPostgresReadSnapshotScope(db);
+  const end = (success: boolean) => {
+    try {
+      if (db.isTransaction && success) {
+        commitPostgresReadSnapshot(db);
+      } else if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
+    } catch (error) {
+      try {
+        db.close();
+      } catch {}
+      if (success) {
+        throw error;
+      }
+    } finally {
+      closeReadScope();
+    }
+  };
+  try {
+    db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  } catch (error) {
+    end(false);
+    throw error;
+  }
+  return end;
 }

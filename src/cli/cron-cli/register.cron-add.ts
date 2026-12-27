@@ -5,11 +5,11 @@ import {
 import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { parseCronCommandArgv } from "./input-options.js";
 import { listCronJobsFromGateway } from "./list-jobs.js";
 import { createCronOutputCommand } from "./output-mode.js";
 import {
@@ -21,16 +21,17 @@ import { resolveCronCreateScheduleFromArgs } from "./schedule-options.js";
 import {
   assertCronCliJobSpec,
   assertCronTimeoutSupported,
+  buildCronCommandShellArgvForGateway,
   coerceCronDeliveryPreviews,
   enrichCronJsonWithStatus,
   handleCronCliError,
-  parseCronCommandArgv,
   parseCronCommandEnv,
   parseCronIntegerOption,
   parseCronNoOutputTimeoutOption,
   parseCronStringList,
   parseCronStringOption,
   parseCronThinkingOption,
+  requireCronAgentId,
   printCronJson,
   printCronList,
   warnIfCronSchedulerDisabled,
@@ -69,7 +70,7 @@ export function registerCronListCommand(cron: Command) {
           };
           const agentId = parseCronStringOption(opts.agent, "--agent");
           if (agentId) {
-            listParams.agentId = sanitizeAgentId(agentId);
+            listParams.agentId = requireCronAgentId(agentId);
           }
           const query = normalizeOptionalString(opts.query);
           if (query) {
@@ -81,7 +82,8 @@ export function registerCronListCommand(cron: Command) {
             return;
           }
           const deliveryPreviews = coerceCronDeliveryPreviews(res);
-          printCronList(res.jobs, defaultRuntime, { deliveryPreviews });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronList(res.jobs, defaultRuntime, { deliveryPreviews, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }
@@ -128,13 +130,13 @@ export function registerCronAddCommand(cron: Command) {
             const positionalSchedule = hasScheduleFlag ? undefined : nameArg;
             const schedule = resolveCronCreateScheduleFromArgs({ ...opts, positionalSchedule });
 
-            const wakeMode = normalizeOptionalString(opts.wake) ?? "now";
+            const wakeMode = normalizeOptionalString(opts.wake);
             if (wakeMode !== "now" && wakeMode !== "next-heartbeat") {
               throw new CronCliError("--wake must be now or next-heartbeat");
             }
 
-            const rawAgentId = normalizeOptionalString(opts.agent);
-            const agentId = rawAgentId ? sanitizeAgentId(rawAgentId) : undefined;
+            const rawAgentId = parseCronStringOption(opts.agent, "--agent");
+            const agentId = rawAgentId ? requireCronAgentId(rawAgentId) : undefined;
 
             const hasAnnounce = Boolean(opts.announce) || opts.deliver === true;
             const hasNoDeliver = opts.deliver === false;
@@ -154,13 +156,11 @@ export function registerCronAddCommand(cron: Command) {
             }
 
             const resolvedPayload = await (async () => {
-              // System events require main; agent turns may also run in its shared conversation.
               const systemEvent = normalizeOptionalString(opts.systemEvent) ?? "";
-              const optionMessage = normalizeOptionalString(opts.message);
-              const positionalMessage = normalizeOptionalString(messageArg);
+              const optionMessage = readNonBlankString(opts.message);
+              const positionalMessage = readNonBlankString(messageArg);
               const commandShell = readNonBlankString(opts.command);
               const commandArgv = parseCronCommandArgv(opts.commandArgv);
-              // File arguments identify exact local paths; trimming can select another file.
               const scriptPath = readNonBlankString(opts.script);
               if (typeof opts.script === "string" && !scriptPath) {
                 throw new CronCliError("--script must not be blank");
@@ -186,6 +186,11 @@ export function registerCronAddCommand(cron: Command) {
               if (chosen !== 1) {
                 throw new CronCliError(
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
+                );
+              }
+              if (opts.lightContext && !message) {
+                throw new CronCliError(
+                  "--light-context requires --message or a positional message",
                 );
               }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {
@@ -241,7 +246,9 @@ export function registerCronAddCommand(cron: Command) {
                 );
                 return {
                   kind: "command" as const,
-                  argv: commandArgv ?? ["sh", "-lc", commandShell ?? ""],
+                  argv:
+                    commandArgv ??
+                    (await buildCronCommandShellArgvForGateway(commandShell ?? "", opts)),
                   cwd: readNonBlankString(opts.commandCwd),
                   env: parseCronCommandEnv(opts.commandEnv),
                   input: typeof opts.commandInput === "string" ? opts.commandInput : undefined,
@@ -316,7 +323,11 @@ export function registerCronAddCommand(cron: Command) {
             const deliveryMode = hasWebhook
               ? "webhook"
               : supportsChatDelivery &&
-                  (sessionTarget !== "main" || hasAnnounce || hasNoDeliver || hasChatDeliveryTarget)
+                  (sessionTarget !== "main" ||
+                    hasAnnounce ||
+                    hasNoDeliver ||
+                    hasChatDeliveryTarget ||
+                    opts.bestEffortDeliver)
                 ? hasNoDeliver
                   ? "none"
                   : "announce"

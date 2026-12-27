@@ -1,13 +1,16 @@
-import type { StatementSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { createReadonlySessionHistoryReader } from "../../gateway/session-history-readonly-reader.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   OpenClawAgentDatabaseReadOnlyScope,
   withScopedOpenClawAgentDatabaseReadOnly,
 } from "../../state/openclaw-agent-db-readonly-scope.js";
 import {
+  closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
@@ -16,9 +19,12 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptEvent,
+  appendTranscriptMessage,
   waitForSessionTranscriptProjection,
   type SessionTranscriptReadScope,
 } from "./session-accessor.js";
+import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
+import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { readRecentSessionTranscriptHistoryEvents } from "./session-accessor.sqlite-history-events.test-support.js";
 import {
   insertSyntheticHistory,
@@ -27,6 +33,7 @@ import {
   persistHistory,
   useHistoryEventScope,
 } from "./session-accessor.sqlite-history.test-support.js";
+import { selectTranscriptAppendState } from "./session-accessor.sqlite-transcript-state.queries.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
 
@@ -72,7 +79,6 @@ function observeQueries(nativeDb: ReturnType<typeof requireNativeSqliteDatabase>
       new Proxy(original, {
         apply(invoke, statement: StatementSync, args) {
           const result = Reflect.apply(invoke, statement, args);
-          // Snapshot bound metadata before the executor releases the native statement.
           statements.set(statement, {
             columns: statement.columns().map(({ name }) => name),
             expandedSQL: statement.expandedSQL,
@@ -126,6 +132,27 @@ function readHistoryWithQueryPlans(
   return { page, drivingSearch: searches(markers)[0], anchorSearches: searches(anchors) };
 }
 
+it("plans compaction beyond the function argument limit without losing transcript rows", async () => {
+  const { scope, database } = await seedHistory("long-compaction");
+  const eventCount = 150_001;
+  insertSyntheticHistory(database, scope.sessionId, eventCount - 1);
+  let selected = 0;
+  const plan = runSqliteReadSnapshotSync(database.db, () =>
+    readSessionTranscriptCompactionPlanInTransaction(database, scope, {
+      compaction: true,
+      onRead: (_projection, rows) => {
+        // The header occupies sequence zero, followed by the seed and appended events.
+        selected = rows.length;
+        expect(rows.every((row, index) => row.rawSeq === index)).toBe(true);
+      },
+    }),
+  );
+  expect(selected).toBe(eventCount + 1);
+  expect(plan.totalEvents).toBe(eventCount);
+  expect(plan.truncated).toBe(false);
+  expect(plan.activeLeafEntryId).toBe(`synthetic-message-${eventCount}`);
+});
+
 it.each([false, true])("keeps history marker reads selective (analyzed=%s)", async (analyzed) => {
   const { scope, database } = await seedHistory("history-events-test");
   const sibling = (sessionId: string) => ({
@@ -141,8 +168,6 @@ it.each([false, true])("keeps history marker reads selective (analyzed=%s)", asy
   }
   const messageCount = 10_000;
   insertSyntheticHistory(database, scope.sessionId, messageCount);
-  // Session/type averages from the dense peer can favor scanning every active row
-  // instead of selecting and sorting this session's few markers.
   insertSyntheticHistory(database, denseScope.sessionId, messageCount, true, "custom_message");
   insertSyntheticHistory(database, plainScope.sessionId, messageCount);
   insertSyntheticHistory(database, compactionScope.sessionId, messageCount / 2, true);
@@ -187,7 +212,6 @@ it.each([false, true])("keeps history marker reads selective (analyzed=%s)", asy
     return readHistoryWithQueryPlans(database, target);
   }
 
-  // Neither inactive dense markers nor discarded ordinary messages should drive a sparse branch.
   for (const [target, type, search] of [
     [denseScope, "custom_message", /^SEARCH active .*\(session_id=\?/u],
     [plainScope, "compaction", /\(session_id=\? AND event_type=\?/u],
@@ -197,6 +221,101 @@ it.each([false, true])("keeps history marker reads selective (analyzed=%s)", asy
     expect(branch.drivingSearch).toMatch(search);
   }
 });
+
+it.each([false, true])(
+  "looks up background dependency payloads by exact sequence (analyzed=%s)",
+  async (analyzed) => {
+    const { scope, database } = await seedHistory("bounded-dependencies");
+    insertSyntheticHistory(database, scope.sessionId, 2_000);
+    await appendTranscriptMessage(scope, {
+      eventId: "pending-result",
+      message: {
+        ...makeAgentAssistantMessage({
+          provider: "openclaw",
+          model: "automation-result",
+          content: [{ type: "text", text: "Required background result" }],
+        }),
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      },
+    });
+    await persistHistory(scope, [
+      transcriptMessage("tail", "pending-result", { role: "user", content: "Continue" }),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    if (analyzed) {
+      await waitForSessionTranscriptIndexReconcile(scope);
+      database.db.exec("ANALYZE");
+    }
+    const nativeDb = requireNativeSqliteDatabase(database.db);
+    const nativeJson = new DatabaseSync(":memory:");
+    const validJson = nativeJson.prepare("SELECT json_valid(?) AS value");
+    let dependencyProjections = 0;
+    nativeDb.function("json_valid", { deterministic: true }, (value) => {
+      if (typeof value === "string" && value.includes('"pending-result"')) {
+        dependencyProjections++;
+      }
+      return validJson.get(value)?.value ?? 0;
+    });
+    clearNodeSqliteKyselyCacheForDatabase(nativeDb);
+    const observed = observeQueries(nativeDb);
+    try {
+      let full: ReturnType<typeof readSessionTranscriptBoundedActiveContextCore> | undefined;
+      nativeDb.exec("SAVEPOINT active_fact_coverage");
+      try {
+        for (const coverage of ["full", "partial", "none"] as const) {
+          if (coverage !== "full") {
+            nativeDb
+              .prepare(
+                coverage === "partial"
+                  ? `DELETE FROM session_transcript_active_event_facts WHERE session_id = ?
+                    AND seq = (SELECT seq FROM transcript_event_identities
+                      WHERE session_id = ? AND event_id = 'pending-result')`
+                  : "DELETE FROM session_transcript_active_event_facts WHERE session_id = ?",
+              )
+              .run(
+                ...(coverage === "partial"
+                  ? [scope.sessionId, scope.sessionId]
+                  : [scope.sessionId]),
+              );
+          }
+          dependencyProjections = 0;
+          const context = runSqliteReadSnapshotSync(nativeDb, () =>
+            readSessionTranscriptBoundedActiveContextCore(scope, {
+              maxEvents: 1,
+              maxBytes: 16_384,
+              transaction: database,
+            }),
+          );
+          expect(context.events.slice(1)).toMatchObject([{ id: "pending-result" }, { id: "tail" }]);
+          full ??= context;
+          expect(context).toEqual(full);
+          expect(dependencyProjections).toBe(coverage === "full" ? 0 : 1);
+        }
+      } finally {
+        nativeDb.exec("ROLLBACK TO active_fact_coverage; RELEASE active_fact_coverage");
+      }
+      const dependencies = [...observed.statements.values()].filter(({ columns }) =>
+        columns.includes("navigation_json"),
+      );
+      expect(dependencies.length).toBeGreaterThanOrEqual(1);
+      const eventSearches = observed
+        .plans(dependencies)
+        .filter((detail) => typeof detail === "string" && detail.startsWith("SEARCH event "));
+      expect(eventSearches.length).toBeGreaterThan(0);
+      for (const search of eventSearches) {
+        expect(search).toMatch(/\(session_id=\? AND seq=\?\)/u);
+      }
+      expect(observed.plans(dependencies)).toContainEqual(
+        expect.stringMatching(/SEARCH facts USING PRIMARY KEY \(session_id=\? AND seq=\?\)/u),
+      );
+    } finally {
+      observed.restore();
+      await closeOpenClawAgentDatabaseByPathAsync(database.path);
+      nativeJson.close();
+    }
+  },
+);
 
 it("reads only appended metadata for a warm marker-heavy page and quoted messages", async () => {
   const { scope, database } = await seedHistory("incremental-history");
@@ -260,7 +379,6 @@ it("reads only appended metadata for a warm marker-heavy page and quoted message
         found: true,
         seq: 2_000,
       });
-      // Bound transferred rows across both native execution methods, including cached statements.
       expect(counter.rowCounts.read).toBeGreaterThan(3);
       expect(counter.rowCounts.read).toBeLessThan(100);
     } finally {
@@ -309,4 +427,29 @@ it("looks up nested activity anchors without scanning unrelated transcript ident
   ).toEqual([1, 1, undefined]);
   expect(anchorSearches).toHaveLength(1);
   expect(anchorSearches[0]).toMatch(/\(session_id=\? AND event_id=\?\)/u);
+});
+
+it("probes the append parent without transcript event statistics", async () => {
+  const { scope, database } = await seedHistory("append-parent-plan");
+  insertSyntheticHistory(database, scope.sessionId, 200);
+  database.db.exec("ANALYZE");
+  database.db.exec("DELETE FROM sqlite_stat1");
+  const stat = database.db.prepare("INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)");
+  for (const [idx, value] of [
+    ["sqlite_autoindex_transcript_event_identities_1", "6284704 251 1"],
+    ["idx_agent_transcript_event_identity_sequence", "6284704 251 1"],
+    ["idx_agent_transcript_event_sequence", "6284704 251 48 1"],
+  ] as const) {
+    stat.run("transcript_event_identities", idx, value);
+  }
+  database.db.exec("ANALYZE sqlite_schema");
+  const { sql, parameters } = selectTranscriptAppendState(database, scope, true).compile();
+  const plan = database.db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...(parameters as string[]))
+    .map(({ detail }) => String(detail));
+  expect(plan).not.toContainEqual(expect.stringMatching(/TEMP B-TREE/u));
+  expect(plan).toContainEqual(
+    expect.stringMatching(/^SEARCH te USING INDEX \S+ \(session_id=\? AND seq=\?\)$/u),
+  );
 });

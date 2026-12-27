@@ -1,5 +1,3 @@
-// Admission reads already-loaded state. Recovery may load a bound definition
-// under live custody; neither mode starts a unit or a bus service.
 import {
   runServiceInspectionGuard,
   withServiceInspectionBudget,
@@ -46,7 +44,6 @@ const optionalCounter = (value: unknown): number | undefined => {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 };
 
-/** Read one best-effort snapshot from the selected manager. */
 export async function readLoadedSystemdServiceRuntime(
   env: GatewayServiceEnv,
   timeoutMs?: number,
@@ -115,7 +112,6 @@ export async function readLoadedSystemdServiceRuntime(
       return readSystemdBusOwner(query, unavailable);
     };
     try {
-      // Address every unit query to the observed unique bus owner, never a newly started manager.
       const owner = await readOwner();
       const managerUid = binding
         ? binding.managerUid
@@ -193,12 +189,6 @@ export async function readLoadedSystemdServiceRuntime(
         pid === 0 &&
         optionalCounter(tasks) === undefined
       ) {
-        // TasksCurrent is UINT64_MAX when accounting is unavailable, not zero.
-        // Ask the pinned manager for descendants and main/control PIDs instead.
-        // Admission never loads. Owned inspection uses the unit-object method so
-        // collection between queries can reload a definition, never start a process.
-        // GetProcesses belongs to the Service cgroup interface, not Unit.
-        // Any failed or nonempty enumeration remains unknown.
         remainingQueries++;
         const [processes] = await query(
           inspection
@@ -212,7 +202,6 @@ export async function readLoadedSystemdServiceRuntime(
           Array.isArray(processes[0]) &&
           processes[0].length === 0;
       }
-      // A restart during inspection may mix two snapshots; the next read refreshes it.
       if (
         id !== unitName ||
         load !== "loaded" ||
@@ -240,7 +229,7 @@ export async function readLoadedSystemdServiceRuntime(
         state: active,
         subState: sub,
         pid: pid > 0 ? pid : undefined,
-        lastExitStatus: exitStatus,
+        lastExitStatus: exitCode ? exitStatus : undefined,
         lastExitReason: [
           undefined,
           "exited",

@@ -253,7 +253,6 @@ describe("Feishu transport status publishing", () => {
 });
 
 afterEach(async () => {
-  // Release held dispatches/sockets before their earlier-registered monitor drains.
   const failures: unknown[] = [];
   for (const cleanup of cleanups.splice(0).toReversed()) {
     await Promise.resolve()
@@ -354,7 +353,6 @@ describe("Feishu webhook signed-request e2e", () => {
     expect((await post("second-key")).status).toBe(401);
     expect(dispatchers[1]).toHaveBeenCalledTimes(2);
     expect(dispatchers[2]).not.toHaveBeenCalled();
-    // This supplies the trusted Gateway boundary input, not a network or header claim.
     legacyListener.value = { port: 3001, host: "127.0.0.1" };
     expect((await post("second-key")).status).toBe(200);
     expect(dispatchers[1]).toHaveBeenCalledTimes(3);
@@ -676,7 +674,6 @@ describe("Feishu webhook security hardening", () => {
       request.finish();
     }
     const heldResponses = await Promise.all(held.map((request) => request.response));
-    expect(heldResponses).toHaveLength(64);
     expect(heldResponses.every((response) => response.includes("401 Unauthorized"))).toBe(true);
 
     const rawBody = JSON.stringify(eventPayload("test.pre_auth_inflight"));

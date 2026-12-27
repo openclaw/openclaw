@@ -1,17 +1,9 @@
 import {
   normalizeOpenAIResponsesFunctionCallId,
-  replaceCompactionReplayOwnerContent,
   shouldNormalizeOpenAIResponsesToolCallId,
-} from "@openclaw/ai/transports";
-import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
+} from "../../../packages/ai/src/transports/openai-responses-tool-call-id-shape.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { rewriteToolResultIds } from "../tool-call-id.js";
-
-type OpenAIThinkingBlock = {
-  type?: unknown;
-  thinking?: unknown;
-  thinkingSignature?: unknown;
-};
 
 type OpenAIToolCallBlock = {
   type?: unknown;
@@ -66,14 +58,7 @@ function rewriteReplayMessages(
   return changed ? result : messages;
 }
 
-/**
- * OpenAI Responses rejects replayed `function_call.call_id`,
- * `function_call.id`, and matching `function_call_output.call_id` values
- * that exceed its 64-char `call_*` / `fc_*` shape. pi-ai skips its own
- * normalizer for same-model replay, then splits persisted `call_id|fc_id`
- * pairs directly into the provider payload, so OpenClaw must normalize here.
- */
-export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): AgentMessage[] {
+function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
   const rewrittenByOriginalId = new Map<string, string>();
   const resolveId = (id: string): string => {
     const rewritten = rewrittenByOriginalId.get(id);
@@ -87,6 +72,11 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
     rewrittenByOriginalId.set(id, normalized);
     return normalized;
   };
+  return resolveId;
+}
+
+export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): AgentMessage[] {
+  const resolveId = createOpenAIResponsesReplayIdResolver();
   return rewriteReplayMessages(messages, (msg) => {
     if (!msg || typeof msg !== "object") {
       return msg;
@@ -118,7 +108,7 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
           id: nextId,
         } as typeof block;
       });
-      return changed ? replaceCompactionReplayOwnerContent(assistantMsg, content) : assistantMsg;
+      return changed ? { ...assistantMsg, content } : assistantMsg;
     }
 
     if (role === "toolResult") {
@@ -131,9 +121,6 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
   });
 }
 
-/**
- * Used when dropping the paired msg_* id so phase metadata can be preserved independently.
- */
 function extractTextSignaturePhase(signature: string): "commentary" | "final_answer" | undefined {
   if (!signature.startsWith("{")) {
     return undefined;
@@ -143,88 +130,52 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
     if (parsed.v === 1 && (parsed.phase === "commentary" || parsed.phase === "final_answer")) {
       return parsed.phase;
     }
-  } catch {
-    // Not a structured signature; nothing to preserve.
-  }
+  } catch {}
   return undefined;
 }
 
-/**
- * Drops reasoning from before a model route switch and clears paired message ids.
- * The transport owns orphan detection after preparing the actual replay payload.
- */
-export function dropStaleOpenAIReasoning(
+type ReasoningRoute = { provider?: string; api?: string | null; id?: string };
+
+function isFromRoute(
+  message: Extract<AgentMessage, { role: "assistant" }>,
+  route: ReasoningRoute,
+): boolean {
+  return (
+    (!route.provider || message.provider === route.provider) &&
+    (!route.api || message.api === route.api) &&
+    (!route.id || message.model === route.id)
+  );
+}
+
+export function dropOpenAIReasoning(
   messages: AgentMessage[],
-  dropBefore?: number,
+  exceptFrom?: ReasoningRoute,
 ): AgentMessage[] {
-  if (dropBefore === undefined) {
-    return messages;
-  }
-  return rewriteReplayMessages(messages, (msg) => {
-    if (!msg || typeof msg !== "object") {
-      return msg;
+  let changed = false;
+  const result = messages.flatMap((message): AgentMessage[] => {
+    if (message?.role !== "assistant" || (exceptFrom && isFromRoute(message, exceptFrom))) {
+      return [message];
     }
-
-    const role = (msg as { role?: unknown }).role;
-    if (role !== "assistant") {
-      return msg;
+    const content = message.content.filter(
+      (block) =>
+        block?.type !== "thinking" || !hasOpenAIReasoningSignature(block.thinkingSignature),
+    );
+    if (content.length === message.content.length) {
+      return [message];
     }
-
-    const assistantMsg = msg as Extract<AgentMessage, { role: "assistant" }>;
-    const messageTimestamp = parseDateFirstTimestampMs(assistantMsg.timestamp);
-    // Timestamp-less legacy entries cannot prove they belong to the new route;
-    // treat them as pre-switch so stale provider ids never re-enter replay.
-    if (messageTimestamp !== undefined && messageTimestamp > dropBefore) {
-      return msg;
-    }
-
-    let droppedReplayableReasoning = false;
-    const nextContent = assistantMsg.content.filter((block) => {
-      if (!block) {
-        return false;
-      }
-      const record = block as OpenAIThinkingBlock;
-      if (
-        typeof block !== "object" ||
-        record.type !== "thinking" ||
-        !hasOpenAIReasoningSignature(record.thinkingSignature)
-      ) {
-        return true;
-      }
-      droppedReplayableReasoning = true;
-      return false;
-    });
-
-    if (nextContent.length === assistantMsg.content.length) {
-      return msg;
-    }
-
-    if (nextContent.length === 0) {
-      return DROP_REPLAY_MESSAGE;
-    }
-
-    // When a replayable reasoning (rs_*) item is dropped after a model/fallback
-    // switch, its paired assistant message id (msg_*) must be dropped too. The
-    // Responses transport replays msg_* from a text block textSignature, so an
-    // orphaned msg_* without its rs_* makes providers like Azure reject the next
-    // turn (issue #88019). Drop the id from the signature, but keep any phase
-    // metadata (commentary/final_answer) so the Responses phase contract survives.
-    const finalContent = droppedReplayableReasoning
-      ? nextContent.map((contentBlock) => {
-          if (!contentBlock || typeof contentBlock !== "object") {
-            return contentBlock;
-          }
-          if (contentBlock.type !== "text" || contentBlock.textSignature === undefined) {
-            return contentBlock;
-          }
-          const phase = extractTextSignaturePhase(contentBlock.textSignature);
-          const { textSignature: _droppedTextSignature, ...rest } = contentBlock;
-          return phase !== undefined
-            ? { ...rest, textSignature: JSON.stringify({ v: 1, phase }) }
-            : rest;
-        })
-      : nextContent;
-
-    return replaceCompactionReplayOwnerContent(assistantMsg, finalContent);
+    changed = true;
+    return content.length > 0 ? [{ ...message, content: content.map(clearTextItemId) }] : [];
   });
+  return changed ? result : messages;
+}
+
+function clearTextItemId(
+  block: Extract<AgentMessage, { role: "assistant" }>["content"][number],
+): typeof block {
+  if (block?.type !== "text" || block.textSignature === undefined) {
+    return block;
+  }
+  const phase = extractTextSignaturePhase(block.textSignature);
+  const { textSignature: _removed, ...rest } = block;
+  return phase === undefined ? rest : { ...rest, textSignature: JSON.stringify({ v: 1, phase }) };
 }

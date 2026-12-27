@@ -1,8 +1,8 @@
 import { rejects } from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { expect, it, vi } from "vitest";
+import { forceFullGc } from "../test-utils/retention.js";
 import {
   runWithToolExecutionValidation,
   validateToolExecutionParams,
@@ -24,7 +24,6 @@ it.each([false, true])(
         }
       });
       if (reject) {
-        // Vitest retains async-assertion diagnostic stacks until this test finishes.
         await rejects(operation, { message: "tool failed" });
       } else {
         await operation;
@@ -33,11 +32,14 @@ it.each([false, true])(
     }
     const completed = await Promise.all(Array.from({ length: 20 }, completeInvocation));
     const control = new WeakRef({});
-    await nextTurn();
-    queryObjects(WeakRef);
+    await new Promise<void>((resolve) => {
+      setTimeout(() => {
+        forceFullGc();
+        resolve();
+      }, 0);
+    });
     expect(control.deref()).toBeUndefined();
     expect(completed.filter(({ reference }) => reference.deref())).toHaveLength(0);
-    // Retiring the closure must not turn an inherited validation scope into a bypass.
     await expect(
       completed[0]!.retainedFrame(() => validateToolExecutionParams("finished", {})),
     ).rejects.toThrow("Tool execution validation scope is closed");

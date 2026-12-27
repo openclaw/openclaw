@@ -56,7 +56,6 @@ export type AgentRunAttemptTerminal =
     }
   | {
       kind: "timeout";
-      /** Non-terminal observations preserve timeout detail without interrupting the attempt. */
       phase: AgentRunAttemptTimeoutObservation;
       source: "observation";
       failure?: AgentRunAttemptFailure;
@@ -65,7 +64,6 @@ export type AgentRunAttemptTerminal =
       kind: "timeout";
       phase: "prompt" | AgentRunAttemptTimeoutObservation;
       source: AgentRunAttemptTimeoutSource;
-      /** Present only when timeout handling also aborted the live harness run. */
       aborted?: true;
       failure?: AgentRunAttemptFailure;
     }
@@ -89,8 +87,6 @@ type LegacyAgentRunAttemptTerminalInput = {
   timedOutDuringToolExecution?: boolean;
 };
 
-// Timeout owns mechanical abort/failure observations; within a timeout, the
-// latest concrete phase/source can only refine toward stronger attribution.
 const ATTEMPT_TIMEOUT_PHASE_RANK = {
   prompt: 0,
   tool_execution: 1,
@@ -179,7 +175,6 @@ function mergeAgentRunAttemptTimeoutInterruption(
   };
 }
 
-/** Replaces attempt failure detail without changing a stronger interruption. */
 export function setAgentRunAttemptTerminalFailure(
   terminal: AgentRunAttemptTerminal,
   failure: AgentRunAttemptFailure | null,
@@ -214,13 +209,11 @@ export function setAgentRunAttemptTerminalFailure(
   return { ...terminal, failure };
 }
 
-/** Merges attempt observations while keeping terminal precedence in one owner. */
 export function mergeAgentRunAttemptTerminal(
   current: AgentRunAttemptTerminal,
   incoming: AgentRunAttemptTerminal,
 ): AgentRunAttemptTerminal {
   if (incoming.kind === "ok") {
-    // A later plain completion must not erase the first recorded settlement warning.
     return current.kind === "ok" && !current.settlementWarning ? incoming : current;
   }
   const failure = getAgentRunAttemptFailure(incoming) ?? getAgentRunAttemptFailure(current);
@@ -280,7 +273,6 @@ export function mergeAgentRunAttemptTerminal(
   return withAgentRunAttemptFailure(merged, failure);
 }
 
-/** Normalizes the shipped harness result shape at the Plugin SDK boundary. */
 export function normalizeAgentRunAttemptTerminal(
   input: LegacyAgentRunAttemptTerminalInput,
 ): AgentRunAttemptTerminal {
@@ -327,7 +319,6 @@ export function normalizeAgentRunAttemptTerminal(
   return terminal;
 }
 
-/** Projects the closed attempt terminal into legacy event/meta fields. */
 export function projectAgentRunAttemptTerminal(terminal: AgentRunAttemptTerminal) {
   const failure = getAgentRunAttemptFailure(terminal);
   const externalAbort =
@@ -376,7 +367,6 @@ function completedBeforeOrAtTimeout(params: {
   );
 }
 
-/** Merges observations without overwriting a proven cancellation or hard timeout. */
 export function mergeAgentRunTerminalOutcome(
   current: AgentRunTerminalOutcome | undefined,
   incoming: AgentRunTerminalOutcome,
@@ -385,7 +375,6 @@ export function mergeAgentRunTerminalOutcome(
     return incoming;
   }
   if (current.reason === "superseded" || current.reason === "cancelled") {
-    // Timestamps, not callback ordering, decide whether an earlier provider timeout won.
     if (
       incoming.reason === "hard_timeout" &&
       incoming.endedAt !== undefined &&
@@ -396,7 +385,6 @@ export function mergeAgentRunTerminalOutcome(
     }
     return current.reason === "superseded" || incoming.reason !== "superseded" ? current : incoming;
   }
-  // A hard timeout owns the run unless an earlier completion or cancellation is proven.
   if (current.reason === "hard_timeout") {
     if (
       (incoming.reason === "superseded" || incoming.reason === "cancelled") &&
@@ -424,7 +412,6 @@ type AgentRunTerminalInput = AgentRunTerminalFactInput & {
   endedAt?: unknown;
 };
 
-/** Terminal wait input where pending/unknown status may still be present. */
 type AgentRunTerminalWaitInput = Omit<AgentRunTerminalInput, "status"> & {
   status?: unknown;
 };
@@ -434,10 +421,8 @@ type AgentRunLifecycleTerminalData = AgentRunTerminalWaitInput & {
   fallbackExhaustedFailure?: unknown;
 };
 
-/** Shared grace window for terminal observations that may still be followed by a retry. */
 export const AGENT_RUN_TERMINAL_RETRY_GRACE_MS = 15_000;
 
-/** True when an outcome should not be overwritten by ordinary later status. */
 export function isStickyAgentRunTerminalOutcome(
   outcome: AgentRunTerminalOutcome | undefined | null,
 ): boolean {
@@ -537,14 +522,19 @@ export function buildAgentRunTerminalOutcomeFromAttempt(input: {
   abortSignal?: AbortSignal;
 }): AgentRunTerminalOutcome {
   const projected = projectAgentRunAttemptTerminal(input.terminal);
-  // Yield cleanup can retain a synthetic aborted assistant after stripping its transcript entry.
   const assistant = projected.cleanupYieldAborted ? undefined : input.assistant;
   const abortFields = resolveAgentRunAbortLifecycleFields(input.abortSignal);
   const timedOut = projected.timedOut || abortFields.stopReason === "timeout";
-  const timedOutDuringPrompt =
-    projected.timedOut && input.terminal.kind === "timeout" && input.terminal.phase === "prompt";
+  const attemptTimeoutPhase =
+    projected.timedOut && input.terminal.kind === "timeout" ? input.terminal.phase : undefined;
+  const timedOutDuringPrompt = attemptTimeoutPhase === "prompt";
   const timeoutPhase =
-    input.promptTimeoutOutcome?.timeoutPhase ?? (timedOutDuringPrompt ? "provider" : undefined);
+    input.promptTimeoutOutcome?.timeoutPhase ??
+    (attemptTimeoutPhase === "tool_execution"
+      ? "tool_execution"
+      : timedOutDuringPrompt
+        ? "provider"
+        : undefined);
   const providerStarted =
     input.promptTimeoutOutcome?.providerStarted ?? (timedOutDuringPrompt ? true : undefined);
   const restartAborted = hasNestedAbortReason(projected.promptError, isAgentRunRestartAbortReason);
@@ -578,7 +568,6 @@ export function buildAgentRunTerminalOutcomeFromAttempt(input: {
   });
 }
 
-/** Builds a terminal outcome from wait paths where status may still be pending/unknown. */
 export function buildAgentRunTerminalOutcomeFromWaitResult(
   wait: AgentRunTerminalWaitInput | undefined,
 ): AgentRunTerminalOutcome | undefined {

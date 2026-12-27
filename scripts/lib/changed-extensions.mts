@@ -1,4 +1,3 @@
-// Resolves changed bundled extension ids from git diff paths.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +6,6 @@ import { BUNDLED_PLUGIN_PATH_PREFIX, BUNDLED_PLUGIN_ROOT_DIR } from "./bundled-p
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const EXTENSION_METADATA_FILES = ["package.json", "openclaw.plugin.json"];
 
-/** Bundled plugins can declare their identity without an npm package. */
 export function hasExtensionMetadata(directory: string): boolean {
   return EXTENSION_METADATA_FILES.some((file) => fs.existsSync(path.join(directory, file)));
 }
@@ -20,6 +18,7 @@ type ChangedExtensionParams = Partial<Record<"base" | "cwd" | "head", string>> &
 function runGit(args: string[], cwd = repoRoot) {
   return execFileSync("git", args, {
     cwd,
+    env: args[0] === "rev-parse" ? { ...process.env, GIT_NO_LAZY_FETCH: "1" } : process.env,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
   });
@@ -109,7 +108,6 @@ function listAvailableExtensionIdsFromDirectory(cwd: string) {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** List bundled extension ids available in git or the local extensions directory. */
 export function listAvailableExtensionIds(cwd = repoRoot) {
   try {
     return listAvailableExtensionIdsFromGit(cwd);
@@ -118,7 +116,6 @@ export function listAvailableExtensionIds(cwd = repoRoot) {
   }
 }
 
-/** Map changed paths to bundled extension ids, ignoring unknown extension-like paths. */
 export function detectChangedExtensionIds(changedPaths: string[]) {
   const availableExtensionIds = new Set(listAvailableExtensionIds());
   const extensionIds = new Set<string>();
@@ -149,7 +146,6 @@ export function detectChangedExtensionIds(changedPaths: string[]) {
   return [...extensionIds].toSorted((left, right) => left.localeCompare(right));
 }
 
-/** List changed bundled extension ids between a resolved base and head revision. */
 export function listChangedExtensionIds(params: ChangedExtensionParams = {}) {
   const head = params.head ?? "HEAD";
   const unavailableBaseBehavior = params.unavailableBaseBehavior ?? "error";

@@ -14,7 +14,6 @@ const replacements = {
   requestPersonalForSession: "requestPersonalForSessionV2",
 } as const;
 
-/** Keep the shared publication compatibility family and replacement pairs in one place. */
 export function warnGitHubPublicationDeprecation(method: keyof typeof replacements): void {
   warnPluginSdkDeprecation({
     family: "github-publication",

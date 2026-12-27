@@ -1,6 +1,6 @@
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import type { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
-import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
+import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
 import type { ChildOperation, ChildPurpose } from "./update-command-executor-children.js";
 import {
   originalCancellations,
@@ -20,7 +20,6 @@ function requireCapability<T>(capability: T | undefined, message: string): T {
   return capability;
 }
 
-/** Keep terminal effects with the original executor, never a replacement admission. */
 export function registerUpdateCommandTerminalPreparation(
   fence: UpdateRecoveryFence,
   runId: string,
@@ -45,8 +44,6 @@ export function requireUpdateCommandAcquisition(
   return acquired;
 }
 
-/** Revoke effects now; the owning invocation retains physical custody until it
- * and every admitted descendant join. Never returns a settlement capability. */
 export function requestUpdateCommandExecutorCancellation(
   fence: UpdateRecoveryFence,
   runId: string,
@@ -70,7 +67,6 @@ export function captureUpdateCommandExecutorAuthority(
   return admitted.authority;
 }
 
-/** Requester checks also run while a bound child suspends its parent's mutation fence. */
 export function assertUpdateRequesterContinuationOwner(
   fence: UpdateRecoveryFence,
   runId: string,
@@ -84,7 +80,6 @@ export function assertUpdateRequesterContinuationOwner(
   admitted.assertCurrent();
 }
 
-/** Compatibility requirement from a live admission, never a serialized claim. */
 export function requiresRetainedUpdateCommandOwner(fence: UpdateRecoveryFence): boolean {
   captureUpdateCommandExecutorAuthority(fence);
   return admittedAuthorities.get(fence)?.retainedRoot !== undefined;
@@ -99,13 +94,10 @@ export function assertRetainedUpdateCommandRoot(fence: UpdateRecoveryFence, root
   }
 }
 
-// Only a direct preflight owner can release before a supervised handoff. Neither
-// a saved fence nor a borrowed helper lease grants this one-way transition.
 export function releaseUpdateCommandPreflightForHandoff(fence: UpdateRecoveryFence): void {
   requireCapability(preflightReleases.get(fence), "Update preflight handoff is not current.")();
 }
 
-/** Reserve a prospective package slot without replacing the original domain. */
 export function reserveUpdateCommandExecutorSlot(fence: UpdateRecoveryFence, root: string): void {
   requireCapability(
     slotReservations.get(fence),

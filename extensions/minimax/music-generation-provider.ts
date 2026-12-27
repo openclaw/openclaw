@@ -67,7 +67,14 @@ export function buildMinimaxMusicGenerationProvider(
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_MUSIC_MODEL,
-    models: [DEFAULT_MINIMAX_MUSIC_MODEL, "music-2.6-free", "music-cover", "music-cover-free"],
+    models: [
+      DEFAULT_MINIMAX_MUSIC_MODEL,
+      "music-2.6-free",
+      "music-3.0",
+      "music-3.0-free",
+      "music-cover",
+      "music-cover-free",
+    ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     capabilities: {
       generate: {
@@ -227,28 +234,29 @@ export function buildMinimaxMusicGenerationProvider(
           };
         }
 
-        const payload =
-          lowerContentType.includes("text/event-stream") || lowerContentType.startsWith("audio/")
-            ? null
-            : (JSON.parse(
-                new TextDecoder().decode(
-                  await readResponseBufferWithDeadline(
-                    res.clone(),
-                    resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
-                  ),
+        const isStreamingResponse =
+          lowerContentType.includes("text/event-stream") || lowerContentType.startsWith("audio/");
+        const payload = isStreamingResponse
+          ? null
+          : (JSON.parse(
+              new TextDecoder().decode(
+                await readResponseBufferWithDeadline(
+                  res,
+                  resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
                 ),
-              ) as {
-                task_id?: string;
+              ),
+            ) as {
+              task_id?: string;
+              audio?: string;
+              audio_url?: string;
+              lyrics?: string;
+              data?: {
                 audio?: string;
                 audio_url?: string;
                 lyrics?: string;
-                data?: {
-                  audio?: string;
-                  audio_url?: string;
-                  lyrics?: string;
-                };
-                base_resp?: MinimaxBaseResp;
-              });
+              };
+              base_resp?: MinimaxBaseResp;
+            });
         if (payload) {
           assertMinimaxBaseResp(payload.base_resp, "MiniMax music generation failed");
         }
@@ -266,6 +274,14 @@ export function buildMinimaxMusicGenerationProvider(
         const responseLyrics = decodePossibleText(payload?.lyrics ?? payload?.data?.lyrics ?? "");
         const taskId = normalizeOptionalString(payload?.task_id);
 
+        if (!isStreamingResponse && !audioUrl && !inlineAudio) {
+          resolveProviderOperationTimeoutMs({
+            deadline,
+            defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+          });
+          throw new Error("MiniMax music generation stream ended without completion");
+        }
+
         const track = audioUrl
           ? await downloadGeneratedMusicAsset({
               candidate: { url: audioUrl },
@@ -280,22 +296,15 @@ export function buildMinimaxMusicGenerationProvider(
               maxBytes: maxGeneratedMusicBytes,
               validateBinaryResponse: true,
               includeSourceUrl: false,
-              fetchResponse: async ({ timeoutMs }) => {
-                const result = await fetchMinimaxResponse({
+              fetchResponse: ({ timeoutMs }) =>
+                fetchMinimaxResponse({
                   stage: "download",
                   url: audioUrl,
                   init: { method: "GET" },
                   timeoutMs,
                   requestFailedMessage: "MiniMax generated music download failed",
                   policy: requestPolicy,
-                });
-                return {
-                  ...result,
-                  mimeType:
-                    normalizeOptionalString(result.response.headers.get("content-type")) ??
-                    "audio/mpeg",
-                };
-              },
+                }),
             })
           : inlineAudio
             ? {

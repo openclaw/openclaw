@@ -7,7 +7,6 @@ type GitOutput = (
   okCodes?: readonly number[],
 ) => Promise<string | null>;
 
-/** Picks the merge base used for branch-relative session diffs. */
 export async function resolveSessionDiffBase(params: {
   branch: string | undefined;
   head: string;
@@ -17,23 +16,22 @@ export async function resolveSessionDiffBase(params: {
   if (!params.branch) {
     return { base: params.head, baseRef: "HEAD" };
   }
-  const defaultRef = await params.gitOut(params.root, [
-    "symbolic-ref",
-    "--short",
-    "refs/remotes/origin/HEAD",
-  ]);
+  const defaultRef = await params.gitOut(params.root, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
   const remoteDefault = defaultRef?.trim() || null;
-  const defaultShort = remoteDefault?.replace(/^origin\//, "");
-  if (remoteDefault && defaultShort && params.branch !== defaultShort) {
+  const defaultShort = remoteDefault?.replace(/^refs\/remotes\//, "").replace(/^origin\//, "");
+  if (remoteDefault && defaultShort) {
+    if (params.branch === defaultShort) {
+      return { base: params.head, baseRef: "HEAD" };
+    }
     const mergeBase = await params.gitOut(params.root, ["merge-base", remoteDefault, params.head]);
     if (mergeBase?.trim()) {
       return { base: mergeBase.trim(), baseRef: defaultShort };
     }
   }
-  // Plain clones without origin/HEAD still get a branch-relative diff.
   if (params.branch !== "main" && params.branch !== "master") {
     for (const candidate of ["main", "master", "origin/main", "origin/master"]) {
-      const mergeBase = await params.gitOut(params.root, ["merge-base", candidate, params.head]);
+      const ref = `${candidate.startsWith("origin/") ? "refs/remotes/" : "refs/heads/"}${candidate}`;
+      const mergeBase = await params.gitOut(params.root, ["merge-base", ref, params.head]);
       if (mergeBase?.trim()) {
         return { base: mergeBase.trim(), baseRef: candidate };
       }
@@ -42,7 +40,6 @@ export async function resolveSessionDiffBase(params: {
   return { base: params.head, baseRef: "HEAD" };
 }
 
-/** Resolves the repository-format-specific empty tree without writing it. */
 export async function resolveSessionDiffEmptyTree(
   root: string,
   objectFormat?: string,
@@ -53,7 +50,6 @@ export async function resolveSessionDiffEmptyTree(
   if (objectFormat === "sha256") {
     return { base: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" };
   }
-  // Older Git echoes --show-object-format; unknown formats still belong to Git.
   try {
     const result = await runGit(root, ["hash-object", "-t", "tree", "--stdin"], { input: "" });
     const emptyTree = result.code === 0 ? result.stdout.trim() : "";
@@ -80,7 +76,6 @@ function parseCommitRecords(text: string): NonNullable<SessionsDiffResult["commi
     );
 }
 
-/** Loads the bounded branch history metadata shared by every diff scope. */
 export async function loadSessionDiffBranchMetadata(params: {
   base: string;
   gitOut: GitOutput;

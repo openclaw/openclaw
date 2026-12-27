@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import path from "node:path";
 import {
   collectPackageDistImports,
   preparePackageDistJavaScript,
+  resolvePackageDistCommonJs,
   type PackageDistImport,
 } from "../../../scripts/lib/package-dist-imports.mjs";
 import { collectRootPackageExcludedExtensionDirs } from "../../../scripts/lib/root-package-bundled-plugin-excludes.mjs";
@@ -63,7 +63,12 @@ export async function resolveNodeBootstrapRuntimeChunks(
     }
     return buffer;
   };
-  // Current root and shared imports override build ownership, including native require edges.
+  const packageJsons = new Map<string, string>();
+  for (const file of files) {
+    if (path.posix.basename(file) === "package.json") {
+      packageJsons.set(file, (await read(file)).toString("utf8"));
+    }
+  }
   const retained = new Set(files.filter((file) => !privateChunks.has(file)));
   for (const file of retained) {
     const includeTypeScript = declaredFiles.has(file) && /\.[cm]?ts$/u.test(file);
@@ -71,41 +76,29 @@ export async function resolveNodeBootstrapRuntimeChunks(
       continue;
     }
     const source = (await read(file)).toString("utf8");
-    // Dist inspection skips nested dependencies; absence of a callback there is not a fact.
-    let hasNodeLoader = /(?:^|\/)node_modules\//u.test(file);
-    const staticImports: string[] = [];
+    let dependencyHints: ReadonlySet<string> = new Set();
     const fileImports = collectPackageDistImports({
       files: [file],
       includeTypeScript,
       readText: () => source,
-      onNodeLoaderReference: () => {
-        hasNodeLoader = true;
-      },
-      onStaticImport: (specifier) => {
-        staticImports.push(specifier);
+      onDependencyHints: (hints) => {
+        dependencyHints = hints;
       },
     });
     sourceFacts.set(file, { imports: fileImports });
     const dependencies = new Set(fileImports.map(({ importedPath }) => importedPath));
-    const resolveImport = createRequire(path.join(packageRoot, file)).resolve;
-    const rootImports = hasNodeLoader
+    const rootImports = /(?:^|\/)node_modules\//u.test(file)
       ? collectPackageRootImports(preparePackageDistJavaScript(file, source))
-      : staticImports;
+      : dependencyHints;
     for (const specifier of rootImports) {
       if (!specifier.startsWith(".")) {
         continue;
       }
       const specifierPath = specifier.replace(/[?#].*$/u, "");
       const direct = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifierPath));
-      if (fileSet.has(direct) && dependencies.has(direct)) {
-        continue;
-      }
-      try {
-        dependencies.add(
-          path.relative(packageRoot, resolveImport(specifierPath)).split(path.sep).join("/"),
-        );
-      } catch {
-        // The archive's closure check owns missing relative imports.
+      const target = resolvePackageDistCommonJs(direct, fileSet, packageJsons);
+      if (target) {
+        dependencies.add(target);
       }
     }
     for (const dependency of dependencies) {
@@ -114,7 +107,6 @@ export async function resolveNodeBootstrapRuntimeChunks(
       }
     }
   }
-  // Omitted bytes must still match their build ownership, but need no import AST.
   for (const file of privateChunks.keys()) {
     if (!retained.has(file)) {
       await read(file);

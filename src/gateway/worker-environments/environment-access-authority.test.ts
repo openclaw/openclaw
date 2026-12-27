@@ -1,12 +1,68 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import type { WorkerEnvironmentNodeTunnel } from "./environment-access.js";
 import { createStoppedTunnelManager } from "./environment-access.test-support.js";
 import * as support from "./service.test-support.js";
-import { measureLaunchTurn, readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite();
 afterEach(() => vi.restoreAllMocks());
+
+it("rechecks queued desktop launch authority and lets started launches finish", async () => {
+  const record = await support.seedReadyDesktop("worker-desktop-authority");
+  const inspecting = createDeferred();
+  const releaseInspection = createDeferred();
+  const launching = createDeferred();
+  const releaseLaunch = createDeferred();
+  let holdLaunch = false;
+  const launchApp = vi.fn(async () => {
+    launching.resolve();
+    if (holdLaunch) {
+      await releaseLaunch.promise;
+    }
+  });
+  const provider = support.createProvider({
+    inspect: async () => {
+      inspecting.resolve();
+      await releaseInspection.promise;
+      return { status: "active" };
+    },
+  });
+  const service = support.createService(provider, {
+    tunnelManager: createStoppedTunnelManager({ launchApp }),
+  });
+  const reconciliation = service.reconcileOnce();
+  const controller = new AbortController();
+  const authorize = () => controller.signal.throwIfAborted();
+  const request = { environmentId: record.environmentId, app: "browser" as const };
+  const revoked = new Error("Desktop requester removed");
+  try {
+    await inspecting.promise;
+    const queued = service.launchDesktopApp(request, authorize);
+    const rejected = expect(queued).rejects.toBe(revoked);
+    controller.abort(revoked);
+    expect(launchApp).not.toHaveBeenCalled();
+    releaseInspection.resolve();
+    await reconciliation;
+    await rejected;
+    expect(launchApp).not.toHaveBeenCalled();
+
+    holdLaunch = true;
+    const startedController = new AbortController();
+    const started = service.launchDesktopApp(request, () =>
+      startedController.signal.throwIfAborted(),
+    );
+    await launching.promise;
+    startedController.abort(revoked);
+    releaseLaunch.resolve();
+    await expect(started).resolves.toEqual({ app: "browser", status: "ready" });
+    expect(launchApp).toHaveBeenCalledOnce();
+  } finally {
+    releaseInspection.resolve();
+    releaseLaunch.resolve();
+    await reconciliation;
+  }
+});
 
 it.each([
   ["ssh", "dispatch"],
@@ -23,9 +79,6 @@ it.each([
     start: vi.fn(async (request: Parameters<WorkerEnvironmentNodeTunnel["start"]>[0]) => ({
       environmentId: request.environmentId,
       ownerEpoch: request.ownerEpoch,
-      measureLaunchTurn,
-      readLaunchToolNames,
-      launchTurn: vi.fn(),
       runWorkspaceCommand: vi.fn(),
       quiesceWorkspace: vi.fn(),
       syncWorkspace: vi.fn(),
@@ -123,4 +176,87 @@ it.each([
   await revoke();
   await expect(start()).rejects.toThrow("owner credential is not current");
   expect(nodeTunnelManager.start).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["paired device", "device"],
+  ["cloud node", "crabbox"],
+] as const)("checks a %s against its recorded build after a Gateway update", async (_name, id) => {
+  const pairedDevice = id === "device";
+  support.testState.config.cloudWorkers!.profiles!.development!.provider = id;
+  const ensureNodeWorkerBundle = vi.fn(async () => structuredClone(support.BOOTSTRAP_RECEIPT));
+  const observeProcesses = vi.fn(async () => {
+    throw new Error("Process observation is not configured in this fixture");
+  });
+  const start = vi.fn(async (request: Parameters<WorkerEnvironmentNodeTunnel["start"]>[0]) => ({
+    environmentId: request.environmentId,
+    ownerEpoch: request.ownerEpoch,
+    runWorkspaceCommand: vi.fn(),
+    quiesceWorkspace: vi.fn(),
+    syncWorkspace: vi.fn(),
+    reconcileWorkspace: vi.fn(),
+    stop: vi.fn(async () => {}),
+  }));
+  const service = support.createService(
+    support.createProvider({
+      id,
+      provision: async () => ({ leaseId: "node-lease", node: { deviceId: "device-1" } }),
+    }),
+    {
+      ensureNodeWorkerBundle,
+      nodeTunnelManager: {
+        status: () => "stopped",
+        observeProcesses,
+        start,
+        stop: vi.fn(async () => {}),
+        stopAll: vi.fn(async () => {}),
+        beginClose: vi.fn(),
+      },
+    },
+  );
+  const environment = await service.createWithRequest({
+    profileId: "development",
+    idempotencyKey: `recorded-build-${id}`,
+    executionMode: "remote-exec",
+  });
+  expect(ensureNodeWorkerBundle).toHaveBeenCalledTimes(pairedDevice ? 0 : 1);
+  expect(support.testState.store.get(environment.environmentId)?.bootstrapReceipt).toMatchObject({
+    bundleHash: support.BUNDLE_HASH,
+    installKind: "bundle",
+  });
+
+  vi.mocked(support.testState.prepareInstallation).mockResolvedValue({
+    ...support.BUNDLE_ARTIFACT,
+    bundleHash: "c".repeat(64),
+  });
+  const attaching = service.attachSession({
+    environmentId: environment.environmentId,
+    ownerEpoch: environment.ownerEpoch,
+    sessionId: "session-device",
+  });
+  if (!pairedDevice) {
+    await expect(attaching).rejects.toThrow(STALE_WORKER_BUILD_REASON);
+    await expect(
+      service.observeProcesses(
+        {
+          environmentId: environment.environmentId,
+          ownerEpoch: environment.ownerEpoch,
+          sessionId: "session-device",
+          placementGeneration: 1,
+          operation: { action: "stop-requester", requester: { profileId: "member" } },
+        },
+        () => {},
+      ),
+    ).rejects.toThrow("update or restart the session worker, then retry");
+    expect(observeProcesses).not.toHaveBeenCalled();
+    return;
+  }
+  const { ownerEpoch } = await attaching;
+  await service.startTunnel({ environmentId: environment.environmentId, ownerEpoch });
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      expectedBuild: expect.objectContaining({ bundleHash: support.BUNDLE_HASH }),
+    }),
+  );
+  expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
 });

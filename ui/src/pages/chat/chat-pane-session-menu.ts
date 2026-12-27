@@ -1,20 +1,12 @@
-import type {
-  SessionsFilesRevealResult,
-  WorktreesBranchesResult,
-  WorktreesListResult,
-} from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type {
-  SidebarSessionMutationResult,
-  SidebarSessionMutationScope,
-} from "../../components/app-sidebar-session-types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import type { SidebarSessionMutationScope } from "../../components/app-sidebar-session-types.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import {
   captureSessionMutationScope,
   isSessionMutationScopeCurrent,
 } from "../../components/session-mutation-scope.ts";
-import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
@@ -28,18 +20,23 @@ import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/
 import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
-  parseAgentSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
+import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
+import type {
+  HeaderSessionOperation,
+  ReadContinueInTerminalCommand,
+} from "./chat-pane-session-menu-contract.ts";
 import { chatSessionPresentationTitle } from "./chat-pane-session-presentation.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
-import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
 registerChatSessionEnglish();
+
+const loadHeaderActions = () => import("./chat-pane-session-menu-actions.ts");
 
 export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string {
@@ -56,7 +53,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
         areUiSessionKeysEquivalent(hydration.sessionKey, this.sessionKey),
       ),
       created && areUiSessionKeysEquivalent(created.creation.sessionKey, this.sessionKey)
-        ? created.displayName
+        ? (created.displayName ?? "")
         : undefined,
     );
   }
@@ -98,34 +95,12 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     ) {
       return true;
     }
-    // The pane's current conversation is authoritative, never sidebar selection.
     const row = selectedChatSessionRow(state);
     if (!row || !this.canArchiveHeaderSession(row)) {
       return true;
     }
     event.preventDefault();
-    const scope = this.captureHeaderSessionActionScope(true);
-    if (!scope) {
-      this.publishHeaderError(t("sessionsView.actionRequiresConnection"));
-      return true;
-    }
-    const owner = this.headerOutcomeOwner;
-    const draftSignal = this.headerSessionDraftAbortController.signal;
-    const capturedRow = { ...row };
-    void (async () => {
-      try {
-        const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
-        await runHeaderSessionMutation(this, { kind: "toggle-archived" }, capturedRow, {
-          scope,
-          owner,
-          draftSignal,
-        });
-      } catch (error) {
-        if (this.isHeaderSessionActionCurrent(scope, owner)) {
-          this.publishHeaderError(error, owner);
-        }
-      }
-    })();
+    void this.runSessionShortcut(row, { kind: "toggle-archived" });
     return true;
   };
 
@@ -146,54 +121,20 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  async openHeaderSessionGroup(
-    moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
-  ): Promise<void> {
-    const signal = this.headerSessionDraftAbortController.signal;
-    const gateway = this.context.gateway;
-    const owner = this.headerOutcomeOwner;
-    try {
-      const { showInputDialog } = await import("../../components/input-dialog.tsx");
-      await showInputDialog({
-        signal,
-        gateway,
-        title: t("sessionsView.newGroupTitle"),
-        label: t("sessionsView.newGroupPrompt"),
-        submitLabel: t("sessionsView.newGroupCreate"),
-        requireValue: true,
-        submit: async (name) => {
-          const result = await moveToGroup(name);
-          return result === "completed"
-            ? null
-            : result === "stale"
-              ? t("sessionsView.newGroupStale")
-              : (this.state?.chatError ?? t("sessionsView.newGroupFailed"));
-        },
-      });
-    } catch (error) {
-      this.publishHeaderError(error, owner);
-    }
-  }
-
-  private resolveContinueInTerminalCommand(row: GatewaySessionRow, client: GatewayBrowserClient) {
-    return buildContinueInTerminalCommand({
-      gatewayUrl: client.gatewayUrl,
-      sessionKey: row.key,
-      rowAgentId: row.agentId,
-      selectedAgentId: this.context.agentSelection.state.selectedId ?? undefined,
-    });
-  }
-
-  openContinueInTerminalDialog(row: GatewaySessionRow): void {
+  openContinueInTerminalDialog(
+    row: GatewaySessionRow,
+    readCommand: ReadContinueInTerminalCommand,
+  ): void {
     const scope = this.captureConnectionScope();
     if (!scope) {
       return;
     }
-    const result = this.resolveContinueInTerminalCommand(row, scope.client);
+    const result = readCommand(row, scope.client);
     if (!result.ok) {
       return;
     }
     this.headerPresentation.continueInTerminalDialog = {
+      readCommand,
       qualifiedSessionKey: result.qualifiedSessionKey,
       selectedGatewayUrl: this.context.gateway.connection.gatewayUrl,
       clientGatewayUrl: scope.client.gatewayUrl,
@@ -212,7 +153,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     if (!dialog) {
       return null;
     }
-    const result = row && client ? this.resolveContinueInTerminalCommand(row, client) : null;
+    const result = row && client ? dialog.readCommand(row, client) : null;
     if (
       !this.isConnectionScopeCurrent(dialog.scope) ||
       !result?.ok ||
@@ -224,6 +165,52 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       return null;
     }
     return result.command;
+  }
+
+  async forkConversation(title?: string): Promise<ChatCommandDispatchResult> {
+    const state = this.state;
+    const row = state && selectedChatSessionRow(state);
+    if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
+      this.publishHeaderError(t("common.refresh"));
+      return "failed";
+    }
+    return this.runSessionShortcut(row, { kind: "fork", title });
+  }
+
+  private async runSessionShortcut(
+    row: GatewaySessionRow,
+    action: Extract<HeaderSessionOperation, { kind: "fork" | "toggle-archived" }>,
+  ): Promise<ChatCommandDispatchResult> {
+    const scope = this.captureHeaderSessionActionScope(action.kind === "toggle-archived");
+    if (!scope) {
+      this.publishHeaderError(t("sessionsView.actionRequiresConnection"));
+      return "failed";
+    }
+    const owner = this.headerOutcomeOwner;
+    const state = this.state;
+    const admission = {
+      scope,
+      owner,
+      draftSignal: this.headerSessionDraftAbortController.signal,
+      fork:
+        action.kind === "fork" && state
+          ? { state, sessionId: state.currentSessionId, agentId: resolveChatAgentId(state) }
+          : undefined,
+    };
+    const captured = { ...row };
+    try {
+      const { runHeaderSessionMutation } = await retryControlUiImport(loadHeaderActions);
+      const result = await runHeaderSessionMutation(this, action, captured, admission);
+      return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
+    } catch (error) {
+      if (action.kind === "fork") {
+        throw error;
+      }
+      if (this.isHeaderSessionActionCurrent(scope, owner)) {
+        this.publishHeaderError(error, owner);
+      }
+      return "failed";
+    }
   }
 
   captureHeaderSessionActionScope(
@@ -251,10 +238,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       allowDeferred: true,
     });
     if (!access.allowed) {
-      this.publishHeaderError(access.reason);
+      this.publishHeaderError(access.reason, undefined, true);
       return;
     }
-    // The edit belongs to this instance, even if a replacement reuses its key.
     const { key, sessionId, label } = row;
     header.renameSession = { key, sessionId, label };
     this.headerRenameInitialValue = resolveSessionRenameValue(row);
@@ -295,7 +281,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       ),
     });
     if (!access.allowed) {
-      this.publishHeaderError(access.reason);
+      this.publishHeaderError(access.reason, undefined, true);
       return;
     }
     const owner = this.headerOutcomeOwner;
@@ -312,81 +298,19 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     agentWorkspace: string | undefined,
     workspaceGit: boolean,
   ): Promise<void> {
-    const header = this.headerPresentation;
     const client = this.connectedClient;
     if (!client) {
       return;
     }
-    const loads = [this.loadHeaderPlatform(client, this.connectionGeneration)];
-    // Same precedence as resolveChatPaneWorkspace/loadSessionFileRoot.
-    const immediateRoot =
-      row.deviceFolder?.path ||
-      (row.execNode ? row.execCwd?.trim() : undefined) ||
-      row.spawnedWorkspaceDir?.trim() ||
-      row.spawnedCwd?.trim() ||
-      null;
-    const worktreeId = row.worktree?.id;
-    if (worktreeId && !immediateRoot) {
-      const entry = header.worktreePaths.get(worktreeId) ?? {};
-      header.worktreePaths.set(worktreeId, entry);
-      if (entry.path === undefined && !entry.loading) {
-        entry.loading = true;
-        loads.push(
-          client
-            .request<WorktreesListResult>("worktrees.list", {})
-            .then((result) => {
-              entry.path =
-                result.worktrees.find(
-                  (candidate) => candidate.id === worktreeId && candidate.removedAt === undefined,
-                )?.path ?? null;
-            })
-            .catch(() => {
-              entry.path = undefined;
-            })
-            .finally(() => {
-              entry.loading = false;
-              if (header.worktreePaths.get(worktreeId) === entry) {
-                header.worktreePaths = new Map(header.worktreePaths);
-              }
-            }),
-        );
-      }
+    const owner = this.headerOutcomeOwner;
+    const platform = this.loadHeaderPlatform(client, this.connectionGeneration);
+    try {
+      const { loadHeaderWorkspaceData } = await loadHeaderActions();
+      await loadHeaderWorkspaceData(this, row, agentWorkspace, workspaceGit, owner);
+    } catch (error) {
+      this.publishHeaderError(error, owner);
     }
-    const agentRoot = !row.worktree ? agentWorkspace?.trim() : undefined;
-    const knownRoot =
-      immediateRoot ||
-      (worktreeId ? header.worktreePaths.get(worktreeId)?.path : undefined) ||
-      agentRoot;
-    const remote = Boolean(row.execNode) || isCloudWorkerPlacementState(row.placement?.state);
-    // workspaceGit describes the agent workspace only; a session-specific
-    // root (spawned dir) may be a Git checkout regardless.
-    const rootMayHaveBranch = knownRoot === agentRoot ? workspaceGit : Boolean(knownRoot);
-    // HEAD can move mid-session, so refetch on every open while keeping the
-    // last-known branch visible during the refresh to avoid menu flicker.
-    if (!row.worktree && !remote && knownRoot && rootMayHaveBranch) {
-      const entry = header.branches.get(knownRoot) ?? {};
-      header.branches.set(knownRoot, entry);
-      if (!entry.loading) {
-        entry.loading = true;
-        loads.push(
-          client
-            .request<WorktreesBranchesResult>("worktrees.branches", { repoRoot: knownRoot })
-            .then((result) => {
-              entry.value = result.headBranch ?? null;
-            })
-            .catch(() => {
-              entry.value = null;
-            })
-            .finally(() => {
-              entry.loading = false;
-              if (header.branches.get(knownRoot) === entry) {
-                header.branches = new Map(header.branches);
-              }
-            }),
-        );
-      }
-    }
-    await Promise.all(loads);
+    await platform;
   }
 
   protected handleHeaderMenuAction(
@@ -423,28 +347,27 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  publishHeaderError(error: unknown, owner = this.headerOutcomeOwner): void {
+  publishHeaderError(
+    error: unknown,
+    owner = this.headerOutcomeOwner,
+    expected = false,
+    dashboardDefault?: string,
+  ): void {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
       return;
     }
-    this.state.chatError = this.state.lastError = formatUiError(error);
+    this.state.setRecoverableChatError(
+      formatUiError(error),
+      expected ? undefined : error,
+      dashboardDefault,
+    );
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
-    const client = this.connectedClient;
-    if (!client) {
-      return;
-    }
     const owner = this.headerOutcomeOwner;
-    const agentId = parseAgentSessionKey(row.key)?.agentId;
     try {
-      const result = await client.request<SessionsFilesRevealResult>("sessions.files.reveal", {
-        key: row.key,
-        ...(agentId ? { agentId } : {}),
-      });
-      if (!result.ok) {
-        this.publishHeaderError(result.error ?? "Failed to reveal session workspace.", owner);
-      }
+      const { revealHeaderWorkspace } = await retryControlUiImport(loadHeaderActions);
+      await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);
     }

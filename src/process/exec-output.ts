@@ -28,6 +28,7 @@ export type CapturedOutputBuffers = {
   decoder: StringDecoder;
   pendingLine: string;
 };
+export type CapturedBytes = Pick<CapturedOutputBuffers, "chunks" | "bytes" | "truncatedBytes">;
 
 const DEFAULT_COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 export const MAX_PRESERVED_PENDING_LINE_BYTES = 8 * 1024;
@@ -69,7 +70,7 @@ export function shouldTerminateOnOutput(
 }
 
 export function appendCapturedOutput(
-  capture: CapturedOutputBuffers,
+  capture: CapturedBytes,
   chunk: Buffer | string,
   maxBytes: number,
   mode: CommandOutputCaptureMode,
@@ -82,9 +83,9 @@ export function appendCapturedOutput(
   if (mode === "head") {
     const remaining = Math.max(0, maxBytes - capture.bytes);
     if (remaining > 0) {
-      const kept = buffer.subarray(0, remaining);
-      // A clipped prefix must not retain the discarded backing bytes.
-      capture.chunks.push(kept.byteLength < buffer.byteLength ? copyOwnedBuffer(kept) : kept);
+      const kept =
+        buffer.byteLength > remaining ? copyOwnedBuffer(buffer.subarray(0, remaining)) : buffer;
+      capture.chunks.push(kept);
       capture.bytes += kept.byteLength;
     }
     capture.truncatedBytes += Math.max(0, buffer.byteLength - remaining);
@@ -130,8 +131,6 @@ function trimTruncatedUtf8Boundary(
     }
     return buffer.subarray(start);
   }
-  // A UTF-8 code point is at most four bytes. Keep the original buffer when
-  // no boundary yields a valid prefix, including malformed interior output.
   for (let removed = 0; removed <= 3 && removed <= buffer.length; removed += 1) {
     const end = buffer.length - removed;
     if (isUtf8(buffer.subarray(0, end))) {
@@ -161,7 +160,6 @@ export function appendPreservedOutputLines(params: {
   maxPendingLineBytes: number;
 }): void {
   const { capture, maxPreservedOutputLines, preserveOutputLine } = params;
-  // The command's quota is fixed, so later text cannot reach a full preserved result.
   if (!preserveOutputLine || capture.preservedLines.length >= maxPreservedOutputLines) {
     return;
   }

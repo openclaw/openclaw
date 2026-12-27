@@ -1,4 +1,35 @@
 import { z } from "zod";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+
+export const agentSchemaVersions = new Set([
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+]);
 
 export const witnessIdentifierSchema = z.string().max(256);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -28,6 +59,7 @@ export const witnessSchema = z
     migrationSchemaSha256: digest,
     registryMigrationBinding: digest.nullable(),
     tables: z.array(tableSchema).max(512),
+    uncheckedTables: z.array(witnessIdentifierSchema).max(512),
     gaps: z.object({ missingWindows: count, emptyWindows: count }).strict(),
   })
   .strict();

@@ -1,4 +1,3 @@
-// Determines whether persisted lock-file owners are stale.
 import {
   getFileLockProcessStartTime as defaultGetProcessStartTime,
   isPidDefinitelyDead as defaultIsPidDefinitelyDead,
@@ -31,8 +30,6 @@ type LockOwnerInspection = {
   getProcessStartTime?: (pid: number) => number | null;
 };
 
-/** Capture only the bounded facts used by this exact stale decision. Never
- * resample the owner after failure or copy arbitrary sidecar payload fields. */
 export function inspectStaleLockOwner(params: LockOwnerInspection): {
   reason: "owner-starttime-changed" | "owner-process-exited";
   pid: number;
@@ -41,8 +38,15 @@ export function inspectStaleLockOwner(params: LockOwnerInspection): {
 } | null {
   const payload = readLockFileOwnerPayload(params.payload);
   if (!payload?.pid) {
-    // An incomplete sidecar can belong to a suspended live writer.
     return null;
+  }
+  if ((params.isPidDefinitelyDead ?? defaultIsPidDefinitelyDead)(payload.pid)) {
+    return {
+      reason: "owner-process-exited",
+      pid: payload.pid,
+      recordedStarttime: payload.starttime ?? null,
+      observedStarttime: null,
+    };
   }
   const observedStarttime =
     payload.starttime === undefined
@@ -53,8 +57,6 @@ export function inspectStaleLockOwner(params: LockOwnerInspection): {
     recordedStarttime: payload.starttime ?? null,
     observedStarttime,
   };
-  // Timestamp age cannot prove the owner stopped writing. Only a mismatched
-  // process start time proves PID reuse while the PID is alive.
   const normalizedStored =
     process.platform === "darwin" &&
     payload.starttime !== undefined &&
@@ -64,9 +66,7 @@ export function inspectStaleLockOwner(params: LockOwnerInspection): {
   if (observedStarttime !== null && observedStarttime !== normalizedStored) {
     return { reason: "owner-starttime-changed", ...identity };
   }
-  return (params.isPidDefinitelyDead ?? defaultIsPidDefinitelyDead)(payload.pid)
-    ? { reason: "owner-process-exited", ...identity }
-    : null;
+  return null;
 }
 
 export function isLockOwnerDefinitelyStale(params: LockOwnerInspection): boolean {

@@ -1,24 +1,19 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Conversation shape supported by the synthetic QA channel bus. */
 export type QaBusConversationKind = "direct" | "channel" | "group";
 
-/** Parsed QA channel target with case-preserving conversation identifiers. */
 export type QaTargetParts = {
   chatType: QaBusConversationKind;
   conversationId: string;
   threadId?: string;
 };
 
-/** Encode a canonical QA channel target. */
 function buildQaTargetCore(params: {
   chatType: QaBusConversationKind;
   conversationId: string;
   threadId?: string | null;
 }): string {
   if (params.threadId) {
-    // Direct/group thread targets need their kind and escaped ids to survive
-    // message-action parse/build cycles; channel threads retain shipped syntax.
     if (params.chatType !== "channel") {
       const kind = params.chatType === "direct" ? "dm" : "group";
       return `thread:/v1/${kind}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.threadId)}`;
@@ -30,7 +25,6 @@ function buildQaTargetCore(params: {
 
 export { buildQaTargetCore as buildQaTarget };
 
-/** Parse the lowercase, prefix-scoped target grammar shared by QA Channel and QA Lab. */
 function parseQaTargetCore(
   raw: string,
   options?: { defaultChatType?: QaBusConversationKind },
@@ -94,24 +88,20 @@ function parseQaTargetCore(
 
 export { parseQaTargetCore as parseQaTarget };
 
-/** Addressable conversation used by QA bus messages and thread state. */
 export type QaBusConversation = {
   id: string;
   kind: QaBusConversationKind;
   title?: string;
 };
 
-/** Account-qualified conversation record returned in QA bus snapshots. */
 export type QaBusSnapshotConversation = QaBusConversation & {
   accountId: string;
 };
 
-/** Media/file attachment fixture accepted by QA bus message APIs. */
 export type QaBusAttachment = {
   id: string;
   kind: "image" | "video" | "audio" | "file";
   mimeType: string;
-  /** Selects how QA Channel projects an inline fixture after saving it locally. */
   mediaFactCarrier?: "path" | "media-store-url";
   fileName?: string;
   inline?: boolean;
@@ -124,18 +114,15 @@ export type QaBusAttachment = {
   transcript?: string;
 };
 
-/** Tool-call fixture attached to QA messages for agent-runtime tests. */
 export type QaBusToolCall = {
   name: string;
   arguments?: Record<string, unknown>;
 };
 
-/** Channel-native command metadata attached to a synthetic inbound message. */
 export type QaBusNativeCommand = {
   name: string;
 };
 
-/** Stored QA bus message after defaults, reactions, and account ids are normalized. */
 export type QaBusMessage = {
   id: string;
   accountId: string;
@@ -144,7 +131,6 @@ export type QaBusMessage = {
   senderId: string;
   senderName?: string;
   text: string;
-  /** Runtime-authored failure marker; copy wording is not a QA contract. */
   isError?: boolean;
   timestamp: number;
   threadId?: string;
@@ -162,7 +148,6 @@ export type QaBusMessage = {
   }>;
 };
 
-/** Synthetic thread record created inside a QA bus channel conversation. */
 export type QaBusThread = {
   id: string;
   accountId: string;
@@ -172,7 +157,6 @@ export type QaBusThread = {
   createdBy: string;
 };
 
-/** Ordered event emitted by QA bus polling and state snapshots. */
 export type QaBusEvent =
   | { cursor: number; kind: "inbound-message"; accountId: string; message: QaBusMessage }
   | { cursor: number; kind: "outbound-message"; accountId: string; message: QaBusMessage }
@@ -188,7 +172,6 @@ export type QaBusEvent =
       senderId: string;
     };
 
-/** Input for injecting an inbound message from a synthetic user/channel. */
 export type QaBusInboundMessageInput = {
   accountId?: string;
   conversation: QaBusConversation;
@@ -204,14 +187,12 @@ export type QaBusInboundMessageInput = {
   toolCalls?: QaBusToolCall[];
 };
 
-/** Input for recording an outbound message sent by an OpenClaw runtime. */
 export type QaBusOutboundMessageInput = {
   accountId?: string;
   to: string;
   senderId?: string;
   senderName?: string;
   text: string;
-  /** Preserves ReplyPayload.isError through the synthetic channel transport. */
   isError?: boolean;
   timestamp?: number;
   threadId?: string;
@@ -220,7 +201,6 @@ export type QaBusOutboundMessageInput = {
   toolCalls?: QaBusToolCall[];
 };
 
-/** Input for creating a synthetic QA bus thread. */
 export type QaBusCreateThreadInput = {
   accountId?: string;
   conversationId: string;
@@ -229,7 +209,6 @@ export type QaBusCreateThreadInput = {
   timestamp?: number;
 };
 
-/** Input for adding a reaction event to an existing QA bus message. */
 export type QaBusReactToMessageInput = {
   accountId?: string;
   messageId: string;
@@ -238,7 +217,6 @@ export type QaBusReactToMessageInput = {
   timestamp?: number;
 };
 
-/** Input for editing an existing QA bus message. */
 export type QaBusEditMessageInput = {
   accountId?: string;
   messageId: string;
@@ -246,47 +224,40 @@ export type QaBusEditMessageInput = {
   timestamp?: number;
 };
 
-/** Input for marking an existing QA bus message as deleted. */
 export type QaBusDeleteMessageInput = {
   accountId?: string;
   messageId: string;
   timestamp?: number;
 };
 
-/** Search filter accepted by QA bus message lookup helpers. */
 export type QaBusSearchMessagesInput = {
   accountId?: string;
   query?: string;
   conversationId?: string;
   conversationKind?: QaBusConversationKind;
-  /** Omit for any thread scope; use null for root-only results. */
   threadId?: string | null;
   limit?: number;
 };
 
-/** Lookup key for reading one QA bus message. */
 export type QaBusReadMessageInput = {
   accountId?: string;
   messageId: string;
 };
 
-/** Cursor and timeout options used by QA bus polling. */
 export type QaBusPollInput = {
   accountId?: string;
   cursor?: number;
-  /** Highest contiguous event cursor whose consumer work completed successfully. */
-  acknowledgedCursor?: number;
+  completedEventCursors?: number[];
+  adoptedEventCursors?: number[];
   timeoutMs?: number;
   limit?: number;
 };
 
-/** Poll response containing the next cursor and ordered events. */
 export type QaBusPollResult = {
   cursor: number;
   events: QaBusEvent[];
 };
 
-/** Complete QA bus state snapshot exposed to tests and diagnostics. */
 export type QaBusStateSnapshot = {
   cursor: number;
   conversations: QaBusSnapshotConversation[];
@@ -333,7 +304,6 @@ function sanitizeQaBusToolCallValue(value: unknown, depth: number): unknown {
   return undefined;
 }
 
-/** Sanitize arbitrary tool-call arguments before storing them in QA bus messages. */
 export function sanitizeQaBusToolCallArguments(
   value: unknown,
 ): Record<string, unknown> | undefined {
@@ -344,7 +314,6 @@ export function sanitizeQaBusToolCallArguments(
   return isRecord(sanitized) ? sanitized : undefined;
 }
 
-/** Normalize a bounded list of tool calls from untrusted QA input. */
 export function sanitizeQaBusToolCalls(value: unknown): QaBusToolCall[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
@@ -368,7 +337,6 @@ export function sanitizeQaBusToolCalls(value: unknown): QaBusToolCall[] | undefi
   return sanitized.length > 0 ? sanitized : undefined;
 }
 
-/** Predicate input used by QA helpers that wait for bus events or messages. */
 export type QaBusWaitForInput =
   | {
       timeoutMs?: number;

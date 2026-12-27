@@ -11,6 +11,7 @@ const DOCTOR_CONTRACT_SURFACES = [
   "resolveSessionStoreAgentIds",
   "sessionRouteStateOwners",
   "stateMigrations",
+  "recoveryCli",
 ] as const satisfies readonly (keyof PluginManifestDoctorContract)[];
 
 const sourceManifestEnv: NodeJS.ProcessEnv = {
@@ -21,7 +22,6 @@ const sourceManifestEnv: NodeJS.ProcessEnv = {
 const records = () => loadBundledPluginManifestRegistry({ env: sourceManifestEnv }).plugins;
 const artifact = (record: ReturnType<typeof records>[number]) =>
   resolvePluginDoctorContractArtifact({ ...record, sourcePreferred: true })?.modulePath;
-// Use Vitest's transform once per artifact; production loading has its own tests.
 async function contract(artifactPath: string) {
   return coercePluginDoctorContractModule(
     await vi.importActual<Parameters<typeof coercePluginDoctorContractModule>[0]>(artifactPath),
@@ -62,7 +62,9 @@ describe("bundled plugin doctor contract declarations", () => {
           const declared =
             surface === "sessionRouteStateOwners" && record.sessionRouteStateOwners !== undefined
               ? false
-              : value === true || (surface === "stateMigrations" && Array.isArray(value));
+              : value === true ||
+                (surface === "stateMigrations" && Array.isArray(value)) ||
+                (surface === "recoveryCli" && Array.isArray(value) && value.length > 0);
           expect(summary[surface], `${record.id}:${surface}`).toBe(declared);
         }
       }),

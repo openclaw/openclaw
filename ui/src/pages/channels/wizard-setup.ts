@@ -1,4 +1,5 @@
 import { createSignal, createStore, onSettled } from "solid-js";
+import type { ChannelsPairingRequest } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChannelCapability } from "../../lib/channels/index.ts";
@@ -12,6 +13,7 @@ export function createChannelSetup(deps: {
   presentWizard: (pending: Promise<void>) => Promise<void>;
   retire: () => void;
   startWhatsApp: (force: boolean, accountId: string) => Promise<void>;
+  openChat: (agentId?: string) => void;
 }) {
   const [fields, setDraft] = createStore<{
     multiselect: unknown[];
@@ -35,7 +37,6 @@ export function createChannelSetup(deps: {
       false,
     () => t("channels.setup.sessionExpired"),
   );
-  // Completion account identity stays synchronous with the RPC runner.
   const state = projectMutableSource(wizard, (source) => ({
     wizard: source.state,
     whatsappAccountId,
@@ -43,8 +44,8 @@ export function createChannelSetup(deps: {
   publish = state.publish;
   onSettled(() => () => {
     deps.retire();
+    deps.channels.stopWhatsAppLogin();
     disposed = true;
-    // The Gateway retains an unfinished session, so teardown cancels it.
     void wizard.cancel();
   });
 
@@ -52,20 +53,24 @@ export function createChannelSetup(deps: {
     if (deps.getContext().gateway.snapshot.phase !== "connected") {
       return;
     }
-    // Completion reloads config; keep any unsaved advanced-form edits intact.
-    if (deps.getContext().runtimeConfig.state.configFormDirty) {
+    if (
+      deps.getContext().runtimeConfig.state.configFormDirty ||
+      Object.keys(deps.channels.state.configEdits).length > 0
+    ) {
       setBlockedByDirtyConfig(true);
       return;
     }
     setBlockedByDirtyConfig(false);
     deps.retire();
     whatsappAccountId = undefined;
+    deps.channels.stopWhatsAppLogin();
     deps.clearSelection();
     void deps.presentWizard(wizard.start(channel));
   }
 
   function close(): void {
     deps.retire();
+    deps.channels.stopWhatsAppLogin();
     const wasActive = wizard.state.phase !== "idle";
     void wizard.cancel();
     if (wasActive) {
@@ -126,6 +131,25 @@ export function createChannelSetup(deps: {
     whatsappAccountId: () => state.read().whatsappAccountId,
     startSetup,
     close,
+    allowWhatsApp: async (request: ChannelsPairingRequest) => {
+      try {
+        return (
+          (await deps.channels.approvePairing({
+            channel: request.channel,
+            accountId: request.accountId,
+            requestId: request.requestId,
+            notify: request.notifySupported,
+            bootstrapCommandOwner: false,
+          })) !== null
+        );
+      } catch {
+        return false;
+      }
+    },
+    openWhatsAppChat: (agentId?: string) => {
+      close();
+      deps.openChat(agentId);
+    },
     answer: (value: unknown) => {
       void deps.presentWizard(wizard.answer(value));
     },

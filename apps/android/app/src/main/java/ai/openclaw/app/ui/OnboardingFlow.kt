@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeApprovalActionState
 import ai.openclaw.app.GatewayNodeCapabilityApproval
@@ -7,6 +8,7 @@ import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.SensitiveFeatureConfig
+import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
@@ -129,6 +131,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -362,12 +365,18 @@ fun OnboardingFlow(
   ClawDesignTheme(dark = onboardingDark, family = appearanceThemeFamily, accentArgb = appearanceAccentArgb ?: gatewayAccentArgb) {
     val context = LocalContext.current
     val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
-    val statusText = gatewayConnectionDisplay.statusText
-    val gatewayConnectionProblem = gatewayConnectionDisplay.problem
-    val isConnected = gatewayConnectionDisplay.isConnected
+    val savedActiveTarget by viewModel.activeGatewayStableId.collectAsState()
+    var onboardingTarget by rememberSaveable { mutableStateOf(savedActiveTarget) }
+    val targetMatches = onboardingTarget != null && gatewayConnectionDisplay.targetStableId == onboardingTarget
+    val showStatus = targetMatches || (gatewayConnectionDisplay.targetStableId == null && !gatewayConnectionDisplay.isConnected)
+    val statusText = if (showStatus) gatewayConnectionDisplay.statusText else "Connecting…"
+    val gatewayConnectionProblem = gatewayConnectionDisplay.problem.takeIf { showStatus }
+    val ready = canFinishOnboarding(gatewayConnectionDisplay, onboardingTarget)
     val isNodeConnected by viewModel.isNodeConnected.collectAsState()
-    val nodeCapabilityApproval by viewModel.nodeCapabilityApproval.collectAsState()
-    val nodeApprovalAction by viewModel.nodeApprovalAction.collectAsState()
+    val currentNodeCapabilityApproval by viewModel.nodeCapabilityApproval.collectAsState()
+    val currentNodeApprovalAction by viewModel.nodeApprovalAction.collectAsState()
+    val nodeCapabilityApproval = if (targetMatches) currentNodeCapabilityApproval else GatewayNodeCapabilityApproval.Loading
+    val nodeApprovalAction = if (targetMatches) currentNodeApprovalAction else GatewayNodeApprovalActionState()
     val nodesDevicesRefreshing by viewModel.nodesDevicesRefreshing.collectAsState()
     val serverName by viewModel.serverName.collectAsState()
     val gateways by viewModel.gateways.collectAsState()
@@ -377,6 +386,12 @@ fun OnboardingFlow(
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
     val startAtGatewaySetup by viewModel.startOnboardingAtGatewaySetup.collectAsState()
     var step by rememberSaveable { mutableStateOf(OnboardingStep.Welcome) }
+    var pendingProxyReview by remember { mutableStateOf<GatewayConnectPlan?>(null) }
+    var pendingProxyInputSource by remember { mutableStateOf(OnboardingGatewayInputSource.Manual) }
+    var pendingProxyName by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(savedActiveTarget, step) {
+      if (onboardingTarget == null && step == OnboardingStep.Welcome) onboardingTarget = savedActiveTarget
+    }
     var setupCode by rememberSaveable { mutableStateOf("") }
     var manualHost by rememberSaveable { mutableStateOf("") }
     var manualPort by rememberSaveable { mutableStateOf("18789") }
@@ -394,16 +409,11 @@ fun OnboardingFlow(
     var nodeApprovalCheckRefreshStarted by rememberSaveable { mutableStateOf(false) }
     var nodeApprovalAutoContinueEnabled by rememberSaveable { mutableStateOf(false) }
     var nativeNodeApprovalRequested by rememberSaveable { mutableStateOf(false) }
-    val ready =
-      canFinishOnboarding(
-        isConnected = isConnected,
-        isNodeConnected = isNodeConnected,
-        nodeCapabilityApproval = nodeCapabilityApproval,
-      ) &&
+    val nodeApprovalReady =
+      canFinishNodeCapabilityApproval(ready, gatewayConnectionDisplay.nodeConnected, nodeCapabilityApproval) &&
         (
           accessStage != OnboardingAccessStage.PermissionReapproval ||
-            nodeCapabilityApproval == GatewayNodeCapabilityApproval.Unsupported ||
-            nodeApprovalAction.verified
+            nodeCapabilityApproval == GatewayNodeCapabilityApproval.Unsupported || nodeApprovalAction.verified
         )
 
     OpenClawSystemBarAppearance(lightAppearance = !onboardingDark)
@@ -455,10 +465,14 @@ fun OnboardingFlow(
       }
     }
 
-    LaunchedEffect(step) {
-      if (step == OnboardingStep.Gateway || step == OnboardingStep.Manual) {
-        viewModel.startGatewayDiscovery()
-      }
+    DisposableEffect(viewModel, step) {
+      val discovery =
+        if (step == OnboardingStep.Gateway || step == OnboardingStep.Manual) {
+          viewModel.startGatewayDiscovery()
+        } else {
+          null
+        }
+      onDispose { discovery?.cancel() }
     }
 
     fun resetNodeApprovalCheck(autoContinue: Boolean = false) {
@@ -482,8 +496,8 @@ fun OnboardingFlow(
       }
     }
 
-    LaunchedEffect(step, ready, nodeApprovalAction.verified, nativeNodeApprovalRequested) {
-      if (step == OnboardingStep.NodeApproval && nativeNodeApprovalRequested && nodeApprovalAction.verified && ready) {
+    LaunchedEffect(step, nodeApprovalReady, nodeApprovalAction.verified, nativeNodeApprovalRequested) {
+      if (step == OnboardingStep.NodeApproval && nativeNodeApprovalRequested && nodeApprovalAction.verified && nodeApprovalReady) {
         advanceAfterNodeApproval()
       }
     }
@@ -518,25 +532,25 @@ fun OnboardingFlow(
       }
     }
 
-    LaunchedEffect(step, ready, nodeApprovalCheckRequested, nodeApprovalCheckRefreshStarted, nodesDevicesRefreshing) {
+    LaunchedEffect(step, nodeApprovalReady, nodeApprovalCheckRequested, nodeApprovalCheckRefreshStarted, nodesDevicesRefreshing) {
       if (
         step == OnboardingStep.NodeApproval &&
         nodeApprovalCheckCanContinue(
           checkRequested = nodeApprovalCheckRequested,
           refreshStarted = nodeApprovalCheckRefreshStarted,
           nodesDevicesRefreshing = nodesDevicesRefreshing,
-          ready = ready,
+          ready = nodeApprovalReady,
         )
       ) {
         advanceAfterNodeApproval()
       }
     }
 
-    LaunchedEffect(step, ready, nodeCapabilityApproval, nodeApprovalAutoContinueEnabled, nativeNodeApprovalRequested) {
+    LaunchedEffect(step, nodeApprovalReady, nodeCapabilityApproval, nodeApprovalAutoContinueEnabled, nativeNodeApprovalRequested) {
       if (
         nodeApprovalShouldAutoContinue(
           step = step,
-          ready = ready,
+          ready = nodeApprovalReady,
           nodeCapabilityApproval = nodeCapabilityApproval,
           autoContinueEnabled = nodeApprovalAutoContinueEnabled && !nativeNodeApprovalRequested,
         )
@@ -564,36 +578,38 @@ fun OnboardingFlow(
       inputSource: OnboardingGatewayInputSource,
       attemptedName: String? = null,
     ) {
-      setupErrorCode = OnboardingErrorCode.None
-      setupScanErrorCode = OnboardingErrorCode.None
-      attemptedGatewayName = attemptedName
-      lastGatewayInputSource = inputSource
-      viewModel.saveGatewayConfigAndConnect(plan)
-      step = OnboardingStep.Recovery
+      inlineQrScannerActive = false
+      pendingProxyReview = plan
+      pendingProxyInputSource = inputSource
+      pendingProxyName = attemptedName
+    }
+
+    pendingProxyReview?.let { plan ->
+      GatewayProxyConnectionReview(
+        viewModel = viewModel,
+        plan = plan,
+        onCancel = { pendingProxyReview = null },
+        onConnect = { confirmed, browser ->
+          pendingProxyReview = null
+          setupErrorCode = OnboardingErrorCode.None
+          setupScanErrorCode = OnboardingErrorCode.None
+          attemptedGatewayName = pendingProxyName
+          lastGatewayInputSource = pendingProxyInputSource
+          onboardingTarget = null
+          viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser, onTargetAdmitted = { onboardingTarget = it })
+          step = OnboardingStep.Recovery
+        },
+      )
     }
 
     fun continueFromGatewayPairing() {
-      when (
-        gatewayPairingContinueDestination(
-          ready = ready,
-          nodeCapabilityApproval = nodeCapabilityApproval,
-        )
-      ) {
-        OnboardingStep.Permissions -> {
-          accessStage = OnboardingAccessStage.DirectPermissions
-          step = OnboardingStep.Permissions
-        }
-
-        OnboardingStep.NodeApproval -> {
-          resetNodeApprovalCheck(autoContinue = true)
-          accessStage = OnboardingAccessStage.InitialApproval
-          step = OnboardingStep.NodeApproval
-        }
-
-        else -> {
-          viewModel.refreshNodesDevices()
-          viewModel.refreshGatewayConnection()
-        }
+      if (nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval)) {
+        resetNodeApprovalCheck(autoContinue = true)
+        accessStage = OnboardingAccessStage.InitialApproval
+        step = OnboardingStep.NodeApproval
+      } else {
+        accessStage = OnboardingAccessStage.DirectPermissions
+        step = OnboardingStep.Permissions
       }
     }
 
@@ -792,9 +808,9 @@ fun OnboardingFlow(
             if (nearbyGateway == null) {
               attemptedGatewayName = null
             } else {
-              manualHost = nearbyGateway.host
               manualPort = nearbyGatewayManualPort(nearbyGateway)
               manualTls = nearbyGatewayManualTls(nearbyGateway)
+              manualHost = gatewayManualAddressForEditing(nearbyGateway.host, manualPort, manualTls)
               attemptedGatewayName = nearbyGateway.name
             }
             step = OnboardingStep.Manual
@@ -856,7 +872,6 @@ fun OnboardingFlow(
         ManualGatewaySetupScreen(
           modifier = modifier,
           manualHost = manualHost,
-          manualPort = manualPort,
           manualTls = manualTls,
           token = token,
           password = password,
@@ -865,10 +880,6 @@ fun OnboardingFlow(
           onBack = ::goBack,
           onManualHostChange = {
             manualHost = it
-            setupErrorCode = OnboardingErrorCode.None
-          },
-          onManualPortChange = {
-            manualPort = it
             setupErrorCode = OnboardingErrorCode.None
           },
           onManualTlsChange = { manualTls = it },
@@ -890,16 +901,52 @@ fun OnboardingFlow(
           statusText = statusText,
           serverName = serverName,
           attemptedGatewayName = attemptedGatewayName,
-          gatewayPaired = isConnected,
-          gatewayPairingCanContinue =
-            isConnected &&
-              gatewayPairingContinueDestination(
-                ready = ready,
-                nodeCapabilityApproval = nodeCapabilityApproval,
-              ) != null,
+          operatorConnected = ready,
+          nodeConnected = showStatus && isNodeConnected,
           gatewayConnectionProblem = gatewayConnectionProblem,
           onBack = ::goBack,
           onRetry = viewModel::refreshGatewayConnection,
+          onUseAuthenticatedSetup = {
+            // Never move a credential-bearing LAN code to an unconfirmed proxy destination.
+            setupCode = ""
+            token = ""
+            password = ""
+            setupErrorCode = OnboardingErrorCode.None
+            setupScanErrorCode = OnboardingErrorCode.None
+            inlineQrScannerActive = false
+            setupCodeEntryOpenedFromScanner = false
+            step = OnboardingStep.EnterSetupCode
+          },
+          onConfigureProxy = {
+            // Connection admission persists the target before connecting. Read its non-secret
+            // endpoint after recreation rather than retaining the credential-bearing setup plan.
+            val target = viewModel.pairedGateways.value.firstOrNull { it.stableId == viewModel.activeGatewayStableId.value }
+            val host = target?.host
+            val port = target?.port
+            if (target == null || host == null || port == null) {
+              step = OnboardingStep.Gateway
+            } else {
+              connectGateway(
+                plan =
+                  GatewayConnectPlan(
+                    config =
+                      GatewayConnectConfig(
+                        host = host,
+                        port = port,
+                        tls = target.tls,
+                        contextPath = target.contextPath,
+                        bootstrapToken = "",
+                        token = "",
+                        password = "",
+                      ),
+                    savedAuthAction = GatewaySavedAuthAction.PRESERVE,
+                  ),
+                inputSource = lastGatewayInputSource,
+                attemptedName = attemptedGatewayName,
+              )
+            }
+          },
+          onEnterFingerprint = viewModel::enterGatewayFingerprintManually,
           onContinue = ::continueFromGatewayPairing,
         )
       }
@@ -916,8 +963,10 @@ fun OnboardingFlow(
               nodesDevicesRefreshing = nodesDevicesRefreshing,
             ),
           checkRequested = nodeApprovalCheckRequested,
-          ready = ready,
+          ready = nodeApprovalReady,
+          canContinueToChat = ready,
           onBack = ::goBack,
+          onContinueToChat = { if (canFinishOnboarding(viewModel.gatewayConnectionDisplay.value, onboardingTarget)) viewModel.setOnboardingCompleted(true) },
           onCopyCommand = { command -> context.copyTextWithConfirmation("OpenClaw pairing approval command", command, nativeText("Approval command copied").resolveNativeText()) },
           onCheckApproval = ::checkNodeApproval,
           onApprove = { requestId ->
@@ -939,7 +988,7 @@ fun OnboardingFlow(
             permissionState.applyToViewModel()
             if (
               permissionContinueNeedsNodeApproval(
-                ready = ready,
+                ready = nodeApprovalReady,
                 requiresNodeApprovalAfterApply = requiresNodeSurfaceRefresh,
                 nodeCapabilityApproval = nodeCapabilityApproval,
               )
@@ -1643,7 +1692,6 @@ private fun SetupCodeEntryScreen(
 @Composable
 private fun ManualGatewaySetupScreen(
   manualHost: String,
-  manualPort: String,
   manualTls: Boolean,
   token: String,
   password: String,
@@ -1651,7 +1699,6 @@ private fun ManualGatewaySetupScreen(
   mascotMood: MascotMood,
   onBack: () -> Unit,
   onManualHostChange: (String) -> Unit,
-  onManualPortChange: (String) -> Unit,
   onManualTlsChange: (Boolean) -> Unit,
   onTokenChange: (String) -> Unit,
   onPasswordChange: (String) -> Unit,
@@ -1678,19 +1725,7 @@ private fun ManualGatewaySetupScreen(
         }
         item {
           LabeledField(label = nativeString("Gateway URL")) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-              if (onboardingFormUsesStackedLayout(maxWidth.value, fontScale)) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                  ClawTextField(value = manualHost, onValueChange = onManualHostChange, placeholder = nativeString("Host"), modifier = Modifier.fillMaxWidth())
-                  ClawTextField(value = manualPort, onValueChange = onManualPortChange, placeholder = nativeString("Port"), modifier = Modifier.fillMaxWidth())
-                }
-              } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                  ClawTextField(value = manualHost, onValueChange = onManualHostChange, placeholder = nativeString("Host"), modifier = Modifier.weight(1f))
-                  ClawTextField(value = manualPort, onValueChange = onManualPortChange, placeholder = nativeString("Port"), modifier = Modifier.width(104.dp))
-                }
-              }
-            }
+            ClawTextField(value = manualHost, onValueChange = onManualHostChange, placeholder = nativeString("https://gateway.example.test"), modifier = Modifier.fillMaxWidth())
             Text(
               text = nativeString("Use the Gateway computer's LAN address or secure remote hostname."),
               style = ClawTheme.type.caption,
@@ -1713,26 +1748,28 @@ private fun ManualGatewaySetupScreen(
             ClawTextField(value = password, onValueChange = onPasswordChange, placeholder = nativeString("Password optional"), secret = true)
           }
         }
-        item {
-          LabeledField(label = nativeString("Connection security")) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-              val stacked = onboardingFormUsesStackedLayout(maxWidth.value, fontScale)
-              if (stacked) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                  GatewayTransportChoices(transport, onManualTlsChange, Modifier.fillMaxWidth())
-                }
-              } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                  GatewayTransportChoices(transport, onManualTlsChange)
+        if (!manualHost.contains("://")) {
+          item {
+            LabeledField(label = nativeString("Connection security")) {
+              BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stacked = onboardingFormUsesStackedLayout(maxWidth.value, fontScale)
+                if (stacked) {
+                  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    GatewayTransportChoices(transport, onManualTlsChange, Modifier.fillMaxWidth())
+                  }
+                } else {
+                  Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    GatewayTransportChoices(transport, onManualTlsChange)
+                  }
                 }
               }
-            }
-            transport.helperText?.let { helperText ->
-              Text(
-                text = helperText,
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.textMuted,
-              )
+              transport.helperText?.let { helperText ->
+                Text(
+                  text = helperText,
+                  style = ClawTheme.type.caption,
+                  color = ClawTheme.colors.textMuted,
+                )
+              }
             }
           }
         }
@@ -1801,17 +1838,20 @@ private fun GatewayRecoveryScreen(
   statusText: String,
   serverName: String?,
   attemptedGatewayName: String?,
-  gatewayPaired: Boolean,
-  gatewayPairingCanContinue: Boolean,
+  operatorConnected: Boolean,
+  nodeConnected: Boolean,
   gatewayConnectionProblem: GatewayConnectionProblem?,
   onBack: () -> Unit,
   onRetry: () -> Unit,
+  onUseAuthenticatedSetup: () -> Unit,
+  onConfigureProxy: () -> Unit,
+  onEnterFingerprint: () -> Unit,
   onContinue: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val recoveryState =
     gatewayPairingUiState(
-      gatewayPairingCanContinue = gatewayPairingCanContinue,
+      gatewayPairingCanContinue = operatorConnected,
       statusText = statusText,
       gatewayConnectionProblem = gatewayConnectionProblem,
     )
@@ -1825,8 +1865,16 @@ private fun GatewayRecoveryScreen(
         nativeText("Gateway paired")
       }
 
+      gatewayConnectionProblem?.requiresVerifiedSignIn == true -> {
+        nativeText("Verified sign-in required")
+      }
+
       gatewayConnectionProblem?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID" -> {
         nativeText("Setup code was not accepted")
+      }
+
+      gatewayConnectionProblem?.code == GATEWAY_TLS_FINGERPRINT_MISMATCH -> {
+        nativeText("Gateway certificate mismatch")
       }
 
       else -> {
@@ -1866,15 +1914,16 @@ private fun GatewayRecoveryScreen(
       statusText,
       serverName,
       attemptedGatewayName,
-      gatewayPaired,
-      gatewayPairingCanContinue,
+      operatorConnected,
+      nodeConnected,
       gatewayConnectionProblem,
     ) {
       gatewayRecoveryDiagnosticText(
         statusText = statusText,
         gatewayName = recoveryGatewayName(serverName = serverName, attemptedGatewayName = attemptedGatewayName),
-        gatewayPaired = gatewayPaired,
-        gatewayPairingCanContinue = gatewayPairingCanContinue,
+        operatorConnected = operatorConnected,
+        nodeConnected = nodeConnected,
+        gatewayPairingCanContinue = operatorConnected,
         gatewayConnectionProblem = gatewayConnectionProblem,
       )
     }
@@ -1896,6 +1945,13 @@ private fun GatewayRecoveryScreen(
     headline = recoveryTitle.resolveNativeTextResource(),
     message = recoveryMessage.resolveNativeTextResource(),
     actions = {
+      if (gatewayConnectionProblem?.code in setOf("PROXY_AUTH_REQUIRED", "PROXY_AUTH_CONFIGURATION")) {
+        ClawSecondaryButton(
+          text = nativeString("Configure proxy login"),
+          onClick = onConfigureProxy,
+          modifier = Modifier.onboardingActionButton(),
+        )
+      }
       primaryAction?.let { action ->
         OnboardingActions {
           ClawPrimaryButton(
@@ -1906,6 +1962,7 @@ private fun GatewayRecoveryScreen(
                 GatewayRecoveryPrimaryAction.Finish -> onContinue
                 GatewayRecoveryPrimaryAction.Retry -> onRetry
                 GatewayRecoveryPrimaryAction.Back -> onBack
+                GatewayRecoveryPrimaryAction.UseAuthenticatedSetup -> onUseAuthenticatedSetup
               },
             modifier = Modifier.onboardingActionButton(),
           )
@@ -1940,6 +1997,11 @@ private fun GatewayRecoveryScreen(
     gatewayNetworkRecoveryHelpUrl(gatewayConnectionProblem)?.let { url ->
       TextButton(onClick = { uriHandler.openUri(url) }) {
         Text(nativeString("Set up Tailscale"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
+    }
+    if (recoveryState == GatewayRecoveryUiState.Failed && gatewayConnectionProblem?.reason == GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON) {
+      TextButton(onClick = onEnterFingerprint) {
+        Text(nativeString("Enter fingerprint manually"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
     }
   }
@@ -2020,7 +2082,9 @@ private fun NodeApprovalScreen(
   checkingApproval: Boolean,
   checkRequested: Boolean,
   ready: Boolean,
+  canContinueToChat: Boolean,
   onBack: () -> Unit,
+  onContinueToChat: () -> Unit,
   onCopyCommand: (String) -> Unit,
   onCheckApproval: () -> Unit,
   onApprove: (String) -> Unit,
@@ -2067,6 +2131,13 @@ private fun NodeApprovalScreen(
             if (pending != null) onApprove(pending.requestId) else onCheckApproval()
           },
         )
+        if (canContinueToChat) {
+          ClawSecondaryButton(
+            text = nativeString("Continue to chat"),
+            onClick = onContinueToChat,
+            modifier = Modifier.onboardingActionButton(),
+          )
+        }
       }
     },
   ) {
@@ -2103,7 +2174,9 @@ private fun NodeApprovalScreen(
           modifier = Modifier.fillMaxWidth(),
         )
         ApprovalCommandBlock(command = "openclaw nodes pending", onCopy = { onCopyCommand("openclaw nodes pending") })
-        ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
+        if (approvalRequestId(approval) != null) {
+          ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
+        }
         Text(
           text = nativeString("Use the requestId from the pending command in the approve command."),
           style = ClawTheme.type.caption,
@@ -2328,7 +2401,13 @@ private fun PermissionSetupScreen(
           PermissionRow(row = row, requestPermission = permissionState.requestPermission, enabled = !permissionState.requesting)
         }
         item {
-          TextButton(onClick = { showAdditional = !showAdditional }, modifier = Modifier.fillMaxWidth()) {
+          TextButton(
+            onClick = { showAdditional = !showAdditional },
+            modifier =
+              Modifier.fillMaxWidth().semantics {
+                stateDescription = if (showAdditional) nativeString("Expanded") else nativeString("Collapsed")
+              },
+          ) {
             Text(if (showAdditional) nativeString("Hide additional features") else nativeString("Additional features"))
           }
         }
@@ -2504,7 +2583,7 @@ internal enum class GatewayRecoveryUiState(
   ),
   Failed(
     title = nativeText("Connection issue"),
-    message = nativeText("We could not reach your Gateway.\nLet's fix this."),
+    message = nativeText("Check the Gateway connection and try again."),
   ),
 }
 
@@ -2515,6 +2594,7 @@ internal enum class GatewayRecoveryPrimaryAction(
   Finish(text = nativeText("Continue")),
   Retry(text = nativeText("Retry connection"), icon = Icons.Default.WifiTethering),
   Back(text = nativeText("Go back"), icon = Icons.AutoMirrored.Filled.ArrowBack),
+  UseAuthenticatedSetup(text = nativeText("Use authenticated setup code"), icon = Icons.Default.QrCode2),
 }
 
 internal enum class GatewayRecoveryProgressStatus {
@@ -2533,15 +2613,27 @@ internal fun gatewayRecoveryPrimaryAction(
   problem: GatewayConnectionProblem? = null,
 ): GatewayRecoveryPrimaryAction? =
   when (state) {
-    GatewayRecoveryUiState.Connected -> GatewayRecoveryPrimaryAction.Finish
+    GatewayRecoveryUiState.Connected -> {
+      GatewayRecoveryPrimaryAction.Finish
+    }
 
-    GatewayRecoveryUiState.Failed -> if (problem?.isNetworkFailure == true) GatewayRecoveryPrimaryAction.Retry else GatewayRecoveryPrimaryAction.Back
+    GatewayRecoveryUiState.Failed -> {
+      when {
+        problem?.requiresVerifiedSignIn == true -> GatewayRecoveryPrimaryAction.UseAuthenticatedSetup
+        problem?.isNetworkFailure == true -> GatewayRecoveryPrimaryAction.Retry
+        else -> GatewayRecoveryPrimaryAction.Back
+      }
+    }
 
-    GatewayRecoveryUiState.ApprovalRequired -> GatewayRecoveryPrimaryAction.Retry
+    GatewayRecoveryUiState.ApprovalRequired -> {
+      GatewayRecoveryPrimaryAction.Retry
+    }
 
     GatewayRecoveryUiState.Pairing,
     GatewayRecoveryUiState.Finishing,
-    -> null
+    -> {
+      null
+    }
   }
 
 internal fun gatewayRecoveryShowsDiagnosticAction(
@@ -2554,7 +2646,8 @@ internal fun gatewayRecoveryShowsDiagnosticAction(
 internal fun gatewayRecoveryDiagnosticText(
   statusText: String,
   gatewayName: String,
-  gatewayPaired: Boolean,
+  operatorConnected: Boolean,
+  nodeConnected: Boolean,
   gatewayPairingCanContinue: Boolean,
   gatewayConnectionProblem: GatewayConnectionProblem?,
   localizeLabel: (String) -> String = { label -> nativeString(label) },
@@ -2564,7 +2657,8 @@ internal fun gatewayRecoveryDiagnosticText(
     localizeLabel("OpenClaw Android gateway diagnostic"),
     "${localizeLabel("Gateway")}: $gatewayName",
     "${localizeLabel("Status")}: $statusText",
-    "${localizeLabel("Gateway paired")}: $gatewayPaired",
+    "${localizeLabel("Chat/operator connected")}: $operatorConnected",
+    "${localizeLabel("Node connected")}: $nodeConnected",
     "${localizeLabel("Ready to continue")}: $gatewayPairingCanContinue",
     "${localizeLabel("Error code")}: ${gatewayConnectionProblem?.code ?: "n/a"}",
     "${localizeLabel("Reason")}: ${gatewayConnectionProblem?.reason ?: "n/a"}",
@@ -2672,8 +2766,11 @@ internal fun recoveryGatewayName(
       ?.takeIf { it.isNotEmpty() }
     ?: "Home Gateway"
 
-internal fun recoveryGatewayAuthDetail(gatewayConnectionProblem: GatewayConnectionProblem): String =
-  when (gatewayConnectionProblem.code) {
+internal fun recoveryGatewayAuthDetail(gatewayConnectionProblem: GatewayConnectionProblem): String {
+  if (gatewayConnectionProblem.requiresVerifiedSignIn) {
+    return nativeString("For browser-only SSO, choose Browser sign-in when confirming the HTTPS Gateway. A node connection or setup code alone is not a user login. Ask for a setup code generated with openclaw qr --url and the proxy's wss:// address. The proxy must forward identity on WebSocket upgrades.")
+  }
+  return when (gatewayConnectionProblem.code) {
     "NETWORK_UNREACHABLE" -> {
       if (gatewayConnectionProblem.isTailscaleRoute && gatewayConnectionProblem.reason != "transport-cleanup") {
         nativeString("This address may use Tailscale. Open Tailscale and connect to the Gateway's tailnet, then retry. Check that the Gateway computer is online and OpenClaw is running.")
@@ -2723,6 +2820,7 @@ internal fun recoveryGatewayAuthDetail(gatewayConnectionProblem: GatewayConnecti
       }
     }
   }
+}
 
 internal fun gatewayNetworkRecoveryHelpUrl(problem: GatewayConnectionProblem?): String? =
   "https://tailscale.com/docs/install/android".takeIf {
@@ -2782,7 +2880,7 @@ private fun recoveryGatewayApprovalCommand(gatewayConnectionProblem: GatewayConn
 
 internal fun recoveryNodeApprovalCommand(pendingRequestId: String?): String {
   val requestId = pendingRequestId?.trim()?.takeIf { it.isNotEmpty() }
-  return if (requestId != null) "openclaw nodes approve $requestId" else "openclaw nodes approve REQUEST_ID"
+  return if (requestId != null) "openclaw nodes approve $requestId" else "openclaw nodes pending"
 }
 
 internal fun approvalRequestId(approval: GatewayNodeCapabilityApproval): String? =
@@ -2796,16 +2894,6 @@ internal fun nodeCapabilityApprovalNeedsUserAction(approval: GatewayNodeCapabili
   approval is GatewayNodeCapabilityApproval.PendingApproval ||
     approval is GatewayNodeCapabilityApproval.PendingReapproval ||
     approval == GatewayNodeCapabilityApproval.Unapproved
-
-internal fun gatewayPairingContinueDestination(
-  ready: Boolean,
-  nodeCapabilityApproval: GatewayNodeCapabilityApproval,
-): OnboardingStep? =
-  when {
-    ready -> OnboardingStep.Permissions
-    nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval) -> OnboardingStep.NodeApproval
-    else -> null
-  }
 
 internal fun nodeApprovalCheckingInProgress(
   checkRequested: Boolean,
@@ -2910,25 +2998,18 @@ private class PermissionState(
   val applyToViewModel: () -> Unit,
 )
 
-/** Onboarding finishes only after the gateway resolves node capability approval. */
 internal fun canFinishOnboarding(
-  isConnected: Boolean,
-  isNodeConnected: Boolean,
-  nodeCapabilityApproval: GatewayNodeCapabilityApproval,
-): Boolean =
-  isConnected &&
-    isNodeConnected &&
-    when (nodeCapabilityApproval) {
-      is GatewayNodeCapabilityApproval.PendingApproval,
-      is GatewayNodeCapabilityApproval.PendingReapproval,
-      GatewayNodeCapabilityApproval.Unapproved,
-      GatewayNodeCapabilityApproval.Loading,
-      -> false
+  connection: ai.openclaw.app.GatewayConnectionDisplay,
+  targetStableId: String?,
+): Boolean = targetStableId != null && connection.targetStableId == targetStableId && connection.isConnected
 
-      GatewayNodeCapabilityApproval.Approved,
-      GatewayNodeCapabilityApproval.Unsupported,
-      -> true
-    }
+internal fun canFinishNodeCapabilityApproval(
+  isOperatorConnected: Boolean,
+  isNodeConnected: Boolean,
+  approval: GatewayNodeCapabilityApproval,
+): Boolean =
+  isOperatorConnected && isNodeConnected &&
+    (approval == GatewayNodeCapabilityApproval.Approved || approval == GatewayNodeCapabilityApproval.Unsupported)
 
 private val requiredContactPermissions = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
 private val requiredCalendarPermissions = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)

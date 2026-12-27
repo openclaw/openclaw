@@ -12,10 +12,9 @@ async function commitQueuedReplySessionActivity(params: {
   target: { agentId?: string; storePath: string; sessionKey: string };
   expected: SessionEntry;
   updatedAt: number;
-  assertCurrent: () => void;
   onCommittedEntry: (entry: SessionEntry | undefined) => void;
 }): Promise<void> {
-  const assertCurrent = () => params.assertCurrent();
+  const assertCurrent = () => {};
   const authority: SessionActorAuthority = {
     assertCurrent,
     authorize(_stage, facts) {
@@ -29,7 +28,6 @@ async function commitQueuedReplySessionActivity(params: {
       }
     },
   };
-  // This queue/steering branch has no later durable command before returning.
   await withSessionActor(
     params.target,
     { assertCurrent, assertReadable: assertCurrent },
@@ -60,7 +58,6 @@ async function commitQueuedReplySessionActivity(params: {
   );
 }
 
-/** Keep queued/steered activity and its in-memory session projection at one write boundary. */
 export async function touchQueuedReplySessionActivity(
   params: Pick<
     RunReplyAgentParams,
@@ -73,16 +70,12 @@ export async function touchQueuedReplySessionActivity(
   if (opts?.internalEventExecution || !activeSessionEntry || !activeSessionStore || !sessionKey) {
     return;
   }
-  // Keep the in-memory snapshot aligned with the pending-reset write boundary.
   const updatedAt = activeSessionEntry.updatedAt === 0 ? 0 : Date.now();
   if (storePath) {
     await commitQueuedReplySessionActivity({
       target: { agentId: followupRun.run.agentId, storePath, sessionKey },
       expected: activeSessionEntry,
       updatedAt,
-      assertCurrent: () => {
-        followupRun.operatorAuthority?.assertCurrent();
-      },
       onCommittedEntry: (entry) => {
         onCommittedEntry(entry);
         if (entry) {

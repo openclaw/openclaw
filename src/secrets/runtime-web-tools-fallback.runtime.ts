@@ -1,9 +1,43 @@
-/** Lazy fallback provider discovery for web-tool secret metadata. */
-import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
-import { resolvePluginWebSearchProviders } from "../plugins/web-search-providers.runtime.js";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import {
+  getOfficialExternalPluginCatalogEntry,
+  getOfficialExternalPluginCatalogManifest,
+} from "../plugins/official-external-plugin-catalog.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
+import { resolvePluginWebFetchProvidersAsync } from "../plugins/web-fetch-providers.runtime.js";
+import { resolvePluginWebSearchProvidersAsync } from "../plugins/web-search-providers.runtime.js";
 
-/** Lazy-loaded provider discovery fallback used when public artifacts cannot prove the surface. */
+function isUnselectedKeylessSearchPlugin(record: PluginManifestRecord, selected: string) {
+  const ids = record.contracts?.webSearchProviders;
+  if (!record.trustedOfficialInstall || !ids?.length) {
+    return false;
+  }
+  const entry = getOfficialExternalPluginCatalogEntry(record.id);
+  const keylessIds =
+    entry && getOfficialExternalPluginCatalogManifest(entry)?.keylessWebSearchProviderIds;
+  return ids.every(
+    (id) => normalizeLowercaseStringOrEmpty(id) !== selected && keylessIds?.includes(id),
+  );
+}
+
+function resolveSearchCredentials(
+  params: Parameters<typeof resolvePluginWebSearchProvidersAsync>[0],
+) {
+  const records = params.manifestRecords;
+  if (!records || params.onlyPluginIds || params.origin || getPluginRuntimeGenerationRegistry()) {
+    return resolvePluginWebSearchProvidersAsync(params);
+  }
+  const selected = normalizeLowercaseStringOrEmpty(params.config?.tools?.web?.search?.provider);
+  const candidates = records.filter((record) => !isUnselectedKeylessSearchPlugin(record, selected));
+  return resolvePluginWebSearchProvidersAsync(
+    candidates.length === records.length
+      ? params
+      : { ...params, onlyPluginIds: candidates.map(({ id }) => id) },
+  );
+}
+
 export const runtimeWebToolsFallbackProviders = {
-  resolvePluginWebFetchProviders,
-  resolvePluginWebSearchProviders,
+  resolvePluginWebFetchProviders: resolvePluginWebFetchProvidersAsync,
+  resolvePluginWebSearchProviders: resolveSearchCredentials,
 };

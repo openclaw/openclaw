@@ -10,7 +10,7 @@ import {
   stripGatewayServiceMarkerEnv,
   withOwnedManagedUpdateEnv,
 } from "../cli/update-cli/update-command-service-env.js";
-import type { TriageUpdateFailure } from "../commands/triage-update.js";
+import { writeTriageUpdateFailure, type TriageUpdateFailure } from "../commands/triage-update.js";
 import { resolveGatewayInstallEntrypoint } from "../daemon/gateway-entrypoint.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
@@ -21,7 +21,6 @@ import { resolveOsHomeDir } from "./home-dir.js";
 import { installationTargetEnv, resolveInstallationTarget } from "./installation-target-context.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import { UPDATE_RUN_ID_ENV } from "./update-control-plane-sentinel.js";
-import { writeTriageUpdateFailure } from "./update-failure-report-artifact.js";
 
 export type UpdateTriageTarget = {
   root?: string;
@@ -66,18 +65,18 @@ const triageReportPathsSchema = z.object({
 const TRIAGE_OUTPUT_HINT =
   "See the Gateway host command output for saved diagnostics and the installation-specific openclaw triage command.";
 
-/** Capture the interactive handoff before replacement; invoke it after native cleanup releases. */
 export async function prepareUpdateFailureTriage(params: {
   mode: "interactive" | "json" | "non-interactive";
   runtime: RuntimeEnv;
   invocationCwd?: string;
+  operatorEnv?: NodeJS.ProcessEnv;
 }): Promise<(invocation: UpdateTriageInvocation) => Promise<UpdateTriageResult>> {
   const { mode, runtime } = params;
   if (mode !== "interactive") {
     return (invocation) => runUpdateFailureTriage({ ...invocation, mode, runtime });
   }
   const invocationCwd = params.invocationCwd ?? tryProcessCwd();
-  const operatorEnv = resolveServiceRefreshEnv(process.env, invocationCwd);
+  const operatorEnv = resolveServiceRefreshEnv(params.operatorEnv ?? process.env, invocationCwd);
   const operatorHome = resolveOsHomeDir(operatorEnv);
   const { triageCommand } = await import("../commands/triage.js");
   const prepared: PreparedTriage = {
@@ -91,7 +90,6 @@ export async function prepareUpdateFailureTriage(params: {
   return (invocation) => runPreparedUpdateFailureTriage(invocation, prepared);
 }
 
-/** Fresh-CLI diagnostics for callers that do not own an interactive repair terminal. */
 export async function runUpdateFailureTriage(
   params: UpdateTriageInvocation & DiagnosticTriage,
 ): Promise<UpdateTriageResult> {
@@ -111,8 +109,6 @@ async function runPreparedUpdateFailureTriage(
       ? resolveServiceRefreshEnv(params.target.env, prepared.invocationCwd)
       : { ...params.target.env };
   const installationTarget = resolveInstallationTarget(targetEnv);
-  // Executables and authentication belong to the operator; selectors belong to
-  // the latest owned Gateway target, which can change during package replacement.
   const env: NodeJS.ProcessEnv = {
     ...stripGatewayServiceMarkerEnv(
       prepared.mode === "interactive"
@@ -134,8 +130,6 @@ async function runPreparedUpdateFailureTriage(
   try {
     let stdout = "";
     if (prepared.mode === "interactive") {
-      // Replacement can remove cwd; inaccessible state must not prevent the
-      // repair agent from using the operator's already-captured OS home.
       let cwd = prepared.invocationCwd;
       if (cwd) {
         try {
@@ -239,7 +233,6 @@ async function runPreparedUpdateFailureTriage(
     if (!isCurrent()) {
       return { status: "cancelled" };
     }
-    // Restart notices reach model context; executable paths stay in local output.
     let hint = `${prepared.mode === "interactive" ? "Triage completed." : "Triage diagnostics saved; no repair agent was started."} ${TRIAGE_OUTPUT_HINT}`;
     if (prepared.mode === "json") {
       const report = triageReportPathsSchema.parse(JSON.parse(stdout));

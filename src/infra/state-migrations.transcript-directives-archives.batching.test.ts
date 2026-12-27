@@ -255,7 +255,6 @@ describe("canonical transcript archive batch transactions", () => {
     expect(result.rewrittenArchives).toBe(0);
     expect(result.warnings[0]).toContain("Missing 35 canonical transcript archive file(s)");
     expect(f.hashes()).toEqual(before);
-    // Each batch and completion writes once, checking authority on entry and before commit.
     expect(f).toMatchObject({ progress: '{"phase":"complete"}', transactions: 3, checks: 6 });
   });
 
@@ -266,7 +265,7 @@ describe("canonical transcript archive batch transactions", () => {
         "UPDATE session_transcript_archives SET archive_sha256 = 'invalid' WHERE session_id = 's00002'",
       )
       .run();
-    await expect(f.migrate()).rejects.toThrow(/archive-2\.jsonl.*is corrupt/);
+    await expect(f.migrate()).rejects.toThrow(/is corrupt \[.*archive-2\.jsonl/);
     expect(f).toMatchObject({ progress: "start", transactions: 0 });
   });
 

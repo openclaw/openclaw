@@ -1,0 +1,188 @@
+import {
+  MAILBOX_MAX_WAIT_SECONDS,
+  parseStatement,
+  type AuthorityEvent,
+  type MailboxMessage,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
+import type { OpenClawIdAuthority, RedemptionSender } from "./authority.js";
+import type { DiscoveryClient } from "./discovery-client.js";
+
+const BACKOFF_INITIAL_MS = 5_000;
+const BACKOFF_MAX_MS = 60_000;
+
+export type MailboxSink = {
+  submit: (statement: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  redeem: (
+    redemption: unknown,
+    sender: RedemptionSender,
+  ) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  redeemNode: (redemption: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  memberBrowserRequest?: (message: MailboxMessage) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  saveCursor: (cursor: string) => Promise<void>;
+};
+
+type ReaderLogger = { info: (message: string) => void; warn: (message: string) => void };
+
+export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): MailboxSink {
+  return {
+    submit: (statement) => owner.submit(statement, "mailbox"),
+    redeem: (redemption, sender) => owner.redeem(redemption, sender),
+    redeemNode: (redemption) => owner.redeemNode(redemption),
+    memberBrowserRequest: (message) => owner.memberBrowserRequest(message),
+    saveCursor: (cursor) => owner.recordDiscovery({ mailbox_cursor: cursor }, clawId),
+  };
+}
+
+export async function applyMailboxMessage(
+  message: MailboxMessage,
+  sink: Pick<MailboxSink, "submit" | "redeem" | "redeemNode" | "memberBrowserRequest">,
+  settle: (result: AuthorityAccepted | AuthorityRefusal) => Promise<void> = async () => {},
+  signal?: AbortSignal,
+): Promise<Array<AuthorityAccepted | AuthorityRefusal>> {
+  const payload = message.payload;
+  const results: Array<AuthorityAccepted | AuthorityRefusal> = [];
+  const record = async (result: AuthorityAccepted | AuthorityRefusal) => {
+    results.push(result);
+    await settle(result);
+  };
+  if (payload.kind === "invite_redemption") {
+    if (message.from.account_id === null) {
+      await record({
+        ok: false,
+        code: "audience_mismatch",
+        detail: "redeeming account is not the invite audience",
+      });
+      return results;
+    }
+    await record(
+      await sink.redeem(payload.redemption, {
+        account_id: message.from.account_id,
+        email: message.from.email,
+        display_name: message.from.display_name,
+        location_hint: message.location_hint,
+      }),
+    );
+  } else if (payload.kind === "member_browser_request" && sink.memberBrowserRequest) {
+    await record(await sink.memberBrowserRequest(message));
+  } else if (payload.kind === "node_redemption") {
+    await record(await sink.redeemNode(payload.redemption));
+  } else if (payload.kind === "member_recovery") {
+    const parsed = parseStatement(payload.statement, "MembershipChange");
+    if (!parsed.ok || parsed.statement.body.target.op !== "add_member_device") {
+      await record({
+        ok: false,
+        code: "unsupported",
+        detail: "member recovery adds only a member browser",
+      });
+    } else {
+      await record(await sink.submit(parsed.statement));
+    }
+  } else if (payload.kind === "revocation") {
+    await record(await sink.submit(payload.revocation));
+  } else if (payload.kind === "root_statement") {
+    for (const statement of payload.statements) {
+      if (signal?.aborted) {
+        break;
+      }
+      await record(await sink.submit(statement));
+    }
+  } else {
+    await record({
+      ok: false,
+      code: "unsupported",
+      detail: `mailbox kind ${payload.kind} is not for the Gateway`,
+    });
+  }
+  return results;
+}
+
+export function startMailboxReader(params: {
+  clawId: string;
+  client: DiscoveryClient;
+  sink: MailboxSink;
+  cursor: string | null;
+  onEffects: (events: AuthorityEvent[]) => Promise<void>;
+  onRefused?: (message: MailboxMessage, refusal: AuthorityRefusal) => Promise<void>;
+  onConnected?: () => void;
+  log: ReaderLogger;
+}) {
+  const controller = new AbortController();
+  let cursor = params.cursor;
+  const loop = async () => {
+    let backoff = BACKOFF_INITIAL_MS;
+    let connected = false;
+    while (!controller.signal.aborted) {
+      try {
+        const batch = await params.client.receiveMail(
+          params.clawId,
+          cursor,
+          MAILBOX_MAX_WAIT_SECONDS,
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (!connected) {
+          connected = true;
+          params.onConnected?.();
+        }
+        for (const message of batch.messages) {
+          if (controller.signal.aborted) {
+            return;
+          }
+          await applyMailboxMessage(
+            message,
+            params.sink,
+            async (result) => {
+              if (!result.ok) {
+                const detail =
+                  message.payload.kind === "invite_redemption" && result.code === "invite_used"
+                    ? `: ${result.detail}`
+                    : "";
+                params.log.warn(
+                  `openclaw-id: mailbox ${message.payload.kind} refused (${result.code})${detail}`,
+                );
+                await params
+                  .onRefused?.(message, result)
+                  .catch((error: unknown) =>
+                    params.log.warn(
+                      `openclaw-id: mailbox refusal handling failed: ${String(error)}`,
+                    ),
+                  );
+              }
+              if (result.ok) {
+                await params.onEffects(result.events);
+              }
+            },
+            controller.signal,
+          );
+        }
+        if (batch.messages.length > 0 && !controller.signal.aborted) {
+          await params.client.ackMail(params.clawId, batch.cursor);
+          await params.sink.saveCursor(batch.cursor);
+        }
+        cursor = batch.cursor;
+        backoff = BACKOFF_INITIAL_MS;
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        connected = false;
+        params.log.warn(
+          `openclaw-id: mailbox read failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, backoff).unref();
+        });
+        backoff = Math.min(BACKOFF_MAX_MS, backoff * 2);
+      }
+    }
+  };
+  void loop();
+  return {
+    stop(): void {
+      controller.abort();
+    },
+  };
+}

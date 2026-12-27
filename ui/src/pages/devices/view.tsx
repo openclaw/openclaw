@@ -8,19 +8,40 @@ import {
   isPending,
   latest,
   Loading,
+  Show,
   omit,
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
+import {
+  ALL_SSH_MACHINES,
+  matchesDeniedSshNode,
+  sshNodeId,
+} from "../../../../src/shared/ssh-nodes.js";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsRow, SettingsSection, SettingsPage } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsEmpty,
+  SettingsRow,
+  SettingsSection,
+  SettingsPage,
+  SettingsLoadingSkeleton,
+} from "../../components/solid/settings-ui.tsx";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
-import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import "../../styles/devices.css";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
 import { ExecApprovals, resolveExecApprovalsState } from "./view-exec-approvals.tsx";
 import { DeviceInventory } from "./view-inventory-readiness.tsx";
-import { resolveConfigAgents, resolveNodeTargets } from "./view-shared.tsx";
+import {
+  agentDisplayName,
+  PolicyActionRow,
+  PolicyFailure,
+  readAllowedSshMachines,
+  resolveConfigAgents,
+  resolveNodeTargets,
+} from "./view-shared.tsx";
 import type { DevicesProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerDevicesEnglish);
@@ -32,30 +53,42 @@ export function DevicesView(props: DevicesProps) {
   );
   return (
     <SettingsPage wide={true}>
-      <>
+      {}
+      <Show when={props.initialInventoryReady} fallback={<SettingsLoadingSkeleton />}>
         {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
-          <div class="callout info" role="note">
+          <InlineAlert tone="info" role="note">
             {t(
-              !props.canManagePairing && !props.canAdmin
-                ? "devices.readOnly.pairingAndAdminRequired"
-                : !props.canManagePairing
-                  ? "devices.readOnly.pairingRequired"
-                  : "devices.readOnly.adminRequired",
+              props.roleAllowsAdmin === true
+                ? "devices.readOnly.browserPairingRequired"
+                : !props.canManagePairing && !props.canAdmin
+                  ? "devices.readOnly.pairingAndAdminRequired"
+                  : !props.canManagePairing
+                    ? "devices.readOnly.pairingRequired"
+                    : "devices.readOnly.adminRequired",
             )}
-          </div>
+          </InlineAlert>
         ) : undefined}
-        {props.devicesError ? (
-          <div class="callout danger" role="alert">
-            {props.devicesError}
-          </div>
-        ) : undefined}
-        {props.lastError ? (
-          <div class="callout danger" role="alert">
-            {props.lastError}
-          </div>
-        ) : undefined}
+        <For
+          each={[
+            props.devicesError,
+            props.devicesLoadError,
+            props.lastError,
+            props.nodesLoadError,
+          ].filter(Boolean)}
+        >
+          {(error) => (
+            <InlineAlert tone="danger" role="alert">
+              {error}
+            </InlineAlert>
+          )}
+        </For>
         <DeviceInventory {...props} />
-        <PolicyRead read={props.execApprovalsRead} onRetry={() => props.onLoadExecApprovals()}>
+        <PolicyRead
+          read={props.execApprovalsRead}
+          title={t("devices.execApprovals.title")}
+          failure={t("devices.execApprovals.loadFailed")}
+          onRetry={() => props.onLoadExecApprovals()}
+        >
           {(pending) => (
             <ExecApprovals
               {...approvalsState()}
@@ -64,7 +97,12 @@ export function DevicesView(props: DevicesProps) {
             />
           )}
         </PolicyRead>
-        <PolicyRead read={props.configRead} onRetry={() => props.onLoadConfig()}>
+        <PolicyRead
+          read={props.configRead}
+          title={t("devices.binding.execNodeBinding")}
+          failure={t("devices.binding.loadFailed")}
+          onRetry={() => props.onLoadConfig()}
+        >
           {(pending) => (
             <Bindings
               {...bindingState()}
@@ -73,25 +111,28 @@ export function DevicesView(props: DevicesProps) {
             />
           )}
         </PolicyRead>
-      </>
+      </Show>
     </SettingsPage>
   );
 }
 
 function PolicyRead(props: {
   read: DevicePolicyRead;
+  title: string;
+  failure: string;
   onRetry: () => void;
   children: (pending: Accessor<boolean>) => JSX.Element;
 }) {
   return (
     <Errored
       fallback={(error) => (
-        <div class="callout danger" role="alert">
-          {String(error())}
-          <button class="btn" onClick={() => props.onRetry()}>
-            {t("common.retry")}
-          </button>
-        </div>
+        <SettingsSection title={props.title}>
+          <PolicyFailure
+            title={props.failure}
+            message={formatUiError(error())}
+            onRetry={props.onRetry}
+          />
+        </SettingsSection>
       )}
     >
       <Loading on={props.read.scope()} fallback={props.children(() => true)}>
@@ -122,42 +163,40 @@ function resolveBindingsState(input: DevicesProps) {
 
 function Bindings(props: BindingState) {
   const supportsBinding = () => props.nodes.length > 0;
-  const saveButton = (
-    <button
-      class="btn"
-      disabled={!props.connected || props.disabled || !props.configDirty}
-      onClick={() => props.onSaveBindings()}
+  const nodesPending = () => props.loading && props.inventory.length === 0;
+  const hasBinding = () =>
+    props.defaultBinding !== null || props.agents.some((agent) => agent.binding !== null);
+  return (
+    <SettingsSection
+      title={t("devices.binding.execNodeBinding")}
+      description={t("devices.binding.execNodeBindingSubtitle")}
     >
-      {props.configSaving ? t("common.saving") : t("common.save")}
-    </button>
-  );
-  const rows = (
-    <>
-      {props.connected && !props.canAdmin ? (
-        <SettingsRow title={t("devices.readOnly.adminRequired")} />
-      ) : undefined}
       {props.configFormMode === "raw" ? (
-        <SettingsRow title={t("devices.binding.formModeHint")} />
+        <PolicyActionRow description={t("devices.binding.formModeHint")} />
       ) : undefined}
       {!props.ready ? (
-        <SettingsRow
-          title={t("devices.binding.loadConfigHint")}
-          control={
-            <button
-              class="btn"
-              disabled={!props.connected || props.configLoading}
-              onClick={() => props.onLoadConfig()}
-            >
-              {props.configLoading ? t("common.loading") : t("common.loadConfig")}
+        props.configLoading ? (
+          <SettingsLoadingSkeleton rows={1} />
+        ) : (
+          <PolicyActionRow description={t("devices.binding.loadConfigHint")}>
+            <button class="btn" disabled={!props.connected} onClick={() => props.onLoadConfig()}>
+              {t("common.loadConfig")}
             </button>
-          }
-        />
+          </PolicyActionRow>
+        )
+      ) : !supportsBinding() && !hasBinding() ? (
+        nodesPending() ? (
+          <SettingsLoadingSkeleton rows={1} />
+        ) : (
+          <SettingsEmpty message={t("devices.binding.noNodes")} />
+        )
       ) : (
         <>
           <SettingsRow
+            setting="tools.exec.node"
             title={t("devices.binding.defaultBinding")}
             description={
-              supportsBinding() ? (
+              supportsBinding() || nodesPending() ? (
                 t("devices.binding.defaultBindingHint")
               ) : (
                 <>
@@ -172,36 +211,16 @@ function Bindings(props: BindingState) {
           </For>
         </>
       )}
-    </>
-  );
-  return (
-    <SettingsSection
-      title={t("devices.binding.execNodeBinding")}
-      description={t("devices.binding.execNodeBindingSubtitle")}
-      actions={saveButton}
-    >
-      {rows}
     </SettingsSection>
   );
 }
 
 function AgentBinding(props: BindingState & { agent: BindingAgent }) {
-  const bindingValue = () => props.agent.binding ?? "__default__";
-  const label = () =>
-    props.agent.name?.trim() ? `${props.agent.name} (${props.agent.id})` : props.agent.id;
   return (
     <SettingsRow
-      title={label()}
-      description={
-        <>
-          {props.agent.isDefault ? t("devices.binding.defaultAgent") : t("devices.binding.agent")} ·
-          {bindingValue() === "__default__"
-            ? t("devices.binding.usesDefault", {
-                node: props.defaultBinding ?? t("devices.binding.any"),
-              })
-            : t("devices.binding.override", { node: props.agent.binding ?? "" })}
-        </>
-      }
+      setting={`devices.agentBinding.${props.agent.id}`}
+      title={agentDisplayName(props.agent)}
+      description={props.agent.isDefault ? t("devices.binding.defaultAgent") : undefined}
       control={<BindingSelect {...props} agent={props.agent} />}
     />
   );
@@ -212,19 +231,36 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
   const sentinel = () => (isDefault() ? "" : "__default__");
   const selected = () =>
     isDefault() ? (props.defaultBinding ?? "") : (props.agent?.binding ?? "__default__");
+  const inventory = createMemo(() => {
+    const allowed = props.agent?.allowedSsh;
+    return allowed
+      ? props.inventory.filter(
+          (node) => !node.nodeId.startsWith("ssh:") || allowed.has(node.nodeId),
+        )
+      : props.inventory;
+  });
+  const denied = createMemo(() => props.inventory.filter((node) => !inventory().includes(node)));
+  const defaultUnavailable = () => {
+    const binding = props.defaultBinding;
+    return binding?.startsWith("ssh:")
+      ? !targets().some((node) => node.id === binding)
+      : Boolean(binding && matchesDeniedSshNode(inventory(), denied(), binding));
+  };
+  const targets = createMemo(() =>
+    props.agent?.allowedSsh ? resolveNodeTargets(inventory(), ["system.run"]) : props.nodes,
+  );
   const options = createMemo(() => {
     const value = selected();
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        // Resolve the complete inventory before capability filtering, just like exec.
-        resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
-      } catch {
-        // Unknown and ambiguous references stay visible without changing configuration.
-      }
+        if (!matchesDeniedSshNode(inventory(), denied(), value)) {
+          resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+        }
+      } catch {}
     }
-    const result = props.nodes.map((node) => ({
-      ...node,
+    const result = targets().map((node) => ({
+      label: node.label,
       id: node.id === resolvedId ? value : node.id,
       disabled: false,
     }));
@@ -242,7 +278,7 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     <SettingsSelect
       aria-label={t(isDefault() ? "devices.binding.node" : "devices.binding.binding")}
       value={selected()}
-      disabled={props.disabled || (props.nodes.length === 0 && selected() === sentinel())}
+      disabled={props.disabled || (targets().length === 0 && selected() === sentinel())}
       onChange={(event) => {
         const value = event.currentTarget.value.trim();
         if (props.agent === null) {
@@ -254,7 +290,13 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
       options={[
         {
           value: sentinel(),
-          label: t(isDefault() ? "devices.binding.anyNode" : "devices.binding.useDefault"),
+          label: isDefault()
+            ? t("devices.binding.anyNode")
+            : t("devices.binding.useDefaultValue", {
+                node: defaultUnavailable()
+                  ? t("devices.binding.unavailable")
+                  : (props.defaultBinding ?? t("devices.binding.anyNode")),
+              }),
         },
         ...options().map((node) => ({
           value: node.id,
@@ -267,11 +309,16 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
 }
 
 function resolveAgentBindings(config: Record<string, unknown> | null) {
+  const allowedSsh = (agent?: Record<string, unknown>) => {
+    const allowed = readAllowedSshMachines(config, agent);
+    return allowed.includes(ALL_SSH_MACHINES) ? undefined : new Set(allowed.map(sshNodeId));
+  };
   const fallbackAgent = {
     id: "main",
     name: undefined,
     isDefault: true,
     binding: null,
+    allowedSsh: allowedSsh(),
   };
   if (!config) {
     return { defaultBinding: null, agents: [fallbackAgent] };
@@ -288,6 +335,7 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
       name: entry.name,
       isDefault: entry.isDefault,
       binding: normalizeNullableString(execEntry.node),
+      allowedSsh: allowedSsh(entry.record),
     };
   });
 

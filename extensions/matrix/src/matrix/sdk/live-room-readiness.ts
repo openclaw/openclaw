@@ -36,17 +36,13 @@ export async function withMatrixLiveEncryptedRoom<T>(
   const active = (async () => {
     signal.throwIfAborted();
     params.assertActive();
-    // Initialization belongs to the generation; this waiter's cancellation
-    // must not cancel initialization needed by a sibling.
     await params.initializeCrypto();
     signal.throwIfAborted();
     params.assertActive();
     return await probeMatrixLiveEncryptedRoom({ ...params, signal });
   })();
-  // QA owns the admitted callback; joining only readiness avoids a stop/operation self-join.
   params.operations.add(active);
   void active.finally(() => params.operations.delete(active)).catch(noop);
-  // STOPPED ends the caller's wait, not the owned non-abortable probe.
   const stopped = createDeferred<never>();
   const onSyncState = (state: MatrixSyncState | null) => {
     if (state === "STOPPED") {
@@ -65,7 +61,7 @@ export async function withMatrixLiveEncryptedRoom<T>(
     params.emitter.off("sync.state", onSyncState);
   }
   assertCurrent();
-  return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent));
+  return await withMatrixSendCurrentness(owner, assertCurrent, () => run(assertCurrent), signal);
 }
 
 async function probeMatrixLiveEncryptedRoom(
@@ -103,23 +99,21 @@ async function probeMatrixLiveEncryptedRoom(
           room != null &&
           params.client.getRoom(params.roomId) === room &&
           room.getMyMembership() === "join" &&
-          room.hasEncryptionStateEvent() &&
           crypto != null &&
           params.client.getCrypto() === crypto
         );
       };
       if (isCurrent() && crypto) {
-        // This SDK probe is not abortable. The client owns it through settlement;
-        // a canceled waiter must not let shutdown destroy its crypto backend.
         const encrypted = await crypto.isEncryptionEnabledInRoom(params.roomId);
         assertActive();
         if (!isCurrent()) {
           continue;
         }
-        if (encrypted) {
+        const isEncrypted = () => encrypted || room?.hasEncryptionStateEvent() === true;
+        if (isEncrypted()) {
           return () => {
             assertActive();
-            if (!isCurrent()) {
+            if (!isCurrent() || !isEncrypted()) {
               throw new Error("Matrix live encrypted room changed before dispatch; retry the send");
             }
           };

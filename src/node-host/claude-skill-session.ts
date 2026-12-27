@@ -22,7 +22,6 @@ import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { materializeSkillResources } from "../skills/runtime/resources.js";
 
-/** The local MCP endpoint is a transport proxy only; no library, profile, or admin access. */
 export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCommandIo) {
   const frames = io.frames;
   if (!frames) {
@@ -110,15 +109,11 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
       artifacts = await materializeSkillResources(init.resources, assertCurrent);
       assertCurrent();
     }
-    // Claude's native Read permission covers the project plus --add-dir roots.
-    // Expose only verified resources, never the separate MCP configuration file.
     const argv: string[] = artifacts ? ["--add-dir", artifacts.directory] : [];
     const workshop = init.workshop;
     if (workshop) {
       directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-skills-"));
       assertCurrent();
-      // An unguessable local route prevents unrelated browser traffic; the
-      // Gateway's exact pending invocation remains the privileged effect owner.
       const route = `/mcp/${randomUUID()}`;
       server = http.createServer((req, res) => {
         void (async () => {
@@ -149,7 +144,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
             return {
               tools: [
                 {
-                  name: "skill_workshop",
+                  name: "skill_library",
                   description: workshop.description,
                   inputSchema: { ...workshop.inputSchema, type: "object" as const },
                 },
@@ -158,8 +153,8 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
           });
           mcp.setRequestHandler("tools/call", async (request) => {
             assertCurrent();
-            if (request.params.name !== "skill_workshop" || pending.size >= 8) {
-              throw new Error("Only this turn's Skill Workshop is available.");
+            if (request.params.name !== "skill_library" || pending.size >= 8) {
+              throw new Error("Only this turn's Skill Library is available.");
             }
             const id = randomUUID();
             const call = createDeferredCore<CallToolResult>();
@@ -222,9 +217,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
         { mode: 0o600, flag: "wx" },
       );
       assertCurrent();
-      // Only this host-controlled tool may skip Claude's prompt. Native tools
-      // retain the node's existing execution and permission policy.
-      argv.push("--mcp-config", configPath, "--allowedTools", "mcp__openclaw__skill_workshop");
+      argv.push("--mcp-config", configPath, "--allowedTools", "mcp__openclaw__skill_library");
     }
     return {
       argv,

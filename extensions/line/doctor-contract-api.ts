@@ -1,4 +1,3 @@
-// Line doctor contract owns the pre-drain webhook spool upgrade migration.
 import type {
   PluginDoctorChannelIngressQueueAccess,
   PluginDoctorStateMigration,
@@ -9,9 +8,6 @@ import { countLegacySpoolRows, migrateLineLegacySpoolRows } from "./src/webhook-
 
 const LINE_CHANNEL_ID = "line";
 
-/** Pre-drain rows can outlive the account config that admitted them, so the sweep
- *  enumerates accounts from the host's queue lane instead of the config; a host
- *  without the lane fails visibly rather than silently skipping the migration. */
 function lineSpoolQueueAccess(
   context: PluginDoctorStateMigrationContext,
 ): PluginDoctorChannelIngressQueueAccess {
@@ -24,11 +20,11 @@ function lineSpoolQueueAccess(
   return access;
 }
 
-/** Doctor-owned upgrade migration for pre-drain (#109655) webhook spool rows. */
 export const stateMigrations: PluginDoctorStateMigration[] = [
   {
     id: "line-pre-drain-spool-rows",
     label: "LINE pre-drain webhook spool rows",
+    collectBackupResources: () => [],
     async detectLegacyState(params) {
       const spool = lineSpoolQueueAccess(params.context);
       const preview: string[] = [];
@@ -51,9 +47,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         ...Object.keys(lineConfig?.accounts ?? {}),
         ...(lineConfig ? ["default"] : []),
       ]);
-      // The mutable lane exists only inside the host's exclusive repair section. A host
-      // that reaches this phase without it must fail visibly rather than report success
-      // over rows it never rewrote.
       const openForMigration = spool.openChannelIngressQueue;
       if (!openForMigration) {
         throw new Error(
@@ -80,10 +73,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
             result.reconciled > 0
               ? `, ${result.reconciled} already settled under the current ID`
               : "";
-          // "queued", not "delivered": the migration admits rows to the canonical
-          // queue, and the drain dispatches them. For an account the operator has
-          // since removed there is no provider to drain it, so the row waits rather
-          // than being delivered - say so instead of implying it already went out.
           const configured = configuredAccountIds.has(accountId);
           const dispatchNote = configured
             ? ""

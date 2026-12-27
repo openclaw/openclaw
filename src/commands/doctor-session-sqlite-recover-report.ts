@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
+import { readErrorName } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   readMigrationArtifactIdentity,
@@ -21,6 +22,7 @@ import {
   resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
@@ -67,7 +69,6 @@ const CANONICAL_AGENT_INDEX_NAMES = getCanonicalSqliteNamedIndexContracts(
   OPENCLAW_AGENT_SCHEMA_SQL,
 ).map((index) => index.name);
 
-/** Restores the latest failed migration run and validates only selected manifest targets. */
 export async function recoverDoctorSessionSqliteTargets(params: {
   env: NodeJS.ProcessEnv;
   targets: readonly SessionStoreTarget[];
@@ -216,7 +217,6 @@ export async function recoverDoctorSessionSqliteTargets(params: {
   return report;
 }
 
-/** Explicit recovery can acknowledge a same-path copy without granting archive disposal. */
 function rebindRestoredLegacyRegistries(
   inventory: ReturnType<typeof collectRecoveryInventory> | undefined,
   targets: readonly SessionSqliteMigrationTargetInput[],
@@ -284,7 +284,6 @@ function rebindRestoredLegacyRegistries(
         continue;
       }
     } catch {
-      // Normal historical discovery reports the original refusal without changing its receipt.
       continue;
     }
     for (const run of new Set(refs.map((ref) => ref.run))) {
@@ -308,7 +307,6 @@ async function recoverCorruptSqliteTargets(
 ): Promise<DoctorSessionSqliteTargetReport[]> {
   const reports: DoctorSessionSqliteTargetReport[] = [];
   for (const target of targets) {
-    // A prior repair may have yielded or lost its lease; later targets can rename files.
     maintenance.assertOwned();
     const databaseOptions = resolveTargetSqliteOptions(target, env);
     const sqlitePath = resolveOpenClawAgentSqlitePath(databaseOptions);
@@ -333,7 +331,13 @@ async function recoverCorruptSqliteTargets(
     if (inspection.ok) {
       continue;
     }
-    if (hasDatabase && !isSqliteCorruptionError(inspection.error)) {
+    if (
+      hasDatabase &&
+      !isSqliteCorruptionError(inspection.error) &&
+      !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
+        readErrorName(inspection.error),
+      )
+    ) {
       reports.push(
         createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),
       );
@@ -370,8 +374,9 @@ async function repairCanonicalIndexesForRecovery(
   maintenance: OpenClawStateLeaseContext,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
+    // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
     await migrateOpenClawAgentDatabaseForMaintenance(
-      { agentId: databaseOptions.agentId, pathname: sqlitePath },
+      { agentId: databaseOptions.agentId, pathname: sqlitePath, integrityCheck: "full" },
       maintenance,
     );
     maintenance.assertOwned();
@@ -387,8 +392,6 @@ async function repairCanonicalIndexesForRecovery(
     }
     return { ok: true };
   } catch (error) {
-    // A refused or failed index repair does not authorize replacing the data.
-    // Keep the source available for the owning build or a later maintenance attempt.
     return { error, ok: false };
   }
 }
@@ -410,8 +413,6 @@ function inspectSqliteForRecovery(
       fs.copyFileSync(sourcePath, inspectionFilePath, fs.constants.COPYFILE_EXCL);
       fs.chmodSync(inspectionFilePath, 0o600);
     }
-    // Writable inspection of the disposable copy lets SQLite roll back a hot
-    // journal without changing the original forensic file set.
     database = openNodeSqliteDatabase(inspectionPath);
     database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
     database.exec("PRAGMA trusted_schema = OFF;");
@@ -423,9 +424,7 @@ function inspectSqliteForRecovery(
         ftsOnly = Boolean(
           classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
         );
-      } catch {
-        // An unreadable file is never eligible for derived-index repair.
-      }
+      } catch {}
     }
   }
   try {
@@ -474,21 +473,6 @@ function createRecoverInspectionFailureTargetReport(
     message: `${sqlitePath}: ${String(error)}`,
   });
   return report;
-}
-
-function isSqliteCorruptionError(error: unknown): boolean {
-  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
-    return true;
-  }
-  const message = String(error).toLowerCase();
-  return (
-    message.includes("database disk image is malformed") ||
-    message.includes("not a database") ||
-    message.includes("sqlite quick_check failed") ||
-    message.includes("sqlite integrity_check failed") ||
-    message.includes("sqlite foreign_key_check failed")
-  );
 }
 
 function isCanonicalAgentIndexCorruptionError(error: unknown): boolean {

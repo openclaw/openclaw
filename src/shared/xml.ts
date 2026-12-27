@@ -7,7 +7,6 @@ export function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-// Decode ampersands last so nested entity escapes remain literal.
 export function decodeXml(value: string): string {
   return value
     .replaceAll("&lt;", "<")

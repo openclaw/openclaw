@@ -5,13 +5,12 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import type { GeneratedImageAsset, ImageGenerationSourceImage } from "./types.js";
+import type { GeneratedImageAsset, ImageGenerationSourceImage } from "./asset-types.js";
 
 const DEFAULT_IMAGE_MIME_TYPE = "image/png";
 const DEFAULT_IMAGE_FILE_PREFIX = "image";
 const INLINE_IMAGE_JSON_RESPONSE_ENVELOPE_BYTES = 1024 * 1024;
 
-/** Result of conservative image MIME sniffing for provider responses. */
 export type ImageMimeTypeDetection = {
   mimeType: string;
   extension: string;
@@ -47,7 +46,6 @@ function throwMalformedImageResponse(message: string | undefined): never | undef
   return undefined;
 }
 
-/** Maps an image MIME type to a stable filename extension. */
 export function imageFileExtensionForMimeType(
   mimeType: string | undefined,
   fallback = "png",
@@ -66,8 +64,6 @@ export function imageFileExtensionForMimeType(
   return slashIndex >= 0 ? normalized.slice(slashIndex + 1) || fallback : fallback;
 }
 
-// Lightweight magic-byte sniffing for providers that omit mime_type. Keep this
-// conservative so unknown formats still use the configured default mime type.
 export function sniffImageMimeType(
   buffer: Buffer,
   fallbackMimeType = DEFAULT_IMAGE_MIME_TYPE,
@@ -109,7 +105,6 @@ export function toImageDataUrl(params: {
   return `data:${mimeType};base64,${params.buffer.toString("base64")}`;
 }
 
-/** Prefer a supplied image URL; inline bytes only when no URL is available. */
 export function resolveImageSourceUrl(
   image: { url?: string; buffer?: Buffer; mimeType?: string } | undefined,
   missingDataMessage: string,
@@ -127,9 +122,7 @@ export function resolveImageSourceUrl(
   return toImageDataUrl({ buffer: image.buffer, mimeType: image.mimeType });
 }
 
-export function parseImageDataUrl(
-  dataUrl: string,
-): { mimeType: string; base64: string } | undefined {
+function readImageDataUrlParts(dataUrl: string) {
   const match = dataUrl.match(/^data:(image\/[^;,]+)(?:;[^,]*)?;base64,(.+)$/is);
   if (!match) {
     return undefined;
@@ -139,15 +132,23 @@ export function parseImageDataUrl(
   if (!mimeType || !base64) {
     return undefined;
   }
-  const canonicalBase64 = canonicalizeBase64(base64);
+  return { mimeType, base64 };
+}
+
+export function parseImageDataUrl(
+  dataUrl: string,
+): { mimeType: string; base64: string } | undefined {
+  const parsed = readImageDataUrlParts(dataUrl);
+  if (!parsed) {
+    return undefined;
+  }
+  const canonicalBase64 = canonicalizeBase64(parsed.base64);
   if (!canonicalBase64) {
     return undefined;
   }
-  return { mimeType, base64: canonicalBase64 };
+  return { mimeType: parsed.mimeType, base64: canonicalBase64 };
 }
 
-// Public conversion path for OpenAI-compatible base64 payloads. Invalid or
-// empty base64 returns undefined so callers can choose strict/lenient handling.
 export function generatedImageAssetFromBase64(params: {
   base64: string | undefined;
   index: number;
@@ -189,7 +190,7 @@ export function generatedImageAssetFromDataUrl(params: {
   index: number;
   fileNamePrefix?: string;
 }): GeneratedImageAsset | undefined {
-  const parsed = parseImageDataUrl(params.dataUrl);
+  const parsed = readImageDataUrlParts(params.dataUrl);
   if (!parsed) {
     return undefined;
   }
@@ -254,8 +255,6 @@ export function parseOpenAiCompatibleImageResponse(
   return images;
 }
 
-// Upload filename contract for edit/reference images. User-provided filenames
-// win; generated names follow the same prefix/index/mime logic as outputs.
 export function imageSourceUploadFileName(params: {
   image: ImageGenerationSourceImage;
   index: number;

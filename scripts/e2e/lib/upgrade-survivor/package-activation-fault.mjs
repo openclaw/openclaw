@@ -1,5 +1,3 @@
-// Loaded only by the disposable released updater and its children. The released
-// writer creates every journal/helper byte; this observer never edits a receipt.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -8,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 
 function installPackageActivationFault({ journal, evidence, cut, terminate }) {
   assert(path.isAbsolute(journal) && path.isAbsolute(evidence));
-  assert(["publication-complete", "verification"].includes(cut));
+  assert(["publication-complete", "verification", "verification-rollback"].includes(cut));
   // oxlint-disable-next-line typescript/unbound-method -- Capture for interception/restoration; every call supplies the intercepted database through .call.
   const prepare = DatabaseSync.prototype.prepare;
   // oxlint-disable-next-line typescript/unbound-method -- Capture for interception/restoration; every call supplies the intercepted database through .call.
@@ -24,14 +22,12 @@ function installPackageActivationFault({ journal, evidence, cut, terminate }) {
       return;
     }
     fs.writeFileSync(evidence, JSON.stringify({ cut, pid: process.pid, journal, row }));
-    if (cut !== "verification") {
+    if (cut === "publication-complete") {
       terminate();
     }
   };
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
-    // Released Kysely adapters can execute writes through all(), while newer
-    // synchronous adapters use run(). Observe either without changing SQL.
     for (const method of ["run", "all"]) {
       const execute = statement[method];
       statement[method] = (...args) => {
@@ -59,16 +55,15 @@ function installPackageActivationFault({ journal, evidence, cut, terminate }) {
 const specPath = process.env.OPENCLAW_SURVIVOR_PACKAGE_FAULT;
 if (specPath) {
   const spec = JSON.parse(fs.readFileSync(specPath, "utf8"));
-  // A real post-publication Doctor child fails, not a fabricated update result.
   if (
-    spec.cut === "verification" &&
-    process.argv.includes("doctor") &&
+    ["verification", "verification-rollback"].includes(spec.cut) &&
+    (process.argv.includes("doctor") || process.argv.includes("--doctor")) &&
     fs.existsSync(spec.evidence)
   ) {
-    // Change actual rollback bytes before failing verification, so the updater
-    // must refuse rollback rather than successfully restoring the old tree.
     const previousManifest = path.join(spec.previousRoot, "package.json");
-    fs.appendFileSync(previousManifest, "\n");
+    if (spec.cut === "verification") {
+      fs.appendFileSync(previousManifest, "\n");
+    }
     const manifestDigest = createHash("sha256")
       .update(fs.readFileSync(previousManifest))
       .digest("hex");

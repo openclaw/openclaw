@@ -13,6 +13,7 @@ import {
   type UsageDailyBucket,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import {
@@ -20,11 +21,13 @@ import {
   getAsyncWorkSignal,
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
+import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type { SessionUsageEntry } from "../../shared/usage-types.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
-import { usageOverviewRowKey, type UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewUsage } from "./usage-overview-report.js";
 
 type DiscoveredSessionWithAgent = DiscoveredSession & { agentId: string };
 
@@ -32,7 +35,7 @@ export type UsageSessionSummaryTarget = {
   agentId: string;
   sessionId: string;
   sessionFile: string;
-  instances: Array<Pick<DiscoveredSession, "sessionId" | "sessionFile" | "transcriptFile">>;
+  instances: Array<Pick<DiscoveredSession, "sessionId" | "sessionFile">>;
 };
 
 const USAGE_AGENT_LOAD_CONCURRENCY = 12;
@@ -45,8 +48,6 @@ export async function runUsageAgentTasks<T>(tasks: Array<() => Promise<T>>): Pro
     limit: USAGE_AGENT_LOAD_CONCURRENCY,
     errorMode: "stop",
   });
-  // These fan-outs historically rejected as one unit. Never return partial
-  // per-agent usage; successful results retain their input order.
   if (result.hasError) {
     throw result.firstError;
   }
@@ -58,7 +59,6 @@ export async function discoverAllSessionsForUsage(params: {
   agentId?: string;
   startMs: number;
   endMs: number;
-  statistics?: false;
 }): Promise<DiscoveredSessionWithAgent[]> {
   return readWithSessionStoreTopology(async () => {
     const requestedAgentId = normalizeOptionalString(params.agentId);
@@ -72,7 +72,6 @@ export async function discoverAllSessionsForUsage(params: {
           agentId,
           startMs: params.startMs,
           endMs: params.endMs,
-          statistics: params.statistics,
         });
         return sessions.map((session) => Object.assign({}, session, { agentId }));
       }),
@@ -130,19 +129,17 @@ export async function loadUsageSessionSummaries(params: {
 
   const computing = Array<boolean>(mergedEntries.length).fill(false);
 
-  // Batch all included instances by agent so cache reads do not scale with the row limit.
   const sessionsByAgent = new Map<
     string,
     Array<UsageSessionSummaryTarget["instances"][number] & { entryIndex: number }>
   >();
   for (const [entryIndex, merged] of mergedEntries.entries()) {
-    for (const { sessionId, sessionFile, transcriptFile } of merged.instances) {
+    for (const { sessionId, sessionFile } of merged.instances) {
       const agentSessions = sessionsByAgent.get(merged.agentId) ?? [];
       agentSessions.push({
         entryIndex,
         sessionId,
         sessionFile,
-        transcriptFile,
       });
       sessionsByAgent.set(merged.agentId, agentSessions);
     }
@@ -152,8 +149,8 @@ export async function loadUsageSessionSummaries(params: {
     Array.from(sessionsByAgent.entries()).map(([agentId, agentSessions]) => async () => {
       let usage: ReturnType<typeof createSessionCostSummaryAccumulator> | undefined;
       let reportBudgetBytes: number | undefined;
+      const publicationDeadline = monotonicNow() + USAGE_REPORT_PUBLICATION_WAIT_MS;
       for (let offset = 0; offset < agentSessions.length;) {
-        // Concurrent reports share the worker pool's input-byte budget.
         const batch = agentSessions.slice(offset, offset + USAGE_REPORT_BATCH_SIZE);
         const loaded = await params.read(
           () =>
@@ -165,7 +162,7 @@ export async function loadUsageSessionSummaries(params: {
               endMs,
               includeUntimestamped,
               dayBucket,
-              maxPublicationWaitMs: USAGE_REPORT_PUBLICATION_WAIT_MS,
+              maxPublicationWaitMs: Math.max(0, publicationDeadline - monotonicNow()),
               reportBudgetBytes,
             }),
           () => ({
@@ -199,7 +196,6 @@ export async function loadUsageSessionSummaries(params: {
             usage ??= createSessionCostSummaryAccumulator(identity);
             usage.add(summary);
           }
-          // Families may span batches; retain their completed subtotal when later reads time out.
           if (usage && agentSessions[offset + index + 1]?.entryIndex !== session.entryIndex) {
             usageByEntryIndex[session.entryIndex] = usage.finish();
             usage = undefined;
@@ -213,10 +209,6 @@ export async function loadUsageSessionSummaries(params: {
   return { summaries: usageByEntryIndex, computing, cacheStatus };
 }
 
-/**
- * Overview usage per entry: private sessions return summaries, quarter folds stay
- * packed and each entry references its row for the off-thread overview report.
- */
 export async function loadUsageOverviewSummaries(params: {
   entries: Array<UsageSessionSummaryTarget & { key: string }>;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
@@ -298,7 +290,7 @@ export async function loadUsageOverviewSummaries(params: {
   return { summaries, usage, computing, cacheStatus, summarizing, instances };
 }
 
-type UsageRequestBudget = {
+export type UsageRequestBudget = {
   hint: string;
   exhausted: () => boolean;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
@@ -312,6 +304,7 @@ export function withUsageRequestBudget(
     request: Parameters<GatewayRequestHandlers[string]>[0],
     budget: UsageRequestBudget,
   ) => Promise<void>,
+  options: { cancelOnReply?: boolean } = {},
 ): GatewayRequestHandlers[string] {
   return async (request) => {
     const parent = AbortSignal.any(
@@ -319,58 +312,80 @@ export function withUsageRequestBudget(
         (signal): signal is AbortSignal => signal !== undefined,
       ),
     );
-    const caller = new AsyncWorkScope();
-    const data = new AsyncWorkScope();
-    const exhausted = new Error(USAGE_BUDGET_HINT);
-    const cancel = () => {
-      caller.beginClose(parent.reason);
-      data.beginClose(parent.reason);
-    };
-    const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
-    parent.addEventListener("abort", cancel, { once: true });
-    if (parent.aborted) {
-      cancel();
-    }
-    const budget: UsageRequestBudget = {
-      hint: USAGE_BUDGET_HINT,
-      exhausted: () => data.signal.reason === exhausted,
-      async read(load, partial) {
-        caller.signal.throwIfAborted();
-        if (budget.exhausted()) {
-          return partial();
-        }
-        try {
-          const result = await racePromiseWithAbortSignal(
-            () => data.track(load),
-            data.signal,
-            (signal) => signal.reason,
-          );
-          caller.signal.throwIfAborted();
-          data.signal.throwIfAborted();
-          return result;
-        } catch (error) {
-          caller.signal.throwIfAborted();
-          if (!budget.exhausted()) {
-            throw error;
-          }
-          return partial();
-        }
-      },
-    };
-    try {
-      // Budget cancellation stops data work, not the live authority needed to publish its subtotal.
-      await trackAsyncWork(() => caller.track(() => handler(request, budget)));
-    } finally {
-      clearTimeout(timer);
-      void trackAsyncWork(() =>
-        AsyncWorkScope.runWhenAllIdle(
-          () => [data, caller],
-          async () => {
-            await data.drain();
-            await caller.drain();
-          },
-        ),
-      ).finally(() => parent.removeEventListener("abort", cancel));
-    }
+    await runWithUsageRequestBudget(parent, (budget) => handler(request, budget), options);
   };
+}
+
+export async function runWithUsageRequestBudget<T>(
+  parent: AbortSignal,
+  run: (budget: UsageRequestBudget) => Promise<T>,
+  options: { cancelOnReply?: boolean } = {},
+): Promise<T> {
+  const caller = new AsyncWorkScope();
+  const data = new AsyncWorkScope();
+  const exhausted = new Error(USAGE_BUDGET_HINT);
+  const cancel = () => {
+    caller.beginClose(parent.reason);
+    data.beginClose(parent.reason);
+  };
+  const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
+  parent.addEventListener("abort", cancel, { once: true });
+  if (parent.aborted) {
+    cancel();
+  }
+  const budget: UsageRequestBudget = {
+    hint: USAGE_BUDGET_HINT,
+    exhausted: () => data.signal.reason === exhausted,
+    async read(load, partial) {
+      caller.signal.throwIfAborted();
+      if (budget.exhausted()) {
+        return partial();
+      }
+      try {
+        const result = await racePromiseWithAbortSignal(
+          () => data.track(() => runWithRetainedGatewayRootWork(load)),
+          data.signal,
+          (signal) => signal.reason,
+        );
+        caller.signal.throwIfAborted();
+        data.signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        caller.signal.throwIfAborted();
+        if (!budget.exhausted()) {
+          throw error;
+        }
+        return partial();
+      }
+    },
+  };
+  try {
+    return await trackAsyncWork(() => caller.track(() => run(budget)));
+  } finally {
+    clearTimeout(timer);
+    if (options.cancelOnReply) {
+      data.beginClose();
+    }
+    const outerSignal = getAsyncWorkSignal();
+    const cancelOuter = () => {
+      caller.beginClose(outerSignal?.reason);
+      data.beginClose(outerSignal?.reason);
+    };
+    outerSignal?.addEventListener("abort", cancelOuter, { once: true });
+    if (outerSignal?.aborted) {
+      cancelOuter();
+    }
+    void trackAsyncWork(() =>
+      AsyncWorkScope.runWhenAllIdle(
+        () => [data, caller],
+        async () => {
+          await data.drain();
+          await caller.drain();
+        },
+      ),
+    ).finally(() => {
+      parent.removeEventListener("abort", cancel);
+      outerSignal?.removeEventListener("abort", cancelOuter);
+    });
+  }
 }

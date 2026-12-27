@@ -9,6 +9,7 @@ import {
   type Project,
   type Snapshot,
 } from "typescript/sync";
+import { launchableCompilerPath } from "./local-check-runtime.mts";
 
 export type NativeTypeScriptSource = { fileName: string; text: string };
 export type NativeTypeScriptParser = ReturnType<typeof createNativeTypeScriptParser>;
@@ -18,7 +19,49 @@ export type NativeTypeScriptObserver = (
   facts?: Readonly<Record<string, string | number>>,
 ) => void;
 
-/** Diagnostics must never replace an analysis or disposal outcome. */
+const escapes = /\\/g;
+
+export function containsTrigger(
+  text: string,
+  pattern: RegExp,
+  accept: (token: string) => boolean = () => true,
+): (node: { pos: number; end: number }) => boolean {
+  const positions: number[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (accept(match[0])) {
+      positions.push(match.index);
+    }
+  }
+  for (const match of text.matchAll(escapes)) {
+    positions.push(match.index);
+  }
+  positions.sort((left, right) => left - right);
+  return ({ pos, end }) => {
+    let low = 0;
+    let high = positions.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (positions[middle]! < pos) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low < positions.length && positions[low]! < end;
+  };
+}
+
+export function identifierTokens(names: Iterable<string>): RegExp {
+  const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
+  const other = [...names]
+    .filter((name) => !identifier.test(name))
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(
+    [...other, String.raw`[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*`].join("|"),
+    "gu",
+  );
+}
+
 export function reportNativeTypeScriptPhase(
   observer: NativeTypeScriptObserver | undefined,
   phase: string,
@@ -26,9 +69,7 @@ export function reportNativeTypeScriptPhase(
 ) {
   try {
     observer?.(phase, facts);
-  } catch {
-    // The analysis remains authoritative when its diagnostic sink fails.
-  }
+  } catch {}
 }
 
 function nativePhaseReporter(getApi: () => API | undefined, observer: NativeTypeScriptObserver) {
@@ -57,9 +98,7 @@ function nativePhaseReporter(getApi: () => API | undefined, observer: NativeType
           ).map((metric) => [metric, timing[metric]]),
         );
         fresh = true;
-      } catch {
-        // Timing is an extra RPC; retain the last successful snapshot if it fails.
-      }
+      } catch {}
     }
     reportNativeTypeScriptPhase(observer, phase, {
       ...totals,
@@ -75,21 +114,19 @@ type ProjectOptions = {
   fs?: FileSystemCallbacks;
 };
 
-/** Select the same installed compiler as the native API, including in relocated tooling. */
 export function resolveInstalledNativeTypeScriptCompiler() {
   const require = createRequire(import.meta.url);
   const packageJson = require.resolve("typescript/package.json");
   const getExePath: { default: () => string } = require(
     path.join(path.dirname(packageJson), "lib/getExePath.js"),
   );
-  return { executable: getExePath.default(), packageJson };
+  return { executable: launchableCompilerPath(getExePath.default()), packageJson };
 }
 
 function compilerFileName(cwd: string, file: string) {
   return path.resolve(cwd, file).split(path.sep).join("/");
 }
 
-/** Own one native compiler process and its immutable semantic snapshot. */
 export function createNativeTypeScriptProject(
   options: ProjectOptions & { observer?: NativeTypeScriptObserver },
 ) {
@@ -98,6 +135,7 @@ export function createNativeTypeScriptProject(
   const api = new API({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
     collectTiming: options.observer ? true : undefined,
   });
   const checkpoint = options.observer && nativePhaseReporter(() => api, options.observer);
@@ -134,13 +172,11 @@ export function createNativeTypeScriptProject(
     }
     closed = true;
     api.close();
-    // Error unwinding must not issue another RPC to a possibly failed compiler.
     checkpoint?.("close", false);
   };
   return { api, snapshot, project, checkpoint, close, [Symbol.dispose]: close };
 }
 
-/** The async transport keeps its child referenced while close ends the server's input. */
 export async function createNativeTypeScriptProjectAsync(options: ProjectOptions) {
   const { API: AsyncAPI } = await import("typescript/async");
   const cwd = path.resolve(options.cwd);
@@ -148,6 +184,7 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   const api = new AsyncAPI({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
   });
   try {
     const snapshot = await api.createSnapshot({
@@ -175,7 +212,6 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   }
 }
 
-/** Batch syntax scans share one explicit process; source trees remain local after disposal. */
 export function createNativeTypeScriptParser({
   cwd = process.cwd(),
   tsserverPath,
@@ -227,7 +263,7 @@ export function createNativeTypeScriptParser({
     });
     api ??= new API({
       cwd: root,
-      tsserverPath,
+      tsserverPath: tsserverPath ?? resolveInstalledNativeTypeScriptCompiler().executable,
       collectTiming: observer ? true : undefined,
     });
     const previousNames = new Set(sourceNames);
@@ -235,7 +271,6 @@ export function createNativeTypeScriptParser({
     const changes: CreateSnapshotParams = {
       ...(previous ? {} : { openProjects: [configFileName] }),
       fileSystem: createFileSystem(Object.entries(files)),
-      // A config-file change reloads its root list; invalidateAll retains the old roots.
       fileNotifications: {
         changed: [configFileName, ...names.filter((name) => previousNames.has(name))],
         created: names.filter((name) => !previousNames.has(name)),

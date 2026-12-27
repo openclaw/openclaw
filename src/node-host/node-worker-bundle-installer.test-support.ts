@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import type http from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { vi } from "vitest";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
@@ -80,7 +80,6 @@ export function interruptAfterStagingWrite() {
       const write = file.writeFile.bind(file);
       vi.spyOn(file, "writeFile").mockImplementation(async (...writeArgs) => {
         await write(...writeArgs);
-        // Wait for persisted bytes, not a timer or a server-side socket flush.
         response?.destroy();
         response = undefined;
       });

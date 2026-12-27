@@ -16,6 +16,7 @@ import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible
 import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
+import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   consumePendingAssistantReplyDirectivesIntoReply,
@@ -67,7 +68,7 @@ type ReplyDeliveryParams = {
 export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams) {
   const assistantTexts = state.assistantTexts;
   const deferredAssistantScopes: AssistantStreamScope[] = [];
-  const lastEmittedCommentaryByItem = new Map<string, string>();
+  const lastEmittedCommentaryByItem = new Map<string, { phase: "end" | "update"; text: string }>();
   const pendingBlockReplyTasks = new Set<Promise<void>>();
   const pendingPartialReplyTasks = new Set<Promise<void>>();
   let streamScope: AssistantStreamScope = {};
@@ -80,8 +81,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     ) {
       return;
     }
-    // Preview consumers can read a full snapshot. Coalesce before that read;
-    // boundaries and settlement flush the last append even if the provider pauses.
     const now = Date.now();
     if (
       !force &&
@@ -103,11 +102,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         ? preview.append(data.delta, data.text)
         : preview.replace(data.text);
     if (wasFiltered || projected.text !== data.text) {
-      // Only channel callbacks consume this view; raw/ACP events keep their append contract.
       data = { ...data, text: projected.text, delta: projected.text, replace: true };
     }
     scope.pending = false;
-    // Reserve before invocation: callbacks may synchronously enqueue text or open another scope.
     scope.active = true;
     const settled = () => {
       if (scope === streamScope) {
@@ -124,8 +121,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       onError: settled,
     });
   };
-  // Retry subscriptions reuse run IDs and reset message counters. Their scopes
-  // must stay distinct so a correction cannot overwrite an earlier attempt.
   const streamId = randomUUID();
   let messageIndex = -1;
   let assistantItemId = "";
@@ -197,34 +192,34 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     scope.emitted = true;
     scope.pending ||=
       delivery.emitPartialReply && Boolean(params.onPartialReply) && state.shouldEmitPartialReplies;
-    const itemId = eventData?.itemId ?? "";
-    const progressText = eventData?.phase === "commentary" ? eventData.text.trimEnd() : "";
-    const preamblePhase = delivery.finalMessage ? "end" : "update";
-    // Completion must survive an identical last delta: first-notification
-    // consumers wait for this boundary, not a timer or a repeated text snapshot.
-    const commentarySignature = `${preamblePhase}\0${progressText}`;
-    const event = progressText.trim()
-      ? {
-          stream: "item" as const,
-          data: {
-            kind: "preamble",
-            title: "Preamble",
-            phase: preamblePhase,
-            progressText,
-            ...(itemId ? { itemId } : {}),
+    if (eventData?.phase === "commentary") {
+      const itemId = eventData.itemId ?? "";
+      const progressText = eventData.text.trimEnd();
+      const phase = delivery.finalMessage ? "end" : "update";
+      const previous = lastEmittedCommentaryByItem.get(itemId);
+      if (progressText && (previous?.phase !== phase || previous.text !== progressText)) {
+        lastEmittedCommentaryByItem.set(itemId, { phase, text: progressText });
+        publishAgentEvent(
+          {
+            stream: "item",
+            data: {
+              kind: "preamble",
+              title: "Preamble",
+              phase,
+              progressText,
+              ...(itemId ? { itemId } : {}),
+            },
           },
-        }
-      : !eventData || eventData.phase === "commentary"
-        ? undefined
-        : { stream: "assistant" as const, data: eventData };
-    if (
-      event &&
-      (event.stream !== "item" || lastEmittedCommentaryByItem.get(itemId) !== commentarySignature)
-    ) {
-      if (event.stream === "item") {
-        lastEmittedCommentaryByItem.set(itemId, commentarySignature);
+          delivery.assistantSource,
+          delivery.assistantProjection,
+        );
       }
-      publishAgentEvent(event, delivery.assistantSource, delivery.assistantProjection);
+    } else if (eventData) {
+      publishAgentEvent(
+        { stream: "assistant", data: eventData },
+        delivery.assistantSource,
+        delivery.assistantProjection,
+      );
     }
     drainPartialReply(scope);
   };
@@ -242,8 +237,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       if (messageIndex === state.assistantMessageStartIndex && display.text !== finalText) {
         display.prefix = display.text = finalText;
         assistantProjection = { itemId: assistantItemId, text: finalText, replace: true };
-        // HTTP consumers retain append-only raw text. Only the Gateway display
-        // transfers provisional text to commentary, including deferred frames.
         for (const scope of [streamScope, ...deferredAssistantScopes]) {
           const delivery = scope.delivery;
           if (
@@ -306,7 +299,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         });
       }
     }
-    // Capture both coordinate domains before any callback can advance message state.
     const delivery = {
       assistantSource,
       assistantProjection,
@@ -333,7 +325,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       Boolean(previous.eventData) === Boolean(eventData);
     const scope = coalesce ? streamScope : flushAssistantStream(delivery);
     if (coalesce) {
-      // A reentrant boundary may append before this scope has emitted its first snapshot.
       if (!scope.emitted || scope.pending) {
         delivery.data = mergeStreamAppend(previous.data, data);
       }
@@ -364,7 +355,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
   };
   const flushAssistantStream = (delivery?: AssistantStreamDelivery) => {
-    // Publish the next scope before callbacks: a reentrant boundary can flush it exactly once.
     const previous = streamScope;
     const scope: AssistantStreamScope = { delivery };
     streamScope = scope;
@@ -486,14 +476,15 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         assistantTranscriptSource: readAgentAssistantSource(state.lastAssistant),
       });
     }
+    const sourcePayload = withAssistantReplySource(blockPayload, state.assistantReplyToId);
     const taggedPayload =
       options?.assistantMessageIndex !== undefined
-        ? setReplyPayloadMetadata(blockPayload, {
+        ? setReplyPayloadMetadata(sourcePayload, {
             assistantMessageIndex: options.assistantMessageIndex,
             assistantMessageStartIndex: state.assistantMessageStartIndex,
             ...(assistantTranscriptMediaUrls.length > 0 ? { assistantTranscriptMediaUrls } : {}),
           })
-        : blockPayload;
+        : sourcePayload;
     if (blockPayload.text && options?.blockSourceText !== undefined) {
       setReplyPayloadMetadata(taggedPayload, {
         blockSourceText: options.blockSourceText,
@@ -513,9 +504,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
-    // A later answer supersedes deferred tool-turn text, not completed answers
-    // to earlier user inputs, media, or reasoning. Reconcile both presentation
-    // lanes before callbacks can advance the current message boundary.
     const isSuperseded = (index: number | undefined) => {
       if (index === undefined) {
         return false;
@@ -575,7 +563,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
 
   const shouldSkipAssistantText = (text: string, normalizedText?: string) => {
-    // Distinct provider content blocks may legitimately contain identical text.
     if (
       state.lastAssistantTextMessageIndex !== state.assistantMessageIndex ||
       state.lastAssistantTextContentIndex !== state.lastAssistantStreamContentIndex
@@ -615,16 +602,10 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   ) => {
     const { text, addedDuringMessage, chunkerHasBuffered } = args;
 
-    // A run-budget timeout flush may already have committed partial text for
-    // this message. When message_end later finalizes the complete text, replace
-    // the flushed partial instead of appending a duplicate. The partial stays
-    // when message_end never arrives (hard run-budget abort) — that is the
-    // salvage the timeout flush exists for.
     if (state.hasFlushedPartialText) {
       replaceCurrentAssistantText(text);
       state.hasFlushedPartialText = false;
     } else if (state.includeReasoning && text && !params.onBlockReply) {
-      // Without block replies, the final payload still owns text seen during interim streaming.
       replaceCurrentAssistantText(text);
       state.suppressBlockChunks = true;
     } else if (!addedDuringMessage && text && !chunkerHasBuffered) {
@@ -635,8 +616,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
 
   const waitForPendingEvents = async (options?: { includePartialReplies?: boolean }) => {
-    // Partial presentation stays concurrent with provider events, but terminal
-    // settlement must observe callbacks launched while the event chain drains.
     const includePartialReplies = options?.includePartialReplies !== false;
     while (true) {
       const eventChain = state.pendingEventChain;

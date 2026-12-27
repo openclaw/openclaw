@@ -1,17 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { createBrowserTabObservation } from "../browser-runtime-state.js";
 import type { BrowserRequest } from "./routes/types.js";
+
+export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
-  /** Host-prepared local execution parity, never read from tool arguments. */
+  toolTab?: ReturnType<typeof createBrowserTabObservation>;
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
+  observed?: { read: boolean; startedOrOpened: boolean };
 };
 const requestScope = new AsyncLocalStorage<{ scope: BrowserRequestScope; active: boolean }>();
 
-/** Carry host-prepared policy through the in-process Browser transport. */
 export async function withBrowserRequestScope<T>(
   scope: BrowserRequestScope,
   run: () => Promise<T>,
@@ -32,7 +35,6 @@ export async function withBrowserRequestScope<T>(
   try {
     return await requestScope.run(entry, run);
   } finally {
-    // Detached callbacks can inherit ALS but cannot retain a completed request's grant.
     entry.active = false;
   }
 }
@@ -40,4 +42,11 @@ export async function withBrowserRequestScope<T>(
 export function getBrowserRequestScope(): BrowserRequestScope | undefined {
   const entry = requestScope.getStore();
   return entry?.active ? entry.scope : undefined;
+}
+
+export function noteBrowserPageAccess(effect: "read" | "startedOrOpened"): void {
+  const observed = getBrowserRequestScope()?.observed;
+  if (observed) {
+    observed[effect] = true;
+  }
 }

@@ -223,7 +223,6 @@ describe("chat history cursor revalidation", () => {
       );
     expect(renderedBobMessages()).toHaveLength(1);
 
-    // Delivery retirement materializes the acknowledged turn before its durable row arrives.
     expect(await retireDeliveredQueuedUserTurn(state, sendRunId, { sessionKey })).toBe("retired");
     expect(state.chatQueue).toEqual([]);
     expect(renderedBobMessages()).toHaveLength(1);
@@ -498,7 +497,6 @@ describe("chat history cursor revalidation", () => {
         timestamp: 2,
         openclawStreamFallback: fallback(text, "item-1"),
       };
-      // Intermediate Codex rows carry producer ownership in metadata, without a terminal run envelope.
       const payload = persisted(commentary, { sessionKey: "main" });
       const handler = vi.fn(async () =>
         delta("cursor-2", [payload], {
@@ -543,7 +541,6 @@ describe("chat history cursor revalidation", () => {
       ]);
       expect(state.chatMessages[1]).toEqual(commentary);
       expect(state.chatStreamSegments).toEqual([]);
-      // Reconnect replay retains the same row and cannot revive its live segment.
       await loadChatHistory(state);
       handleAgentEvent(state, livePreamble(2));
       expect(state.chatMessages.filter((candidate) => extractText(candidate) === text)).toEqual([
@@ -553,14 +550,14 @@ describe("chat history cursor revalidation", () => {
     },
   );
 
-  it("clears a rejected cursor before falling back to a full tail fetch", async () => {
+  it("replaces a rejected cursor after accepting the full tail fetch", async () => {
     const cached = message("user", "cached", "cached-user", 1);
     const fresh = message("assistant", "fresh", "fresh-assistant", 2);
     const handler = vi
       .fn()
       .mockImplementationOnce(async () => ({ kind: "reset" }))
       .mockImplementationOnce(async () => {
-        expect(cachedSnapshot(state)?.deltaCursor).toBeUndefined();
+        expect(cachedSnapshot(state)?.deltaCursor).toBe("cursor-stale");
         return {
           messages: [cached, fresh],
           deltaCursor: "cursor-fresh",

@@ -6,12 +6,10 @@ export type MeetingRealtimeAudioTransportHealth = Partial<MeetingOutputLoopbackH
 };
 
 export interface MeetingRealtimeAudioTransport {
-  /** Input contains browser playback only, excluding native microphone injection. */
   inputAudioIsolated?: boolean;
-  /** Delivers a prior failure immediately so provider setup cannot outrun transport teardown. */
   onFatal(handler: () => void): void;
   startInput(onAudio: (audio: Buffer) => void): void;
-  /** Starts one assistant-output generation so loopback proof cannot reuse older audio. */
+  drainInput?(): Buffer | undefined;
   beginOutput?(): void;
   stop(): Promise<void>;
   writeOutput(audio: Buffer): Promise<void>;

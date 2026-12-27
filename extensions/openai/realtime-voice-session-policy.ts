@@ -28,6 +28,8 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/azure-realtime-conversation.generated.js";
+import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -40,6 +42,7 @@ import {
 import {
   OPENAI_GPT_LIVE_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
+  OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
 } from "./realtime-quicksilver-redaction.js";
@@ -47,6 +50,7 @@ import {
   OPENAI_GPT_LIVE_MODELS,
   OPENAI_GPT_LIVE_MODEL_PREFIX,
   isOpenAIGptLiveSubscriptionModel,
+  requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
 } from "./realtime-quicksilver.js";
 
@@ -63,18 +67,20 @@ export type OpenAIRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest &
     callId?: string;
     gaSessionPolicy?: RealtimeGaSessionPolicy;
     voice?: OpenAIRealtimeVoice;
-    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "warn">;
+    logger: Pick<import("openclaw/plugin-sdk/plugin-entry").PluginLogger, "debug" | "warn">;
   };
 
 export const OPENAI_REALTIME_DEFAULT_MODEL = "gpt-realtime-2.1";
-// Picker suggestions surfaced through talk.catalog. Free-form model values are still accepted.
 export const OPENAI_REALTIME_MODELS = [
   "gpt-realtime-2.1",
   "gpt-realtime-2.1-mini",
   "gpt-realtime-2",
   ...OPENAI_GPT_LIVE_MODELS,
 ] as const;
-export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
+export const AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
+export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
 export const OPENAI_REALTIME_CAPABILITIES: InternalRealtimeVoiceProviderCapabilities & {
   voicesByModel: Record<string, readonly string[]>;
 } = {
@@ -119,8 +125,6 @@ const OPENAI_REALTIME_MAX_SESSION_DURATION_FRAGMENT = "maximum duration";
 export const OPENAI_VOICE_WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 export const OPENAI_REALTIME_SIDEBAND_STARTUP_MAX_BYTES = 1024 * 1024;
 export const OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS = 250;
-// Realtime validates this character set but accepts names beyond the 64-character
-// cap used by other OpenAI tool surfaces.
 const OPENAI_REALTIME_TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
 export const AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH = 64;
 export const OPENAI_REALTIME_VOICES = [
@@ -135,6 +139,9 @@ export const OPENAI_REALTIME_VOICES = [
   "marin",
   "cedar",
 ] as const;
+
+export const OPENAI_REALTIME_DEFAULT_VOICE: OpenAIRealtimeVoice =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.voice;
 
 export function normalizeOpenAIRealtimeVoice(value: unknown): OpenAIRealtimeVoice | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
@@ -179,7 +186,6 @@ function normalizeRealtimeBaseUrl(value: unknown): string | undefined {
   if (!url || !["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
     throw new Error("Invalid OpenAI realtime baseUrl: expected an HTTP(S) or WS(S) endpoint URL");
   }
-  // Never echo a configured URL: query values may contain provider credentials.
   if (url.username || url.password || url.hash) {
     throw new Error("Invalid OpenAI realtime baseUrl: credentials and fragments are not supported");
   }
@@ -203,7 +209,6 @@ export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
     }),
     model: normalizeOptionalString(raw.model),
     inputTranscriptionModel: normalizeOptionalString(raw.inputTranscriptionModel),
-    // Session creation selects the effective model; an earlier family fallback loses overrides.
     voice: normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
     temperature: asFiniteNumber(raw.temperature),
     vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0, max: 1 }),
@@ -357,6 +362,23 @@ export function normalizeOpenAIRealtimeTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function resolveOpenAIRealtimeAutoResponse(autoRespondToAudio?: boolean) {
+  return autoRespondToAudio ?? OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse;
+}
+
+export function resolveOpenAIRealtimeInputInterruption(
+  params: {
+    autoRespondToAudio?: boolean;
+    interruptResponseOnInputAudio?: boolean;
+  } = {},
+) {
+  return (
+    params.interruptResponseOnInputAudio ??
+    params.autoRespondToAudio ??
+    OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.interruptResponse
+  );
+}
+
 export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   autoRespondToAudio?: boolean;
   createResponse?: boolean;
@@ -366,16 +388,17 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   silenceDurationMs?: number;
   vadThreshold?: number;
 }) {
-  const configuredAutoResponse = params.autoRespondToAudio ?? true;
+  const defaults = OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection;
   return {
     type: "server_vad" as const,
-    threshold: params.vadThreshold ?? 0.5,
-    prefix_padding_ms: params.prefixPaddingMs ?? 300,
-    silence_duration_ms: params.silenceDurationMs ?? 500,
-    create_response: params.createResponse ?? configuredAutoResponse,
+    threshold: params.vadThreshold ?? defaults.threshold,
+    prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
+    silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
+    create_response:
+      params.createResponse ?? resolveOpenAIRealtimeAutoResponse(params.autoRespondToAudio),
     ...(params.includeInterruptResponse
       ? {
-          interrupt_response: params.interruptResponseOnInputAudio ?? configuredAutoResponse,
+          interrupt_response: resolveOpenAIRealtimeInputInterruption(params),
         }
       : {}),
   };
@@ -413,7 +436,9 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
         transcription: {
           model:
             params.inputTranscriptionModel ??
-            (params.azure ? "whisper-1" : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
+            (params.azure
+              ? AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL
+              : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
           ...(params.language ? { language: params.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig({
@@ -501,6 +526,9 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
       return subscriptionAuth;
     }
   }
+  if (requiresOpenAIGptLiveSubscriptionAuth(params.model)) {
+    throw new Error(OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED);
+  }
   const platformAuth = await resolveOpenAIRealtimePlatformAuth(params, runtime);
   if (platformAuth) {
     return { type: "api-key" as const, token: platformAuth };
@@ -519,7 +547,6 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
   );
 }
 
-// Retained for public synchronous SDK calls through 2026-12-31.
 export function hasOpenAIRealtimePlatformAuthInput(
   params: Parameters<typeof resolveOpenAIRealtimePlatformAuth>[0],
   {
@@ -584,6 +611,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
   params: {
     cfg: RealtimeVoiceBrowserSessionCreateRequest["cfg"] | undefined;
     agentId?: string;
+    profileTypes?: readonly ("oauth" | "token")[];
   },
   {
     isProviderAuthProfileConfiguredAsync,
@@ -599,7 +627,7 @@ export async function hasOpenAIChatGptSubscriptionAuthInputAsync(
     cfg: params.cfg,
     agentDir:
       params.cfg && params.agentId ? resolveAgentDir(params.cfg, params.agentId) : undefined,
-    profileTypes: OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
+    profileTypes: params.profileTypes ?? OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
     includeExternalCliAuth: false,
   });
 }

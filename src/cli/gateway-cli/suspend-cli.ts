@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { OutputRuntimeEnv } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { formatCliCommand } from "../command-format.js";
 import type { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
@@ -49,16 +50,15 @@ export async function runGatewaySuspend(
       throw new Error("--wait is too large");
     }
   }
-  // The wait window is consumed by sleeps on the monotonic clock; the
-  // deadline must live there too, or a wall-clock step (NTP correction, VM
-  // resume) keeps issuing prepares past the operator-advertised --wait.
   const deadlineMs = waitMs === undefined ? undefined : monotonicNow() + waitMs;
   const maxAttempts = waitMs === undefined ? 1 : Math.ceil(waitMs / MIN_SUSPEND_POLL_DELAY_MS) + 1;
   let latest: GatewaySuspendPrepareResult | undefined;
+  const signal = getAsyncWorkSignal();
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    // A sleep can overshoot the deadline; never issue a prepare that could
-    // suspend the Gateway after the operator's advertised --wait window.
+    if (signal?.aborted) {
+      return;
+    }
     if (attempt > 0 && deadlineMs !== undefined && monotonicNow() >= deadlineMs) {
       break;
     }
@@ -78,9 +78,18 @@ export async function runGatewaySuspend(
       );
       const port = options.rpcOpts.localPortOverride;
       const command = `openclaw gateway resume ${latest.suspensionId}`;
-      deps.runtime.log(
-        `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
-      );
+      if (options.rpcOpts.url?.trim()) {
+        deps.runtime.log(
+          `To resume this remote Gateway, run ${formatCliCommand(command)} with the same --url and authentication options used for suspend.`,
+        );
+      } else {
+        deps.runtime.log(
+          `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
+        );
+      }
+      return;
+    }
+    if (signal?.aborted) {
       return;
     }
     if (latest.status === "draining") {
@@ -96,7 +105,14 @@ export async function runGatewaySuspend(
       break;
     }
     const delayMs = Math.min(remainingMs, Math.max(MIN_SUSPEND_POLL_DELAY_MS, latest.retryAfterMs));
-    await sleep(delayMs);
+    try {
+      await sleep(delayMs, undefined, { signal });
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error;
+      }
+      return;
+    }
   }
 
   if (!latest || latest.status !== "busy") {

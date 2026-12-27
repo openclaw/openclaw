@@ -65,11 +65,16 @@ export function createHovercard({
         ? params.sessionKey
         : `agent:${params.agentId}:${params.sessionKey}`;
       return {
-        card: { sessionKey: key, revision: 1, updatedAt: 1, markdown: `${owner} progress` },
+        card: {
+          sessionKey: key,
+          revision: 1,
+          updatedAt: 1,
+          markdown: `${owner} progress`,
+          steps: [{ step: `${owner} progress`, status: "in_progress" }],
+        },
       };
     },
   );
-  // These fixtures implement only the gateway/context surfaces consumed by the provider.
   const gateway = {
     snapshot: {
       phase: "connected",
@@ -119,7 +124,7 @@ export function createHovercard({
     }),
   });
   provider.lookupSidebarRow = sidebar.findSidebarHovercardRowByKey;
-  sidebar.hidden = browser; // A registered real sidebar must not render in the browser fixture.
+  sidebar.hidden = browser;
   const row = Object.assign(document.createElement("div"), {
     className: triggerKind === "markdown" ? "chat-thread" : "sidebar-recent-session",
   });

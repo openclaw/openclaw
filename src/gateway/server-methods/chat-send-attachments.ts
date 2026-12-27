@@ -1,71 +1,48 @@
-import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
-import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import type { StageSandboxMediaResult } from "../../auto-reply/reply/stage-sandbox-media.js";
-import type { MsgContext, TemplateContext } from "../../auto-reply/templating.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import { formatErrorMessage } from "../../infra/errors.js";
-import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
-import { parseInboundMediaUri } from "../../media/media-reference.js";
+import {
+  asOrdinaryAudioUpload,
+  isRecordedAudioFact,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
-import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
+import { chatVideoUploadLimit, resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import {
   discardPreparedInboundMedia,
   MediaOffloadError,
   type OffloadedRef,
   logAttachmentFailure,
   parseMessageWithAttachments,
-  stripImageMediaMarkers,
-  UnsupportedAttachmentError,
+  stripAttachmentMarkers,
 } from "../chat-attachments.js";
-import { readChatInputRecoveryAdmission } from "../chat-input-recovery-source.js";
-import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
-import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
+import { recordingAdmissionError } from "./attachment-normalize.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
+import { prepareSessionModelsList } from "./models-list-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Managed inbound PDFs can be read host-side from the media-store root, even
-// for locked-down agents, so sandbox staging may safely fall back to that path.
-function isManagedInboundPdfOffloadRef(ref: OffloadedRef): boolean {
-  const mime = ref.mimeType.trim().toLowerCase();
-  if (
-    mime !== "application/pdf" &&
-    !mime.endsWith("+pdf") &&
-    path.extname(ref.path.split(/[?#]/u)[0] ?? "").toLowerCase() !== ".pdf"
-  ) {
-    return false;
-  }
-  try {
-    return parseInboundMediaUri(ref.mediaRef) !== null;
-  } catch {
-    return false;
-  }
-}
-
-/** Parse and pre-stage attachments before the caller's synchronous pre-ACK checks. */
 export async function prepareChatSendAttachments(params: {
+  client?: GatewayRequestHandlerOptions["client"];
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
   admission: AdmittedChatSend;
   respond: GatewayRequestHandlerOptions["respond"];
   context: GatewayRequestHandlerOptions["context"];
-  client?: GatewayRequestHandlerOptions["client"];
 }) {
-  const { request, session, admission, respond, context, client } = params;
+  const { request, session, admission, respond, context } = params;
   const { inboundMessage, normalizedAttachments, explicitOrigin } = request;
-  const { cfg, sessionKey, agentId, resolvedSessionModel, clientRunId } = session;
+  const { cfg, agentId, resolvedSessionModel, clientRunId } = session;
   const {
     activeRunAbort,
     chatSendTraceAttributes,
@@ -83,6 +60,7 @@ export async function prepareChatSendAttachments(params: {
   let imageOrder: Awaited<ReturnType<typeof parseMessageWithAttachments>>["imageOrder"] = [];
   let offloadedRefs: OffloadedRef[] = [];
   let mediaPathOffloads: MediaFact[] = [];
+  let recordingRevision: string | undefined;
   let explicitOriginTargetsPlugin = false;
   let prepareAttachmentsMs: number | undefined;
 
@@ -90,20 +68,105 @@ export async function prepareChatSendAttachments(params: {
     const explicitOriginTargets = await resolveExplicitOriginBindingTargets(explicitOrigin);
     assertInputCurrent();
     explicitOriginTargetsPlugin = explicitOriginTargets.plugin;
-    const recoveredInput = readChatInputRecoveryAdmission(clientRunId);
+    const recoveredInput = readQueuedChatInputAdmission(clientRunId);
     if (recoveredInput) {
-      // Accepted media retains its managed sources; the normal prompt owner hydrates them.
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
-    if (normalizedAttachments.length > 0) {
-      // Refuse before parsing or persistence; device folders cannot receive staged files.
-      if (
-        (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder
-      ) {
-        throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
+    const revisions = normalizedAttachments.flatMap((item) =>
+      item.type === "native-audio" ? [item.recordingRevision] : [],
+    );
+    const hasRecording = revisions.length > 0 || mediaPathOffloads.some(isRecordedAudioFact);
+    if (recoveredInput && hasRecording) {
+      revisions.push(
+        recoveredInput.target.message["__openclaw"]?.chatSendRuntime?.recordingRevision,
+      );
+    }
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      throw new Error(recordingError);
+    }
+    if (request.turnKind === "btw" && hasRecording) {
+      throw new Error(
+        "Side questions cannot send recordings. Send the recording in the main chat instead.",
+      );
+    }
+    const sessionEntry =
+      admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
+    const agentTarget =
+      !admission.remotePlacement &&
+      request.turnKind !== "btw" &&
+      !explicitOriginTargets.acp &&
+      !explicitOriginTargetsPlugin &&
+      !resolvedSessionModel?.unsupportedChat &&
+      Boolean(resolvedSessionModel?.model);
+    const readAudioSupport = async () => {
+      if (!agentTarget) {
+        return false;
       }
+      const readScope = {
+        agentId,
+        sessionKey: session.sessionKey,
+        storePath: session.storePath,
+        sessionEntry,
+        turnModel: resolvedSessionModel,
+        requesterProfileId:
+          admission.operatorAuthority?.profileId ??
+          params.client?.authenticatedUserProfile?.profileId,
+        assertCurrent: assertInputCurrent,
+      };
+      const readModels = await prepareSessionModelsList({
+        context,
+        client: params.client ?? null,
+        authority: admission.operatorAuthority,
+        audioInput: hasRecording
+          ? revisions.some((revision) => revision !== undefined)
+            ? "clip"
+            : "legacy"
+          : "file",
+        request: {
+          agentId,
+          params: { view: "configured", sessionKey: session.sessionKey },
+          includeManualSelection: true,
+          requesterProfileId: readScope.requesterProfileId,
+          readScope,
+        },
+        publicationScope: readScope,
+        assertCurrent: assertInputCurrent,
+      });
+      assertInputCurrent();
+      const { recording } = readModels(cfg).catalog;
+      if (!recording?.supported) {
+        return false;
+      }
+      if (revisions.some((revision) => revision !== undefined && revision !== recording.revision)) {
+        throw new Error(
+          "The recording destination changed. Your clip was not sent. Restore the original selection or record again.",
+        );
+      }
+      if (hasRecording) {
+        recordingRevision = recording.revision;
+      }
+      return true;
+    };
+    let audioSupport: Promise<boolean> | undefined;
+    const supportsAudio = () => (audioSupport ??= readAudioSupport());
+    if (hasRecording && !(await supportsAudio())) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
+    if (
+      recoveredInput &&
+      (!agentTarget ||
+        cfg.cloudWorkers?.requiredProfile ||
+        !sessionEntry ||
+        sessionEntry.deviceFolder ||
+        sessionEntry.acp ||
+        sessionEntry.pluginOwnerId)
+    ) {
+      mediaPathOffloads = mediaPathOffloads.map(asOrdinaryAudioUpload);
+    }
+    if (normalizedAttachments.length > 0) {
+      const deviceFolder = Boolean(sessionEntry?.deviceFolder);
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -116,201 +179,59 @@ export async function prepareChatSendAttachments(params: {
               loadGatewayModelCatalog: context.loadGatewayModelCatalog,
               loadGatewayModelCatalogSnapshot: context.loadGatewayModelCatalogSnapshot,
               agentId,
-              provider: resolvedSessionModel.provider,
-              model: resolvedSessionModel.model,
+              provider: resolvedSessionModel?.provider,
+              model: resolvedSessionModel?.model,
             });
             return imageSupport.value;
           };
           const parsed = await parseMessageWithAttachments(inboundMessage, normalizedAttachments, {
+            claimVideo: async (id) =>
+              (await import("../chat-video-upload.js")).claimChatVideo(
+                params.client,
+                request.p,
+                id,
+              ),
             maxBytes: resolveChatAttachmentMaxBytes(cfg),
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
+            supportsAudio,
             acceptNonImage: true,
+            ...(deviceFolder
+              ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
+              : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
           });
-          // The parser owns MIME classification. An unresolved capability means no image was seen,
-          // so post-processing must not trigger catalog discovery for a non-image attachment.
           const parsedSupportsImages = imageSupport.value !== false;
-          parsedMessage = parsedSupportsImages
-            ? parsed.message
-            : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
+          offloadedRefs = parsed.offloadedRefs;
+          parsedMessage = stripAttachmentMarkers(
+            parsed.message,
+            offloadedRefs.filter(
+              (ref) =>
+                ref.nativeAudio || (!parsedSupportsImages && ref.mimeType.startsWith("image/")),
+            ),
+          );
+          if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
+            const bytes =
+              offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +
+              parsed.images.reduce((n, image) => n + Buffer.byteLength(image.data, "base64"), 0);
+            if (bytes > chatVideoUploadLimit(cfg)) {
+              throw new Error("The attachments are too large to send together.");
+            }
+          }
           parsedImages = parsed.images;
           imageOrder = parsed.imageOrder;
-          offloadedRefs = parsed.offloadedRefs;
-          const stagingEntry =
-            admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
-          const selectedSkills = stagingEntry
-            ? (stagingEntry.skillLibrarySelections ??
-              stagingEntry.skillsSnapshot?.librarySelections)
-            : request.systemInputProvenance
-              ? undefined
-              : (
-                  await prepareSkillLibrarySessionCreation(
-                    client,
-                    context.getRuntimeConfig ?? cfg,
-                    resolveOperatorSessionCreation(client),
-                  )
-                ).skillLibrarySelections;
-          const requestedWorkspaceDir = resolveIngressWorkspaceOverrideForSessionRun({
-            spawnedBy: stagingEntry?.spawnedBy,
-            workspaceDir: stagingEntry?.spawnedWorkspaceDir,
-            cwd: stagingEntry?.spawnedCwd,
-          });
-          const existingSkillsSnapshot = stagingEntry?.skillsSnapshot;
-          const abortSignal = activeRunAbort.controller.signal;
-          // Stage media before ACK so permanent client errors stay 4xx and retryable
-          // staging failures stay 5xx. Managed PDFs retain their host-readable fallback.
-          const prestageMediaPathOffloads = async (): Promise<MediaFact[]> => {
-            const mediaPathRefs = offloadedRefs.filter(
-              (ref) => !parsedSupportsImages || !ref.mimeType.startsWith("image/"),
-            );
-            if (mediaPathRefs.length === 0) {
-              return [];
-            }
-            try {
-              const [
-                { prepareSandboxWorkspaceForSession },
-                { SANDBOX_MEDIA_MAX_BYTES, stageSandboxMedia },
-              ] = await Promise.all([
-                import("../../agents/sandbox/context.js"),
-                import("../../auto-reply/reply/stage-sandbox-media.js"),
-              ]);
-              abortSignal.throwIfAborted();
-              assertInputCurrent();
-              const refsByManagedPath = (refs: OffloadedRef[]): MediaFact[] =>
-                refs.map((ref) => ({
-                  path: ref.path,
-                  contentType: ref.mimeType,
-                  fileName: ref.label,
-                  workspaceDir: path.dirname(ref.path),
-                }));
-              // Host-readable managed PDFs above the staging cap do not need a sandbox copy.
-              const refsToStage = mediaPathRefs.filter(
-                (ref) =>
-                  !(ref.sizeBytes > SANDBOX_MEDIA_MAX_BYTES && isManagedInboundPdfOffloadRef(ref)),
-              );
-              if (refsToStage.length === 0) {
-                return refsByManagedPath(mediaPathRefs);
-              }
-
-              const configuredWorkspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
-              const workspaceDir = requestedWorkspaceDir ?? configuredWorkspaceDir;
-              if (
-                getAgentWorkspaceAccess(workspaceDir, "prepareTurnAttachments")
-                  ?.prepareTurnAttachments
-              ) {
-                return refsByManagedPath(mediaPathRefs);
-              }
-              const skillsSnapshot = selectedSkills?.length
-                ? (
-                    await (
-                      await import("../../skills/runtime/session-snapshot.js")
-                    ).resolveReusableWorkspaceSkillSnapshot({
-                      workspaceDir: configuredWorkspaceDir,
-                      config: cfg,
-                      agentId,
-                      existingSnapshot: existingSkillsSnapshot,
-                      librarySelections: selectedSkills,
-                      assertCurrent: assertInputCurrent,
-                    })
-                  ).snapshot
-                : undefined;
-              abortSignal.throwIfAborted();
-              assertInputCurrent();
-              using preparedWorkspace = await prepareSandboxWorkspaceForSession({
-                config: cfg,
-                agentId,
-                sessionKey,
-                workspaceDir,
-                skillsSnapshot,
-              });
-              assertInputCurrent();
-              if (!preparedWorkspace) {
-                return refsByManagedPath(mediaPathRefs);
-              }
-
-              const stagingCtx: MsgContext = {
-                media: refsToStage.map((ref) => ({ path: ref.path, contentType: ref.mimeType })),
-              };
-              let stageResult: StageSandboxMediaResult;
-              try {
-                stageResult = await stageSandboxMedia({
-                  ctx: stagingCtx,
-                  sessionCtx: stagingCtx as TemplateContext,
-                  cfg,
-                  agentId,
-                  sessionKey,
-                  workspaceDir,
-                  skillsSnapshot,
-                  preparedWorkspace,
-                  abortSignal,
-                });
-              } catch (stageErr) {
-                // Cancellation is terminal; only ordinary managed-PDF failures can use
-                // the host-readable fallback. Other files must fail before ACK.
-                if (
-                  (abortSignal.aborted && Object.is(stageErr, abortSignal.reason)) ||
-                  refsToStage.some((ref) => !isManagedInboundPdfOffloadRef(ref))
-                ) {
-                  throw stageErr;
-                }
-                return refsByManagedPath(mediaPathRefs);
-              }
-
-              // stageSandboxMedia preserves an absolute source path when no copy lands;
-              // the staged map is the authoritative success signal.
-              const stagedSources = stageResult.staged;
-              const missing = refsToStage.filter((_ref, index) => !stagedSources.has(index));
-              const unstageable = missing.filter((ref) => !isManagedInboundPdfOffloadRef(ref));
-              if (unstageable.length > 0) {
-                throw new Error(
-                  `attachment staging incomplete: ${stagedSources.size}/${refsToStage.length} paths staged into sandbox workspace (missing: ${unstageable.map((ref) => ref.path).join(", ")})`,
-                );
-              }
-              if (stagingEntry?.pendingWorktree || stagingEntry?.pendingProjectGitUrl) {
-                // The pre-ACK copy validates staging in the current workspace. Deferred
-                // preparation will bind another one, so let reply staging use the managed
-                // originals there instead of certifying this interim copy as final.
-                return mediaPathRefs.map((ref) => ({
-                  path: ref.path,
-                  url: ref.mediaRef,
-                  contentType: ref.mimeType,
-                  fileName: ref.label,
-                }));
-              }
-              const stagedMedia = stagingCtx.media ?? [];
-              // Preserve request order while mixing sandbox-relative paths with managed
-              // host paths used by pass-through or fallback PDFs.
-              const resolvedByRef = new Map(
-                refsToStage.map((ref, index) => [ref, stagedMedia[index]] as const),
-              );
-              return mediaPathRefs.map((ref) => {
-                const resolved = resolvedByRef.get(ref);
-                return {
-                  path: resolved?.path ?? ref.path,
-                  url: ref.mediaRef,
-                  contentType: resolved?.contentType ?? ref.mimeType,
-                  fileName: ref.label,
-                  workspaceDir: preparedWorkspace.workspace.workspaceDir,
-                };
-              });
-            } catch (err) {
-              if (
-                (abortSignal.aborted && Object.is(err, abortSignal.reason)) ||
-                err instanceof SessionMutationAuthorizationChangedError ||
-                err instanceof MediaOffloadError ||
-                err instanceof UnsupportedAttachmentError
-              ) {
-                throw err;
-              }
-              throw new MediaOffloadError(
-                `[Gateway Error] Failed to stage attachments into agent workspace: ${formatErrorMessage(err)}`,
-                { cause: err },
-              );
-            }
-          };
-          mediaPathOffloads = await prestageMediaPathOffloads();
+          mediaPathOffloads = offloadedRefs
+            .filter((ref) => !ref.mimeType.startsWith("image/"))
+            .map((ref) => ({
+              path: ref.path,
+              url: ref.mediaRef,
+              contentType: ref.mimeType,
+              fileName: ref.label,
+              nativeAudio: ref.nativeAudio,
+              audioUpload: ref.audioUpload,
+              origin: ref.origin,
+            }));
         },
         {
           phase: "agent-turn",
@@ -322,7 +243,6 @@ export async function prepareChatSendAttachments(params: {
         },
       );
       assertInputCurrent();
-      // Pass-through media still needs awaited cleanup when preparation was cancelled.
       activeRunAbort.controller.signal.throwIfAborted();
       prepareAttachmentsMs = roundedChatSendTimingMs(
         performance.now() - prepareAttachmentsStartedAtMs,
@@ -333,8 +253,6 @@ export async function prepareChatSendAttachments(params: {
       activeRunAbort.controller.signal.aborted &&
       (context.chatRunState.hasAbortMarker(clientRunId) ||
         Object.is(err, activeRunAbort.controller.signal.reason));
-    // Retire failed-run cancellation before cleanup yields, but retain work
-    // admission until deletion finishes so a late abort cannot replace the error.
     if (!aborted) {
       activeRunAbort.cleanup();
     }
@@ -345,7 +263,7 @@ export async function prepareChatSendAttachments(params: {
     }
     cleanupAdmittedRun();
     clearAgentRunContext(clientRunId, lifecycleGeneration);
-    logAttachmentFailure(context.logGateway, "chat.send attachment parse/stage failed", err);
+    logAttachmentFailure(context.logGateway, "chat.send attachment offload failed", err);
     respond(
       false,
       undefined,
@@ -368,6 +286,7 @@ export async function prepareChatSendAttachments(params: {
       parsedImages,
       parsedMessage,
       prepareAttachmentsMs,
+      ...(recordingRevision ? { recordingRevision } : {}),
     },
   };
 }
@@ -377,13 +296,11 @@ export type PreparedChatSendAttachments = Extract<
   { ok: true }
 >["value"];
 
-/** Preparation owns cleanup until a transcript or pending input takes custody of its media. */
 export function bindChatSendPreparedMediaCustody(params: {
   admission: Pick<AdmittedChatSend, "setDiscardAbandonedPreparedMedia">;
   attachments: Pick<PreparedChatSendAttachments, "offloadedRefs">;
 }): (recorder: UserTurnTranscriptRecorder) => void {
   let recorder: UserTurnTranscriptRecorder | undefined;
-  // Dispatch owns persistence after the ACK disarms this cleanup.
   params.admission.setDiscardAbandonedPreparedMedia(() => {
     if (!recorder || !retainsUserTurnTranscriptMedia(recorder)) {
       void discardPreparedInboundMedia(params.attachments.offloadedRefs);

@@ -1,12 +1,29 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  accessProgramLabels,
+  resolveCompatibleCyberAccessProgram,
+} from "../shared/model-access-program.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { resolveConfiguredCyberAccessProgram } from "./model-extra-params.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "./operator-access-program.js";
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
 
-/** Missing metadata is unknown. Neither model presence nor auth type grants a program. */
+export function resolveOperatorCompatibleCyberAccessProgram(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  programs: readonly CyberAccessProgram[] | undefined,
+  selected: CyberAccessProgram | undefined,
+): CyberAccessProgram | undefined {
+  return resolveCompatibleCyberAccessProgram(
+    programs,
+    selected,
+    resolvePermittedOperatorCyberAccessPrograms(authority),
+  );
+}
+
 export function resolveModelCatalogAccessPrograms(params: {
   snapshot: ModelCatalogSnapshot;
   entry: Pick<ModelCatalogEntry, "provider" | "id">;
@@ -15,13 +32,20 @@ export function resolveModelCatalogAccessPrograms(params: {
   isCurrent: () => boolean;
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
+  const provider = normalizeProviderId(entry.provider);
+  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
+    ?.length
+    ? snapshot.refreshFailures
+    : snapshot.refreshFailed
+      ? [{ acquisition: "provider" }]
+      : [];
   if (
     !params.isCurrent() ||
     evaluation.availability !== true ||
-    snapshot.refreshFailed ||
-    snapshot.pendingProviders?.some(
-      (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
-    )
+    failures.some(
+      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
+    ) ||
+    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
   ) {
     return undefined;
   }
@@ -70,17 +94,13 @@ export function resolveModelCatalogAccessPrograms(params: {
   return observation ? [...observation.cyber] : undefined;
 }
 
-/** One default selection for catalog presentation and physical runtime requests. */
-export function resolveModelCyberAccessProgramDefault(params: {
-  config?: OpenClawConfig;
-  agentId?: string;
+export function consumesCyberAccessPrograms(params: {
   provider: string;
-  modelId: string;
   runtimeId: string;
   route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
-}): CyberAccessProgram | undefined {
-  const { provider, modelId, runtimeId, route } = params;
-  const consumesAccessPrograms =
+}): boolean {
+  const { provider, runtimeId, route } = params;
+  return (
     normalizeProviderId(provider) === "openai" &&
     (runtimeId === "codex" ||
       (runtimeId === "openclaw" &&
@@ -97,21 +117,90 @@ export function resolveModelCyberAccessProgramDefault(params: {
                 ? "https://api.openai.com/v1"
                 : "https://chatgpt.com/backend-api/codex",
           },
-        })));
-  return consumesAccessPrograms
-    ? resolveConfiguredCyberAccessProgram(
-        {
-          config: params.config,
-          agentId: params.agentId,
-          provider,
-          modelId,
-        },
-        "standard",
+        })))
+  );
+}
+
+export function resolveModelCyberAccessProgramDefault(params: {
+  config?: OpenClawConfig;
+  agentId?: string;
+  provider: string;
+  modelId: string;
+  runtimeId: string;
+  route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
+  advertised?: readonly CyberAccessProgram[];
+  permitted?: readonly CyberAccessProgram[];
+}): CyberAccessProgram | undefined {
+  const { advertised } = params;
+  return consumesCyberAccessPrograms(params)
+    ? resolveCompatibleCyberAccessProgram(
+        advertised,
+        resolveConfiguredCyberAccessProgram(
+          {
+            config: params.config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+          },
+          "standard",
+        ),
+        params.permitted,
       )
     : undefined;
 }
 
-/** The application baseline and configured inheritance do not grant Daybreak entitlement. */
+const OPENAI_ACCESS_PROGRAM_PROVIDERS = new Set(["openai", "openai-codex", "codex", "codex-cli"]);
+
+export function resolveCyberAccessProgramForProvider(
+  program: CyberAccessProgram | undefined,
+  provider: string,
+): { program: CyberAccessProgram | undefined; notApplied?: CyberAccessProgram } {
+  return program === undefined ||
+    program === "standard" ||
+    OPENAI_ACCESS_PROGRAM_PROVIDERS.has(normalizeProviderId(provider))
+    ? { program }
+    : { program: "standard", notApplied: program };
+}
+
+const CYBER_ACCESS_PROGRAM_NOTICE_LIMIT = 1_000;
+const claimedCyberAccessProgramNotices = new Set<string>();
+
+function claimCyberAccessProgramNotice(key: string): boolean {
+  if (claimedCyberAccessProgramNotices.has(key)) {
+    return false;
+  }
+  if (claimedCyberAccessProgramNotices.size >= CYBER_ACCESS_PROGRAM_NOTICE_LIMIT) {
+    claimedCyberAccessProgramNotices.clear();
+  }
+  claimedCyberAccessProgramNotices.add(key);
+  return true;
+}
+
+export function resolveTurnCyberAccessProgram(params: {
+  program: CyberAccessProgram | undefined;
+  provider: string;
+  model: string;
+  noticeScope: string;
+  notify?: (notice: string) => void;
+}): CyberAccessProgram | undefined {
+  const { program, notApplied } = resolveCyberAccessProgramForProvider(
+    params.program,
+    params.provider,
+  );
+  const model = `${params.provider}/${params.model}`;
+  if (
+    notApplied &&
+    params.notify &&
+    claimCyberAccessProgramNotice(`${params.noticeScope}\0${notApplied}\0${model}`)
+  ) {
+    const label = accessProgramLabels[notApplied];
+    params.notify(
+      `${label} applies only to OpenAI models, so ${model} used Standard access. Your ${label} choice is kept for when this chat returns to an OpenAI model.`,
+    );
+  }
+  return program;
+}
+
 export function projectModelCatalogAccessPrograms(
   params: Parameters<typeof resolveModelCatalogAccessPrograms>[0] & {
     config: OpenClawConfig;
@@ -129,6 +218,7 @@ export function projectModelCatalogAccessPrograms(
     modelId: params.entry.id,
     runtimeId: params.runtimeId,
     route: params.evaluation.selectedRoute,
+    advertised: cyber,
   });
   return {
     ...(cyber === undefined ? {} : { availableAccessPrograms: { cyber } }),

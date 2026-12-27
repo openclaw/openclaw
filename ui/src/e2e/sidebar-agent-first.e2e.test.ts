@@ -87,7 +87,7 @@ suite.define(() =>
         const restingHeader = (await headerLocator.boundingBox())!;
         const restingIcon = (await attention.boundingBox())!;
         const copy = (await roster("copy").boundingBox())!;
-        expect(restingHeader.height).toBe(44);
+        expect(restingHeader.height).toBe(46);
         expect(Math.abs(center(restingIcon) - center(restingHeader))).toBeLessThanOrEqual(1);
         expect(restingIcon.x).toBeGreaterThanOrEqual(right(copy));
         expect(right(restingIcon)).toBeLessThanOrEqual(right(restingHeader));
@@ -111,7 +111,10 @@ suite.define(() =>
         const expectPadding = async (target: typeof row, value: string) =>
           expect(await target.evaluate((el) => getComputedStyle(el).paddingRight)).toBe(value);
         await expectPadding(plainRow, touch ? "32px" : "0px");
-        await expectPadding(row, "0px");
+        expect(await headerLocator.getByRole("button", { name: /sessions for/i }).isVisible()).toBe(
+          true,
+        );
+        await expectPadding(row, touch ? "0px" : "64px");
         if (!touch) {
           await plainRow.hover();
           await expectPadding(plainRow, "32px");

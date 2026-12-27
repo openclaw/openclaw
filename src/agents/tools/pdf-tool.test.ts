@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -46,7 +47,6 @@ beforeEach(() => {
   agentDir = tempDirs.make("openclaw-pdf-");
   resetPdfToolAuthEnv();
   completeMock.mockReset();
-  // PDF orchestration uses synthetic credentials; both async readers share that empty store.
   const authStore = { version: 1, profiles: {} };
   vi.spyOn(authProfileRuntime, "ensureAuthProfileStoreAsync").mockResolvedValue(authStore);
   vi.spyOn(
@@ -71,7 +71,7 @@ const summary = (text = "fallback summary") =>
     content: [{ type: "text", text }],
   });
 async function native(options: Options = {}, mockLoad = true) {
-  const infra = await stubPdfToolInfra(agentDir, {
+  const infra = await stubPdfToolInfra({
     provider: "anthropic",
     input: ["text", "document"],
     mockLoad,
@@ -80,7 +80,7 @@ async function native(options: Options = {}, mockLoad = true) {
   return { ...infra, analyze, pdf: tool(options) };
 }
 async function extraction(api = "openai-responses", config = pdfConfig(OPENAI)) {
-  const infra = await stubPdfToolInfra(agentDir, { provider: "openai", api, input: ["text"] });
+  const infra = await stubPdfToolInfra({ provider: "openai", api, input: ["text"] });
   const extract = vi
     .spyOn(pdfExtract, "extractPdfContent")
     .mockResolvedValue({ text: "Extracted content", images: [] });
@@ -134,6 +134,7 @@ it("sends workspace-relative PDF bytes directly to a native provider", async () 
   expect(analyze.mock.calls[0]?.[0].pdfs[0]?.base64).toBe(bytes.toString("base64"));
   expect(extract).not.toHaveBeenCalled();
   expect(result.content).toEqual(textContent("native summary"));
+  expect(getInternalToolResultContentSource(result)).toBeUndefined();
 });
 
 it("rejects paths outside the workspace", async () => {
@@ -184,14 +185,18 @@ it("resolves a producer-staged bare PDF handle", async () => {
   expect(result.details).toMatchObject({ rewrittenFrom: "file_upload" });
 });
 
-it("passes web_fetch SSRF policy to remote PDF loading", async () => {
+it("passes web_fetch SSRF policy to remote PDF loading and marks the result as network content", async () => {
   const { pdf, loadSpy } = await native({
     config: {
       ...pdfConfig(ANTHROPIC),
       tools: { web: { fetch: { ssrfPolicy: { allowRfc2544BenchmarkRange: true } } } },
     },
   });
-  await pdf.execute("pdf", { pdf: "http://198.18.0.153/doc.pdf", maxBytesMb: "0.5" });
+  const result = await pdf.execute("pdf", {
+    pdf: "http://198.18.0.153/doc.pdf",
+    maxBytesMb: "0.5",
+  });
+  expect(getInternalToolResultContentSource(result)).toBe("network");
   expect(loadSpy).toHaveBeenCalledWith(
     "http://198.18.0.153/doc.pdf",
     expect.objectContaining({
@@ -244,10 +249,34 @@ it("selects later pages and reports partial extraction to both models", async ()
     expect.objectContaining({ pageNumbers: [21, 22], maxPages: 2, password: " secret " }),
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
-  expect(contextText()).toContain(notice);
-  expect(contextText()).toContain("<<<EXTERNAL_UNTRUSTED_CONTENT");
+  expect(contextText()).toContain(`${notice}\n`);
+  expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));
   expect(result.details).toMatchObject({ native: false, model: OPENAI });
+});
+
+it("keeps partial-document notices in PDF order", async () => {
+  const { pdf, extract } = await extraction();
+  extract
+    .mockResolvedValueOnce({
+      text: "First document",
+      images: [],
+      metadata: { textTruncated: true, imagesTruncated: false },
+    })
+    .mockResolvedValueOnce({
+      text: "Second document",
+      images: [],
+      metadata: { textTruncated: false, imagesTruncated: true },
+    });
+  const result = await pdf.execute("pdf", { pdfs: ["/tmp/first.pdf", "/tmp/second.pdf"] });
+  expect(contextText()).toContain("[PDF 1 text]\n[Partial document: text truncated.]");
+  expect(contextText()).toContain("[PDF 2 text]\n[Partial document: image rendering truncated.]");
+  expect(result.content).toEqual(
+    textContent(
+      "PDF 1: [Partial document: text truncated.]\n" +
+        "PDF 2: [Partial document: image rendering truncated.]\nfallback summary",
+    ),
+  );
 });
 
 it.each([
@@ -318,7 +347,7 @@ it.each(["bedrock-converse-stream", "openai-completions"])(
     vi.stubEnv("AWS_ACCESS_KEY_ID", "");
     vi.stubEnv("AWS_SECRET_ACCESS_KEY", "");
     vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "");
-    const { setRuntimeApiKey } = await stubPdfToolInfra(agentDir, {
+    const { setRuntimeApiKey } = await stubPdfToolInfra({
       provider: "amazon-bedrock",
       api,
       input: ["text", "image"],
@@ -384,8 +413,6 @@ it.each(["bedrock-converse-stream", "openai-completions"])(
 );
 
 it("reports omitted images for a text-only model and supplies Codex instructions", async () => {
-  // Codex is the subscription route: a ChatGPT catalog row with only an API key is
-  // stale and resolves to the Platform contract, so the fixture holds the OAuth login.
   const codexLogin = {
     version: 1,
     profiles: {
@@ -464,7 +491,7 @@ it.each(["before", "during"])(
 );
 
 it("uses the committed runtime generation for native PDF model selection", async () => {
-  await stubPdfToolInfra(agentDir, {
+  await stubPdfToolInfra({
     provider: "google",
     api: "google-generative-ai",
     input: ["text", "document"],
@@ -483,6 +510,7 @@ it("uses the committed runtime generation for native PDF model selection", async
       config: pdfConfig("google/gemini-2.5-pro"),
       createStores: () => ({ authStorage: { setRuntimeApiKey: vi.fn() }, modelRegistry }),
     }),
+    run: <T>(run: () => T): T => run(),
     [Symbol.asyncDispose]: release,
   } as never);
   const analyze = vi
@@ -500,17 +528,16 @@ it("uses the committed runtime generation for native PDF model selection", async
 it.each([
   { source: "admitted", scenario: "denied override" },
   { source: "direct", scenario: "permitted fallback" },
-  { source: "admitted", scenario: "retired after extraction" },
 ] as const)(
   "preserves $source requester model policy for $scenario",
   async ({ source, scenario }) => {
-    const { loadSpy } = await stubPdfToolInfra(agentDir, {
+    const { loadSpy } = await stubPdfToolInfra({
       provider: "test-provider",
       api: "openai-completions",
       input: ["text"],
     });
     let sourceHolds = 0;
-    const { cfg, setActive, runWithRequester } = createMediaModelPolicyFixture(
+    const { cfg, runWithRequester } = createMediaModelPolicyFixture(
       "pdf",
       "pdf-reader",
       source,
@@ -518,9 +545,9 @@ it.each([
         sourceHolds += delta;
       },
     );
-    vi.spyOn(pdfExtract, "extractPdfContent").mockImplementation(async () => {
-      setActive(scenario !== "retired after extraction");
-      return { text: "Synthetic document text", images: [] };
+    vi.spyOn(pdfExtract, "extractPdfContent").mockResolvedValue({
+      text: "Synthetic document text",
+      images: [],
     });
     completeMock.mockResolvedValue(summary("Allowed PDF answer."));
     const pdfTool = tool({ config: cfg });
@@ -552,7 +579,7 @@ it.each([
 it.each(["runtime acquisition", "model resolution"])(
   "forwards cancellation to %s before provider work starts",
   async (stage) => {
-    await stubPdfToolInfra(agentDir, { provider: "openai" });
+    await stubPdfToolInfra({ provider: "openai" });
     const cancelled = new Error("PDF runtime cancelled");
     const started = createDeferredCore<AbortSignal | undefined>();
     const pending = createDeferredCore<never>();

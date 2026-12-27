@@ -2,6 +2,7 @@
   "id": "voice-call",
   "categories": ["voice"],
   "doctorContract": {
+    "configRepair": true,
     "resolveSessionStoreAgentIds": true,
     "stateMigrations": [{ "id": "voice-call-calls-jsonl-to-plugin-state" }, { "id": "voice-call-sqlite-schema" }]
   },
@@ -67,6 +68,11 @@
       "label": "Telnyx Public Key",
       "sensitive": true
     },
+    "telnyx.noiseSuppression": {
+      "label": "Telnyx Noise Suppression",
+      "help": "Cleans the caller's audio on inbound realtime calls with Telnyx's Krisp telephony voice isolation, so background noise and nearby voices are reduced before the realtime model hears them. Telnyx bills noise suppression per minute on top of the call. Off unless set to true.",
+      "advanced": true
+    },
     "twilio.accountSid": {
       "label": "Twilio Account SID"
     },
@@ -77,6 +83,10 @@
     "twilio.region": {
       "label": "Twilio Region",
       "advanced": true
+    },
+    "twilio.record": {
+      "label": "Record Outbound Twilio Calls",
+      "help": "Off by default. Records every outbound call for this account in Twilio storage from answer. Obtain required participant consent before calling; no automatic recording announcement is played."
     },
     "outbound.defaultMode": {
       "label": "Default Call Mode"
@@ -157,7 +167,7 @@
     },
     "realtime.idleHangupMs": {
       "label": "Realtime Speech Idle Hangup (ms)",
-      "help": "Ends an active realtime call after neither side speaks for this long. Unset disables speech-idle hangup.",
+      "help": "Ends an active realtime call after neither side speaks for this long. Unset uses 30 seconds for outbound calls; inbound calls have no default speech-idle hangup.",
       "advanced": true
     },
     "realtime.instructions": {
@@ -182,6 +192,11 @@
     "realtime.consultFastMode": {
       "label": "Consult Fast Mode",
       "help": "Optional fast mode override for the regular agent run behind realtime openclaw_agent_consult calls.",
+      "advanced": true
+    },
+    "realtime.inboundConsultSessionKey": {
+      "label": "Inbound Consult Session Key",
+      "help": "Use an existing session of the routed agent for inbound realtime consults. Does not apply to callbacks or outbound calls.",
       "advanced": true
     },
     "realtime.fastContext.enabled": {
@@ -366,6 +381,9 @@
           },
           "publicKey": {
             "type": "string"
+          },
+          "noiseSuppression": {
+            "type": "boolean"
           }
         }
       },
@@ -382,6 +400,10 @@
           "region": {
             "type": "string",
             "enum": ["us1", "ie1", "au1"]
+          },
+          "record": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -831,6 +853,10 @@
           "consultFastMode": {
             "type": "boolean"
           },
+          "inboundConsultSessionKey": {
+            "type": "string",
+            "minLength": 1
+          },
           "tools": {
             "type": "array",
             "items": {
@@ -1244,6 +1270,7 @@
   },
   "configContracts": {
     "compatibilityMigrationPaths": ["plugins.entries.voice-call.config"],
+    "dangerousFlags": [{ "path": "skipSignatureVerification", "equals": true }],
     "secretInputs": {
       "paths": [
         { "path": "twilio.authToken", "expected": "string" },
@@ -1253,5 +1280,9 @@
         { "path": "numbers.*.tts.providers.*.apiKey", "expected": "string" }
       ]
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether Voice Call is ready without placing a call.",
+    "Help me prepare a phone call and review the recipient, consent, and spending limit before dialing."
+  ]
 }

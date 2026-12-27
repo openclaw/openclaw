@@ -2,7 +2,6 @@ import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 
 export const CRABBOX_RUNTIME_NODE_PATH = 'export PATH="$HOME/.openclaw-worker/runtime-node:$PATH"';
 
-/** Guest expression evaluated with fs, path, and the canonical home directory. */
 export function createCrabboxWorkerStateDirScript(leaseId: string): string {
   return `(() => {
   const previous = path.join(home, ".openclaw", ${JSON.stringify(`cloud-workers/${leaseId}`)});
@@ -33,7 +32,6 @@ try {
 }
 CRABBOX_BIND_RUNTIME_NODE`;
 
-/** Crabbox executes script-stdin with the target's native shell. */
 export function wrapCrabboxNodeScript(
   script: string,
   target: CrabboxOperatingSystem = "linux",
@@ -41,7 +39,6 @@ export function wrapCrabboxNodeScript(
   purpose: "runtime" | "bootstrap" = "runtime",
 ): string {
   if (target !== "windows/normal") {
-    // Bind the bootstrap-selected executable before an older snapshot's link can shadow it.
     const nodePath =
       target === "linux"
         ? `${purpose === "bootstrap" ? `${BIND_RUNTIME_NODE}\n` : ""}${CRABBOX_RUNTIME_NODE_PATH}\n`

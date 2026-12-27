@@ -14,7 +14,7 @@ const queueModes = new Map<string, QueueMode>([
   ["collect", "collect"],
   ["coalesce", "collect"],
 ]);
-const persistedQueueModes = new Map<string, QueueMode>([
+const persistedQueueModes = /* @__PURE__ */ new Map<string, QueueMode>([
   ...queueModes,
   ["queue", "steer"],
   ["queued", "steer"],
@@ -31,17 +31,14 @@ const queueDropPolicies = new Map<string, QueueDropPolicy>([
   ["summary", "summarize"],
 ]);
 
-/** Normalizes user-entered queue mode aliases from directives/config. */
 export function normalizeQueueMode(raw?: string): QueueMode | undefined {
   return queueModes.get(normalizeOptionalLowercaseString(raw) ?? "");
 }
 
-/** Normalizes persisted legacy queue mode aliases into current queue modes. */
 export function normalizePersistedQueueMode(raw?: string): QueueMode | undefined {
   return persistedQueueModes.get(normalizeOptionalLowercaseString(raw) ?? "");
 }
 
-/** Normalizes queue drop policy aliases from directives/config. */
 export function normalizeQueueDropPolicy(raw?: string): QueueDropPolicy | undefined {
   return queueDropPolicies.get(normalizeOptionalLowercaseString(raw) ?? "");
 }

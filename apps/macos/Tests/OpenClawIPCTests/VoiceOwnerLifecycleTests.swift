@@ -23,16 +23,16 @@ struct VoiceOwnerLifecycleTests {
         }
     }
 
-    @Test func `preference observation admits fresh denied holds`() async throws {
+    @Test(.testWaitLimit) func `preference observation admits fresh denied holds`() async throws {
         try await withVoiceOwnerFixture { fixture, state, menu in
             let hotkey = state.voiceRuntime.hotkey
             menu.startVoiceObservation()
             state.voicePushToTalkEnabled = true
             // A positive permission receipt establishes the scheduled Observation
             // route. Repeated down flags do not manufacture a fresh hold.
-            try await waitForVoiceOwner("observed preference enables PTT") { [log = fixture.log] in
-                await MainActor.run { hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040)) }
-                return log.count("ptt.permission.request") == 1
+            try await TestWait.state("observed preference enables PTT") {
+                hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
+                return fixture.log.count("ptt.permission.request") == 1
             }
             hotkey._testUpdateModifierState(modifierFlags: [])
             state.voicePushToTalkEnabled = false
@@ -40,9 +40,8 @@ struct VoiceOwnerLifecycleTests {
             state.voicePushToTalkEnabled = true
             menu.startVoiceObservation()
             hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
-            try await waitForVoiceOwner("fresh denied hold") { [log = fixture.log] in
-                log.count("ptt.permission.request") == 2
-            }
+            try await fixture.log.wait(for: "ptt.permission.request", atLeast: 2)
+            #expect(fixture.log.count("ptt.permission.request") == 2)
             hotkey._testUpdateModifierState(modifierFlags: [])
             #expect(fixture.log.count("app.permission.request") == 0)
             #expect(fixture.log.count("talk.permission.request") == 0)
@@ -98,7 +97,7 @@ struct VoiceOwnerLifecycleTests {
         }
     }
 
-    @Test(arguments: PendingAdmission.allCases)
+    @Test(.testWaitLimit, arguments: PendingAdmission.allCases)
     func `off invalidates pending runtime before joining shutdown`(pending: PendingAdmission) async throws {
         try await withVoiceOwnerFixture { fixture, state, menu in
             state.voicePushToTalkEnabled = true
@@ -109,20 +108,17 @@ struct VoiceOwnerLifecycleTests {
             }
             let on = fixture.requestTalk(true, state: state)
             let request = pending == .permission ? "talk.permission.request" : "bootstrap.request"
-            try await waitForVoiceOwner("runtime admission pending") { [log = fixture.log] in
-                log.count(request) == 1
-            }
+            try await fixture.log.wait(for: request)
+            #expect(fixture.log.count(request) == 1)
             await fixture.shutdown.hold()
             let hidden = fixture.log.count("talk.hidden")
             let off = fixture.requestTalk(false, state: state)
-            try await waitForVoiceOwner("shutdown entered before admission resolves") { [log = fixture.log] in
-                log.count("shutdown.buffered.request") == 1
-            }
+            try await fixture.log.wait(for: "shutdown.buffered.request")
+            #expect(fixture.log.count("shutdown.buffered.request") == 1)
             #expect(await state.voiceRuntime.talkRuntime.isEnabled == false)
             let repeatedOff = fixture.requestTalk(false, state: state)
-            try await waitForVoiceOwner("repeated Off entered its controller") { [log = fixture.log] in
-                log.count("talk.hidden") == hidden + 2
-            }
+            try await fixture.log.wait(for: "talk.hidden", atLeast: hidden + 2)
+            #expect(fixture.log.count("talk.hidden") == hidden + 2)
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
             await fixture.talkPermission.releaseAll()
             await fixture.bootstrap.releaseAll()
@@ -133,9 +129,8 @@ struct VoiceOwnerLifecycleTests {
             await repeatedOff.value
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: [])
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
-            try await waitForVoiceOwner("PTT available after joined shutdown") { [log = fixture.log] in
-                log.count("ptt.permission.request") == 1
-            }
+            try await fixture.log.wait(for: "ptt.permission.request")
+            #expect(fixture.log.count("ptt.permission.request") == 1)
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: [])
             #expect(fixture.log.count("shutdown.buffered.request") == 1)
             #expect(!state.talkEnabled)
@@ -246,15 +241,21 @@ struct VoiceOwnerLifecycleTests {
         try await withVoiceOwnerFixture(activate: false) { fixture, state, _ in
             let voice = state.voiceRuntime
             let celebration = state.sendCelebrationTick
+            let lease = UUID()
+            await voice.wake.pauseForPushToTalk(lease: lease)
+            await fixture.sendPreparation.hold()
             let token = voice.sessions.startSession(text: "owned transcript")
             voice.overlay.updateText("edited owned transcript")
             #expect(voice.sessions.snapshot().text == "edited owned transcript")
             voice.overlay.requestSend(token: token)
+            // Ordinary PTT lease release refreshes Wake while route preparation is pending.
+            await voice.wake.resumeAfterPushToTalk(lease: lease)
+            await fixture.sendPreparation.releaseAll()
             try await fixture.log.wait(for: "forward:edited owned transcript")
             try await fixture.log.wait(for: "overlay.request:\(token)")
             #expect(fixture.log.count("forward:edited owned transcript") == 1)
             #expect(fixture.log.count("overlay.request:\(token)") == 1)
-            #expect(voice.sessions.snapshot().token == token)
+            #expect(voice.sessions.snapshot().token == nil)
             fixture.completeDismissal(token)
             #expect(voice.sessions.snapshot().token == nil)
             #expect(!voice.overlay.isVisible)

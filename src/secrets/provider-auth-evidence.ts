@@ -1,4 +1,3 @@
-/** Resolves cheap, secret-free local credential evidence declared by provider manifests. */
 import fs from "node:fs";
 import os from "node:os";
 import { normalizeOptionalString as normalizeOptionalPathInput } from "@openclaw/normalization-core/string-coerce";
@@ -65,7 +64,6 @@ function hasLocalFileAuthEvidence(evidence: ProviderAuthEvidence, env: NodeJS.Pr
     if (fs.existsSync(expandedPath.path)) {
       return true;
     }
-    // An explicit provider directory owns identity; never select stale platform credentials.
     if (expandedPath.explicitOverride) {
       return false;
     }

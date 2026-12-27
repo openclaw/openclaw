@@ -194,7 +194,9 @@ describe("prepared worker reserve lifecycle", () => {
     let admittedAtHasFirst = false;
     const admittedAt = new WeakMap<WorkerProviderPreparedIntent, number>();
     const reconcile = vi.fn<PoolOptions["reconcile"]>(async () => {});
+    const warn = vi.fn();
     const owner = pool({
+      warn,
       prepareIntent: async (_profileId, { projectPath }) => {
         if (admittedAtHasFirst) {
           generation += 1;
@@ -214,7 +216,8 @@ describe("prepared worker reserve lifecycle", () => {
       },
       reconcile,
     });
-    await expect(schedule(owner)).rejects.toThrow("preparation authority changed");
+    await expect(schedule(owner)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("preparation authority changed"));
     expect(reserves()).toEqual([]);
     expect(reconcile).not.toHaveBeenCalled();
   });

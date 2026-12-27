@@ -1,11 +1,14 @@
-#if os(macOS)
 import Observation
 import OpenClawProtocol
 import SwiftUI
 
 @MainActor
 @Observable
-final class ChatSessionGroupDefaultsModel {
+public final class ChatSessionGroupDefaultsModel: Identifiable {
+    public nonisolated var id: ObjectIdentifier {
+        ObjectIdentifier(self)
+    }
+
     let name: String
     let connection: OpenClawSessionMenuConnection
     let agentWorkspace: String?
@@ -29,7 +32,7 @@ final class ChatSessionGroupDefaultsModel {
     private var browserGeneration = 0
     private var typedLoad: Task<Void, Never>?
 
-    init(name: String, connection: OpenClawSessionMenuConnection, agentWorkspace: String?) {
+    public init(name: String, connection: OpenClawSessionMenuConnection, agentWorkspace: String?) {
         self.name = name
         self.connection = connection
         self.agentWorkspace = agentWorkspace
@@ -261,15 +264,15 @@ final class ChatSessionGroupDefaultsModel {
     }
 }
 
-struct ChatSessionGroupDefaultsSheet: View {
+public struct ChatSessionGroupDefaultsSheet: View {
     @State private var model: ChatSessionGroupDefaultsModel
     @Environment(\.dismiss) private var dismiss
 
-    init(model: ChatSessionGroupDefaultsModel) {
+    public init(model: ChatSessionGroupDefaultsModel) {
         self._model = State(initialValue: model)
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Group defaults").font(OpenClawChatTypography.headline)
             Text(verbatim: self.model.name).foregroundStyle(.secondary)
@@ -285,7 +288,11 @@ struct ChatSessionGroupDefaultsSheet: View {
                 }.disabled(self.model.submitting)
                 if self.model.browserVisible { self.browser }
                 if self.model.repository == .git {
-                    Toggle("Separate working copy", isOn: self.$model.worktree).disabled(self.model.submitting)
+                    Toggle("Separate working copy", isOn: self.$model.worktree)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
+                        .disabled(self.model.submitting)
                 } else if self.model.repository == nil {
                     ProgressView("Checking folder…")
                 } else if self.model.repository == .notGit {
@@ -311,7 +318,14 @@ struct ChatSessionGroupDefaultsSheet: View {
                     .keyboardShortcut(.defaultAction).disabled(!self.model.canSave)
             }
         }
-        .padding(20).frame(width: 460).font(OpenClawChatTypography.body)
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 460)
+        #else
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(.primary)
+        #endif
+        .font(OpenClawChatTypography.body)
         .interactiveDismissDisabled(self.model.submitting)
         // NSHostingMenu does not mount appearance tasks; the presented sheet owns loading and Retry.
         .task { await self.model.load() }
@@ -328,7 +342,6 @@ struct ChatSessionGroupDefaultsSheet: View {
                         self.model.closeBrowser()
                     }
                 } } label: { Image(systemName: "arrow.up") }
-                    .help("Parent folder")
                 TextField("Folder", text: Binding(get: { self.model.draft }, set: { self.model.editDraft($0) }))
                     .onSubmit { Task { await self.model.activate() } }
                     .onKeyPress(.downArrow) { self.model.moveHighlight(1)
@@ -340,7 +353,7 @@ struct ChatSessionGroupDefaultsSheet: View {
                     .onKeyPress(keys: [.tab]) { press in
                         !press.modifiers.contains(.shift) && self.model.completeHighlighted() ? .handled : .ignored
                     }
-                Button { self.model.closeBrowser() } label: { Image(systemName: "xmark") }.help("Close")
+                Button { self.model.closeBrowser() } label: { Image(systemName: "xmark") }
             }
             if self.model.browsing { ProgressView() }
             if let error = self.model.browserError {
@@ -368,4 +381,3 @@ struct ChatSessionGroupDefaultsSheet: View {
         }
     }
 }
-#endif

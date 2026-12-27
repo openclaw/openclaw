@@ -29,7 +29,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
 // mock-isolation: keep transport effects in test-owned doubles.
 vi.mock("./cli-output.js", () => ({ runIMessageCliJsonCommand: runIMessageCliJsonCommandMock }));
 
-// Raw emitters retain the unhandled-error behavior that real streams can hide.
 class MockStream extends EventEmitter {
   errored: Error | null = null;
 }
@@ -97,8 +96,6 @@ function rpcWrapper(prelude: string[], handle: string[], result: string) {
 beforeAll(async () => {
   vi.resetModules();
   ({ IMessageRpcClient, IMessageRpcRequestError } = await import("./client.js"));
-  // Imported after resetModules so this is the same module instance the client
-  // mutates; a separate copy would hold a different cache map.
   privateApiStatus = await import("./private-api-status.js");
 });
 
@@ -190,7 +187,6 @@ describe("IMessageRpcClient LF framing", () => {
 
     framedChild.stdout.write(stdout.subarray(0, stdoutSplit));
     framedChild.stderr.write(stderr.subarray(0, stderrSplit));
-    // A string data event must not consume a buffered partial UTF-8 sequence.
     framedChild.stdout.emit("data", "prefix ");
     framedChild.stderr.emit("data", "prefix ");
     framedChild.stderr.write(stderr.subarray(stderrSplit));
@@ -314,7 +310,6 @@ describe("IMessageRpcClient child stream error handling", () => {
     const client = await startClient({ cliPath: "imsg" });
 
     const pending = client.request("ping", {}, { timeoutMs: 0 });
-    // Observe rejection before triggering a stream event.
     pending.catch(() => {});
 
     const streamError = new Error("stdout broke");
@@ -490,6 +485,29 @@ describe("IMessageRpcClient child stream error handling", () => {
   });
 });
 
+describe("IMessageRpcClient Messages Automation diagnostics", () => {
+  it.each([
+    { remoteHost: undefined, code: -1712, guidance: ["one possible cause", process.execPath] },
+    { remoteHost: "messages-mac", code: -1743, guidance: ["was denied", "SSH/wrapper process"] },
+    { remoteHost: undefined, code: -1708, guidance: [] },
+  ])("explains AppleScript $code in its launch context", async ({ remoteHost, code, guidance }) => {
+    const client = await startClient({ remoteHost });
+    const data = {
+      disposition: "not_started",
+      retry_safe: true,
+      transport: "applescript",
+      detail: `Messages automation failed with AppleScript error ${code}.`,
+    };
+    const sending = client.request("send", {}, { timeoutMs: 0 }).catch((error: unknown) => error);
+    emitRpcError(child, { code: -32603, message: "Delivery failed", data });
+    const message = ((await sending) as Error).message;
+    expect(message.includes("Privacy & Security > Automation")).toBe(guidance.length > 0);
+    for (const text of guidance) {
+      expect(message).toContain(text);
+    }
+  });
+});
+
 describe("IMessageRpcClient bridge-stall cache invalidation", () => {
   const seeded: IMessagePrivateApiStatus = {
     available: true,
@@ -498,8 +516,6 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
     rpcMethods: [],
   };
 
-  // Payloads as imsg emits them: legacy waits for non-mutations, structured
-  // bridge_v2 delivery failures for sends.
   it.each([
     {
       name: "logs recovery failure while preserving the original structured error",
@@ -545,7 +561,6 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
         "imessage: automatic bridge recovery failed. The imsg private API bridge stopped responding. Run `imsg launch` to re-inject the dylib, then `openclaw channels status --probe` to refresh capability detection.",
       );
     } else {
-      // The cache key stays configured (tilde-relative), unlike the expanded spawn path.
       expect(privateApiStatus.getCachedIMessagePrivateApiStatus(cliPath)).toBeUndefined();
       expect(runIMessageCliJsonCommandMock).toHaveBeenCalledWith({
         cliPath,
@@ -554,10 +569,10 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
       });
       expect(error).toHaveProperty("message", expect.stringContaining("imsg launch"));
       expect(error).toHaveProperty("message", expect.stringContaining("channels status --probe"));
+      expect(error).toHaveProperty("message", expect.not.stringContaining("Automation"));
     }
   });
 
-  // send.ts matches this timeout wording; a wrapper deadline is not a bridge stall.
   it("leaves a client-side timeout undecorated without disturbing another pending request", async () => {
     vi.useFakeTimers();
     const client = await startClient({ cliPath: "/tmp/imsg-stall-clienttimeout" });

@@ -1,14 +1,20 @@
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { WorkshopMutation } from "./api.ts";
+
+export function isSkillWorkshopInstalled(
+  snapshot: Pick<ApplicationGatewaySnapshot, "hello"> | null | undefined,
+): boolean {
+  return isGatewayMethodAdvertised(snapshot ?? {}, "skills.workshop.list") !== false;
+}
 
 export function resolveWorkshopAccess(snapshot: ApplicationGatewaySnapshot | null | undefined) {
   return {
     canArchive: canCallGatewayMethod(snapshot, "skills.workshop.archive", "operator.admin"),
     canRestore: canCallGatewayMethod(snapshot, "skills.workshop.restore", "operator.admin"),
-    // Apply and Discard ship together and share their scope.
     canReviewDrafts: canCallGatewayMethod(snapshot, "skills.workshop.applyDraft", "operator.admin"),
     canSetMode: canCallGatewayMethod(snapshot, "config.patch", "operator.admin"),
+    canEnablePlugin: canCallGatewayMethod(snapshot, "plugins.setEnabled", "operator.admin"),
   };
 }
 

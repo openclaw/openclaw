@@ -2,9 +2,8 @@ import type { ModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import type { Model } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import type { InlineModelEntry } from "./embedded-agent-runner/model.inline-provider.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import type { ProviderServingContextLimits } from "./model-serving-context.js";
+import type { ProviderModelObservations } from "./model-serving-context.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.js";
 import type {
   PreparedAccountCatalogAccess,
@@ -32,6 +31,7 @@ export type PreparedModelRuntimeAgentBaseFacts = {
   authStore: AuthProfileStore;
   templateAuthStorage: AuthStorage;
   credentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   providerIds: string[];
   configuredModelRefs: readonly ModelCatalogRef[];
 };
@@ -46,12 +46,12 @@ export type PreparedModelRuntimeCatalogFacts = {
   templateModelRegistry: ModelRegistry;
   modelCatalog: ModelCatalogSnapshot;
   configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
-  inlineProviderModels: readonly InlineModelEntry[];
 };
 
 export type PreparedModelRuntimeCatalogSource = Readonly<{
   providerExpiries?: Map<string, number>;
-  servingLimits?: ProviderServingContextLimits;
+  refreshedResponseKeys?: ReadonlySet<string>;
+  modelObservations?: ReadonlyMap<string, ProviderModelObservations>;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
   providerOutcomes?: readonly ProviderCatalogOutcome[];
@@ -61,12 +61,15 @@ export type PreparedModelRuntimeCatalogAccessParams = {
   catalogOwner: PreparedModelRuntimeSnapshot["catalogOwner"];
   agentFacts: PreparedModelRuntimeAgentFacts;
   nativeConfigFingerprint: string;
+  retainNativeInventory?: boolean;
+  initialConfiguredCatalog?: ModelCatalogSnapshot;
   catalogFacts: PreparedModelRuntimeCatalogFacts;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   isCurrent: () => boolean;
   retirementSignal: AbortSignal;
   inventoryOwner: Pick<PreparedModelRuntimeOwner, "catalogInventory" | "catalogAttempt"> &
     Partial<Pick<PreparedModelRuntimeOwner, "provenance">>;
+  seedInventory?: PreparedModelCatalogInventory;
 };
 
 export type PreparedModelCatalogCandidate = {
@@ -82,6 +85,7 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   isCurrent: () => boolean;
   withRefreshStatus: (catalog: ModelCatalogSnapshot) => ModelCatalogSnapshot;
   readFullModelCatalog: () => ModelCatalogSnapshot | undefined;
+  readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
   recheckNativeLogin: (options?: { force?: boolean }) => void | Promise<void>;
   refreshExpiredModelCatalog: () => void;
   readPublishedModels: () => ReadonlyMap<string, readonly Model[]> | undefined;

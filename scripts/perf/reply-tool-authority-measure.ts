@@ -1,15 +1,3 @@
-/**
- * Reply-authority owner probe (synthetic state; no Gateway or external provider).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/reply-tool-authority-measure.ts
- *   --iterations 3000 --mode timing|allocation|promotion --output <file.json>
- * Optional --owner <absolute module path> selects a baseline owner with the same imports.
- * A 205-property attempt matches the dispatch literal's breadth; 40 synthetic plugin
- * configs and 64 concurrent retained owners model a busy shared Gateway's input shape.
- * Each reply prepares, fingerprints, projects its caller, rechecks, and closes.
- * Compare timing without inspector; allocation includes minor- and major-collected
- * samples; promotion excludes minor-collected samples. Sampling is an estimate,
- * not V8's exact promoted-byte counter. No forced GC inside the measured workload.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -21,6 +9,7 @@ import { parseArgs } from "node:util";
 import { createAdmittedRunOperatorAuthority } from "../../src/agents/admitted-run-context.js";
 import type { ReplyToolAuthorityInput } from "../../src/auto-reply/reply/reply-tool-authority.types.js";
 import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
+import { decideTurnGrant } from "../../src/gateway/operator-admission.js";
 import type { ReplyToolAuthorityOverlay } from "../../src/sessions/session-controller.contracts.js";
 
 const { values } = parseArgs({
@@ -43,13 +32,11 @@ const {
     : "../../src/auto-reply/reply/reply-tool-authority.js"
 );
 const route = { provider: "synthetic", model: "synthetic-model" };
-let authorityChecks = 0;
 const authority = createAdmittedRunOperatorAuthority({
+  canonicalIdentity: null,
   profileId: "synthetic-operator",
   scopes: ["operator.read", "operator.write", "operator.admin"],
-  assertCurrent() {
-    authorityChecks++;
-  },
+  grant: decideTurnGrant(["operator.read", "operator.write", "operator.admin"]),
 });
 const config = captureRuntimeConfig({
   plugins: {
@@ -80,7 +67,6 @@ const input: ReplyToolAuthorityInput = {
     toolBindings: { browser: { kind: "tab", targetId: "synthetic-tab" } },
   },
 };
-// Runtime attempts include optional fields even when absent; model their property cost.
 for (let index = Object.keys(input.run).length; index < 205; index++) {
   Reflect.set(input.run, `unrelatedAttemptField${index}`, undefined);
 }
@@ -123,7 +109,6 @@ async function workload(count: number) {
 }
 await workload(256);
 globalThis.gc();
-authorityChecks = 0;
 const inspector = new Session();
 inspector.connect();
 if (values.mode !== "timing") {
@@ -157,7 +142,6 @@ const result = {
   mode: values.mode,
   attemptProperties: Object.keys(input.run).length,
   fingerprint,
-  authorityChecks,
   hostLoad,
   elapsedMs,
   cpuMs: (cpuUsage.user + cpuUsage.system) / 1000,

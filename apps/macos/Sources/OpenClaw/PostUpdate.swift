@@ -42,6 +42,7 @@ final class PostUpdateModel {
 
 enum PostUpdateGatewayAction: Equatable {
     case none
+    case notify
     case verify
     case ownershipFailure
     case repair
@@ -65,6 +66,7 @@ struct PostUpdateRuntimeContext {
     let installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI?
     let ownsManagedRuntime: Bool
     var localCompanionVerified = false
+    var pausedRuntime: BundledRuntime?
 }
 
 struct PostUpdateGatewayResolution {
@@ -190,6 +192,15 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         if let pending { return pending }
         guard let appVersion = appVersion?.nonEmpty else { return nil }
         return PostAppUpdateReceipt(fromVersion: appVersion, toVersion: appVersion, recordedAt: Date())
+    }
+
+    func resumeDeferredLauncherUpdate() {
+        guard self.model.phase == .deferred else { return }
+        guard Self.currentBundledRuntimeIsReady() else {
+            self.fail(message: String(localized: "The bundled Gateway update could not finish."), details: nil)
+            return
+        }
+        self.startIfNeeded()
     }
 
     func retry() {
@@ -694,6 +705,8 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         guard let serverLease = await GatewayConnection.shared.captureServerLease() else {
             return .retryLater
         }
+        // Waking a session with a system event is an admin action this connection may not hold.
+        guard await GatewayConnection.shared.grantsScope("operator.admin") else { return .noEligibleSession }
         if connectionMode == .remote {
             let gatewayVersion = await GatewayConnection.shared.cachedGatewayVersion(
                 ifCurrentServerLease: serverLease)
@@ -957,18 +970,23 @@ extension PostUpdateController {
         receipt: PostAppUpdateReceipt,
         repairingNodeMigration: Bool) async throws -> PostUpdateGatewayResolution
     {
+        let manager = GatewayProcessManager.shared
         let bundled = BundledRuntime.isBundledApp
         if bundled {
-            await GatewayProcessManager.shared.waitForStartupAttempt()
+            await manager.waitForStartupAttempt()
             if repairingNodeMigration || connectionMode == .local || AppStateStore.shared
                 .hostsLocalGatewayWithRemotePrimary
             {
-                try GatewayProcessManager.shared.loadRetainedServiceForResume()
+                try manager.loadRetainedServiceForResume()
             }
         }
-        let usesSeededGateway = GatewayProcessManager.shared.usesSeededGateway
-        let companionVerified = GatewayProcessManager.shared.nodeMigrationCompleted || Self
-            .currentBundledRuntimeIsReady()
+        var usesSeededGateway = manager.usesSeededGateway
+        if usesSeededGateway, connectionMode == .remote, !repairingNodeMigration,
+           let local = GatewayLaunchAgentManager.installedServiceCLI() ?? manager.retainedServiceCLI
+        {
+            usesSeededGateway = CLIInstaller.managedSetupPolicyAllowsUpdate(cli: local)
+        }
+        let companionVerified = manager.nodeMigrationCompleted || Self.currentBundledRuntimeIsReady()
         let prepareCompanion = !repairingNodeMigration && connectionMode == .remote && bundled && usesSeededGateway &&
             !companionVerified
         var context: PostUpdateRuntimeContext
@@ -986,7 +1004,19 @@ extension PostUpdateController {
                 prepareLocalCompanion: prepareCompanion,
                 serviceInstalled: true)
         }
+        if self.migrationOnlyLaunchCheck, AppStateStore.shared.isPaused, context.connectionMode == .local,
+           !context.hasService, context.installedCLI?.selectsRelease == true,
+           let runtime = try? BundledRuntime.seeded()
+        {
+            context.pausedRuntime = try? BundledRuntime.resolve(root: runtime.root, bundle: .main)
+        }
         context.localCompanionVerified = companionVerified
+        if companionVerified, context.connectionMode == .local, context.installedCLI?.selectsRelease == true {
+            let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
+            let listener = await PortGuardian.shared.describe(port: GatewayEnvironment.gatewayPort())
+            context.localCompanionVerified = GatewayProcessManager.serviceOwnsListener(
+                listenerPID: listener?.pid, managedServicePID: servicePID)
+        }
         return await Self.resolveGatewayAction(
             context: context, receipt: receipt, reconciliationOnly: self.migrationOnlyLaunchCheck)
         {
@@ -1073,9 +1103,22 @@ extension PostUpdateController {
         if remote, !context.hasService {
             action = .none
         } else if !remote, context.bundledApp, context.usesSeededGateway,
-                  !context.hasService || context.ownsManagedRuntime
+                  context.ownsManagedRuntime || (!context.hasService && context.installedCLI == nil)
         {
-            action = reconciliationOnly && context.localCompanionVerified ? .none : .prepareBundledRuntime
+            let launcherOwnsActivation = context.installedCLI?.selectsRelease == true &&
+                !receipt.coreUpdatePending && !receipt.setupRecovery
+            let pausedLauncherIsCurrent = context.pausedRuntime.map {
+                context.installedCLI?.matchesBundledRuntime($0) == true
+            } ?? false
+            if reconciliationOnly, context.localCompanionVerified || pausedLauncherIsCurrent {
+                action = .none
+            } else if context.localCompanionVerified,
+                      launcherOwnsActivation || receipt.needsOnlyNotificationForVerifiedBundle
+            {
+                action = .notify
+            } else {
+                action = .prepareBundledRuntime
+            }
         } else if !context.ownsManagedRuntime {
             action = receipt.gatewayUpdateIncomplete ? .ownershipFailure : .none
         } else if context.bundledApp, context.hasService, context.installedCLI == nil {
@@ -1308,7 +1351,7 @@ extension PostUpdateController {
                 connectionMode: connectionMode,
                 receipt: self.receipt ?? receipt)
             return false
-        case .prepareBundledRuntime:
+        case .notify, .prepareBundledRuntime:
             break
         case .repair, .update:
             self.model.phase = .updating

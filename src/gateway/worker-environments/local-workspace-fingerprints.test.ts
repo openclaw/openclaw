@@ -1,20 +1,32 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
-import { prepareLocalWorkspaceFingerprints } from "./local-workspace-fingerprints.js";
+import {
+  prepareLocalWorkspaceFingerprints,
+  rebindClonedWorkspaceFingerprints,
+} from "./local-workspace-fingerprints.js";
 import {
   createLocalWorkspaceManifestTree,
+  updateLocalWorkspaceManifestTree,
   type LocalWorkspaceManifestNode,
   type LocalWorkspaceManifestRecord,
 } from "./local-workspace-manifest-tree.js";
+import type { LocalWorkspaceCapture } from "./local-workspace-store.types.js";
 import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import { executeWorkspaceManifestComputation } from "./workspace-manifest-computation.runtime.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
+});
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 type Baseline = {
@@ -23,7 +35,12 @@ type Baseline = {
   blob: Buffer | null;
 };
 
-async function capture(root: string, baseline?: Baseline, blob = baseline?.blob) {
+async function capture(
+  root: string,
+  baseline?: Baseline,
+  blob = baseline?.blob,
+  source?: LocalWorkspaceCapture,
+) {
   const nodes: LocalWorkspaceManifestNode[] = [];
   const metrics = { contentHashCount: 0, memoHitCount: 0 };
   const scanStartedAtMs = Date.now();
@@ -33,8 +50,8 @@ async function capture(root: string, baseline?: Baseline, blob = baseline?.blob)
     baseline?.treeRoot ?? previous.get("")!.treeRef,
     blob ?? null,
     scanStartedAtMs,
+    source,
   );
-  // A new memo on every capture models the loss of all in-process stat identities on restart.
   await withWorkspaceHashMemo(
     new Map(),
     () =>
@@ -62,6 +79,21 @@ async function capture(root: string, baseline?: Baseline, blob = baseline?.blob)
 }
 
 function mockFileCtime(ctimeNs: bigint) {
+  const lstatSync = fsSync.lstatSync.bind(fsSync);
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
+    const stats = lstatSync(...args);
+    if (stats) {
+      Reflect.set(stats, "ctimeNs", ctimeNs);
+    }
+    return stats;
+  });
+  const fstatSync = fsSync.fstatSync.bind(fsSync);
+  vi.spyOn(fsSync, "fstatSync").mockImplementation((...args) => {
+    const stats = fstatSync(...args);
+    Reflect.set(stats, "ctimeNs", ctimeNs);
+    return stats;
+  });
+  syncBuiltinESMExports();
   const lstat = fs.lstat.bind(fs);
   vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
     const stats = await lstat(...args);
@@ -82,7 +114,6 @@ function mockFileCtime(ctimeNs: bigint) {
 }
 
 async function fixture(ctimeNs = 1n) {
-  // Old timestamps isolate reuse/invalidation from the recent-write safety margin.
   mockFileCtime(ctimeNs);
   const root = await fs.realpath(dirs.make("workspace-fingerprints-"));
   await fs.mkdir(path.join(root, "a"));
@@ -93,7 +124,6 @@ async function fixture(ctimeNs = 1n) {
 }
 
 it("hashes and reports same-size files swapped by ancestor-directory renames after restart", async () => {
-  // Equal old ctimes require the path-to-inode check to detect the directory swap.
   const { root, baseline } = await fixture();
   const before = await fs.stat(path.join(root, "a/file.txt"), { bigint: true });
   await fs.rename(path.join(root, "a"), path.join(root, "temporary"));
@@ -118,6 +148,86 @@ it("reuses unchanged file hashes with old identical ctimes after restart", async
   expect(unchanged.blob).toBe(baseline.blob);
 });
 
+it("indexes file slots once per resident tree and rebuilds them after a rename", async () => {
+  const { root, baseline: saved } = await fixture();
+  const baseline = { ...saved, records: new Map(saved.records) };
+  const other = { ...saved, records: new Map(saved.records) };
+  const walks = vi.spyOn(baseline.records, "values");
+  const otherWalks = vi.spyOn(other.records, "values");
+  for (const source of [baseline, other, baseline, other]) {
+    const current = await capture(root, source);
+    expect(current.metrics.contentHashCount).toBe(0);
+    expect(current.blob).toBe(source.blob);
+  }
+  expect(walks).toHaveBeenCalledTimes(1);
+  expect(otherWalks).toHaveBeenCalledTimes(1);
+
+  await fs.rename(path.join(root, "a/file.txt"), path.join(root, "a/new.txt"));
+  const file = baseline.records.get("a/file.txt")!.node;
+  updateLocalWorkspaceManifestTree(baseline.records, [
+    { path: file.path },
+    { path: "a/new.txt", node: { ...file, path: "a/new.txt" } },
+  ]);
+  baseline.treeRoot = baseline.records.get("")!.treeRef;
+  const changed = await capture(root, baseline);
+  expect(changed.metrics.contentHashCount).toBe(2);
+  expect(changed.treeRoot).toBe(baseline.treeRoot);
+  expect(walks).toHaveBeenCalledTimes(2);
+  const settled = await capture(root, { ...baseline, blob: changed.blob });
+  expect(settled.metrics.contentHashCount).toBe(0);
+});
+
+it("keeps snapshot fingerprints usable by the live source after changed-file acceptance", async () => {
+  const { root, baseline } = await fixture();
+  const sourceDev = (await fs.stat(root, { bigint: true })).dev;
+  const snapshotDev = sourceDev + 1n;
+  const source = { root, sourceDev, snapshotDev, capturedAtMs: Date.now() };
+  vi.restoreAllMocks();
+  const lstat = fs.lstat.bind(fs);
+  const snapshots = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+    const stats = await lstat(...args);
+    Reflect.set(stats, "dev", snapshotDev);
+    Reflect.set(stats, "ctimeNs", 1n);
+    return stats;
+  });
+  const lstatSync = fsSync.lstatSync.bind(fsSync);
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
+    const stats = lstatSync(...args);
+    if (stats) {
+      Reflect.set(stats, "dev", snapshotDev);
+      Reflect.set(stats, "ctimeNs", 1n);
+    }
+    return stats;
+  });
+  syncBuiltinESMExports();
+  const unchanged = await capture(root, baseline, baseline.blob, source);
+  expect(unchanged.metrics.contentHashCount).toBe(0);
+  snapshots.mockRestore();
+  vi.restoreAllMocks();
+  mockFileCtime(1n);
+  await fs.writeFile(path.join(root, "c.txt"), "CCCC");
+  const modified = await capture(root, baseline);
+  const fingerprints = prepareLocalWorkspaceFingerprints(
+    modified.records,
+    modified.treeRoot,
+    null,
+    Date.now(),
+    source,
+  );
+  for (const { node } of modified.records.values()) {
+    if (node.type !== "file") {
+      continue;
+    }
+    const stats = await fs.lstat(path.join(root, node.path), { bigint: true });
+    fingerprints.observe(
+      node.path,
+      `gateway:${snapshotDev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`,
+    );
+  }
+  const accepted = { ...modified, blob: fingerprints.encode(modified.records, modified.treeRoot) };
+  expect((await capture(root, accepted)).metrics.contentHashCount).toBe(0);
+});
+
 it("re-encodes an unchanged tree when a file identity changes", async () => {
   const { root, baseline } = await fixture();
   vi.restoreAllMocks();
@@ -128,6 +238,28 @@ it("re-encodes an unchanged tree when a file identity changes", async () => {
   expect(current.metrics.contentHashCount).toBe(2);
   expect(compress).toHaveBeenCalledTimes(1);
   expect(current.blob).not.toEqual(baseline.blob);
+});
+
+it("carries snapshot file identities into a clone with newly prepared directories", async () => {
+  const { root, baseline } = await fixture();
+  const dev = (await fs.stat(root, { bigint: true })).dev;
+  const template = await capture(root, baseline, baseline.blob, {
+    root,
+    sourceDev: dev + 1n,
+    snapshotDev: dev,
+    capturedAtMs: Date.now(),
+  });
+  await fs.mkdir(path.join(root, "skills"));
+  const records = createLocalWorkspaceManifestTree([
+    ...[...baseline.records.values()].map(({ node }) => node).filter((node) => node.path !== ""),
+    { path: "skills", type: "directory" },
+  ]);
+  const treeRoot = records.get("")!.treeRef;
+  const blob = rebindClonedWorkspaceFingerprints(template.blob, template.treeRoot, treeRoot, dev);
+  const unchanged = await capture(root, { records, treeRoot, blob });
+  expect(unchanged.metrics.contentHashCount).toBe(0);
+  expect(unchanged.treeRoot).toBe(treeRoot);
+  expect(rebindClonedWorkspaceFingerprints(template.blob, treeRoot, treeRoot, dev)).toBeNull();
 });
 
 it("hashes a same-size edit with a recent identical ctime after restart", async () => {
@@ -151,6 +283,44 @@ it("hashes a same-size edit with a recent identical ctime after restart", async 
   expect(reusable.metrics.contentHashCount).toBe(0);
   expect(reusable.treeRoot).toBe(modified.treeRoot);
 });
+
+it.each([
+  { scanMs: 3_000, content: "AAAA", rehashed: 0 },
+  { scanMs: 1_000, content: "CCCC", rehashed: 2 },
+])(
+  "rehashes $rehashed files after a $scanMs ms scan of a new private checkout",
+  async ({ scanMs, content, rehashed }) => {
+    const checkedOutAtMs = Date.now();
+    let now = checkedOutAtMs;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { root } = await fixture(BigInt(checkedOutAtMs) * 1_000_000n);
+    const open = vi.mocked(fs.open).getMockImplementation()!;
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      now = checkedOutAtMs + scanMs;
+      return await open(...args);
+    });
+    const { value } = await executeWorkspaceManifestComputation({
+      type: "workspace.manifest.initial",
+      input: { payload: new TextEncoder().encode(JSON.stringify({ root, baseCommit: null })) },
+    });
+    const { entries, directories = [] } = parseWorkerWorkspaceManifest(
+      value.rawManifest,
+      value.manifestRef,
+    );
+    const records = createLocalWorkspaceManifestTree([
+      ...entries,
+      ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
+    ]);
+    const treeRoot = records.get("")!.treeRef;
+    const blob = value.projectionFingerprints ? Buffer.from(value.projectionFingerprints) : null;
+
+    now += 60_000;
+    await fs.writeFile(path.join(root, "a/file.txt"), content);
+    const next = await capture(root, { records, treeRoot, blob });
+    expect(next.metrics.contentHashCount).toBe(rehashed);
+    expect(next.records.get("a/file.txt")!.node).toMatchObject({ sha256: hash(content) });
+  },
+);
 
 it("ignores an older valid blob entirely after the baseline root changes", async () => {
   const { root, baseline } = await fixture();
@@ -220,16 +390,14 @@ it("preserves v1 slots and exact u64 identities when file paths are added and re
     codec.compress(bytes),
     Date.now(),
   );
-  const identity = "gateway:18446744073709551615:9007199254740993:4:0:1";
   expect(
-    scan.reuseFile("b.txt", identity, {
+    scan.reuseFile("b.txt", {
       dev: 18446744073709551615n,
       ino: 9007199254740993n,
       size: 4n,
       ctimeNs: 1n,
     }),
   ).toBe(baseline.get("b.txt")!.node);
-  scan.observe("b.txt", identity);
   scan.observe("a.txt", "gateway:18446744073709551615:9007199254740997:4:0:3");
   const current = createLocalWorkspaceManifestTree([file("b.txt"), file("a.txt")]);
   const currentRoot = current.get("")!.treeRef;
@@ -238,5 +406,21 @@ it("preserves v1 slots and exact u64 identities when file paths are added and re
   bytes.writeBigInt64LE(3n, 53);
   bytes.writeBigUInt64LE(9007199254740993n, 61);
   bytes.writeBigInt64LE(1n, 69);
-  expect(codec.decompress(scan.encode(current, currentRoot)!)).toEqual(bytes);
+  const walks = vi.spyOn(current, "values");
+  const insertions = vi.spyOn(Map.prototype, "set");
+  const accepted = scan.encode(current, currentRoot)!;
+  const indexed = insertions.mock.calls.filter(([key]) => key === "a.txt" || key === "b.txt");
+  insertions.mockRestore();
+  expect(indexed).toHaveLength(0);
+  expect(codec.decompress(accepted)).toEqual(bytes);
+  const reopened = prepareLocalWorkspaceFingerprints(current, currentRoot, accepted, Date.now());
+  expect(
+    reopened.reuseFile("a.txt", {
+      dev: 18446744073709551615n,
+      ino: 9007199254740997n,
+      size: 4n,
+      ctimeNs: 3n,
+    }),
+  ).toBe(current.get("a.txt")!.node);
+  expect(walks).toHaveBeenCalledTimes(1);
 });

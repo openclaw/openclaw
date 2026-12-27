@@ -1,16 +1,85 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** A failed dependency link never constitutes a prepared plugin capture. */
+const sourceAcquisitionFailures = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginSourceAcquisitionFailures"),
+  () => new WeakSet<object>(),
+);
+const sourcePreparationOperations = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginSourcePreparationOperations"),
+  () => new WeakSet<object>(),
+);
+
+const toolsRefusedBeforeEntry = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginToolsRefusedBeforeEntry"),
+  () => new WeakMap<object, string>(),
+);
+
+/** Records that the named tool was refused before any of its plugin code ran; a retry is safe. */
+export function markPluginToolRefusedBeforeEntry<T extends Error>(error: T, toolName: string): T {
+  toolsRefusedBeforeEntry.set(error, toolName);
+  return error;
+}
+
+/** The tool whose call was refused before entry; a nested tool's refusal names that tool. */
+export function readPluginToolRefusedBeforeEntry(error: unknown): string | undefined {
+  return error instanceof Error ? toolsRefusedBeforeEntry.get(error) : undefined;
+}
+
+export function markPluginSourcePreparationOperation<T extends object>(operation: T): T {
+  sourcePreparationOperations.add(operation);
+  return operation;
+}
+
+export function isPluginSourcePreparationOperation(operation: object): boolean {
+  return sourcePreparationOperations.has(operation);
+}
+
+export function markPluginSourceAcquisitionError<T>(error: T): T {
+  if (error instanceof Error) {
+    sourceAcquisitionFailures.add(error);
+  }
+  return error;
+}
+
+export function clearPluginSourceAcquisitionError<T>(error: T): T {
+  if (error instanceof Error) {
+    sourceAcquisitionFailures.delete(error);
+  }
+  return error;
+}
+
+export function isPluginSourceAcquisitionError(error: unknown): error is Error {
+  return error instanceof Error && sourceAcquisitionFailures.has(error);
+}
+
+export function createPluginSourceValidationError(message: string, originalSource = true): Error {
+  const error = new Error(message);
+  return originalSource ? markPluginSourceAcquisitionError(error) : error;
+}
+
+export function acquirePluginSource<T>(run: () => T, originalSource = true): T {
+  try {
+    return run();
+  } catch (error) {
+    throw originalSource
+      ? markPluginSourceAcquisitionError(error)
+      : clearPluginSourceAcquisitionError(error);
+  }
+}
+
 export class PluginDependencyLinkError extends Error {
   override name = "PluginDependencyLinkError";
 }
 
-/** A retired instance cannot admit a fresh invocation. */
+export function createPluginDependencyLinkError(name: string, rootDir: string, cause: unknown) {
+  const error = new PluginDependencyLinkError(
+    `Cannot prepare dependency ${name} for plugin ${rootDir}; check filesystem permissions and retry.`,
+    { cause },
+  );
+  return isPluginSourceAcquisitionError(cause) ? markPluginSourceAcquisitionError(error) : error;
+}
+
 export class PluginInstanceUnavailableError extends Error {
-  /**
-   * @param replacement Settles when the reload that refused this fresh host call
-   * finishes; absent when waiting could join the reload's own drain.
-   */
   constructor(
     pluginId: string,
     readonly replacement?: Promise<void>,
@@ -20,7 +89,6 @@ export class PluginInstanceUnavailableError extends Error {
   }
 }
 
-/** A retired plugin inventory cannot admit new work; callers start a fresh plugin operation. */
 export const PluginInventoryRetiredError = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInventoryRetiredError"),
   () =>
@@ -45,7 +113,6 @@ export const PluginSourceRecoveryUnavailableError = resolveGlobalSingleton(
     },
 );
 
-// Source Gateway owners and compiled SDK instances share this diagnostic identity.
 export const PluginInstanceDrainTimeoutError = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInstanceDrainTimeoutError"),
   () =>

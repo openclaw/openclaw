@@ -6,14 +6,15 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
+import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
 import { runSqliteImmediateTransactionSync } from "../../../../src/infra/sqlite-transaction.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../../src/state/openclaw-agent-db-lifecycle.js";
 import { registerOpenClawAgentDatabase } from "../../../../src/state/openclaw-agent-db-registry.js";
@@ -30,6 +31,7 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
+import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
 
 async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -41,7 +43,6 @@ async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>)
 async function configureStore(state: OpenClawTestState, storePath: string) {
   const config = { session: { store: storePath } };
   await state.writeConfig(config);
-  clearConfigCache();
   setRuntimeConfigSnapshot(config);
 }
 
@@ -74,17 +75,21 @@ async function seedSession(
 function pauseDirectoryDiscovery(sessionsDir: string) {
   const entered = createDeferred();
   const release = createDeferred();
-  const realpath = fs.realpath.bind(fs);
+  const prepare = transcriptResources.prepareSessionStoreCandidatesInWorker;
+  const storePath = path.join(sessionsDir, "sessions.json");
   let paused = false;
-  const realpathSpy = vi.spyOn(fs, "realpath").mockImplementation(async (file) => {
-    if (!paused && file === sessionsDir) {
-      paused = true;
-      entered.resolve();
-      await release.promise;
-    }
-    return realpath(file);
-  });
-  return { entered, release, realpathSpy };
+  const discoverySpy = vi
+    .spyOn(transcriptResources, "prepareSessionStoreCandidatesInWorker")
+    .mockImplementation(async (request) => {
+      const result = await prepare(request);
+      if (!paused && "storePath" in request && request.storePath === storePath) {
+        paused = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+  return { entered, release, discoverySpy };
 }
 
 describe("listSessionTranscriptCorpusEntriesForAgent", () => {
@@ -271,7 +276,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
             db.prepare('select "session_key", "entry_json" from "session_nodes" where 0').all(),
           ).toEqual([]);
           expect(observed.queries.filter(isSummaryRead)).toHaveLength(1);
-          // A cold reader must perform the real projection, not reuse a warm host snapshot.
           await closeOpenClawAgentDatabasesAsync(state.stateDir);
           observed.queries.length = 0;
           parse.mockClear();
@@ -299,6 +303,52 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     },
   );
 
+  it("reads revisions only for the selected agent and preserves archive ownership for shared windows", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = state.statePath("shared.sqlite");
+      await configureStore(state, storePath);
+      for (const [agentId, sessionId] of [
+        ["alpha", "local-last"],
+        ["main", "local-last"],
+        ["main", "other-last"],
+        ["zulu", "other-last"],
+      ] as const) {
+        await upsertSessionEntryCore(
+          { sessionKey: `agent:${agentId}:${sessionId}`, storePath },
+          { sessionId, updatedAt: 1 },
+        );
+      }
+
+      using revisions = vi.spyOn(transcriptStats, "readTranscriptStatsBatchReadOnlySync");
+      const entries = readSessionTranscriptCorpusInventory(
+        {
+          cfg: { session: { store: storePath } },
+          env: state.env,
+          normalizedAgentId: "main",
+          storePath,
+          isSharedFixedStore: true,
+          artifactDirs: [],
+        },
+        {},
+        ["local-last", "other-last"].map((id) => ({
+          path: path.join(state.sessionsDir(), `${id}.jsonl.deleted.2026-02-16T22-27-33.000Z`),
+        })),
+        storePath,
+      );
+
+      const contentRevision = expect.stringMatching(/^sqlite:/);
+      expect(entries).toMatchObject([
+        { artifactKind: "active-session", sessionKey: "agent:main:local-last", contentRevision },
+        { artifactKind: "active-session", sessionKey: "agent:main:other-last", contentRevision },
+        { artifactKind: "archive-artifact", sessionId: "local-last" },
+      ]);
+      const revisionOwners = revisions.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.agentId),
+      );
+      expect(new Set(revisionOwners)).toEqual(new Set(["main"]));
+    });
+  });
+
   it("reads worker content revisions without claiming an agent database lease", async () => {
     await withCorpusState(async (state) => {
       const storePath = path.join(state.sessionsDir(), "sessions.json");
@@ -317,7 +367,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       expect(entries).toEqual([
         expect.objectContaining({ sessionKey, contentRevision: expect.stringMatching(/^sqlite:/) }),
       ]);
-      // Pooled history Workers outlive the request; a writable open would leave their lease.
       expect(leases.all(agentPath).filter((row) => !admitted.has(row.lease_id))).toEqual([]);
     });
   });
@@ -344,7 +393,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         } else {
           registerOpenClawAgentDatabase({ agentId: "ops", path: unsuffixedDatabase });
         }
-        const { entered, release, realpathSpy } = pauseDirectoryDiscovery(sessionsDir);
+        const { entered, release, discoverySpy } = pauseDirectoryDiscovery(sessionsDir);
         const listing = listCorpus("main", {
           readOnly,
           ...(readOnly ? { includeContentRevision: false } : {}),
@@ -387,7 +436,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
           release.resolve();
           await listing.finally(() => {
             Reflect.set(process.env, "OPENCLAW_STATE_DIR", state.stateDir);
-            realpathSpy.mockRestore();
+            discoverySpy.mockRestore();
           });
         }
       });

@@ -26,7 +26,6 @@ function prospectiveDirectory(directory: string) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         return undefined;
       }
-      // A dangling link has an unknown destination, not a missing path suffix.
       if (lstatSync(ancestor, { throwIfNoEntry: false })) {
         return undefined;
       }
@@ -42,8 +41,6 @@ function prospectiveDirectory(directory: string) {
 }
 
 function overlaps(left: string, right: string) {
-  // Ambiguous host casing makes registration ineligible, including on a
-  // case-sensitive volume on these hosts. Ordinary staging remains available.
   const foldCase = process.platform === "darwin" || process.platform === "win32";
   const leftPath = foldCase ? left.toLowerCase() : left;
   const rightPath = foldCase ? right.toLowerCase() : right;
@@ -54,11 +51,6 @@ function overlaps(left: string, right: string) {
   return contains(leftPath, rightPath) || contains(rightPath, leftPath);
 }
 
-/**
- * Optional recovery registration; false must never prevent ordinary staging.
- * This checks the selected source/workspace only. Arbitrary extra host mounts
- * are not isolated by recovery registration, and no host tree is traversed.
- */
 export function canRecordStaging(
   exactProspectiveStageRoot: string,
   repository: string,
@@ -74,17 +66,12 @@ export function canRecordStaging(
     if (!stage || overlaps(stage, source)) {
       return false;
     }
-    // Native execution changes cwd to payload/source. Relative explicit Git
-    // routing can therefore select a different workspace after this probe.
     for (const [key, value] of Object.entries(env)) {
       const upper = key.toUpperCase();
       if (value && (upper === "GIT_DIR" || upper === "GIT_WORK_TREE") && !isAbsolute(value)) {
         return false;
       }
     }
-    // Native Crabbox keeps explicit repository routing but strips index/config
-    // overrides. Those overrides must not make this optional check certify a
-    // narrower workspace than the eventual native source enumeration uses.
     const gitEnv = Object.fromEntries(
       Object.entries(env).filter(([key]) => {
         const upper = key.toUpperCase();
@@ -113,7 +100,6 @@ export function canRecordStaging(
     accessSync(physicalWorkspace, constants.R_OK | constants.X_OK);
     return !overlaps(stage, physicalWorkspace);
   } catch {
-    // Unknown placement, permissions, or Git context only disables recording.
     return false;
   }
 }

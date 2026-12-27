@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { configureAcpErrorRedactor, redactSensitiveText } from "./error-format.js";
 
-// Mark the exact sensitive spans; keep all surrounding diagnostic bytes unchanged.
 function expectRedactedLines(lines: string[]) {
   const fixture = lines.join("\n");
   const spans = /<secret>(.*?)<\/secret>/gs;

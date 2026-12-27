@@ -21,8 +21,6 @@ function receiptIdFromCronRunId(
   if (!taskRunId?.startsWith(prefix)) {
     return undefined;
   }
-  // Receipt-backed IDs use the first discriminator; optional public IDs follow
-  // it. Legacy public/random discriminators must still match a real receipt row.
   return taskRunId.slice(prefix.length).split(":", 1)[0] || undefined;
 }
 
@@ -43,18 +41,14 @@ function findLatestCronRunForRecovery(
       }
       const taskStoreKey = cronRunRecordStoreKey(record);
       if (receiptRunId) {
-        // Receipt recovery accepts only its owner-native identity; legacy rows
-        // without that receipt prefix are ambiguous when runs share a millisecond.
         return (
           taskStoreKey === storeKey &&
           (record.runId === receiptRunId || record.runId?.startsWith(`${receiptRunId}:`))
         );
       }
       if (taskStoreKey === undefined) {
-        // Exact match covers detail-less pre-discriminator rows from older releases.
         return record.runId === executionRunId;
       }
-      // A matching timestamp cannot authorize adopting an unrelated record row.
       return (
         taskStoreKey === storeKey &&
         (record.runId === executionRunId || record.runId?.startsWith(prefix))
@@ -109,7 +103,6 @@ function finalizedCronRun(
   };
 }
 
-/** Re-reads record recovery facts on the caller's exact SQLite transaction. */
 export function findCronRunRecoveryInDatabase(params: {
   database: EngineConnection;
   jobId: string;
@@ -117,13 +110,20 @@ export function findCronRunRecoveryInDatabase(params: {
   storeKey: string;
   receiptId?: string;
 }): { taskRunId?: string; receiptId?: string; finalized?: FinalizedCronRun } {
-  const record = findLatestCronRunForRecovery(
-    readCronRunRecordsInDatabase(params.database, params.jobId),
+  const candidate = findLatestCronRunForRecovery(
+    readCronRunRecordsInDatabase(params.database, params.jobId, undefined, {
+      planningOnly: true,
+    }),
     params.jobId,
     params.startedAt,
     params.storeKey,
     params.receiptId,
   );
+  const record = candidate
+    ? readCronRunRecordsInDatabase(params.database, params.jobId, undefined, {
+        taskIds: [candidate.id],
+      })[0]
+    : undefined;
   const finalized = finalizedCronRun(record, params.jobId);
   const runId =
     record?.runId ??

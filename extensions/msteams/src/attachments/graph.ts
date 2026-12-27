@@ -17,12 +17,10 @@ import {
 import { getMSTeamsRuntime } from "../runtime.js";
 import { ensureUserAgentHeader } from "../user-agent.js";
 import { downloadMSTeamsAttachments } from "./download.js";
+import { normalizeContentType, resolveMSTeamsMediaKind } from "./html.js";
 import {
-  GRAPH_ROOT,
   type MSTeamsAttachmentDownloadLogger,
   type MSTeamsAttachmentFetchPolicy,
-  normalizeContentType,
-  resolveMSTeamsMediaKind,
   resolveAttachmentFetchPolicy,
 } from "./shared.js";
 import type {
@@ -47,6 +45,7 @@ function createGraphHostedContentFact(item: GraphHostedContent): MSTeamsInboundM
 }
 
 export function buildMSTeamsGraphMessageUrl(params: {
+  graphOrigin: string;
   conversationType?: string | null;
   conversationId?: string | null;
   messageId?: string | null;
@@ -66,10 +65,8 @@ export function buildMSTeamsGraphMessageUrl(params: {
     if (!teamAadGroupId || !channelId) {
       return undefined;
     }
-    const messageRoot = `${GRAPH_ROOT}/teams/${encodeURIComponent(teamAadGroupId)}/channels/${encodeURIComponent(channelId)}/messages`;
+    const messageRoot = `${params.graphOrigin}/v1.0/teams/${encodeURIComponent(teamAadGroupId)}/channels/${encodeURIComponent(channelId)}/messages`;
     const threadRootMessageId = normalizeOptionalString(params.threadRootMessageId);
-    // Graph addresses replies only beneath the thread root. A bare reply ID is
-    // not a top-level message, while fetching the root would attach the wrong file.
     return threadRootMessageId && threadRootMessageId !== messageId
       ? `${messageRoot}/${encodeURIComponent(threadRootMessageId)}/replies/${encodeURIComponent(messageId)}`
       : `${messageRoot}/${encodeURIComponent(messageId)}`;
@@ -79,7 +76,7 @@ export function buildMSTeamsGraphMessageUrl(params: {
   if (!chatId) {
     return undefined;
   }
-  return `${GRAPH_ROOT}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
+  return `${params.graphOrigin}/v1.0/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
 }
 
 type GraphMediaRequest = {
@@ -107,7 +104,7 @@ async function withGraphMediaResponse<T>(
     return await read(response);
   } finally {
     if (!response.bodyUsed) {
-      void response.body?.cancel().catch(() => undefined); // Awaiting capture tees can deadlock.
+      void response.body?.cancel().catch(() => undefined);
     }
     await release();
   }
@@ -118,9 +115,7 @@ function normalizeGraphAttachment(att: MSTeamsAttachmentLike): MSTeamsAttachment
   if (typeof content === "string") {
     try {
       content = JSON.parse(content);
-    } catch {
-      // Keep as raw string if it's not JSON.
-    }
+    } catch {}
   }
   return {
     id: att.id ?? undefined,
@@ -138,7 +133,6 @@ export async function downloadMSTeamsGraphMedia(params: {
   allowHosts?: string[];
   authAllowHosts?: string[];
   deadline?: MSTeamsRequestDeadline;
-  /** Optional logger used to surface Graph/SharePoint fetch errors. */
   logger?: MSTeamsAttachmentDownloadLogger;
 }): Promise<MSTeamsGraphMediaResult> {
   if (!params.messageUrl || !params.tokenProvider) {
@@ -148,6 +142,7 @@ export async function downloadMSTeamsGraphMedia(params: {
   const policy: MSTeamsAttachmentFetchPolicy = resolveAttachmentFetchPolicy({
     allowHosts: params.allowHosts,
     authAllowHosts: params.authAllowHosts,
+    tokenProvider: params.tokenProvider,
   });
   const ssrfPolicy = resolveMediaSsrfPolicy(policy.allowHosts);
   const messageUrl = params.messageUrl;
@@ -217,8 +212,6 @@ export async function downloadMSTeamsGraphMedia(params: {
     logGraphFailure("message fetch", err);
   }
 
-  // The message response owns a pinned dispatcher. Release it before nested
-  // SharePoint requests so one metadata connection never spans child downloads.
   const sharePointMedia = await downloadMSTeamsAttachments({
     ...params,
     attachments: referenceAttachments,
@@ -264,8 +257,6 @@ export async function downloadMSTeamsGraphMedia(params: {
       continue;
     }
 
-    // Graph's list API returns metadata only; hosted bytes live at `$value`.
-    // Keep the JSON cap independent from the configured binary media limit.
     try {
       const sourceId = item.id;
       const valueUrl = `${messageUrl}/hostedContents/${encodeURIComponent(sourceId)}/$value`;
@@ -302,7 +293,6 @@ export async function downloadMSTeamsGraphMedia(params: {
   }
 
   const normalizedAttachments = messageAttachments.map(normalizeGraphAttachment);
-  // References already produced a downloaded or unavailable fact above.
   const referenceUrls = new Set(referenceAttachments.map((att) => att.contentUrl));
   const filteredAttachments = normalizedAttachments.filter(
     (att) => att.contentType !== "reference" || !referenceUrls.has(att.contentUrl),

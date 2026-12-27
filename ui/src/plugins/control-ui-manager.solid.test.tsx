@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
@@ -30,32 +30,37 @@ function mountManager(kind: "refresh" | "reload") {
       name: kind === "refresh" ? "Retry" : "Reload plugin UI",
     });
   const button = findButton();
-  const expectBusy = (busy: boolean) =>
-    kind === "refresh"
-      ? expect(button.getAttribute("aria-busy")).toBe(String(busy))
-      : expect(button.hasAttribute("disabled")).toBe(busy);
+  const expectBusy = (busy: boolean) => {
+    expect(button.hasAttribute("disabled")).toBe(busy);
+    if (kind === "refresh") {
+      expect(button.getAttribute("aria-busy")).toBe(String(busy));
+    }
+  };
   return {
     ...view,
     gateway,
     button,
     findButton,
     expectBusy,
+    reload,
     request: kind === "refresh" ? refresh : reload,
   };
 }
 
-it("shows refresh failures and recovers on retry", async () => {
+it.each([
+  [new Error("Catalog unavailable"), "Catalog unavailable"],
+  [new TypeError("Cannot read properties of undefined"), "Request failed"],
+])("shows refresh failures and recovers on retry: %s", async (error, message) => {
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => report.mockRestore());
   const view = mountManager("refresh");
   const first = createDeferred();
   const second = createDeferred();
   view.request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
   view.button.click();
   await waitForSolid(() => view.expectBusy(true));
-  expect(view.button.hasAttribute("disabled")).toBe(false);
-  first.reject(new Error("Catalog unavailable"));
-  await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Catalog unavailable"),
-  );
+  first.reject(error);
+  await waitForSolid(() => expect(view.getByRole("alert").textContent).toContain(message));
   view.expectBusy(false);
   view.button.click();
   await waitForSolid(() => view.expectBusy(true));
@@ -63,6 +68,29 @@ it("shows refresh failures and recovers on retry", async () => {
   await waitForSolid(() => view.expectBusy(false));
   expect(view.queryByRole("alert")).toBeNull();
   expect(view.findButton()).toBe(view.button);
+});
+
+it("admits one Retry before the disabled state flushes and leaves Reload independent", async () => {
+  const view = mountManager("refresh");
+  const retry = createDeferred();
+  const reload = createDeferred();
+  view.request.mockReturnValue(retry.promise);
+  view.reload.mockReturnValue(reload.promise);
+  const reloadButton = view.getByRole("button", { name: "Reload plugin UI" });
+  view.button.click();
+  view.button.click();
+  expect(view.request).toHaveBeenCalledTimes(1);
+  await waitForSolid(() => view.expectBusy(true));
+  expect(reloadButton.hasAttribute("disabled")).toBe(false);
+  reloadButton.click();
+  expect(view.reload).toHaveBeenCalledOnce();
+  await waitForSolid(() => expect(reloadButton.hasAttribute("disabled")).toBe(true));
+  view.expectBusy(true);
+  reload.resolve();
+  await waitForSolid(() => expect(reloadButton.hasAttribute("disabled")).toBe(false));
+  view.expectBusy(true);
+  retry.resolve();
+  await waitForSolid(() => view.expectBusy(false));
 });
 
 it.each(["refresh", "reload"] as const)(

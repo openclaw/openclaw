@@ -7,6 +7,13 @@ import { parseBunCliLauncher, renderBunCliLauncher } from "../../scripts/lib/bun
 import { ignoreMissingPath as ignoreMissingUpdateCandidateFile } from "./errno.js";
 import { hasErrnoCode } from "./errors.js";
 import { isPathInside } from "./path-guards.js";
+import {
+  hasInnerExpansion,
+  joinLeadingExpansion,
+  readShellLauncherWords,
+  rewriteShellLauncher,
+  splitLeadingExpansion,
+} from "./update-launcher-shell.js";
 import { createRuntimePathLookup } from "./update-runtime-path-index.js";
 
 export type RuntimeRelocation = {
@@ -21,34 +28,79 @@ type PreparedRuntimeRelocations = {
 };
 type RuntimeRelocations = readonly RuntimeRelocation[] | PreparedRuntimeRelocations;
 
-const launcherRelativePath = /(\$(?:basedir_abs|basedir_win|basedir)[/\\]|%~dp0\\)([^"\r\n]+)/gu;
+const windowsLauncherRelativePath =
+  /(\$(?:basedir_abs|basedir_win|basedir)[/\\]|%~dp0\\)([^"\r\n]+)/gu;
+const SHELL_BASEDIR = new Set(["basedir", "basedir_abs", "basedir_win"]);
 
-/** Check executable references, not cmd-shim-target metadata that may already be correct. */
-export async function verifyRuntimeLauncher(file: string, entryName: string): Promise<void> {
+function usesPhysicalBasedir(content: string): boolean {
+  return /^[ \t]*basedir_abs=/mu.test(content);
+}
+
+export async function resolveLauncherShellFile(file: string, content: string): Promise<string> {
+  return usesPhysicalBasedir(content)
+    ? path.join(await fs.realpath(path.dirname(file)), path.basename(file))
+    : file;
+}
+
+function isWindowsLauncher(file: string): boolean {
+  return /\.(?:cmd|ps1)$/iu.test(file);
+}
+
+function readShellRelativeTargets(content: string): string[] {
+  const targets: string[] = [];
+  for (const word of readShellLauncherWords(content)) {
+    const leading = splitLeadingExpansion(word.value);
+    if (
+      leading &&
+      SHELL_BASEDIR.has(leading.name) &&
+      leading.rest.startsWith("/") &&
+      !hasInnerExpansion(leading.rest)
+    ) {
+      targets.push(leading.rest.slice(1));
+    }
+  }
+  return targets;
+}
+
+export async function resolveRuntimeLauncherTargets(
+  file: string,
+  entryName: string,
+  knownContent?: string,
+): Promise<string[]> {
+  const content = knownContent ?? (await fs.readFile(file, "utf8"));
+  const bunLauncher = parseBunCliLauncher(content);
+  if (bunLauncher) {
+    return [bunLauncher.entryPath];
+  }
+  const base = path.dirname(await resolveLauncherShellFile(file, content));
+  const relatives = isWindowsLauncher(file)
+    ? [...content.matchAll(windowsLauncherRelativePath)]
+        .map((match) => match[2]!.replaceAll("\\", path.sep))
+        .filter((relative) => !/[$%]/u.test(relative))
+    : readShellRelativeTargets(content);
+  return relatives
+    .filter((relative) => path.basename(relative) === entryName)
+    .map((relative) => path.resolve(base, relative));
+}
+
+export async function verifyRuntimeLauncher(
+  file: string,
+  entryName: string,
+): Promise<"verified" | "unknown-format"> {
   if ((await fs.lstat(file)).isSymbolicLink()) {
     await fs.stat(file);
-    return;
+    return "verified";
   }
-  const content = await fs.readFile(file, "utf8");
-  const bunLauncher = parseBunCliLauncher(content);
-  const base = content.includes("$basedir_abs")
-    ? await fs.realpath(path.dirname(file))
-    : path.dirname(file);
-  const targets = bunLauncher
-    ? [bunLauncher.entryPath]
-    : [...content.matchAll(launcherRelativePath)]
-        .map((match) => match[2]!.replaceAll("\\", path.sep))
-        .filter((relative) => path.basename(relative) === entryName && !/[$%]/u.test(relative))
-        .map((relative) => path.resolve(base, relative));
+  const targets = await resolveRuntimeLauncherTargets(file, entryName);
   if (targets.length === 0) {
-    throw new Error("Cannot resolve the launcher's executable target");
+    return "unknown-format";
   }
   for (const target of new Set(targets)) {
     await fs.access(target);
   }
+  return "verified";
 }
 
-/** Prepare once for the whole tree; never cache mutable filesystem observations. */
 export function prepareRuntimeRelocations(
   relocations: RuntimeRelocations,
 ): PreparedRuntimeRelocations {
@@ -74,8 +126,6 @@ export function relocateRuntimePath(value: string, relocations: RuntimeRelocatio
       ? path.join(match.relocation.destinationRoot, path.relative(match.root, value))
       : value;
   }
-  // One-shot callers generally rebase a single root; only tree operations need
-  // an index. Preserve their direct lookup without allocating a prepared plan.
   for (const relocation of relocations) {
     const root = [relocation.sourceRoot, ...(relocation.sourceAliases ?? [])].find((candidate) =>
       isPathInside(candidate, value),
@@ -97,8 +147,6 @@ async function isOptionalPackageLink(file: string): Promise<boolean> {
   const owner = path.dirname(modules);
   const roots = [owner];
   if (path.basename(path.dirname(owner)) === ".pnpm") {
-    // pnpm puts a package's dependencies beside its payload in the virtual store.
-    // Inspect only real payload directories, never follow sibling dependency links.
     for (const entry of await fs.readdir(modules, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) {
         continue;
@@ -146,8 +194,6 @@ export async function relocateRuntimeSymlink(
   if (replacement === link) {
     return;
   }
-  // Copied relative links still describe their original location. Inspect that
-  // source before rebinding; Windows junctions require the final absolute target.
   let type: "junction" | "file" = "file";
   if (process.platform === "win32") {
     try {
@@ -156,8 +202,6 @@ export async function relocateRuntimeSymlink(
       if (!hasErrnoCode(error, "ENOENT") || !(await isOptionalPackageLink(sourceFile))) {
         throw error;
       }
-      // Platform-filtered optional payloads may leave dangling pnpm links.
-      // Keep them absent in the copy instead of publishing a stale staging path.
       assertBeforeMutation?.();
       await fs.unlink(file);
       return;
@@ -186,40 +230,70 @@ export async function relocateRuntimeLauncher(
       entryPath: relocateRuntimePath(bunLauncher.entryPath, prepared),
     });
   } else {
-    // pnpm cmd-shim uses these directory-relative references on sh, cmd and PowerShell.
-    // Resolve them before changing the directory; absolute store/runtime paths stay external.
     const sourceDir = path.dirname(sourceFile);
     const destinationDir = path.dirname(destinationFile);
-    // pnpm 12 resolves the bin directory physically, including for not-yet-published groups.
-    const shellBase = original.includes("$basedir_abs")
+    const shellBase = usesPhysicalBasedir(original)
       ? await canonicalPathFromExistingAncestor(destinationDir)
       : destinationDir;
-    content = original.replace(launcherRelativePath, (match, prefix: string, relative: string) => {
-      if (/[$%]/u.test(relative)) {
-        return match;
-      }
-      const destinationBase = prefix.startsWith("$basedir") ? shellBase : destinationDir;
-      const sourceTarget = path.resolve(sourceDir, relative.replaceAll("\\", path.sep));
-      const target = isPathInside(sourceDir, sourceTarget)
-        ? path.resolve(destinationBase, path.relative(sourceDir, sourceTarget))
-        : relocateRuntimePath(sourceTarget, prepared);
-      const replacement = path.relative(destinationBase, target);
-      return `${prefix}${prefix.startsWith("%") ? replacement.replaceAll("/", "\\") : replacement.replaceAll("\\", "/")}`;
-    });
-    for (const relocation of prepared.rules) {
-      for (const sourceRoot of [relocation.sourceRoot, ...(relocation.sourceAliases ?? [])]) {
-        // NODE_PATH and the shim's target comment can carry absolute project paths.
-        content = content.replaceAll(
-          `${sourceRoot}${path.sep}`,
-          `${relocation.destinationRoot}${path.sep}`,
-        );
-        if (path.sep === "\\") {
-          content = content.replaceAll(
-            `${sourceRoot.replaceAll("\\", "/")}/`,
-            `${relocation.destinationRoot.replaceAll("\\", "/")}/`,
-          );
+    const inPlace = sourceDir === destinationDir;
+    const relocateRelative = (relative: string, destinationBase: string) => {
+      const sourceTarget = path.resolve(sourceDir, relative);
+      const relocated = relocateRuntimePath(sourceTarget, prepared);
+      const target =
+        isPathInside(sourceDir, sourceTarget) && !(inPlace && relocated !== sourceTarget)
+          ? path.resolve(destinationBase, path.relative(sourceDir, sourceTarget))
+          : relocated;
+      return path.relative(destinationBase, target);
+    };
+    const relocateAbsolute = (value: string, forwardSlashes = false) => {
+      let next = value;
+      const spell = (root: string) => (forwardSlashes ? root.replaceAll("\\", "/") : root);
+      const separator = forwardSlashes ? "/" : path.sep;
+      for (const relocation of prepared.rules) {
+        for (const sourceRoot of [relocation.sourceRoot, ...(relocation.sourceAliases ?? [])]) {
+          const destination = `${spell(relocation.destinationRoot)}${separator}`;
+          next = next.replaceAll(`${spell(sourceRoot)}${separator}`, () => destination);
         }
       }
+      return next;
+    };
+    const relocateAbsoluteEverySpelling = (value: string) =>
+      path.sep === "\\" ? relocateAbsolute(relocateAbsolute(value), true) : relocateAbsolute(value);
+    if (isWindowsLauncher(destinationFile) || isWindowsLauncher(file)) {
+      content = original.replace(
+        windowsLauncherRelativePath,
+        (match, prefix: string, relative: string) => {
+          if (/[$%]/u.test(relative)) {
+            return match;
+          }
+          const destinationBase = prefix.startsWith("$basedir") ? shellBase : destinationDir;
+          const replacement = relocateRelative(
+            relative.replaceAll("\\", path.sep),
+            destinationBase,
+          );
+          return `${prefix}${prefix.startsWith("%") ? replacement.replaceAll("/", "\\") : replacement.replaceAll("\\", "/")}`;
+        },
+      );
+      content = relocateAbsoluteEverySpelling(content);
+    } else {
+      content = rewriteShellLauncher(
+        original,
+        (word) => {
+          const leading = splitLeadingExpansion(word.value);
+          if (
+            leading &&
+            SHELL_BASEDIR.has(leading.name) &&
+            leading.rest.startsWith("/") &&
+            !hasInnerExpansion(leading.rest)
+          ) {
+            const replacement = relocateRelative(leading.rest.slice(1), shellBase);
+            const posix = path.sep === "\\" ? replacement.replaceAll("\\", "/") : replacement;
+            return joinLeadingExpansion(leading.name, `/${posix}`);
+          }
+          return relocateAbsoluteEverySpelling(word.value);
+        },
+        (line) => relocateAbsoluteEverySpelling(line),
+      );
     }
   }
   if (content !== original) {
@@ -252,8 +326,6 @@ async function relocateModulesManifest(
   }
   const { original, manifest } = contents;
   let changed = false;
-  // pnpm writes relative virtual-store paths on POSIX and absolute ones on Windows.
-  // Resolve from the original manifest so external stores keep their exact identity.
   for (const key of ["virtualStoreDir", "storeDir"]) {
     const value = manifest[key];
     if (typeof value === "string") {
@@ -279,7 +351,6 @@ async function relocateModulesManifest(
   }
 }
 
-/** Files rewritten during relocation must never share an inode with the live package. */
 export function resolveRuntimeFileRelocator(file: string) {
   if (path.basename(file) === ".modules.yaml") {
     return relocateModulesManifest;
@@ -290,7 +361,6 @@ export function resolveRuntimeFileRelocator(file: string) {
   return undefined;
 }
 
-/** Rebind copied entries only; following a store symlink would mutate external data. */
 export async function relocateRuntimeTree(
   root: string,
   sourceRoot: string,

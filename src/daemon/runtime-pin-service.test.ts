@@ -8,6 +8,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { readLaunchAgentProgramArguments } from "./launchd.js";
 import { resolveNodeService } from "./node-service.js";
 import {
@@ -29,7 +30,10 @@ const native = vi.hoisted(() => ({
   loaded: vi.fn(),
   runtime: vi.fn(),
   stop: vi.fn(),
+  start: vi.fn(),
+  restart: vi.fn(),
 }));
+// mock-isolation: Keep native launchd reads and mutations outside the synthetic service fixture.
 vi.mock("./launchd.js", () => ({
   installLaunchAgent: native.install,
   stageLaunchAgent: native.stage,
@@ -37,9 +41,10 @@ vi.mock("./launchd.js", () => ({
   readLaunchAgentProgramArguments: vi.fn(async () => native.command),
   isLaunchAgentEnabled: vi.fn(),
   isLaunchAgentLoaded: native.loaded,
+  hasInstalledLaunchAgentDefinition: native.loaded,
   readLaunchAgentRuntime: native.runtime,
-  restartLaunchAgent: vi.fn(),
-  startLaunchAgent: vi.fn(),
+  restartLaunchAgent: native.restart,
+  startLaunchAgent: native.start,
   stopLaunchAgent: native.stop,
 }));
 vi.mock("../infra/tmp-openclaw-dir.js", () => ({
@@ -59,6 +64,8 @@ vi.mock("../infra/gateway-supervision.js", () => ({
 }));
 beforeEach(() => {
   native.command = null;
+  native.start.mockReset();
+  native.restart.mockReset();
   native.loaded.mockReset().mockResolvedValue(true);
   native.runtime.mockReset().mockResolvedValue({ status: "running" });
   native.stop.mockReset().mockImplementation(async (args: Service.GatewayServiceControlArgs) => {
@@ -81,7 +88,6 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
   vi.restoreAllMocks();
 });
-
 function pinFixture(env: NodeJS.ProcessEnv, kind: "gateway" | "node") {
   const scope = { kind, env };
   const pin = { runtime: "node" as const, path: "/runtime/node" };
@@ -120,7 +126,6 @@ function bundledArgs(
 const it = base.extend<{ state: OpenClawTestState; pins: ReturnType<typeof pinFixture> }>({
   state: async ({ task }, use) =>
     withOpenClawTestState({ label: task.name }, async (state) => {
-      // Create private files on the real host before spoofing Darwin.
       withDaemonRuntimePinStore(state.env, true, () => undefined);
       const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
       try {
@@ -145,6 +150,28 @@ async function withoutSnapshots(run: () => Promise<void>) {
     snapshots.mockRestore();
   }
 }
+it.for(["start", "restart"] as const)(
+  "keeps pending pin migration out of unchanged service %s",
+  async (action, { state }) => {
+    const service = resolveGatewayService();
+    native.command = gatewayCommand("/runtime/node");
+    expect(readDaemonRuntimePinMigrationPending(state.env)).toBe(true);
+    await service[action]({ env: state.env, stdout: process.stdout, preserveDefinition: true });
+    expect(native[action]).toHaveBeenCalledOnce();
+    expect(native.command).toEqual(gatewayCommand("/runtime/node"));
+    expect(readDaemonRuntimePinMigrationPending(state.env)).toBe(true);
+    expect(fs.existsSync(state.statePath("state", "openclaw.sqlite"))).toBe(false);
+  },
+);
+it("removes the service without recreating an absent runtime pin store", async () => {
+  await withOpenClawTestState({ label: "uninstall-after-state" }, async (state) => {
+    const service = withMockedPlatform("darwin", () => resolveGatewayService());
+    await service.uninstall({ env: state.env, stdout: process.stdout });
+    expect(native.uninstall).toHaveBeenCalledOnce();
+    expect(fs.existsSync(state.statePath("control", "services.sqlite"))).toBe(false);
+  });
+});
+
 it.for(["gateway", "node"] as const)(
   "admits pending migration before %s uninstall",
   async (kind, { state }) => {
@@ -216,7 +243,9 @@ it.for(["gateway", "node"] as const)(
       runtimePinUpdate: { ...runtimePinUpdate, expected },
     });
     expect(readPin().pin).toEqual(pin);
-    await withoutSnapshots(() => service.uninstall(args));
+    await withoutSnapshots(async () => {
+      await service.uninstall(args);
+    });
     expect(readPin(null).stored).toBe(false);
   },
 );

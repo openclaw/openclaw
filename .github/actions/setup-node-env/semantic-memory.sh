@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Trusted CI setup owns privileged user-manager provisioning; tool wrappers never do.
 set -euo pipefail
-trap 'echo "::error::Semantic checks require systemd, noninteractive sudo, and delegated cgroup-v2 memory controls. Provision this runner before retrying; see https://docs.openclaw.ai/ci." >&2' ERR
+trap 'echo "::error::Semantic checks require systemd, noninteractive sudo, and delegated cgroup-v2 memory controls. Provision this runner before retrying; see https://github.com/openclaw/openclaw/blob/main/contributing/ci.md." >&2' ERR
 user="$(id -un)"
 uid="$(id -u)"
 

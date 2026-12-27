@@ -1,0 +1,71 @@
+.oc-overlay,
+.oc-modal-dialog,
+.oc-overlay *,
+.oc-modal-dialog * {
+  box-sizing: border-box;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .oc-overlay,
+  .oc-modal-dialog,
+  .oc-overlay *,
+  .oc-modal-dialog * {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-width: thin;
+  }
+
+  .oc-overlay:hover,
+  .oc-modal-dialog:hover,
+  .oc-overlay :hover,
+  .oc-modal-dialog :hover {
+    scrollbar-color: var(--scrollbar-thumb-near) transparent;
+  }
+}
+
+.oc-overlay::-webkit-scrollbar,
+.oc-modal-dialog::-webkit-scrollbar,
+.oc-overlay ::-webkit-scrollbar,
+.oc-modal-dialog ::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+
+.oc-overlay,
+.oc-modal-dialog {
+  &::-webkit-scrollbar-track,
+  &::-webkit-scrollbar-corner,
+  & ::-webkit-scrollbar-track,
+  & ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb,
+  & ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: var(--radius-full);
+    border: var(--scrollbar-thumb-inset, calc(var(--scrollbar-size) / 4)) solid transparent;
+    background-clip: content-box;
+  }
+
+  &:hover,
+  & :hover {
+    --scrollbar-hover: 1;
+  }
+
+  &:hover::-webkit-scrollbar-thumb,
+  & :hover::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb-near);
+  }
+
+  &::-webkit-scrollbar-thumb:hover,
+  &::-webkit-scrollbar-thumb:active,
+  & ::-webkit-scrollbar-thumb:hover,
+  & ::-webkit-scrollbar-thumb:active {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+}
+
+[data-phase="closing"],
+[data-phase="hidden"] {
+  position-try-fallbacks: none !important;
+}

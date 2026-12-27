@@ -36,6 +36,37 @@ defineDiscordVoiceTests(
     enqueueSystemEventMock,
     updateVoiceState,
   }) => {
+    type Manager = ReturnType<typeof createManager>;
+
+    function pauseVoiceJoin() {
+      const connection = createConnectionMock();
+      joinVoiceChannelMock.mockReturnValueOnce(connection);
+      const ready = createDeferred<undefined>();
+      entersStateMock.mockImplementationOnce(() => ready.promise);
+      return { connection, ready };
+    }
+
+    function triggerReceiveRecovery(manager: Manager) {
+      emitDecryptFailure(manager);
+      emitDecryptFailure(manager);
+      emitDecryptFailure(manager);
+    }
+
+    function unregisterManager(expectedManager: Manager) {
+      setDiscordTranscriptsVoiceManager({ accountId: "default", manager: null, expectedManager });
+    }
+
+    function joinAfterLeave(manager: Manager, channelId: string) {
+      const leave = manager.leave.bind(manager);
+      let manual: ReturnType<typeof manager.join> | undefined;
+      const leaving = vi.spyOn(manager, "leave").mockImplementationOnce(async (...args) => {
+        const result = await leave(...args);
+        manual = manager.join({ guildId: "g1", channelId });
+        return result;
+      });
+      return { leaving, manualJoin: () => manual };
+    }
+
     it.each(
       (["manager replacement", "receive recovery"] as const).flatMap((phase) =>
         (["ready", "stopped", "reopened"] as const).map((outcome) => ({ phase, outcome })),
@@ -65,9 +96,7 @@ defineDiscordVoiceTests(
           if (phase === "manager replacement") {
             setDiscordTranscriptsVoiceManager({ accountId: "default", manager });
           } else {
-            emitDecryptFailure(manager);
-            emitDecryptFailure(manager);
-            emitDecryptFailure(manager);
+            triggerReceiveRecovery(manager);
           }
           await connecting.promise;
           expect(await startTranscripts(manager, secondNotes, "replacement")).toMatchObject({
@@ -107,11 +136,7 @@ defineDiscordVoiceTests(
           joins.mockRestore();
           await manager.destroy();
           await original.destroy();
-          setDiscordTranscriptsVoiceManager({
-            accountId: "default",
-            manager: null,
-            expectedManager: manager,
-          });
+          unregisterManager(manager);
         }
       },
     );
@@ -149,7 +174,6 @@ defineDiscordVoiceTests(
             expect(joinVoiceChannelMock).not.toHaveBeenCalled();
             expect(manager.status()).toEqual([]);
           }
-          // A completed leave only cancels earlier intent, not a new request.
           expect(await startTranscripts(manager, sink, "fresh-notes")).toMatchObject({ ok: true });
           expectConnectedStatus(manager, "1001");
           await receiveRecordedSpeech(manager, "fresh capture note");
@@ -197,16 +221,11 @@ defineDiscordVoiceTests(
           await manager.autoJoin();
           await startTranscripts(manager, onUtterance);
         }
-        const connection = createConnectionMock();
-        joinVoiceChannelMock.mockReturnValueOnce(connection);
-        const ready = createDeferred<undefined>();
-        entersStateMock.mockImplementationOnce(() => ready.promise);
+        const { connection, ready } = pauseVoiceJoin();
         const start =
           phase === "capture-start" ? startTranscripts(manager, onUtterance) : undefined;
         if (phase === "recovery") {
-          emitDecryptFailure(manager);
-          emitDecryptFailure(manager);
-          emitDecryptFailure(manager);
+          triggerReceiveRecovery(manager);
         }
         await vi.waitFor(() =>
           expect(joinVoiceChannelMock).toHaveBeenCalledTimes(phase === "recovery" ? 2 : 1),
@@ -272,11 +291,7 @@ defineDiscordVoiceTests(
           expectConnectedStatus(manager, "1002");
         } finally {
           await manager.destroy();
-          setDiscordTranscriptsVoiceManager({
-            accountId: "default",
-            manager: null,
-            expectedManager: manager,
-          });
+          unregisterManager(manager);
         }
       },
     );
@@ -322,23 +337,11 @@ defineDiscordVoiceTests(
         await startTranscripts(manager, onUtterance);
         const captureEntry = getSessionEntry(manager);
         const capture = captureEntry.transcripts;
-        const connection = createConnectionMock();
-        joinVoiceChannelMock.mockReturnValueOnce(connection);
-        const ready = createDeferred<undefined>();
-        entersStateMock.mockImplementationOnce(() => ready.promise);
+        const { connection, ready } = pauseVoiceJoin();
         const joins = vi.spyOn(manager, "join");
-        const leave = manager.leave.bind(manager);
-        let manual: ReturnType<typeof manager.join> | undefined;
-        const leaving = vi.spyOn(manager, "leave").mockImplementationOnce(async (...args) => {
-          const result = await leave(...args);
-          manual = manager.join({ guildId: "g1", channelId });
-          return result;
-        });
+        const { leaving, manualJoin } = joinAfterLeave(manager, channelId);
         try {
-          emitDecryptFailure(manager);
-          emitDecryptFailure(manager);
-          emitDecryptFailure(manager);
-          // Recovery has left its old transport and is now queued behind the newer join.
+          triggerReceiveRecovery(manager);
           await vi.waitFor(() => expect(joins).toHaveBeenCalledTimes(2));
           expect(joinVoiceChannelMock).toHaveBeenCalledTimes(2);
           if (outcome === "revoked capture") {
@@ -352,7 +355,7 @@ defineDiscordVoiceTests(
             ready.resolve(undefined);
           }
           const manualSucceeded = outcome === "ready" || outcome === "revoked capture";
-          expect(await manual).toMatchObject({ ok: manualSucceeded });
+          expect(await manualJoin()).toMatchObject({ ok: manualSucceeded });
           expect(await joins.mock.results[1]!.value).toMatchObject({
             ok: outcome !== "revoked capture",
           });
@@ -371,7 +374,6 @@ defineDiscordVoiceTests(
             expect(onUtterance).toHaveBeenCalledTimes(channelId === "1001" ? 1 : 0);
             if (outcome === "ready") {
               if (channelId !== "1001") {
-                // Only an ordinary manual join may move residency to the dormant capture.
                 expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({
                   ok: true,
                 });
@@ -407,24 +409,13 @@ defineDiscordVoiceTests(
       const manager = createAgentProxyManager();
       await startTranscripts(manager);
       const captureEntry = getSessionEntry(manager);
-      const connection = createConnectionMock();
-      joinVoiceChannelMock.mockReturnValueOnce(connection);
-      const ready = createDeferred<undefined>();
-      entersStateMock.mockImplementationOnce(() => ready.promise);
-      const leave = manager.leave.bind(manager);
-      let manual: ReturnType<typeof manager.join> | undefined;
-      vi.spyOn(manager, "leave").mockImplementationOnce(async (...args) => {
-        const result = await leave(...args);
-        manual = manager.join({ guildId: "g1", channelId: "1001" });
-        return result;
-      });
-      emitDecryptFailure(manager);
-      emitDecryptFailure(manager);
-      emitDecryptFailure(manager);
+      const { connection, ready } = pauseVoiceJoin();
+      const { manualJoin } = joinAfterLeave(manager, "1001");
+      triggerReceiveRecovery(manager);
       await vi.waitFor(() => expect(joinVoiceChannelMock).toHaveBeenCalledTimes(2));
       expect(await stopTranscripts()).toMatchObject({ ok: true });
       ready.resolve(undefined);
-      expect(await manual).toMatchObject({ ok: true });
+      expect(await manualJoin()).toMatchObject({ ok: true });
       await vi.waitFor(() =>
         expect(captureEntry.receiveRecovery.decryptRecoveryInFlight).toBe(false),
       );
@@ -440,10 +431,7 @@ defineDiscordVoiceTests(
     });
     it("cancels a pending capture-only join without leaving an orphan connection", async () => {
       const manager = createAgentProxyManager();
-      const connection = createConnectionMock();
-      joinVoiceChannelMock.mockReturnValueOnce(connection);
-      const ready = createDeferred<undefined>();
-      entersStateMock.mockImplementationOnce(() => ready.promise);
+      const { connection, ready } = pauseVoiceJoin();
       const starting = startTranscripts(manager);
       await vi.waitFor(() => expect(joinVoiceChannelMock).toHaveBeenCalledOnce());
       expect(await stopTranscripts()).toMatchObject({ ok: true });
@@ -465,9 +453,7 @@ defineDiscordVoiceTests(
       const receiveSegment = () => receiveRecordedSpeech(manager);
       await receiveSegment();
       expect(onUtterance).toHaveBeenCalledOnce();
-      emitDecryptFailure(manager);
-      emitDecryptFailure(manager);
-      emitDecryptFailure(manager);
+      triggerReceiveRecovery(manager);
       await vi.waitFor(() => expect(joinVoiceChannelMock).toHaveBeenCalledTimes(2));
       await receiveSegment();
       expect(onUtterance).toHaveBeenCalledTimes(2);
@@ -501,11 +487,7 @@ defineDiscordVoiceTests(
       const replacement = createManager(config);
       setDiscordTranscriptsVoiceManager({ accountId: "default", manager: replacement });
       await oldManager.destroy();
-      setDiscordTranscriptsVoiceManager({
-        accountId: "default",
-        manager: null,
-        expectedManager: oldManager,
-      });
+      unregisterManager(oldManager);
       try {
         await replacement.autoJoin();
         await receiveRecordedSpeech(replacement, "replacement manager note");
@@ -516,11 +498,7 @@ defineDiscordVoiceTests(
         expectConnectedStatus(replacement, "1001");
       } finally {
         await replacement.destroy();
-        setDiscordTranscriptsVoiceManager({
-          accountId: "default",
-          manager: null,
-          expectedManager: replacement,
-        });
+        unregisterManager(replacement);
       }
     });
 
@@ -530,11 +508,7 @@ defineDiscordVoiceTests(
       await startTranscripts(manager, onUtterance);
       const capture = getSessionEntry(manager).transcripts;
       await manager.destroy();
-      setDiscordTranscriptsVoiceManager({
-        accountId: "default",
-        manager: null,
-        expectedManager: manager,
-      });
+      unregisterManager(manager);
       expect(await stopTranscripts("notes-1", "1002")).toMatchObject({ ok: false });
       expect(await stopTranscripts()).toMatchObject({ ok: true });
       await capture?.onUtterance?.({ sessionId: "notes-1", text: "late note", final: true });
@@ -547,11 +521,7 @@ defineDiscordVoiceTests(
         expect(onUtterance).not.toHaveBeenCalled();
       } finally {
         await replacement.destroy();
-        setDiscordTranscriptsVoiceManager({
-          accountId: "default",
-          manager: null,
-          expectedManager: replacement,
-        });
+        unregisterManager(replacement);
       }
     });
     it("attaches transcripts capture to an existing voice session", async () => {

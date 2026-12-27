@@ -48,8 +48,6 @@ export class CodexGeneratedMediaProjection {
     if (item?.type !== "imageGeneration") {
       return;
     }
-    // Image generation is already a billable side effect even if its remote
-    // artifact cannot be transferred into this gateway's media store.
     this.itemIds.add(item.id);
     const savedPath = readString(item, "savedPath")?.trim();
     if (savedPath) {
@@ -135,8 +133,6 @@ export class CodexGeneratedMediaProjection {
       if (this.gatewayMaterializedItemIds.has(params.itemId)) {
         return;
       }
-      // A malformed, oversized, or failed sibling event must not suppress a
-      // valid completion carrying the same Codex image item.
       pending = this.pendingMaterializationsByItemId.get(params.itemId);
     }
 
@@ -182,8 +178,6 @@ export class CodexGeneratedMediaProjection {
         asset.fileName,
       );
       this.gatewayMaterializedItemIds.add(params.itemId);
-      // Both Codex event shapes can carry a DevBox-local savedPath; channel
-      // delivery must always use the copy materialized on this gateway.
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
@@ -207,49 +201,48 @@ export class CodexGeneratedMediaProjection {
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
   }) {
-    const generatedUrls = new Set<string>();
-    const generatedUrlBySource = new Map<string, string>();
+    const pendingMedia = new Set<string>();
+    const projectedUrlBySource = new Map<string, string>();
     for (const { mediaUrl, savedPath } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
-      generatedUrls.add(mediaUrl);
-      generatedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
+      pendingMedia.add(mediaUrl);
+      projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
-        generatedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
+        projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
       }
     }
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
-    const generatedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
+    const projectedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
     for (const delivery of params.confirmedMediaDeliveries ?? []) {
       for (const sourceUrl of delivery.sourceUrls) {
-        const generatedUrl = generatedUrlBySource.get(
+        const projectedUrl = projectedUrlBySource.get(
           normalizeMediaReferenceForComparison(sourceUrl),
         );
-        if (!generatedUrl) {
+        if (!projectedUrl) {
           continue;
         }
         if (delivery.kind === "sourceReply") {
-          // The source reply already owns its real attachment and transcript mirror.
-          generatedUrls.delete(generatedUrl);
+          pendingMedia.delete(projectedUrl);
         } else {
-          const targetUrls = generatedUrlsByTarget.get(delivery.target) ?? new Set<string>();
-          targetUrls.add(generatedUrl);
-          generatedUrlsByTarget.set(delivery.target, targetUrls);
-          sentMediaUrls.add(generatedUrl);
+          const targetUrls = projectedUrlsByTarget.get(delivery.target) ?? new Set<string>();
+          targetUrls.add(projectedUrl);
+          projectedUrlsByTarget.set(delivery.target, targetUrls);
+          sentMediaUrls.add(projectedUrl);
         }
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    for (const mediaUrl of generatedUrls) {
+    for (const mediaUrl of pendingMedia) {
       mediaUrls.add(mediaUrl);
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
-      hostOwnedToolMediaUrls: generatedUrls.size > 0 ? [...generatedUrls] : undefined,
+      hostOwnedToolMediaUrls: pendingMedia.size > 0 ? [...pendingMedia] : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
-        const aliases = generatedUrlsByTarget.get(target);
+        const aliases = projectedUrlsByTarget.get(target);
         return aliases
           ? { ...target, mediaUrls: [...new Set([...(target.mediaUrls ?? []), ...aliases])] }
           : target;

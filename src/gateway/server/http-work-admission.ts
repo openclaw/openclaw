@@ -1,8 +1,10 @@
-// Gateway HTTP boundary helpers coordinate request and upgrade work with host suspension.
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { waitForHttpRequestRejection } from "../../infra/http-request-lifecycle.js";
-import { tryBeginGatewayRootWorkAdmission } from "../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  tryBeginGatewayRootWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import { getGatewayInstallationReplacement } from "../stale-install.js";
 
@@ -25,7 +27,6 @@ async function runWithGatewayBoundaryWorkAdmission(
   }
 }
 
-/** Runs one HTTP user-work route under the same root fence as Gateway RPCs. */
 export async function runWithGatewayHttpWorkAdmission(
   res: ServerResponse,
   run: GatewayBoundaryHandler,
@@ -40,7 +41,7 @@ export async function runWithGatewayHttpWorkAdmission(
       res.end(
         JSON.stringify({
           error: {
-            message: "Gateway is temporarily unavailable while suspending or restarting",
+            message: new GatewayDrainingError().message,
             type: "service_unavailable",
             code: "gateway_unavailable",
           },
@@ -64,6 +65,7 @@ export function rejectGatewayUpgradeServiceUnavailable(
   const replacement = getGatewayInstallationReplacement();
   rejectWebSocketUpgrade(socket, {
     status: 503,
+    headers: { "Cache-Control": "no-store", "Retry-After": "1" },
     body: {
       contentType: "text/plain; charset=utf-8",
       text: replacement ? `${body}. ${replacement.message}` : body,
@@ -71,7 +73,6 @@ export function rejectGatewayUpgradeServiceUnavailable(
   });
 }
 
-/** Holds upgrade admission until one plugin handler owns or declines the socket. */
 export async function runWithGatewayUpgradeWorkAdmission(
   socket: Duplex,
   run: GatewayBoundaryHandler,

@@ -7,7 +7,6 @@ import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import type { OpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { stateDirGatewayFixtureEntrypoint } from "../cli/cli-entrypoint.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 
@@ -106,12 +105,13 @@ export async function startMinimalRealGateway(options: {
     ).finally(() => options.signal?.removeEventListener("abort", abort));
     return closing;
   };
-  // Cancellation can finish the test wrapper before acquisition returns a handle.
   options.registerCleanup(close);
   const startup = lifetime.run(async () => {
     cancellation.signal.throwIfAborted();
     const { createOpenClawTestInstance } =
       await import("../../test/helpers/openclaw-test-instance.js");
+    const { stateDirGatewayFixtureEntrypoint } =
+      await import("../cli/cli-entrypoint.test-support.js");
     const entrypoint = resolveRuntimeWorkerUrl(stateDirGatewayFixtureEntrypoint);
     const gateway = await createOpenClawTestInstance({
       name: "minimal-real-gateway",
@@ -153,7 +153,6 @@ export async function startMinimalRealGateway(options: {
         .split("\n")
         .filter(Boolean)
         .flatMap((line) => {
-          // This synthetic test log is emitted by the prepared fixture before the real RPC returns.
           const observation: unknown = JSON.parse(line);
           if (
             !isRecord(observation) ||

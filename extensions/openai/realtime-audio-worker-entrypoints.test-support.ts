@@ -1,4 +1,3 @@
-// The facade, worker and injected media class share one prepared module graph.
 export const realtimeAudioTestEntrypoints = {
   peer: {
     currentModuleUrl: import.meta.url,

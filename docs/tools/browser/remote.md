@@ -9,86 +9,57 @@ read_when:
 
 ## Local vs remote control
 
-- **Local control (default):** the Gateway starts the loopback control service and can launch a local browser.
-  Targetless actions can launch it (for example, `open`, `navigate`, or `openclaw browser start`). Actions that name a
-  tab by `targetId`, tab id, or label never start a stopped browser, because a new browser cannot
-  contain that tab; start the browser or open a new tab, then select a current target.
-- **Remote control (node host):** run a node host (see [Nodes](/nodes) for pairing and [Node host CLI](/cli/node) for `openclaw node run`) on the machine that has the browser; the Gateway proxies browser actions to it.
-- **Remote CDP:** set `browser.profiles.<name>.cdpUrl` (or `browser.cdpUrl`) to
-  attach to a remote Chromium-based browser. In this case, OpenClaw will not launch a local browser.
-- For externally managed CDP services on loopback (for example Browserless in
-  Docker published to `127.0.0.1`), also set `attachOnly: true`. Loopback CDP
-  without `attachOnly` is treated as a local OpenClaw-managed browser profile.
-- `headless` only affects local managed profiles that OpenClaw launches. It does not restart or change existing-session or remote CDP browsers.
-- `executablePath` follows the same local managed profile rule. Changing it on a
-  running local managed profile marks that profile for restart/reconcile so the
-  next launch uses the new binary.
+| Mode                       | Where the browser runs                                                                                                                                     |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local control (default)    | On the Gateway host. OpenClaw can launch it.                                                                                                               |
+| Remote control (node host) | On another machine that runs a [node host](/cli/node). The Gateway forwards browser actions to it. See [Nodes](/nodes) for pairing.                        |
+| Remote CDP                 | At `browser.profiles.<name>.cdpUrl` (or `browser.cdpUrl`). OpenClaw attaches and never launches a browser. `headless` and `executablePath` have no effect. |
 
-Stopping behavior differs by profile mode:
+For a CDP service on loopback that you run yourself, such as Browserless in Docker, also
+set `attachOnly: true`. Otherwise OpenClaw treats the port as its own managed browser.
 
-- local managed profiles: `openclaw browser stop` stops the browser process that
-  OpenClaw launched
-- attach-only and remote CDP profiles: `openclaw browser stop` closes the active
-  control session and releases Playwright/CDP emulation overrides (viewport,
-  color scheme, locale, timezone, offline mode, and similar state), even
-  though no browser process was launched by OpenClaw
+`open`, `navigate`, and `openclaw browser start` can launch a stopped local browser.
+Actions that name a tab cannot, because a new browser does not contain that tab.
 
-Remote CDP URLs can include auth:
+`openclaw browser stop` stops a managed browser. For attach-only and remote CDP profiles
+it only disconnects and clears overrides such as viewport, color scheme, locale, timezone,
+and offline mode.
 
-- Query tokens (e.g., `https://provider.example?token=<token>`)
-- HTTP Basic auth (e.g., `https://user:pass@provider.example`)
-
-OpenClaw preserves the auth when calling `/json/*` endpoints and when connecting
-to the CDP WebSocket. Prefer environment variables or secrets managers for
-tokens instead of committing them to config files.
+Remote CDP URLs can include auth: a query token
+(`https://provider.example?token=<token>`) or HTTP Basic auth
+(`https://user:pass@provider.example`). Keep tokens in environment variables or a secrets
+manager, not in committed config files.
 
 ## Node browser proxy (zero-config default)
 
-If you run a **node host** on the machine that has your browser, OpenClaw can
-auto-route browser tool calls to that node when the Gateway host has no local
-browser capability. Automatic routing prefers the host, including a stopped
-managed browser whose executable is installed. Explicit `target="node"`, a
-`node` selector, or `gateway.nodes.browser.node` overrides that preference;
-`target="host"` always stays on the host.
+If the Gateway host has no local browser, OpenClaw can send browser calls to a connected
+**node host** that has one. No extra config is needed. If the host has a browser, even a
+stopped one, OpenClaw uses the host.
 
-The selected host profile owns existing-session, extension, attach-only, and
-remote-CDP connections even when no managed-browser executable is installed.
-Launch failures, invalid executable settings, permission errors, and page-action
-failures stay on that owner; OpenClaw does not replay them on another machine.
-Automatic host fallback from a selected node is allowed
-only before the selected node handles a request. Once an action reaches the node,
-its follow-up snapshot or settings stay on that node instead of switching browsers.
+To choose explicitly, pass `target="node"` or `target="host"` on the call, use a `node`
+selector, or set `gateway.nodes.browser.node`.
 
-Standalone runs such as `openclaw agent exec` use the host browser when no
-Gateway or node route is selected. They do not need Gateway credentials for
-local browser control. Sandbox routing and host-control restrictions still apply.
-To discover browser nodes through a local Gateway from a standalone run, set
-`gateway.nodes.browser.mode="auto"`; discovery runs only when local capability is
-unavailable. An explicit node target or pin, remote
-Gateway configuration, or `OPENCLAW_GATEWAY_URL` also keeps node discovery
-enabled. Explicit node targets and pins retain connection and authentication
-errors.
+| Key                                   | Effect                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.nodes.browser.mode`          | `"auto"`: prefer the host, then a single connected browser node. `"manual"`: only a node you select or pin. `"off"`: never use nodes. |
+| `gateway.nodes.browser.node`          | Pin a node.                                                                                                                           |
+| `nodeHost.browserProxy.enabled`       | Set to `false` on the node to turn the proxy off there.                                                                               |
+| `nodeHost.browserProxy.allowProfiles` | Limit which profile names the proxy may use. Empty: all configured profiles.                                                          |
 
-Notes:
+- Profiles come from the node's own `browser.profiles` config.
+- `create-profile`, `delete-profile`, and `reset-profile` never work through the proxy. Run
+  them on the node.
+- If a launch or page action fails, OpenClaw reports the error. It does not repeat the
+  action on another machine.
 
-- The node host exposes its local browser control server via a **proxy command**.
-- Profiles come from the node's own `browser.profiles` config (same as local).
-- The proxy command never allows persistent profile mutations (`create-profile`, `delete-profile`, `reset-profile`) regardless of `allowProfiles`; make those changes on the node directly.
-- `nodeHost.browserProxy.allowProfiles` is optional. Leave it empty for the legacy/default behavior: all configured profiles remain reachable through the proxy.
-- If you set `nodeHost.browserProxy.allowProfiles`, OpenClaw treats it as a least-privilege boundary limiting which profile names the proxy will target.
-- Requests keep their selected profile while preparing work. The node rechecks proxy and profile access before browser actions, including after startup or upload preparation.
-- Disable if you don't want it:
-  - On the node: `nodeHost.browserProxy.enabled=false`
-  - On the gateway: `gateway.nodes.browser.mode="off"` (also accepts `"auto"` to prefer the host and fall back to a single connected browser node, or `"manual"` to require an explicit node selection or configured pin)
+Standalone runs such as `openclaw agent exec` use the host browser and need no Gateway
+credentials for it. To let them find browser nodes through a local Gateway, set
+`gateway.nodes.browser.mode="auto"`.
 
 ## Browserless (hosted remote CDP)
 
-[Browserless](https://browserless.io) is a hosted Chromium service that exposes
-CDP connection URLs over HTTPS and WebSocket. OpenClaw can use either form, but
-for a remote browser profile the simplest option is the direct WebSocket URL
-from Browserless' connection docs.
-
-Example:
+[Browserless](https://browserless.io) is a hosted Chromium service. Use the WebSocket URL
+from its connection docs, with the region endpoint that matches your account:
 
 ```json5
 {
@@ -104,18 +75,11 @@ Example:
 }
 ```
 
-Notes:
-
-- Replace `<BROWSERLESS_API_KEY>` with your real Browserless token.
-- Choose the region endpoint that matches your Browserless account (see their docs).
-- If Browserless gives you an HTTPS base URL, you can either convert it to
-  `wss://` for a direct CDP connection or keep the HTTPS URL and let OpenClaw
-  discover `/json/version`.
+Replace `<BROWSERLESS_API_KEY>` with your token. An `https://` base URL also works.
 
 ### Browserless Docker on the same host
 
-When Browserless is self-hosted in Docker and OpenClaw runs on the host, treat
-Browserless as an externally managed CDP service:
+When Browserless runs in Docker and OpenClaw runs on the host, set `attachOnly: true`:
 
 ```json5
 {
@@ -132,53 +96,30 @@ Browserless as an externally managed CDP service:
 }
 ```
 
-The address in `browser.profiles.browserless.cdpUrl` must be reachable from the
-OpenClaw process. Browserless must also advertise a matching reachable endpoint;
-set Browserless `EXTERNAL` to that same public-to-OpenClaw WebSocket base, such
-as `ws://127.0.0.1:3000`, `ws://browserless:3000`, or a stable private Docker
-network address. If `/json/version` returns `webSocketDebuggerUrl` pointing at
-an address OpenClaw cannot reach, CDP HTTP can look healthy while the WebSocket
-attach still fails.
+`cdpUrl` must be reachable from the OpenClaw process. Set Browserless `EXTERNAL` to the
+same address, such as `ws://127.0.0.1:3000` or `ws://browserless:3000`. Otherwise the HTTP
+check can pass while the WebSocket connection fails.
 
-Do not leave `attachOnly` unset for a loopback Browserless profile. Without
-`attachOnly`, OpenClaw treats the loopback port as a local managed browser
-profile and may report that the port is in use but not owned by OpenClaw.
+Without `attachOnly`, OpenClaw may report that the port is in use but not owned by
+OpenClaw.
 
 ## Direct WebSocket CDP providers
 
-Some hosted browser services expose a **direct WebSocket** endpoint rather than
-the standard HTTP-based CDP discovery (`/json/version`). OpenClaw accepts three
-CDP URL shapes and picks the right connection strategy automatically:
+OpenClaw accepts three kinds of CDP URL:
 
-- **HTTP(S) discovery** - `http://host[:port]` or `https://host[:port]`.
-  OpenClaw calls `/json/version` to discover the WebSocket debugger URL, then
-  connects. No WebSocket fallback.
-- **Direct WebSocket endpoints** - `ws://host[:port]/devtools/<kind>/<id>` or
-  `wss://...` with a `/devtools/browser|page|worker|shared_worker|service_worker/<id>`
-  path. OpenClaw connects directly via a WebSocket handshake and skips
-  `/json/version` entirely.
-- **Bare WebSocket roots** - `ws://host[:port]` or `wss://host[:port]` with no
-  `/devtools/...` path (e.g. [Browserless](https://browserless.io),
-  [Browserbase](https://www.browserbase.com)). OpenClaw tries HTTP
-  `/json/version` discovery first (normalising the scheme to `http`/`https`);
-  if discovery returns a `webSocketDebuggerUrl` it is used, otherwise OpenClaw
-  falls back to a direct WebSocket handshake at the bare root. If the advertised
-  WebSocket endpoint rejects the CDP handshake but the configured bare root
-  accepts it, OpenClaw falls back to that root as well. This lets a bare `ws://`
-  pointed at a local Chrome still connect, since Chrome only accepts WebSocket
-  upgrades on the specific per-target path from `/json/version`, while hosted
-  providers can still use their root WebSocket endpoint when their discovery
-  endpoint advertises a short-lived URL that is not suitable for Playwright CDP.
+| URL                                               | How OpenClaw connects                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `http(s)://host[:port]`                           | Looks up the WebSocket URL at `/json/version`. No fallback.                          |
+| `ws(s)://host[:port]/devtools/<kind>/<id>`        | Connects directly.                                                                   |
+| `ws(s)://host[:port]` without a `/devtools/` path | Tries `/json/version` first, then connects directly. Works for most hosted services. |
 
-`openclaw browser doctor` uses the same discovery-first, WebSocket-fallback
-logic as runtime attach, so a bare-root URL that connects successfully is not
-reported as unreachable by diagnostics.
+`<kind>` is `browser`, `page`, `worker`, `shared_worker`, or `service_worker`.
+`openclaw browser doctor` tests the same way.
 
 ### Browserbase
 
-[Browserbase](https://www.browserbase.com) is a cloud platform for running
-headless browsers with built-in CAPTCHA solving, stealth mode, and residential
-proxies.
+[Browserbase](https://www.browserbase.com) runs cloud browsers with CAPTCHA solving,
+stealth mode, and residential proxies.
 
 ```json5
 {
@@ -194,21 +135,14 @@ proxies.
 }
 ```
 
-Notes:
-
-- [Sign up](https://www.browserbase.com/sign-up) and copy your **API Key**
-  from the [Overview dashboard](https://www.browserbase.com/overview).
-- Replace `<BROWSERBASE_API_KEY>` with your real Browserbase API key.
-- Browserbase auto-creates a browser session on WebSocket connect, so no
-  manual session creation step is needed.
-- See [pricing](https://www.browserbase.com/pricing) for current free-tier limits and paid plans.
-- See the [Browserbase docs](https://docs.browserbase.com) for full API
-  reference, SDK guides, and integration examples.
+[Sign up](https://www.browserbase.com/sign-up) and copy your API key from the
+[Overview dashboard](https://www.browserbase.com/overview). Connecting creates a session
+automatically. See [pricing](https://www.browserbase.com/pricing) and the
+[Browserbase docs](https://docs.browserbase.com).
 
 ### Browser Use
 
-[Browser Use](https://browser-use.com) provides managed cloud browsers through
-its CDP WebSocket endpoint.
+[Browser Use](https://browser-use.com) provides managed cloud browsers.
 
 ```json5
 {
@@ -224,22 +158,17 @@ its CDP WebSocket endpoint.
 }
 ```
 
-Notes:
+[Sign up](https://cloud.browser-use.com) and copy your API key from
+[Settings -> API Keys](https://cloud.browser-use.com/settings?tab=api-keys).
 
-- [Sign up](https://cloud.browser-use.com) and copy your API key from
-  [Settings -> API Keys](https://cloud.browser-use.com/settings?tab=api-keys).
-- Replace `<BROWSER_USE_API_KEY>` with your real Browser Use API key.
-- Optional query parameters include `profileId` for a persistent browser
-  profile, `proxyCountryCode` for country-specific routing, and `timeout` for
-  the session duration in minutes (maximum 240).
-- See the [Browser Use OpenClaw guide](https://docs.browser-use.com/cloud/tutorials/integrations/openclaw)
-  for additional examples and provider options.
+Optional query parameters: `profileId` for a persistent browser profile,
+`proxyCountryCode` for country-specific routing, and `timeout` for the session duration in
+minutes (maximum 240). See the
+[Browser Use OpenClaw guide](https://docs.browser-use.com/cloud/tutorials/integrations/openclaw).
 
 ### Notte
 
-[Notte](https://www.notte.cc) is a cloud platform for running headless
-browsers with built-in stealth, residential proxies, and a CDP-native
-WebSocket gateway.
+[Notte](https://www.notte.cc) runs cloud browsers with stealth and residential proxies.
 
 ```json5
 {
@@ -255,14 +184,12 @@ WebSocket gateway.
 }
 ```
 
-Notes:
+[Sign up](https://console.notte.cc) and copy your API key from the console settings page.
+Connecting creates a session automatically. The session ends when the connection closes.
+See [pricing](https://www.notte.cc/#pricing) and the [Notte docs](https://docs.notte.cc).
 
-- [Sign up](https://console.notte.cc) and copy your **API Key** from the
-  console settings page.
-- Replace `<NOTTE_API_KEY>` with your real Notte API key.
-- Notte auto-creates a browser session on WebSocket connect, so no manual
-  session creation step is needed. The session is destroyed when the
-  WebSocket disconnects.
-- See [pricing](https://www.notte.cc/#pricing) for current free-tier limits and paid plans.
-- See the [Notte docs](https://docs.notte.cc) for full API reference, SDK
-  guides, and integration examples.
+## Related
+
+- [Browser configuration](/tools/browser/configuration)
+- [Browser profiles](/tools/browser/profiles)
+- [Browser troubleshooting](/tools/browser/troubleshooting)

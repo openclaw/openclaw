@@ -23,7 +23,6 @@ const logs = `${panel} .session-logs-compact`;
 const detailMethods = ["sessions.usage", "sessions.usage.timeseries", "sessions.usage.logs"];
 
 function createDetailHandlers(roundTripMs: 0 | 100) {
-  // Yesterday is inside the default local 30-day range on either side of UTC midnight.
   const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const start = Date.parse(`${day}T09:00:00Z`);
   const series: SessionUsageTimeSeries = {
@@ -195,11 +194,6 @@ async function headerCount(page: Page, count: number, filtered = true) {
 async function prepareRow(page: Page) {
   const button = page.getByRole("button", { name: targetLabel, exact: true });
   await button.waitFor();
-  await page.waitForFunction(
-    () =>
-      document.querySelector<HTMLButtonElement>('.usage-page button[aria-label="Refresh"]')
-        ?.disabled === false,
-  );
   await button.scrollIntoViewIfNeeded();
   await frames(page);
 }
@@ -323,11 +317,11 @@ const expandAllLogsScenario = localScenario(
   async (page) => {
     await page
       .locator(`${logs} .session-logs-header`)
-      .getByRole("button", { name: "Expand All", exact: true })
+      .getByRole("button", { name: "Expand all", exact: true })
       .click();
     await page
       .locator(`${logs} .session-logs-header`)
-      .getByRole("button", { name: "Collapse All", exact: true })
+      .getByRole("button", { name: "Collapse all", exact: true })
       .waitFor();
     await page.waitForFunction(
       ({ logs: logsSelector }) =>

@@ -9,6 +9,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { invalidateSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -31,7 +32,7 @@ import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-
 import { createAgentSchemaInspectionWorker } from "../state/openclaw-agent-schema-inspection-worker.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
-import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -40,8 +41,7 @@ import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 
 type JournalDatabase = Pick<OpenClawStateDatabase, "db" | "path">;
 
-function readRecoverySource(database: JournalDatabase) {
-  // Recovery must inspect the damaged catalog instead of the runtime's admitted shape.
+export function readAgentDeletionJournalRecoverySource(database: JournalDatabase) {
   const db = database.db;
   const postgres = isPostgresSqlConnection(db);
   if (!postgres) {
@@ -74,7 +74,6 @@ function readRecoverySource(database: JournalDatabase) {
       if (isSqliteCorruptionError(error)) {
         throw error;
       }
-      // The raw row remains the recovery source; parsing cannot grant cleanup authority.
       return true;
     }
   });
@@ -84,14 +83,18 @@ function readRecoverySource(database: JournalDatabase) {
   return { missing: false, rows, invalid, held };
 }
 
-/** Doctor preserves unusable journal rows before trading cleanup authority for repair holds. */
 export async function quarantineAgentDeletionJournal(params: {
   inventory: readonly HeldAgentDatabase[];
   configuredTargets: readonly HeldAgentDatabase[];
   env: NodeJS.ProcessEnv;
 }): Promise<{ held: HeldAgentDatabase[]; archives: string[]; warnings: string[] } | undefined> {
   const { env } = params;
-  const source = withExistingOpenClawStateDatabaseReadOnly(readRecoverySource, { env }) ?? {
+  const signal = resolveSqliteInspectionSignal();
+  signal?.throwIfAborted();
+  const source = (await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+    readAgentDeletionJournalRecoverySource,
+    { env },
+  )) ?? {
     missing: true,
     rows: [],
     invalid: [],
@@ -121,14 +124,15 @@ export async function quarantineAgentDeletionJournal(params: {
             inspectOwnership: true,
             inspectEmptyStore: true,
           };
-          let inspection = await reader.inspect(input);
+          let inspection = await reader.inspect(input, signal);
           if (!inspection) {
             const snapshot = await prepareSqliteReadOnlyLocation(target.path, {
               preserveSourceArtifacts: true,
               requireCleanup: true,
+              signal,
             });
             try {
-              inspection = await reader.inspect(input, undefined, snapshot.location);
+              inspection = await reader.inspect(input, signal, snapshot.location);
             } finally {
               if (!(await snapshot.cleanupAsync())) {
                 inspection = null;
@@ -139,7 +143,7 @@ export async function quarantineAgentDeletionJournal(params: {
             continue;
           }
         } catch {
-          // Unreadable or incompatible stores retain the same explicit recovery hold.
+          signal?.throwIfAborted();
         }
       }
       remaining.push(target);
@@ -161,18 +165,14 @@ export async function quarantineAgentDeletionJournal(params: {
       for (const pathname of parseAgentDeletionDatabasePaths(row.database_paths_json)) {
         paths.add(pathname);
       }
-    } catch {
-      // One damaged JSON field must not erase independently readable paths.
-    }
+    } catch {}
     try {
       for (const cleanup of parseCleanupPaths(row.cleanup_paths_json)) {
         for (const pathname of cleanup.sourcePaths) {
           paths.add(pathname);
         }
       }
-    } catch {
-      // The exact malformed field is retained in the archive below.
-    }
+    } catch {}
     held.push(
       ...[...paths]
         .filter(
@@ -185,7 +185,10 @@ export async function quarantineAgentDeletionJournal(params: {
     );
   }
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  const assertCurrent = () => maintenance?.assertAdmission();
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    maintenance?.assertAdmission();
+  };
   const archives: string[] = [];
   const warnings: string[] = [];
   const agentIds = new Set(held.map((target) => normalizeAgentId(target.agentId)));
@@ -229,13 +232,12 @@ export async function quarantineAgentDeletionJournal(params: {
   }
   assertCurrent();
   if (warnings.length > 0) {
-    // Retained malformed rows still fence maintenance globally; preserve those stores too.
     held.push(...params.inventory);
   }
   const remaining = runOpenClawStateWriteTransaction(
     (database) => {
       assertCurrent();
-      if (!isDeepStrictEqual(readRecoverySource(database), source)) {
+      if (!isDeepStrictEqual(readAgentDeletionJournalRecoverySource(database), source)) {
         throw new Error(
           "Agent deletion journal changed before quarantine; stores were left untouched.",
         );
@@ -270,7 +272,6 @@ export async function quarantineAgentDeletionJournal(params: {
                 ),
               ]),
               cleanup_paths_json: "[]",
-              // A maintenance hold alone cannot retain the runtime deletion fence.
               cleanup_completed: 1,
               delete_files: 0,
             })
