@@ -106,8 +106,8 @@ it.for([
         status: "delivered",
         requesterDelivery: { state: "consumed", runId },
       });
-      // The cancelled continuation sent nothing, whatever its reply policy allowed.
-      expect(resolveSubagentDeliveryStatus(subagent)).toBe("consumed_privately");
+      // Neither a cancelled continuation nor a history entry shows what the consuming turn sent.
+      expect(resolveSubagentDeliveryStatus(subagent)).toBe("delivered");
       if (kind === "requesterBatch") {
         expect(subagent.requesterSettleWake).toBeUndefined();
       }

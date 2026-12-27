@@ -77,6 +77,6 @@ describe("Discord thread requester settle delivery", () => {
     expect(send?.threadImplicit).toBeUndefined();
     expect(
       resolvePrivateCompletionDeliveryResult(response, threadOrigin).requesterVisibleFinalDelivered,
-    ).toBeUndefined();
+    ).toBe(false);
   });
 });

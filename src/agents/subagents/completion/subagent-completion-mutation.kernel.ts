@@ -128,14 +128,11 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-/**
- * A batch member still owed its result has it in requester history: delivered. A private parent
- * result settled without a host-confirmed visible final is recorded as consumed privately.
- */
+/** A batch member still owed its result has it in requester history: delivered. */
 export function settleRequesterBatchMemberDelivery(
   subagent: SubagentRunRecord,
   at: number,
-  visibleFinalDelivered: boolean,
+  visibleFinalDelivered?: boolean,
 ): void {
   if (
     !isSubagentPausedByYield(subagent) &&
@@ -165,8 +162,6 @@ function prepareHistorySettledCompletion(
     return undefined;
   }
   markDelivered(subagent, now);
-  // A history entry is a parent fact, not a user-visible final.
-  recordPrivateConsumption(subagent, false);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
   // Disk decoding resets this flag, but the caller still owns its active cleanup.
@@ -273,7 +268,7 @@ function mutateRequesterBatch(
     settleRequesterBatchMemberDelivery(
       subagent,
       (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
-      params.outcome.delivered && params.outcome.requesterVisibleFinalDelivered === true,
+      params.outcome.delivered ? params.outcome.requesterVisibleFinalDelivered : undefined,
     );
     return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });

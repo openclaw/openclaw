@@ -139,10 +139,20 @@ export function resolveDirectAnnounceResponse(
     facts.requesterFinished &&
     !hasVisibleNonSilentGatewayPayload
   ) {
-    return buildRequesterCompletionDeliveryResult(
+    const delivered = buildRequesterCompletionDeliveryResult(
       hasFinalMessagingToolDelivery,
       directAnnounceResult?.meta?.finalAssistantVisibleText,
     );
+    if (
+      directAnnounceResult &&
+      !hasFinalMessagingToolDelivery &&
+      !automaticFinalDelivered &&
+      !automaticEvidence.mayHaveSent &&
+      rulesOutSourceFinal(directAnnounceResult, context.deliveryTarget)
+    ) {
+      delivered.requesterVisibleFinalDelivered = false;
+    }
+    return delivered;
   }
   if (
     requiresAutomaticFinalReceipt &&
@@ -342,18 +352,33 @@ export function resolvePrivateCompletionDeliveryResult(
           error: "private requester turn has not completed successfully",
         };
   const result = getGatewayAgentResult(response);
-  if (
-    delivery.delivered &&
-    origin?.channel &&
-    origin.to &&
-    result &&
-    result.meta?.yielded !== true &&
-    result.meta?.continuationPending !== true &&
-    hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true })
-  ) {
-    delivery.requesterVisibleFinalDelivered = true;
+  if (delivery.delivered && result) {
+    const sentFinal =
+      origin?.channel &&
+      origin.to &&
+      hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true });
+    if (!sentFinal && rulesOutSourceFinal(result, origin)) {
+      delivery.requesterVisibleFinalDelivered = false;
+    } else if (
+      sentFinal &&
+      result.meta?.yielded !== true &&
+      result.meta?.continuationPending !== true
+    ) {
+      delivery.requesterVisibleFinalDelivered = true;
+    }
   }
   return delivery;
+}
+
+/** For a processed turn with no matched final: whether every send is accounted for as not one. */
+function rulesOutSourceFinal(
+  result: NonNullable<ReturnType<typeof getGatewayAgentResult>>,
+  target: { channel?: string; to?: string } | undefined,
+): boolean {
+  return target?.channel && target.to
+    ? !hasUnaccountedMessagingToolAggregateEvidence(result)
+    : // Without a source route, any send could have been the final.
+      !hasCommittedSourceReplyDeliveryEvidence(result) && !hasMessagingToolDeliveryEvidence(result);
 }
 
 function buildRequesterCompletionDeliveryResult(

@@ -25,7 +25,11 @@ export type SubagentAnnounceDeliveryResult = {
   path: SubagentDeliveryPath;
   deliveredAt?: number;
   enqueuedAt?: number;
-  requesterVisibleFinalDelivered?: true;
+  /**
+   * True: the host confirmed a visible final. False: the requester turn's own result shows
+   * there was none. Absent: no evidence either way.
+   */
+  requesterVisibleFinalDelivered?: boolean;
   requesterReview?: CompletedRequesterReview;
   finalAssistantVisibleText?: string;
   reason?: SubagentAnnounceDeliveryFailureReason;

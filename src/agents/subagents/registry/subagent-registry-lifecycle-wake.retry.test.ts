@@ -404,7 +404,7 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
-  it("records a Stop-settled private parent result as consumed privately", async () => {
+  it("does not claim private consumption when Stop settles a consumed private result", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
       input.subagent.completionTarget = "parent";
@@ -417,10 +417,9 @@ describe("requester settle retry lifetime", () => {
         await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
           requesterNotified: true,
         });
-        expect(storedRun(input)?.delivery).toMatchObject({
-          status: "delivered",
-          consumedPrivately: true,
-        });
+        // The consuming turn may already have sent its final.
+        expect(storedRun(input)?.delivery).toMatchObject({ status: "delivered" });
+        expect(storedRun(input)?.delivery?.consumedPrivately).toBeUndefined();
       } finally {
         driver.controller.clearRuntimeState();
       }

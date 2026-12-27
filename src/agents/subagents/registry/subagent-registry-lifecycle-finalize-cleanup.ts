@@ -183,7 +183,7 @@ export const finalizeSubagentCleanup = async (
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
-    let visibleFinal = false;
+    let visibleFinal: boolean | undefined;
     if (
       action === "delivered" &&
       entry.completionTarget === "parent" &&

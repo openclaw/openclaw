@@ -223,12 +223,15 @@ export function ensureDeliveryState(entry: SubagentRunRecord): SubagentCompletio
   return entry.delivery;
 }
 
-/** Settling a private result is not user delivery unless the host confirmed a visible final. */
+/**
+ * Claims private consumption only when the consuming parent turn is known to have sent no visible
+ * final. Without that evidence the result stays plainly delivered.
+ */
 export function recordPrivateConsumption(
   entry: SubagentRunRecord,
   visibleFinalDelivered: boolean | undefined,
 ): void {
-  if (entry.completionTarget === "parent" && visibleFinalDelivered !== true) {
+  if (entry.completionTarget === "parent" && visibleFinalDelivered === false) {
     ensureDeliveryState(entry).consumedPrivately = true;
   }
 }

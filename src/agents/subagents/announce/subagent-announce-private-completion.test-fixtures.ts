@@ -12,7 +12,11 @@ const privateSourceFinal = {
 };
 
 export const privateCompletionCases = [
-  { name: "private text", result: { payloads: [{ text: "private parent review" }] } },
+  {
+    name: "private text",
+    result: { payloads: [{ text: "private parent review" }] },
+    recordsVisibleFinal: false,
+  },
   {
     name: "source final",
     result: privateSourceFinal,
@@ -24,6 +28,7 @@ export const privateCompletionCases = [
       ...privateSourceFinal,
       messagingToolSentTargets: [{ ...privateSourceTarget, sourceReplyFinal: false }],
     },
+    recordsVisibleFinal: false,
   },
 
   {
@@ -32,6 +37,7 @@ export const privateCompletionCases = [
       ...privateSourceFinal,
       messagingToolSentTargets: [{ ...privateSourceTarget, to: "dm:OTHER" }],
     },
+    recordsVisibleFinal: false,
   },
   {
     name: "source final before re-yield",

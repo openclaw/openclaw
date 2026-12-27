@@ -1,13 +1,16 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
-  appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
 } from "../../../config/sessions/session-accessor.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { SessionManager } from "../../sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { reserveSubagentControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import {
@@ -29,6 +32,33 @@ import { observeRootWork } from "./subagent-registry.browser-cleanup.test-suppor
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type AnnounceFlow = SubagentLifecycleOptions["runSubagentAnnounceFlow"];
+
+type RestoredTurn = {
+  sent: string;
+  label: string;
+  action?: string;
+  toolName?: string;
+  receipt?: null;
+  interim?: boolean;
+  mirror?: boolean;
+  steered?: boolean;
+  otherTurn?: boolean;
+  missingInput?: boolean;
+  later?: number;
+  stopReason?: "aborted";
+  api?: string;
+};
+
+async function openRequesterTranscript(entry: SubagentRunRecord) {
+  const agentId = entry.requesterAgentId ?? "main";
+  const sessionKey = entry.requesterSessionKey;
+  return SessionManager.openAsync({
+    agentId,
+    sessionKey,
+    sessionId: loadSessionEntry({ sessionKey })!.sessionId,
+    storePath: resolveSessionStorePathForScope({ agentId, sessionKey }),
+  });
+}
 
 async function readVisibleChildResults(entry: SubagentRunRecord) {
   const scope = {
@@ -103,7 +133,8 @@ export function registerLifecycleDeliveryReceiptCases({
       status: "delivered",
       requesterDelivery: entry.delivery?.requesterDelivery,
     });
-    expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe("consumed_privately");
+    // The transcript has no record of the consuming turn, so nothing shows it was silent.
+    expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe("delivered");
     expect(await readVisibleChildResults(entry)).toEqual(visibleResultsBefore);
   });
 
@@ -122,108 +153,116 @@ export function registerLifecycleDeliveryReceiptCases({
       later: 30,
       label: "delivered",
     },
-    {
-      sent: "a final send known only by its mirror",
-      mirror: true,
-      label: "delivered",
-    },
-    {
-      sent: "an interim send",
-      action: "send",
-      interim: true,
-      label: "consumed_privately",
-    },
+    { sent: "a final send known only by its mirror", mirror: true, label: "delivered" },
+    { sent: "an interim send", action: "send", interim: true, label: "consumed_privately" },
     { sent: "another turn's reply", action: "reply", otherTurn: true, label: "consumed_privately" },
     { sent: "nothing", label: "consumed_privately" },
-  ])("labels a restored private result $label when its parent sent $sent", async (row) => {
-    // The cases share the parent's session, so each has its own parent turn.
-    const turn = `turn-${row.sent.replaceAll(" ", "-")}`;
-    const entry = createRunEntry({
-      runId: `restored-${turn}`,
-      endedAt: Date.now(),
-      outcome: { status: "ok" },
-      completionTarget: "parent",
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "private result" },
-      delivery: {
-        status: "pending",
-        requesterDelivery: { state: "consumed", runId: turn, at: Date.now() },
-      },
-    });
-    const scope = {
-      agentId: "main",
-      sessionKey: entry.requesterSessionKey,
-      sessionId: loadSessionEntry({ sessionKey: entry.requesterSessionKey })!.sessionId,
-    };
-    const append = (message: object) =>
-      appendTranscriptMessage(scope, { message: { timestamp: Date.now(), ...message } });
-    const final = row.interim ? undefined : { sourceReplyDelivered: true };
-    if (row.otherTurn) {
-      await append({ role: "user", content: "result", idempotencyKey: `${turn}:user` });
-      await append({ role: "assistant", content: [{ type: "text", text: "NO_REPLY" }] });
-    }
-    await append({
-      role: "user",
-      content: "result",
-      idempotencyKey: `${row.otherTurn ? "other-" : ""}${turn}:user`,
-    });
-    if (row.steered) {
-      await append({
-        role: "user",
-        content: "one more thing",
-        idempotencyKey: `${turn}-steered:user`,
-        __openclaw: { steerTargetRunId: turn },
-      });
-    }
-    if (row.mirror) {
-      await append({
-        role: "assistant",
-        provider: "openclaw",
-        model: "delivery-mirror",
-        content: [{ type: "text", text: "sent" }],
-        idempotencyKey: `${turn}:message-tool:fingerprint:call-1`,
-      });
-    } else if (row.action) {
-      await append({
-        role: "assistant",
-        content: [
-          { type: "toolCall", id: "call-1", name: "message", arguments: { action: row.action } },
-        ],
-      });
-      await append({
-        role: "toolResult",
-        toolCallId: "call-1",
-        toolName: "message",
-        content: [{ type: "text", text: "ok" }],
-        details: {
-          messageDelivery: {
-            status: "settled",
-            partialDelivery: false,
-            createdThreadIds: [],
-            ...final,
-          },
+    // Without the whole recorded turn, a missing receipt proves nothing.
+    { sent: "nothing before it was interrupted", stopReason: "aborted", label: "delivered" },
+    { sent: "nothing its CLI runtime recorded", api: "cli", label: "delivered" },
+    { sent: "a reply with no stored receipt", action: "reply", receipt: null, label: "delivered" },
+    { sent: "whatever its script sent", toolName: "exec", receipt: null, label: "delivered" },
+    { sent: "a reply outside the scanned window", missingInput: true, label: "delivered" },
+  ] satisfies RestoredTurn[])(
+    "labels a restored private result $label when its parent sent $sent",
+    async (row: RestoredTurn) => {
+      // The cases share the parent's session, so each has its own parent turn.
+      const turn = `turn-${row.sent.replaceAll(" ", "-")}`;
+      const entry = createRunEntry({
+        runId: `restored-${turn}`,
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+        completionTarget: "parent",
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "private result" },
+        delivery: {
+          status: "pending",
+          requesterDelivery: { state: "consumed", runId: turn, at: Date.now() },
         },
       });
-    }
-    for (let index = 0; index < (row.later ?? 0); index += 1) {
-      await append({
-        role: "user",
-        content: `later ${index}`,
-        idempotencyKey: `${turn}-later-${index}:user`,
+      const manager = await openRequesterTranscript(entry);
+      const user = (key: string, extra: object = {}) =>
+        manager.appendMessageAsync({
+          role: "user",
+          content: "result",
+          timestamp: Date.now(),
+          idempotencyKey: `${key}:user`,
+          ...extra,
+        } as PersistedUserTurnMessage);
+      const silentReply = () =>
+        manager.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [{ type: "text", text: "NO_REPLY" }],
+            stopReason: row.stopReason ?? "stop",
+            api: row.api ?? "openai-responses",
+          }),
+        );
+      if (row.otherTurn) {
+        await user(turn);
+        await silentReply();
+      }
+      if (!row.missingInput) {
+        await user(row.otherTurn ? `other-${turn}` : turn);
+      }
+      if (row.steered) {
+        await user(`${turn}-steered`, { __openclaw: { steerTargetRunId: turn } });
+      }
+      if (row.mirror) {
+        await manager.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            provider: "openclaw",
+            model: "delivery-mirror",
+            content: [{ type: "text", text: "sent" }],
+          }),
+          idempotencyKey: `${turn}:message-tool:fingerprint:call-1`,
+        } as ReturnType<typeof makeAgentAssistantMessage>);
+      } else if (row.action || row.toolName) {
+        const toolName = row.toolName ?? "message";
+        await manager.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [
+              { type: "toolCall", id: "call-1", name: toolName, arguments: { action: row.action } },
+            ],
+            stopReason: "toolUse",
+          }),
+        );
+        await manager.appendMessageAsync({
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName,
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: Date.now(),
+          details:
+            row.receipt === null
+              ? {}
+              : {
+                  messageDelivery: {
+                    status: "settled",
+                    partialDelivery: false,
+                    createdThreadIds: [],
+                    ...(row.interim ? {} : { sourceReplyDelivered: true }),
+                  },
+                },
+        });
+      }
+      await silentReply();
+      for (let index = 0; index < (row.later ?? 0); index += 1) {
+        await user(`${turn}-later-${index}`);
+      }
+      const runSubagentAnnounceFlow = vi.fn<AnnounceFlow>(async () => "delivered");
+      const controller = createLifecycleController({
+        entry,
+        runSubagentAnnounceFlow,
+        maybeWakeRequesterAfterAllChildrenSettled: async () => false,
       });
-    }
-    const runSubagentAnnounceFlow = vi.fn<AnnounceFlow>(async () => "delivered");
-    const controller = createLifecycleController({
-      entry,
-      runSubagentAnnounceFlow,
-      maybeWakeRequesterAfterAllChildrenSettled: async () => false,
-    });
-    const join = observeRootWork();
-    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-    await join();
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-    expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe(row.label);
-  });
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe(row.label);
+    },
+  );
 
   it("settles an undelivered completion when process custody retires", async () => {
     const entry = createRunEntry({
@@ -407,9 +446,10 @@ export function registerLifecycleDeliveryReceiptCases({
   } satisfies Parameters<CompleteLifecycleRun>[2];
 
   it.each([
-    ["parent", undefined, "consumed_privately"],
+    ["parent", false, "consumed_privately"],
     ["parent", true, "delivered"],
-    [undefined, undefined, "delivered"],
+    ["parent", undefined, "delivered"],
+    [undefined, false, "delivered"],
   ] as const)(
     "settles completionTarget=%s visibleFinal=%s as %s",
     async (completionTarget, requesterVisibleFinalDelivered, label) => {
@@ -425,7 +465,7 @@ export function registerLifecycleDeliveryReceiptCases({
           delivered: true,
           path: "direct",
           deliveredAt: 12_300,
-          ...(requesterVisibleFinalDelivered ? { requesterVisibleFinalDelivered } : {}),
+          requesterVisibleFinalDelivered,
         });
         return "delivered";
       });

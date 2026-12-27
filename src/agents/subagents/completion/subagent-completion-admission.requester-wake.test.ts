@@ -1090,20 +1090,23 @@ describe("persisted subagent requester wakes", () => {
     expect(currentRun(input).requesterSettleWake).toBeUndefined();
     expect(systemEvents(db.value)).toEqual([]);
   });
-  it.each([true, false])(
-    "keeps a private batch delivered only with a confirmed visible final (visible=%s)",
-    async (visible) => {
+  it.each([
+    [true, "delivered"],
+    [false, "consumed_privately"],
+    // A batch settled from its consumed input after a restart has no delivery evidence.
+    [undefined, "delivered"],
+  ] as const)(
+    "settles a private batch with requesterVisibleFinalDelivered=%s as %s",
+    async (requesterVisibleFinalDelivered, label) => {
       const input = armRequesterWake(records());
       input.subagent.completionTarget = "parent";
       persistOwner(input);
       await settleOne(input, {
         delivered: true,
         path: "direct",
-        ...(visible ? { requesterVisibleFinalDelivered: true as const } : {}),
+        requesterVisibleFinalDelivered,
       });
-      expect(resolveSubagentDeliveryStatus(stored(input)!)).toBe(
-        visible ? "delivered" : "consumed_privately",
-      );
+      expect(resolveSubagentDeliveryStatus(stored(input)!)).toBe(label);
     },
   );
 });
