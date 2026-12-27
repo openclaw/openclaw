@@ -20,6 +20,7 @@ import {
 import { z } from "zod";
 import {
   captureMcpRequestTrace,
+  runWithRestoredMcpTrace,
   withMcpToolResultTrace,
 } from "../infra/diagnostic-trace-propagation.js";
 import {
@@ -45,6 +46,7 @@ type View = {
 };
 type ActiveRequest = {
   view: View;
+  restore: <T>(run: () => T) => T;
   signal: AbortSignal;
   assertCurrent: () => void;
   holdForHumanInput: () => () => void;
@@ -108,7 +110,7 @@ export function createNativeMcpClientBridge(params: {
     signal.throwIfAborted();
     const release = humanInput ? call.holdForHumanInput() : undefined;
     try {
-      const result = await call.view.restore(run, call.view, signal);
+      const result = await call.restore(() => run(call.view, signal));
       call.assertCurrent();
       signal.throwIfAborted();
       return result;
@@ -216,7 +218,7 @@ export function createNativeMcpClientBridge(params: {
         assertOpen();
         context.assertCurrent();
       },
-      restore: AsyncLocalStorage.snapshot(),
+      restore: runWithRestoredMcpTrace(undefined, () => AsyncLocalStorage.snapshot()),
       listeners: new Set(),
     };
     views.add(view);
@@ -226,6 +228,7 @@ export function createNativeMcpClientBridge(params: {
       method?: "tools/list",
     ): Promise<T> => {
       const restoreTrace = captureMcpRequestTrace();
+      const restore = <R>(invoke: () => R) => view.restore(() => restoreTrace(invoke));
       const signal = AbortSignal.any([view.signal, options.signal]);
       const assertCurrent = () => {
         view.assertCurrent();
@@ -247,6 +250,7 @@ export function createNativeMcpClientBridge(params: {
             assertActive();
             const call = {
               view,
+              restore,
               signal: requestOptions.signal,
               assertCurrent: assertActive,
               holdForHumanInput,
@@ -261,19 +265,17 @@ export function createNativeMcpClientBridge(params: {
             };
             requestOptions.signal.addEventListener("abort", onAbort, { once: true });
             try {
-              return await view.restore(() =>
-                restoreTrace(() =>
-                  withGuardedFetchRequestAuthority(assertActive, () =>
-                    request({
-                      ...requestOptions,
-                      onprogress: options.onprogress
-                        ? (progress) => {
-                            assertActive();
-                            view.restore(options.onprogress!, progress);
-                          }
-                        : undefined,
-                    }),
-                  ),
+              return await restore(() =>
+                withGuardedFetchRequestAuthority(assertActive, () =>
+                  request({
+                    ...requestOptions,
+                    onprogress: options.onprogress
+                      ? (progress) => {
+                          assertActive();
+                          restore(() => options.onprogress!(progress));
+                        }
+                      : undefined,
+                  }),
                 ),
               );
             } catch (error) {

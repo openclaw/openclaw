@@ -145,6 +145,41 @@ it.each(["replace", "remove", "remove last"] as const)(
   },
 );
 
+it.each(["traceContextTargets", "traceparentOrigins"] as const)(
+  "rejects removing %s when a nested include would restore sharing",
+  async (key) => {
+    const { listConfiguredMcpServers } = await import("./mcp-config.js");
+    const origin = "https://mcp.example.test";
+    const servers = { local: { url: origin + "/mcp" } };
+    const grants = { [key]: { local: origin } };
+    const root = {
+      $include: "./defaults.json",
+      mcp: { $include: "./included.json", servers, ...grants },
+    };
+    await withTempHomeConfig(root, async ({ configPath }) => {
+      const outer = path.join(path.dirname(configPath), "defaults.json");
+      const inner = path.join(path.dirname(configPath), "included.json");
+      await fs.writeFile(outer, "{}");
+      await fs.writeFile(inner, JSON.stringify(grants));
+      const bytes = () =>
+        Promise.all([configPath, outer, inner].map((file) => fs.readFile(file, "utf8")));
+      const before = await bytes();
+      const loaded = await listConfiguredMcpServers();
+      if (!loaded.ok) {
+        throw new Error(loaded.error);
+      }
+      expect(loaded.config.mcp?.[key]).toEqual({ local: origin });
+      await expect(
+        replaceConfigFile({
+          sourceConfig: { ...loaded.config, mcp: { servers } },
+          baseHash: loaded.baseHash,
+        }),
+      ).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
+      expect(await bytes()).toEqual(before);
+    });
+  },
+);
+
 it.each(["root", "include"])("publishes managed %s writes with auth-store scope", async (mode) => {
   const include = mode === "include";
   const initial: OpenClawConfig = include

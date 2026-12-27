@@ -352,14 +352,18 @@ export async function writeConfigFileFromContext(
     includeFileTargets,
     validationEnvBase,
   );
-  if (hasAuthoredIncludes && sourceConfigForPreflight.mcp?.servers) {
-    const requested = nextConfig.mcp?.servers ?? {};
-    for (const name of Object.keys(snapshot.sourceConfig.mcp?.servers ?? {})) {
-      if (
-        !Object.hasOwn(requested, name) &&
-        Object.hasOwn(sourceConfigForPreflight.mcp.servers, name)
-      ) {
-        throw createConfigIncludeOwnershipError({ ownedConfigPath: "mcp.servers." + name });
+  if (hasAuthoredIncludes && snapshot.sourceConfig.mcp && sourceConfigForPreflight.mcp) {
+    const requested = applyUnsetPathsForWrite(configForWrite, unsetPaths).mcp;
+    for (const key of ["servers", "traceContextTargets", "traceparentOrigins"] as const) {
+      const remaining = sourceConfigForPreflight.mcp[key];
+      if (!remaining) {
+        continue;
+      }
+      const wanted = requested?.[key] ?? {};
+      for (const name of Object.keys(snapshot.sourceConfig.mcp[key] ?? {})) {
+        if (!Object.hasOwn(wanted, name) && Object.hasOwn(remaining, name)) {
+          throw createConfigIncludeOwnershipError({ ownedConfigPath: `mcp.${key}.${name}` });
+        }
       }
     }
   }
