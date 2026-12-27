@@ -45,7 +45,10 @@ export type ChatWelcomeProps = {
   Pick<AgentsListResult["agents"][number], "description" | "recommendedPrompts">;
 
 export function ChatWelcome(
-  props: ChatWelcomeProps & { preparedRecents?: readonly WelcomeRecentSession[] },
+  props: ChatWelcomeProps & {
+    preparedRecents?: readonly WelcomeRecentSession[];
+    recentsPending?: boolean;
+  },
 ) {
   const welcomeRef = createBackgroundLayoutRef("welcome");
   return (
@@ -118,28 +121,30 @@ export function ChatWelcome(
               <Show
                 when={props.preparedRecents?.length}
                 fallback={
-                  <div class="agent-chat__suggestions">
-                    <For
-                      each={
-                        props.recommendedPrompts?.length
-                          ? props.recommendedPrompts
-                          : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
-                      }
-                    >
-                      {(prompt) => (
-                        <button
-                          type="button"
-                          class="agent-chat__suggestion"
-                          onClick={() => {
-                            props.onDraftChange(prompt);
-                            props.onSend();
-                          }}
-                        >
-                          {prompt}
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  <Show when={!props.recentsPending}>
+                    <div class="agent-chat__suggestions">
+                      <For
+                        each={
+                          props.recommendedPrompts?.length
+                            ? props.recommendedPrompts
+                            : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
+                        }
+                      >
+                        {(prompt) => (
+                          <button
+                            type="button"
+                            class="agent-chat__suggestion"
+                            onClick={() => {
+                              props.onDraftChange(prompt);
+                              props.onSend();
+                            }}
+                          >
+                            {prompt}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="agent-chat__recents">
@@ -151,6 +156,13 @@ export function ChatWelcome(
                         class="agent-chat__recent"
                         onClick={() => props.onOpenSession?.(row.key)}
                       >
+                        <Show when={row.unread}>
+                          <span
+                            class="session-unread-dot"
+                            role="img"
+                            aria-label={t("sessionsView.unread")}
+                          />
+                        </Show>
                         <span class="agent-chat__recent-name">{row.name}</span>
                         <Show when={row.subtitle}>
                           {(subtitle) => <span class="agent-chat__recent-sub">{subtitle()}</span>}

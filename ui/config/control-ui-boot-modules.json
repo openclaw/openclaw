@@ -1320,6 +1320,7 @@
   "src/sessions/classify-session-kind.ts",
   "src/shared/automation-creation.ts",
   "src/shared/automation-saved-definition.ts",
+  "src/shared/bash-command-input.ts",
   "src/shared/chat-envelope.ts",
   "src/shared/chat-message-content.ts",
   "src/shared/clawhub-recommendations.ts",
