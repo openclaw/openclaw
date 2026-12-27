@@ -4,7 +4,7 @@ import path from "node:path";
 import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
 import { resolveConfigDir } from "./config-dir.js";
-import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
+import { noteUtf16DotEnvPath, resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
@@ -21,6 +21,7 @@ type DotEnvEntry = {
 type LoadedDotEnvFile = {
   filePath: string;
   entries: DotEnvEntry[];
+  hasUtf16Text: boolean;
 };
 
 export type GlobalRuntimeDotEnvOptions = {
@@ -45,7 +46,7 @@ function parseDotEnvFile(params: ReadDotEnvFileOptions, content: Buffer): Loaded
       entries.push({ key, value });
     }
   }
-  return { filePath: params.filePath, entries };
+  return { filePath: params.filePath, entries, hasUtf16Text: content.includes(0) };
 }
 
 export function readDotEnvFileCore(params: ReadDotEnvFileOptions): LoadedDotEnvFile | null {
@@ -184,6 +185,11 @@ function applyGlobalDotEnvFiles(
     (file): file is LoadedDotEnvFile => file !== null,
   );
   const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
+  for (const { filePath, hasUtf16Text } of parsed) {
+    if (hasUtf16Text) {
+      noteUtf16DotEnvPath(filePath);
+    }
+  }
   return {
     dotenvPresentKeys: [...new Set(parsed.flatMap((file) => file.entries.map(({ key }) => key)))],
     stateEnvAppliedKeys: globalEnvs.flatMap((file) =>

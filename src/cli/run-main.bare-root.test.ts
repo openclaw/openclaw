@@ -7,6 +7,8 @@ import {
   tempDirs,
   runCli,
   tryRouteCliMock,
+  loadDotEnvMock,
+  existsSyncOverride,
   buildProgramMock,
   readConfigFileSnapshotMock,
   readLocalOnboardingStateMock,
@@ -26,6 +28,7 @@ import path from "node:path";
 import process from "node:process";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { noteUtf16DotEnvPath } from "../infra/dotenv-global-paths.js";
 import { withSecureTestNodeExecPath } from "../secrets/test-node-command.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { registerBareRootArgumentTests, withCliTty } from "./run-main.bare-root.test-support.js";
@@ -66,6 +69,11 @@ function expectGatewayTarget(expected: Parameters<typeof expectBoundTui>[0]): vo
       : {}),
   });
   expectBoundTui(expected);
+}
+
+function findUtf16DotEnvOnce(filePath: string): void {
+  existsSyncOverride.value = (target) => path.basename(target) === ".env";
+  loadDotEnvMock.mockImplementationOnce(() => noteUtf16DotEnvPath(filePath));
 }
 
 function primeBareRootConfig(sourceConfig: ConfigSnapshotStub["sourceConfig"]): void {
@@ -180,6 +188,49 @@ describe("runCli exit behavior", () => {
     expect(setupWizardCommandMock).toHaveBeenCalledWith({});
     expect(tryRouteCliMock).not.toHaveBeenCalled();
     expect(buildProgramMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["setup", setupWizardCommandMock, []],
+    ["a session link", runTuiCliActionMock, ["https://gateway.example/dashboard/main/example"]],
+  ])("reports UTF-16 text in a .env file before %s opens", async (_name, openMock, args) => {
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let printed = "";
+    openMock.mockImplementationOnce(async () => {
+      printed = stderr.mock.calls.join("");
+    });
+    readConfigFileSnapshotMock.mockResolvedValue({ exists: false, valid: true, sourceConfig: {} });
+    findUtf16DotEnvOnce("/state/.env");
+    try {
+      await withEnvAsync({ OPENCLAW_LOG_LEVEL: "warn" }, () =>
+        withInteractiveTty(() => runCli(cliArgs(...args))),
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(openMock).toHaveBeenCalledOnce();
+    expect(printed).toContain("/state/.env seems to contain UTF-16 text");
+  });
+
+  it("does not report UTF-16 text that only an earlier command loaded", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let printed = "";
+    readConfigFileSnapshotMock.mockResolvedValue({ exists: false, valid: true, sourceConfig: {} });
+    findUtf16DotEnvOnce("/state-a/.env");
+    try {
+      await withEnvAsync({ OPENCLAW_LOG_LEVEL: "warn" }, async () => {
+        await expectNonInteractiveBareCliError(
+          "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
+        );
+        await runBareCli();
+      });
+      printed = stderr.mock.calls.join("");
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(loadDotEnvMock).toHaveBeenCalledTimes(2);
+    expect(setupWizardCommandMock).toHaveBeenCalledOnce();
+    expect(printed).not.toContain("seems to contain UTF-16 text");
   });
 
   registerBareRootArgumentTests({

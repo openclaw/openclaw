@@ -40,6 +40,7 @@ import {
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
+import { warnAboutUtf16DotEnvFiles } from "./dotenv-utf16-warning.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
 import { tryRunWindowsGatewayTaskSupervisor } from "./gateway-cli/task-supervisor.js";
@@ -1070,6 +1071,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
+      await warnAboutUtf16DotEnvFiles();
       const { runTuiCliAction } = await import("./tui-cli.js");
       await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
       return;
@@ -1097,6 +1099,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(launchPolicy.ttyMessage)) {
         return;
       }
+      await warnAboutUtf16DotEnvFiles();
       if (launchPolicy.startProxy) {
         const config = await withConsoleLogsRoutedToStderr(readBestEffortCliConfig);
         await replaceStartedProxy(config?.proxy ?? undefined);

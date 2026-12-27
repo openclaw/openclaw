@@ -14,6 +14,7 @@ import {
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
+import { warnAboutUtf16DotEnvFiles } from "../dotenv-utf16-warning.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { applyResolvedCommandOutputMode } from "../json-output-mode.js";
@@ -112,6 +113,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     if (cliLogLevel) {
       process.env.OPENCLAW_LOG_LEVEL = cliLogLevel;
     }
+    await warnAboutUtf16DotEnvFiles();
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
     }

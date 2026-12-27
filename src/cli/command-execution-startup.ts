@@ -4,6 +4,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import type { resolveCliStartupPolicy } from "./command-startup-policy.js";
 import { measureCliCommandStartup } from "./command-startup-timing.js";
+import { warnAboutUtf16DotEnvFiles } from "./dotenv-utf16-warning.js";
 import { ensureCliPluginRegistryLoaded } from "./plugin-registry-loader.js";
 
 type CliStartupPolicy = ReturnType<typeof resolveCliStartupPolicy>;
@@ -53,6 +54,7 @@ export async function ensureCliExecutionBootstrap(params: {
   const { suppressDoctorStdout, pluginRegistry, skipConfigGuard, validateConfigOnly } =
     startupPolicy;
   const loadPlugins = params.loadPlugins ?? startupPolicy.loadPlugins;
+  await warnAboutUtf16DotEnvFiles();
   if (!skipConfigGuard) {
     await measureCliCommandStartup("config-ready", async () => {
       const { ensureConfigReady } = await measureCliCommandStartup("config-guard-import", () =>
