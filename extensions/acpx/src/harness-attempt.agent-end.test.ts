@@ -3618,16 +3618,26 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     executor +
     "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
 
-  async function streamNotice(text: string, splitBefore?: string) {
+  async function streamNotice(
+    text: string | string[],
+    splitBefore?: string,
+    distinctMessages = false,
+  ) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
-        for (const chunk of text.split(/(?=\s)/)) {
-          if (chunk === splitBefore) {
+        const chunks = typeof text === "string" ? text.split(/(?=\s)/) : text;
+        for (const [index, chunk] of chunks.entries()) {
+          if (chunk === splitBefore || (Array.isArray(text) && index > 0)) {
             await params.onEvent?.(usageUpdate(100));
           }
-          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: chunk });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: chunk,
+            ...(distinctMessages ? { messageId: String(index) } : {}),
+          });
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -3666,6 +3676,26 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves a standalone space between usage updates in an executor notice", async () => {
+    const { result, onPartialReply } = await streamNotice([
+      exhausted.slice(0, -9),
+      " ",
+      "attempts",
+    ]);
+    expect(result.terminal.kind).toBe("failed");
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  it("keeps executor examples in distinct messages separate", async () => {
+    const messages = [
+      executor + "transport error (InvalidArgument, HTTP 400): One example is:",
+      " INVALID_ARGUMENT (code 400): Check the request.",
+    ];
+    const { result } = await streamNotice(messages, undefined, true);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([messages.join("\n\n")]);
+  });
 
   it("keeps a final coded notice independent of a preceding executor line", async () => {
     const { result } = await streamNotice(generation + "\n⚠ PERMISSION_DENIED (code 403): Denied.");

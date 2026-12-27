@@ -136,7 +136,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE =
-  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error(?:\r?\n){1,3}(O[^\n]*?))\s*$/;
+  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
 const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
 const AGY_BACKEND_ERROR =
   /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .+?: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
@@ -617,9 +617,8 @@ export async function runAcpHarnessAttempt(params: {
   };
   let heldNotice: RegExpExecArray | null = null;
   const trailingNotice = (joined: string) => {
-    const direct = AGY_NOTICE.exec(joined);
-    if (direct || !heldNotice) {
-      return direct;
+    if (!heldNotice) {
+      return AGY_NOTICE.exec(joined);
     }
     const continued = AGY_NOTICE.exec(heldNotice[0] + segmentText);
     const body = continued?.[1] ?? "";
@@ -629,7 +628,7 @@ export async function runAcpHarnessAttempt(params: {
         !body.startsWith("agent executor error:") &&
         !"agent executor error:".startsWith(body))
     ) {
-      return null;
+      return AGY_NOTICE.exec(joined);
     }
     continued.index = heldNotice.index;
     return continued;
@@ -656,8 +655,10 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
-    } else if (segmentText.trim()) {
-      text = joinedText();
+    } else if (segmentText) {
+      if (segmentText.trim()) {
+        text = joinedText();
+      }
       heldNotice = antigravity ? trailingNotice(text) : null;
     }
     segmentText = "";
@@ -1869,13 +1870,13 @@ export async function runAcpHarnessAttempt(params: {
               segmentMessageId &&
               event.messageId === segmentMessageId,
             );
-            if (
-              segmentText &&
-              (event.messageId && segmentMessageId
-                ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
-            ) {
-              finishSegment();
+            if (segmentText && !sameIdentifiedSegment) {
+              if (event.messageId && segmentMessageId) {
+                finishSegment();
+                heldNotice = null;
+              } else if (fallbackBoundary) {
+                finishSegment();
+              }
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
