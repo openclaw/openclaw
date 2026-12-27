@@ -1,14 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+export type MatrixSendCurrentnessCheck = (phase?: "encrypted-retry") => void;
+
 const sendCurrentness = new AsyncLocalStorage<{
   client: object;
-  assertCurrent: () => void;
+  assertCurrent: MatrixSendCurrentnessCheck;
   abortSignal?: AbortSignal;
 }>();
 
 export function withMatrixSendCurrentness<T>(
   client: object,
-  assertCurrent: () => void,
+  assertCurrent: MatrixSendCurrentnessCheck,
   run: () => T,
   abortSignal?: AbortSignal,
 ): T {

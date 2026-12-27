@@ -166,31 +166,48 @@ it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
   },
 );
 
+function createTestClient() {
+  class TestClient extends MatrixClient {
+    readonly sdk = this.client;
+
+    setSync(state: "SYNCING" | "RECONNECTING", fromCache = false) {
+      this.currentSyncState = state;
+      this.currentSyncFromCache = fromCache;
+    }
+  }
+  return new TestClient("http://127.0.0.1:8008", "fixture-token", {
+    userId,
+    deviceId: "DEVICE",
+    ssrfPolicy: { allowPrivateNetwork: true },
+  });
+}
+
+function stubSdkFetch(
+  handle: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined,
+) {
+  stubRuntimeFetch(async (url, init) => {
+    const path = decodeURIComponent(new URL(url instanceof Request ? url.url : url).pathname);
+    if (path.endsWith("/room_keys/version")) {
+      return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+    }
+    if (path.endsWith("/keys/upload")) {
+      return Response.json({ one_time_key_counts: { signed_curve25519: 50 } });
+    }
+    return handle(path, init) ?? Response.json({ device_keys: { [userId]: {} } });
+  });
+}
+
 it.each(["in flight", "canceled during backoff", "active during backoff"])(
   "preserves delivery across rooms with a key claim %s",
   async (phase) => {
-    class TestClient extends MatrixClient {
-      readonly sdk = this.client;
-    }
-    const client = new TestClient("http://127.0.0.1:8008", "fixture-token", {
-      userId,
-      deviceId: "DEVICE",
-      ssrfPolicy: { allowPrivateNetwork: true },
-    });
+    const client = createTestClient();
     const sender = new AbortController();
     const started = createDeferred<AbortSignal>();
     const response = createDeferred<Response>();
     const canceled = new Error("sender canceled");
     const sent: string[] = [];
     let claims = 0;
-    stubRuntimeFetch(async (url, init) => {
-      const path = decodeURIComponent(new URL(url instanceof Request ? url.url : url).pathname);
-      if (path.endsWith("/room_keys/version")) {
-        return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
-      }
-      if (path.endsWith("/keys/upload")) {
-        return Response.json({ one_time_key_counts: { signed_curve25519: 50 } });
-      }
+    stubSdkFetch((path, init) => {
       if (path.endsWith("/keys/claim")) {
         if (++claims > 1) {
           return Response.json({ one_time_keys: {} });
@@ -205,7 +222,7 @@ it.each(["in flight", "canceled during backoff", "active during backoff"])(
         sent.push(path);
         return Response.json({ event_id: path.includes("!first:") ? "$first" : "$second" });
       }
-      return Response.json({ device_keys: { [userId]: {} } });
+      return undefined;
     });
 
     try {
@@ -282,6 +299,62 @@ it.each(["in flight", "canceled during backoff", "active during backoff"])(
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
+      await client.stopWithoutPersist();
+      clearTestUndiciRuntimeDepsOverride();
+    }
+  },
+);
+
+it.each(["connected", "reconnecting", "left", "canceled", "cached"] as const)(
+  "retries the same encrypted request only for a current sender and room (%s)",
+  async (state) => {
+    const client = createTestClient();
+    const sender = new AbortController();
+    const canceled = new Error("caller retired");
+    const puts: { path: string; body: RequestInit["body"] }[] = [];
+    stubSdkFetch((path, init) => {
+      if (!path.includes("/send/")) {
+        return undefined;
+      }
+      puts.push({ path, body: init?.body });
+      if (puts.length === 1) {
+        if (state !== "connected") {
+          client.setSync("RECONNECTING", state === "cached");
+        }
+        if (state === "left") {
+          client.sdk.getRoom("!first:example.org")?.updateMyMembership("leave");
+        } else if (state === "canceled") {
+          sender.abort(canceled);
+        }
+        return Response.json(
+          { errcode: "M_LIMIT_EXCEEDED", error: "retry later", retry_after_ms: 1 },
+          { status: 429 },
+        );
+      }
+      return Response.json({ event_id: "$retried" });
+    });
+
+    try {
+      const { crypto, room, encryption } = await encryptedRoom(client.sdk);
+      room.updateMyMembership("join");
+      await crypto.onCryptoEvent(room, encryption);
+      client.setSync("SYNCING");
+      const sent = withMatrixSendCurrentness(
+        client,
+        () => sender.signal.throwIfAborted(),
+        () => client.sendMessage(room.roomId, { msgtype: "m.text", body: "first" }, "txn"),
+        sender.signal,
+      );
+      if (state === "connected" || state === "reconnecting") {
+        await expect(sent).resolves.toBe("$retried");
+        expect(puts).toHaveLength(2);
+        expect(puts[1]).toEqual(puts[0]);
+      } else {
+        await expect(sent).rejects.toThrow(state === "canceled" ? canceled : "room changed");
+        expect(puts).toHaveLength(1);
+      }
+      expect(puts[0]?.path).toContain("/rooms/!first:example.org/send/m.room.encrypted/txn");
+    } finally {
       await client.stopWithoutPersist();
       clearTestUndiciRuntimeDepsOverride();
     }

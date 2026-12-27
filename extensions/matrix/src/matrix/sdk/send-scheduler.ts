@@ -17,12 +17,18 @@ type QueueOutcome = SendOutcome | { kind: "draining"; completion: Promise<SendOu
 export class MatrixSendScheduler extends MatrixScheduler {
   private readonly senders = new WeakMap<
     MatrixEvent,
-    ReturnType<typeof AsyncLocalStorage.snapshot>
+    { resume: ReturnType<typeof AsyncLocalStorage.snapshot>; retry?: "encrypted-retry" }
   >();
-  private readonly queue = new MatrixScheduler<QueueOutcome>(
-    this.retryAlgorithm,
-    this.queueAlgorithm,
-  );
+  private readonly queue = new MatrixScheduler<QueueOutcome>((event, attempts, error) => {
+    const delay = this.retryAlgorithm(event, attempts, error);
+    // Only a retry within this enqueue reuses the dispatched ciphertext.
+    // An explicit resend can already be encrypted, but starts a new enqueue.
+    const queued = delay >= 0 && event?.isEncrypted() ? this.senders.get(event) : undefined;
+    if (queued) {
+      queued.retry = "encrypted-retry";
+    }
+    return delay;
+  }, this.queueAlgorithm);
 
   constructor(
     private readonly client: object,
@@ -41,12 +47,13 @@ export class MatrixSendScheduler extends MatrixScheduler {
     const processInContext = async (
       event: MatrixEvent,
       sender: ReturnType<typeof captureMatrixSendContext>,
+      retry?: "encrypted-retry",
     ): Promise<SendOutcome> => {
       let refusal: SendOutcome | undefined;
       try {
         const check = () => {
           try {
-            sender?.assertCurrent();
+            sender?.assertCurrent(retry);
           } catch (error) {
             refusal = { kind: "rejected", error };
             if (event.status === EventStatus.ENCRYPTING) {
@@ -79,15 +86,15 @@ export class MatrixSendScheduler extends MatrixScheduler {
       }
     };
     this.queue.setProcessFunction(async (event) => {
-      const resume = this.senders.get(event);
+      const queued = this.senders.get(event);
       // Removal can race the SDK's processing microtask. The SDK already owns
       // settlement of a canceled send, so never start work for the removed event.
-      if (!resume) {
+      if (!queued) {
         return { kind: "rejected", error: new Error("Matrix send left the queue") };
       }
-      return resume(async (): Promise<QueueOutcome> => {
+      return queued.resume(async (): Promise<QueueOutcome> => {
         const sender = captureMatrixSendContext(this.client);
-        const completion = processInContext(event, sender);
+        const completion = processInContext(event, sender, queued.retry);
         try {
           return await racePromiseWithAbortSignal(completion, sender?.abortSignal);
         } catch (error) {
@@ -112,7 +119,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
     }
     // SDK 45 starts encryption and retries in the first sender's promise chain.
     // Restore each caller's own room, monitor and request context, even when empty.
-    this.senders.set(event, AsyncLocalStorage.snapshot());
+    this.senders.set(event, { resume: AsyncLocalStorage.snapshot() });
     return queued
       .then((entry) => (entry.kind === "draining" ? entry.completion : entry))
       .then((outcome) => {
