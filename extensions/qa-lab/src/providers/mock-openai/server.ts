@@ -1305,6 +1305,7 @@ async function buildResponsesPayload(
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
+    completedToolName,
     providerVariant,
     scenarioState,
   };
