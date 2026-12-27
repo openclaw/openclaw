@@ -48,6 +48,7 @@ export async function planRetiredMemoryStartup(
   let prepared = false;
   async function prepareBackup() {
     const changes: string[] = [];
+    const warnings: string[] = [];
     if (!plan.databaseWork) {
       return { changes, warnings: [] };
     }
@@ -70,6 +71,7 @@ export async function planRetiredMemoryStartup(
           env,
           databasePaths: pending,
           pendingDatabasePaths: pending,
+          onPostgresCleanupWarning: (warning) => warnings.push(warning),
         });
         if (backup.warnings.length) {
           throw new Error(backup.warnings.join("\n"));
@@ -78,7 +80,7 @@ export async function planRetiredMemoryStartup(
         prepared = true;
       }
     }
-    return { changes, warnings: [] };
+    return { changes, warnings };
   }
   return {
     id: "retired-memory-state",
@@ -95,9 +97,12 @@ export async function planRetiredMemoryStartup(
       ) {
         throw new Error("Retired memory sources changed after backup planning. Retry startup.");
       }
-      const { changes } = await prepareBackup();
+      const { changes, warnings } = await prepareBackup();
       const result = await current.apply();
-      return { changes: [...changes, ...result.changes], warnings: result.warnings };
+      return {
+        changes: [...changes, ...result.changes],
+        warnings: [...warnings, ...result.warnings],
+      };
     },
   };
 }

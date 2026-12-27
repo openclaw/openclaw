@@ -286,6 +286,7 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     retireSessionControllerInput(first);
     return;
   }
+  mailbox.stalled = false;
   if (selection.prepareDelivery) {
     void prepareSessionControllerMailboxSelection(mailbox, selection);
   } else {

@@ -23,7 +23,8 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import type { SessionCreatedActor } from "../../../lib/session-owner.ts";
 import type { MobileHostDestination } from "../chat-mobile-host.ts";
-import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
+import { ChatPaneLayoutHeaderActions } from "./chat-header-layout-actions.tsx";
+import { chatPaneLayoutModel } from "./chat-header-layout-model.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
 

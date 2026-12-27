@@ -3156,7 +3156,6 @@ openclaw-tooltip:last-child > .refresh-button,
   gap: 3px;
   font-size: 11px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 
 .session-row-trail,

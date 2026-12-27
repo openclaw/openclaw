@@ -1,4 +1,5 @@
 import { onTestFinished, vi } from "vitest";
+import { createA11yStatusReporter } from "./tui-a11y.js";
 import {
   createTuiProgramStatusReporter,
   type SetTuiActivityStatus,
@@ -55,6 +56,12 @@ export const createTuiEventHandlersHarness = (
   const programStatus = createTuiProgramStatusReporter({
     setProgramStatus: ({ state: programState }) => programStates.push(programState),
   });
+  const announcements: string[] = [];
+  const bell = vi.fn();
+  const a11yStatus = createA11yStatusReporter({
+    addLine: (line) => announcements.push(line),
+    bell,
+  });
   const localRunIds = new Set<string>();
   const localBtwRunIds = new Set<string>();
   const context = {
@@ -63,8 +70,9 @@ export const createTuiEventHandlersHarness = (
     chatLog: createMockChatLog(),
     btw: createMockBtwPresenter(),
     tui: { requestRender: vi.fn() },
-    setActivityStatus: vi.fn<SetTuiActivityStatus>((activityStatus, runOutcome) => {
+    setActivityStatus: vi.fn<SetTuiActivityStatus>((activityStatus, runOutcome, cue) => {
       programStatus.update({ activityStatus, isConnected: state.isConnected, runOutcome });
+      a11yStatus.update(activityStatus, runOutcome, cue);
     }),
     updateFooter: vi.fn(),
     loadHistory,
@@ -106,6 +114,8 @@ export const createTuiEventHandlersHarness = (
     log,
     status,
     programStates,
+    announcements,
+    bell,
     render: tui.requestRender,
     runId: overrides.activeChatRunId ?? "run-1",
     text: (runId: string, text: string, phase: ChatEvent["state"] = "delta") =>
