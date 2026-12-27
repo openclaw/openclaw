@@ -62,10 +62,13 @@ export function noticeBody(item, ownership = null) {
   ].join("\n");
 }
 
+function issueCloseBody(item, warning, activity, handoffAware) {
+  const check = handoffAware ? " Barnacle checked for pending maintainer work before closing." : "";
+  return `Closing as not planned after the inactivity notice and full retest/update grace.${check} This is an administrative close; the reported problem has not been confirmed fixed. Please reopen with current reproduction details if it still occurs.\n\n<!-- barnacle-close:v2 item=${item.number} warning=${warning} activity=${new Date(activity).toISOString()} -->\n`;
+}
+
 export function closeBody(item, warning, activity) {
-  return item.head
-    ? closeMessage
-    : `Closing as not planned after the inactivity notice and full retest/update grace. This is an administrative close; the reported problem has not been confirmed fixed. Please reopen with current reproduction details if it still occurs.\n\n<!-- barnacle-close:v2 item=${item.number} warning=${warning} activity=${new Date(activity).toISOString()} -->\n`;
+  return item.head ? closeMessage : issueCloseBody(item, warning, activity, true);
 }
 
 const isWarning = (comment) =>
@@ -454,9 +457,13 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
           (status === READY_FOR_MAINTAINER ? !review.ready : !review.blocked && !review.decision),
       )
     ) {
-      return start;
+      if (status !== READY_FOR_MAINTAINER) {
+        return start;
+      }
+      first = start;
+    } else {
+      return first ? Math.max(since, first) : end;
     }
-    return first ? Math.max(since, first) : end;
   }
   if (status !== READY_FOR_MAINTAINER) {
     if (
@@ -494,7 +501,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     ) {
       break;
     }
-    first = review.at;
+    first = first ? Math.min(first, review.at) : review.at;
   }
   return first ? Math.max(since, first) : end;
 }
@@ -655,17 +662,39 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
   }
+  const humanReadyRemoval =
+    status === READY_FOR_MAINTAINER &&
+    event.actor?.type === "User" &&
+    Number.isSafeInteger(event.actor.id) &&
+    event.actor.id > 0;
   if (!marker) {
-    return status === READY_FOR_MAINTAINER &&
-      event.actor?.type === "User" &&
-      Number.isSafeInteger(event.actor.id) &&
-      event.actor.id > 0 &&
+    return humanReadyRemoval &&
       !snapshot.comments.some(
         (comment) =>
           trustedClawSweeper(comment) && comment.body.includes("<!-- clawsweeper-review-version "),
       )
       ? { released: removed }
       : UNKNOWN_HANDOFF;
+  }
+  if (
+    humanReadyRemoval &&
+    marker.state === "needs-changes" &&
+    marker.head === snapshot.pr.head.sha &&
+    !marker.priorHead &&
+    !marker.previousHeadAt &&
+    !marker.handback &&
+    !marker.reviews.some((review) => review.ready) &&
+    snapshot.timeline.some(
+      (entry) =>
+        entry.event === "labeled" &&
+        entry.label?.name?.toLowerCase() === status &&
+        time(entry.created_at) === applied &&
+        entry.actor?.type === "User" &&
+        Number.isSafeInteger(entry.actor.id) &&
+        entry.actor.id > 0,
+    )
+  ) {
+    return { released: removed };
   }
   const push = newHeadRelease(snapshot, marker, status, applied, witnesses, removed);
   if (push) {
@@ -1059,19 +1088,18 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
     }
     const policy = policyFor(past.pr, past.ownershipProtection);
     const warning = latestWarning(past);
-    const handoff = labelHandoff(past, []);
     const human = humanActivityAt(past);
-    const activity = Math.max(human, handoff.released ?? 0);
     const receipt =
       warning &&
       past.comments.findLast(
         (comment) =>
           trustedBarnacle(comment) &&
-          (comment.body === closeBody(item, warning.id, activity) ||
-            comment.body === closeBody(item, warning.id, human)) &&
-          time(comment.created_at) >= time(warning.created_at) &&
-          !warningWasEdited(snapshot, comment),
+          comment.body.includes("<!-- barnacle-close:") &&
+          time(comment.created_at) >= time(warning.created_at),
       );
+    const legacy = receipt && receipt.body === issueCloseBody(item, warning.id, human, false);
+    const handoff = legacy ? {} : labelHandoff(past, []);
+    const activity = Math.max(human, handoff.released ?? 0);
     if (
       snapshot.pr.state_reason !== "not_planned" ||
       snapshot.pr.closed_by?.id !== event.actor.id ||
@@ -1081,6 +1109,8 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       !warning ||
       warningWasEdited(snapshot, warning) ||
       !receipt ||
+      warningWasEdited(snapshot, receipt) ||
+      (!legacy && receipt.body !== closeBody(item, warning.id, activity)) ||
       time(warning.created_at) < activity + policy.inactiveDays * DAY ||
       at < time(warning.created_at) + policy.graceDays * DAY ||
       !labelsOf(item).includes("bug") ||
@@ -1092,7 +1122,7 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
   if (violations.length) {
     throw new Error(`Unauthenticated or premature Barnacle bug closures: ${violations.join(", ")}`);
   }
-  core.info(`Audited ${items.length} recent closed bug reports; current-policy receipts verified`);
+  core.info(`Audited ${items.length} recent closed bug reports; closure-policy receipts verified`);
   return { inspected: items.length, violations };
 }
 

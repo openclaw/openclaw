@@ -1006,10 +1006,11 @@ CI approval protection works independently once Barnacle is active.
   verified review on the new head, including when the review history is the
   only record of the head change, not the older label date. Generic blocked
   history does not prove a prior wait. A confirming review keeps the age of
-  an uninterrupted ready or proof status on the same head. For a legacy ready
-  hold without a leased review, a dated human removal starts a fresh inactivity
-  window. If a label
-  survives a push, ClawSweeper can supply the first typed assignment time
+  an uninterrupted ready or proof status on the same head. On the first publisher
+  refresh, uninterrupted passing history can establish an earlier ready date.
+  A dated human removal ends a legacy ready hold even if an unrelated author
+  review appeared after the manual label. If a label survives a push,
+  ClawSweeper can supply the first typed assignment time
   on the new head. This dates reminders only. When old reviews leave the
   visible history, Barnacle needs the recorded previous head, its matching
   assignment kind and evidence of the new head to retain a push deadline.
@@ -1076,12 +1077,14 @@ An unanswered bug retest notice can end in `not_planned` administrative closure.
 It does not assert that the bug is fixed. Actual verification stays evidence-based;
 ClawSweeper receives the stale-bug label event, but its reviews cannot shorten
 Barnacle's grace. Closed issues stay unlocked so later retest replies remain possible.
-The workflow audits recent Barnacle bug closures for authenticated current-policy
-notice/close receipts, human inactivity, the full grace and administrative reason.
-The audit reconstructs handoff routing at closure, so later label edits do not
-rewrite history. It accepts earlier v2 receipts recording only human activity
-without shortening the required inactivity or grace. Other ownership checks
-remain part of live admission.
+The workflow audits recent Barnacle bug closures for an authenticated notice
+and close receipt, human inactivity, full grace and the administrative reason.
+New issue close comments state that Barnacle checked for pending maintainer
+work. The audit reconstructs routing at closure for those comments, so later
+label edits do not rewrite history. It checks the exact earlier v2 message
+against the previous human-activity policy, even if the publisher started
+applying handoff labels first. No saved receipt needs rewriting. Other
+ownership checks remain part of live admission.
 Separately authorized reason-driven responses, such as invalid or spam, are
 audited against the response owner's exact authenticated receipt instead of an
 inactivity notice. They do not assert that a bug was fixed.

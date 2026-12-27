@@ -458,6 +458,30 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.state.comments, seed.comments);
     h.state.timeline[1].created_at = "2026-09-04T00:00:00Z";
     assert.deepEqual((await audit()).violations, []);
+    const duringRollout = structuredClone(h.state);
+    duringRollout.timeline = [
+      statusEvent(WAITING, WARNING),
+      statusEvent("clawsweeper:needs-product-decision", WARNING),
+      { event: "closed", created_at: closed, actor: bot },
+    ];
+    const mixed = harness(duringRollout);
+    mixed.options.github.rest.issues.listForRepo = async () => ({ data: [mixed.state.pr] });
+    const replay = () => auditRecentBugClosures(mixed.options);
+    assert.deepEqual((await replay()).violations, []);
+    assert.deepEqual((await replay()).violations, []);
+    assert.deepEqual(mixed.state.comments, seed.comments);
+    mixed.state.comments[0] = comment(1, notice, "2026-10-06T00:00:00Z");
+    await assert.rejects(replay(), /premature/);
+    mixed.state.comments[0] = comment(1, notice, "2026-09-05T00:00:00Z");
+    mixed.state.comments[1].updated_at = closed;
+    await assert.rejects(replay(), /premature/);
+    mixed.state.comments[1] = comment(2, receipt, RECENT, human);
+    await assert.rejects(replay(), /premature/);
+    mixed.state.comments[1] = comment(2, receipt.replace("warning=1", "warning=3"), RECENT);
+    await assert.rejects(replay(), /premature/);
+    mixed.state.comments[1] = comment(2, closeBody(mixed.state.pr, 1, Date.parse(OLD)), RECENT);
+    await assert.rejects(replay(), /premature/);
+    assert.deepEqual(mixed.writes, []);
     const reporterOnly = structuredClone(h.state);
     reporterOnly.pr.labels = ["bug", WAITING, "clawsweeper:needs-info"];
     reporterOnly.timeline = [
@@ -472,6 +496,8 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(legacy.writes, []);
     h.state.timeline.unshift(statusEvent("clawsweeper:needs-maintainer-review", OLD));
     h.state.pr.labels.push("clawsweeper:needs-maintainer-review");
+    assert.deepEqual((await audit()).violations, []);
+    h.state.comments[1].body = closeBody(h.state.pr, 1, Date.parse(OLD));
     await assert.rejects(audit(), /premature/);
     assert.deepEqual(h.writes, []);
   });
@@ -627,6 +653,14 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(deadline).toISOString()));
     assert.equal((await scan(deadline + 7 * DAY - 1)).reason, "warning-grace");
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    h.state.timeline[0].actor = human;
+    const unrelated = handOff(snapshot(), READY, firstProof).comments.at(-1);
+    unrelated.body = authorVerdict(firstProof, "");
+    h.state.comments.push(unrelated);
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    unrelated.body = unrelated.body.replace("lease_comment_id=88", "lease_comment_id=89");
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     cleared.created_at = null;
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     assert.deepEqual(h.writes, []);
@@ -1325,6 +1359,29 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(NOW))[0]?.since, "2026-10-07T00:00:00.000Z");
     marker.body = marker.body.replace("lease_comment_id=77", "lease_comment_id=78");
     assert.deepEqual(await scan(NOW), []);
+  });
+
+  it("keeps the earlier visible ready assignment on the first publisher refresh", async () => {
+    const h = harness(handOff(snapshot(), READY, firstProof));
+    const marker = h.state.comments.at(-1);
+    const prior = "2026-10-10T00:00:00.000Z";
+    marker.updated_at = "2026-10-12T00:00:00.000Z";
+    const pass = authorVerdict(marker.updated_at, ` handoff_since=${prior}`)
+      .replace("verdict:needs-changes", "verdict:pass")
+      .replace("state:needs-changes", "state:ready");
+    marker.body =
+      reviewHistory(firstProof, "passed.")
+        .replace("total=1", "total=2")
+        .replace("</details>", `- reviewed ${prior} sha ${HEAD} :: passed. :: none\n</details>`) +
+      pass;
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.equal((await scan())[0]?.since, firstProof);
+    const author = "status: ⏳ waiting on author";
+    h.state.timeline.push(
+      statusEvent(author, "2026-10-05T00:00:00Z"),
+      statusEvent(author, "2026-10-06T00:00:00Z", "unlabeled"),
+    );
+    assert.deepEqual(await scan(), []);
   });
 
   it("bounds a confirmed ready review by the uninterrupted label interval", async () => {
