@@ -516,6 +516,7 @@ describe("searchSessionTranscripts", () => {
     try {
       for (const options of [
         { limit: 3 },
+        { limit: 3, recentWindow: true },
         { limit: 25 },
         { limit: 25, order: "recent" },
         { limit: 3, sessionId: "permitted", role: "assistant" },
@@ -834,7 +835,7 @@ describe("searchSessionTranscripts", () => {
       messageEvent("quiet-hit", null, {
         role: "user",
         content: [
-          { type: "text", text: "please review issue 233995 before the 明天开会 sync later" },
+          { type: "text", text: "please review ticket 741826 before the 明天开会 sync later" },
         ],
       }),
     ] as unknown as TranscriptEvent[]);
@@ -843,14 +844,14 @@ describe("searchSessionTranscripts", () => {
       Array.from({ length: 30 }, (_, index) =>
         messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
           role: "user",
-          content: [{ type: "text", text: `233995 明天开会 ${index}` }],
+          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
         }),
       ) as unknown as TranscriptEvent[],
     );
-    await waitForSearchReconcile("233995");
+    await waitForSearchReconcile("741826");
     const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
 
-    for (const query of ["233995", "开会"]) {
+    for (const query of ["741826", "开会"]) {
       const result = search(query, { match: "prefix", limit: 25, sessionKeys, recentWindow: true });
       expect(result.hits).toHaveLength(25);
       expect(result.truncated).toBe(true);

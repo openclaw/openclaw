@@ -652,29 +652,24 @@ function* readSessionTranscriptSearch(
                 ),
               )
               .$if(recentWindow, (builder) =>
-                builder.where("scores.fts_rowid", "in", (eb) =>
-                  eb
-                    .selectFrom("scores")
-                    .select("fts_rowid")
-                    .orderBy((spread) =>
-                      spread.fn
-                        .agg<number>("row_number")
-                        .over((window) =>
-                          window
-                            .partitionBy("session_key")
-                            .orderBy("rank", ranking.order)
-                            .orderBy("fts_rowid", "desc"),
-                        ),
-                    )
-                    .orderBy("rank", ranking.order)
-                    .orderBy("fts_rowid", "desc")
-                    .limit(limit + 1),
+                builder.orderBy((eb) =>
+                  eb.fn
+                    .agg<number>("row_number")
+                    .over((window) =>
+                      window
+                        .partitionBy("scores.session_key")
+                        .orderBy("scores.rank", ranking.order)
+                        .orderBy(orderedTimestamp, "desc")
+                        .orderBy("session_transcript_fts.message_id", "asc")
+                        .orderBy("scores.fts_rowid"),
+                    ),
                 ),
               )
               .select(["scores.session_key", "scores.fts_rowid", "scores.rank"])
               .orderBy("scores.rank", ranking.order)
               .orderBy(orderedTimestamp, "desc")
               .orderBy("session_transcript_fts.message_id", "asc")
+              .orderBy("scores.fts_rowid")
               .limit(limit + 1);
       const withHits = db.with(
         (cte) => cte("hits").materialized(),

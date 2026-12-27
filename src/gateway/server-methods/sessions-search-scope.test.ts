@@ -151,7 +151,7 @@ test("keeps a matching chat in another agent visible beside one busy chat", asyn
       "work",
       "quiet",
       owner,
-      "please review issue 233995 before the planning sync later today",
+      "please review ticket 741826 before the planning sync later today",
     );
     const busy = await seed("main", "busy", owner);
     await persistSessionTranscriptTurn(
@@ -161,14 +161,14 @@ test("keeps a matching chat in another agent visible beside one busy chat", asyn
         updateMode: "none",
         messages: Array.from({ length: 30 }, (_, index) => ({
           eventId: `busy-${index}`,
-          message: { role: "user" as const, content: `233995 ${index}` },
+          message: { role: "user" as const, content: `741826 ${index}` },
           now: Date.now(),
         })),
       },
     );
 
     const result = await search(requestContext(cfg), identifiedClient(owner), {
-      query: "233995",
+      query: "741826",
       limit: 25,
       scope: {},
     });
