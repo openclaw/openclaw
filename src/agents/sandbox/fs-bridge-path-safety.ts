@@ -237,8 +237,37 @@ export class SandboxFsPathGuard {
         `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
       );
     }
-    const selectedRelative = path.relative(selectedMount.canonicalHostRoot, canonicalHostPath);
-    const segments = selectedRelative.split(path.sep).filter(Boolean);
+    const directSourceIdentity = await this.resolveHostPathIdentity(
+      canonicalHostPath,
+      target.containerPath,
+      true,
+    );
+    let anchorHostPath = canonicalHostPath;
+    const trailingSegments: string[] = [];
+    if (!directSourceIdentity) {
+      let currentPath = canonicalHostPath;
+      while (true) {
+        const parentPath = path.dirname(currentPath);
+        if (parentPath === currentPath) {
+          throw new Error(
+            `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+          );
+        }
+        trailingSegments.unshift(path.basename(currentPath));
+        currentPath = parentPath;
+        if (await this.resolveHostPathIdentity(currentPath, target.containerPath, true)) {
+          break;
+        }
+      }
+      anchorHostPath = currentPath;
+    }
+    if (!isPathInside(selectedMount.canonicalHostRoot, anchorHostPath)) {
+      throw new Error(
+        `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+      );
+    }
+    const anchorRelative = path.relative(selectedMount.canonicalHostRoot, anchorHostPath);
+    const segments = anchorRelative.split(path.sep).filter(Boolean);
     const prefixIdentities = new Map<string, string>();
     let sourceIdentity: string | undefined;
     for (let index = 0; index <= segments.length; index += 1) {
@@ -270,13 +299,18 @@ export class SandboxFsPathGuard {
       if (matchedPrefix === undefined) {
         continue;
       }
-      const remainder = path.relative(matchedPrefix || ".", selectedRelative || ".");
-      const policyPath = normalizeContainerPathCore(
+      const remainder = path.relative(matchedPrefix || ".", anchorRelative || ".");
+      const anchorPolicyPath = normalizeContainerPathCore(
         remainder === "."
           ? mount.containerRoot
           : remainder
             ? path.posix.join(mount.containerRoot, ...remainder.split(path.sep))
             : mount.containerRoot,
+      );
+      const policyPath = normalizeContainerPathCore(
+        trailingSegments.length > 0
+          ? path.posix.join(anchorPolicyPath, ...trailingSegments)
+          : anchorPolicyPath,
       );
       const effectiveMount = this.resolveMountByContainerPath(policyPath);
       if (!effectiveMount) {
@@ -297,7 +331,7 @@ export class SandboxFsPathGuard {
         getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
         getSandboxHostPathPolicyKey(canonicalHostPath)
       ) {
-        const effectiveIdentity = await this.resolveHostPathIdentity(
+        const effectiveIdentity = await this.resolveExistingHostPathIdentity(
           effectiveHostPath,
           target.containerPath,
           true,
@@ -328,6 +362,25 @@ export class SandboxFsPathGuard {
       throw new Error(`Sandbox host path identity lookup failed for copy source ${containerPath}`, {
         cause: error,
       });
+    }
+  }
+
+  private async resolveExistingHostPathIdentity(
+    hostPath: string,
+    containerPath: string,
+    allowMissing = false,
+  ): Promise<string | null> {
+    let currentPath = hostPath;
+    while (true) {
+      const identity = await this.resolveHostPathIdentity(currentPath, containerPath, allowMissing);
+      if (identity) {
+        return identity;
+      }
+      const parentPath = path.dirname(currentPath);
+      if (parentPath === currentPath) {
+        return null;
+      }
+      currentPath = parentPath;
     }
   }
 

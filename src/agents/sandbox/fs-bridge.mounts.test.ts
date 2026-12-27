@@ -248,6 +248,47 @@ describe("sandbox effective filesystem mounts", () => {
             writable: true,
           }),
         ).resolves.toEqual(["/workspace/reports/summary.txt", "/data/reports/summary.txt"]);
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/workspace/reports/missing.txt",
+            hostPath: path.join(workspace, "reports/missing.txt"),
+            relativePath: "reports/missing.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(["/workspace/reports/missing.txt", "/data/reports/missing.txt"]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "returns policy paths for a missing mounted copy source",
+    async () => {
+      await withTempDir("openclaw-missing-copy-policy-", async (workspace) => {
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        for (const relativePath of ["reports/missing.txt", "reports/missing/leaf.txt"]) {
+          await expect(
+            guard.resolveReadPolicyPaths({
+              containerPath: `/workspace/${relativePath}`,
+              hostPath: path.join(workspace, relativePath),
+              relativePath,
+              writable: true,
+            }),
+          ).resolves.toEqual([`/workspace/${relativePath}`]);
+        }
       });
     },
   );
