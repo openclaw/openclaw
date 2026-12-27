@@ -30,6 +30,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_V22_SQL,
 } from "./openclaw-agent-schema-v22.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
+import { AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
@@ -600,6 +601,41 @@ it.each([45, 47])(
   },
 );
 
+it.each([
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION - 2,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION - 1,
+])("adds an empty report run index while migrating schema %i", async (previous) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+    const pathname = path("report-runs-upgrade.sqlite");
+    using db = new DatabaseSync(pathname);
+    db.exec(getOpenClawAgentMigrationSchema(previous));
+    seedVersion(db, previous);
+    expect(
+      readRow(
+        db,
+        "SELECT count(*) AS count FROM sqlite_schema WHERE name LIKE 'transcript_report_run%'",
+      ),
+    ).toEqual({ count: 0 });
+    await withAgentDatabaseMaintenanceLease({ env }, async () => {
+      runSqliteIntegrityOperationSync(
+        ensureOpenClawAgentDatabaseSchemaSteps(db, {
+          agentId: "main",
+          path: pathname,
+          env,
+          versionMigrationOnly: true,
+        }),
+      );
+    });
+    expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(
+      readRow(
+        db,
+        "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+      ),
+    ).toEqual({ count: 0 });
+  });
+});
+
 it.each([undefined, "quick"] as const)(
   "finishes a version-only v46 upgrade without scanning unchanged session tables (check: %s)",
   async (integrityCheck) => {
@@ -640,6 +676,8 @@ it.each([undefined, "quick"] as const)(
                   "PRAGMA integrity_check('schema_meta');",
                   "PRAGMA integrity_check('trajectory_archive_runs');",
                   "PRAGMA integrity_check('trajectory_archive_state');",
+                  "PRAGMA integrity_check('transcript_report_run_coverage');",
+                  "PRAGMA integrity_check('transcript_report_runs');",
                 ]
               : [],
           );

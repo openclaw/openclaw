@@ -7,6 +7,7 @@ import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcrip
 import { withoutAgentOptionalReferencesIndex } from "./openclaw-agent-storage-schema.js";
 import { migrateDeployedTranscriptFtsRowsInTransaction } from "./openclaw-agent-transcript-fts-schema.js";
 import { migrateTranscriptPayloadStorageInTransaction } from "./openclaw-agent-transcript-payload-migration.js";
+import { withoutAgentTranscriptReportRuns } from "./openclaw-agent-transcript-report-runs-schema.js";
 
 export function migrateAgentStorageInTransaction(
   db: DatabaseSync,
@@ -39,7 +40,11 @@ export function migrateAgentStorageInTransaction(
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   // has_optional_references is added later in the v26 JSON-predicate migration;
   // repairCanonicalSqliteIndexes installs this index from canonical schemaSql afterward.
-  db.exec(withoutAgentColdCleanupMarks(withoutAgentOptionalReferencesIndex(schemaSql)));
+  db.exec(
+    withoutAgentTranscriptReportRuns(
+      withoutAgentColdCleanupMarks(withoutAgentOptionalReferencesIndex(schemaSql)),
+    ),
+  );
   if (previousVersion !== TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     db.exec(`
     INSERT INTO session_transcript_fts_rows (id, session_id, message_id)

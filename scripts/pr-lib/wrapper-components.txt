@@ -2399,6 +2399,7 @@ src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
 src/state/openclaw-agent-transcript-payload-migration.ts
+src/state/openclaw-agent-transcript-report-runs-schema.ts
 src/state/openclaw-agent-write-layout-migration.ts
 src/state/openclaw-agent-index-retirement-migration.ts
 src/state/openclaw-agent-vector-decoder-migration.ts

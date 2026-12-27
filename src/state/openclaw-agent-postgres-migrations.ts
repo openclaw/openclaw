@@ -87,6 +87,7 @@ import {
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
@@ -489,6 +490,24 @@ export function createAgentPostgresMigrations(
       },
       sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
         UPDATE schema_meta SET schema_version = ${AGENT_CACHE_PROJECTION_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,
