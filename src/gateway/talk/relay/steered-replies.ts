@@ -89,7 +89,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         progress && !sentReply,
       );
   }
-  const settleFollowUps = (result: unknown) => {
+  const settleFollowUps = (result: unknown, audible = false) => {
     for (const id of followUps) {
       const pending = session.activeAgentToolCalls.get(id);
       if (pending) {
@@ -99,9 +99,11 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         session,
         id,
         result,
-        findForcedConsult(session, id)
-          ? { suppressResponse: true }
-          : suppressedToolResultOptions(session),
+        audible
+          ? undefined
+          : findForcedConsult(session, id)
+            ? { suppressResponse: true }
+            : suppressedToolResultOptions(session),
       );
     }
     followUps.clear();
@@ -139,13 +141,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted && forcedConsult) {
       session.harness.forcedConsults.markCancelled(forcedConsult);
     }
-    settleFollowUps(
-      signal.aborted
-        ? { status: "cancelled" }
-        : failed
-          ? { result: REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT }
-          : buildAlreadyDeliveredToolResult(),
-    );
+    if (signal.aborted) {
+      settleFollowUps({ status: "cancelled" });
+    } else if (failed) {
+      settleFollowUps({ result: REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT }, true);
+    } else {
+      settleFollowUps(buildAlreadyDeliveredToolResult());
+    }
   };
   unsubscribes.push(
     onInternalSessionTranscriptUpdate(({ agentId, sessionKey, message }) => {

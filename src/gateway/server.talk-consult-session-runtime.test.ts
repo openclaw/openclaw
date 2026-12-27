@@ -609,7 +609,7 @@ it.each(["spoken", "refused", "failed"] as const)(
     });
     const bridge = makeRelayTransport({
       supportsToolResultContinuation: true,
-      supportsToolResultSuppression: false,
+      supportsToolResultSuppression: mode === "failed",
       submitToolResult: vi.fn(
         (_callId: string, _result: unknown, options?: { willContinue?: boolean }) => {
           if (mode === "refused" && options?.willContinue) {
@@ -715,6 +715,10 @@ it.each(["spoken", "refused", "failed"] as const)(
           ? "OpenClaw stopped without an answer. Details are in the chat."
           : "already_delivered",
       );
+      if (mode === "failed") {
+        const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
+        expect(wifiCall?.[2]?.suppressResponse).not.toBe(true);
+      }
     } finally {
       finish.resolve();
       await stopTalkRealtimeRelaySession(relay);
