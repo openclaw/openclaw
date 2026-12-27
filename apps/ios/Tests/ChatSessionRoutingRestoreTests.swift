@@ -226,6 +226,29 @@ struct ChatSessionRoutingRestoreTests {
         #expect(model.chatSessionRoutingContract == identity.contract)
     }
 
+    @Test
+    @MainActor func `reconnect keeps bare focus separate from Home until a new sidebar choice`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.gatewayDefaultAgentId = "agent-a"
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.applyGatewayAgentRoster([
+            AgentSummary(id: "agent-b", name: "Bravo"),
+            AgentSummary(id: "agent-c", name: "Charlie"),
+        ])
+        app.focusChatSession("main")
+        #expect(app.chatDeliveryAgentId == "agent-a")
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(app.chatDeliveryAgentId == "agent-a")
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(app.activeAgentID == "agent-b")
+        #expect(app.chatDeliveryAgentId == "agent-a")
+        app.setSelectedAgentId("agent-c")
+        #expect(app.activeAgentID == "agent-c")
+        #expect(app.chatSessionKey == "agent:agent-c:main")
+        #expect(!app.canStartNewChat)
+    }
+
     @Test(arguments: [false, true])
     @MainActor func `failed agent roster can be retried without reconnecting`(
         recoversWithEmptyRoster: Bool) async throws

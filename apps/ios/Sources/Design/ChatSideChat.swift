@@ -82,6 +82,7 @@ struct ChatSideChatSheet: View {
     let assistantName: String
     let userAccent: Color
     let options: OpenClawChatDisplayOptions
+    @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -94,6 +95,19 @@ struct ChatSideChatSheet: View {
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
+                startQuotedNewChat: { excerpt in
+                    let owner = self.appModel.chatPresentation
+                    guard let model = owner.viewModel,
+                          owner.startQuotedNewChat(
+                              in: model,
+                              quoting: excerpt,
+                              appModel: self.appModel,
+                              focusReplacementComposer: UIDevice.current.userInterfaceIdiom == .phone)
+                    else { return false }
+                    self.dismiss()
+                    return true
+                },
+                canStartQuotedNewChat: self.appModel.canStartNewChat,
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,

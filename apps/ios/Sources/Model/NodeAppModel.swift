@@ -2420,6 +2420,7 @@ final class NodeAppModel {
             // Watch-started Talk may already target the next agent, so its key
             // comparison cannot retire recognition captured for the old agent.
             self.voiceWake.discardCaptureForRouteChange()
+            self.reconnectHomeAgentID = nil
         }
         self.selectedAgentId = nextSelectedAgentId
         if let stableID {
@@ -4130,9 +4131,11 @@ extension NodeAppModel {
     }
 
     private var bareChatAgentID: String? {
-        if let agents = self.selectableGatewayAgents, self.focusedChatSessionKey != nil {
+        if self.focusedChatSessionKey != nil {
             let selected = Self.trimmedOrNil(self.selectedAgentId)
-            return agents.first { $0.id == selected }?.id ?? Self.trimmedOrNil(self.gatewayDefaultAgentId)
+            let fallback = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+            guard let agents = self.selectableGatewayAgents else { return selected ?? fallback }
+            return agents.first { $0.id == selected }?.id ?? fallback
         }
         return self.activeAgentID
     }

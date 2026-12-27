@@ -957,15 +957,15 @@ struct ChatProTab: View {
                 }
                 .disabled(!self.appModel.canStartNewChat)
                 .accessibilityIdentifier("chat-draft-agent-picker")
-                if !self.appModel.canStartNewChat {
-                    Text(verbatim: self.appModel.newChatUnavailableMessage)
-                        .font(OpenClawType.footnote)
-                        .foregroundStyle(.secondary)
-                }
             } else {
                 Text(verbatim: self.agentDisplayName)
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
+            }
+            if !self.appModel.canStartNewChat {
+                Text(verbatim: self.appModel.newChatUnavailableMessage)
+                    .font(OpenClawType.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, OpenClawProMetric.pagePadding)
