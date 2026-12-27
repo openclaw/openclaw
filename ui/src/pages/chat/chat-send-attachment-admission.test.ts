@@ -1516,6 +1516,20 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
     },
   );
   if (keyboardRecall) {
+    const webPush: typeof context.webPush = {
+      snapshot: {
+        supported: false,
+        canManage: false,
+        canReadPreferences: false,
+        permission: "unsupported",
+        subscription: "unknown",
+        loading: false,
+      },
+      subscribe: () => () => {},
+      run: async () => {},
+      dispose: () => {},
+    };
+    Object.assign(context, { webPush });
     context.agents.state.agentsList = {
       defaultId: "main",
       mainKey: "main",
@@ -1628,7 +1642,9 @@ it.each([
       });
       const submit = vi.spyOn(state, "handleSendChat");
       expect(press("Enter")).toBe(false);
-      sending = expectDefined(submit.mock.results[0]?.value, "keyboard submission");
+      const result = expectDefined(submit.mock.results[0], "keyboard submission");
+      expect(result.type).toBe("return");
+      sending = expectDefined(result.value, "keyboard submission");
     } else {
       sending = handleSendChat(
         state,
