@@ -18,7 +18,6 @@ import type {
   ForgetIndexPlan,
   ForgetIndexReadInput,
 } from "./memory-forget-index-task.js";
-import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
 import { hasSelectedSessionImport } from "./session-import-item.js";
 
 export async function readMemoryForgetIndexInWorker(
@@ -72,9 +71,7 @@ export async function readMemoryForgetIndexInWorker(
       referencesSession(chunk.path, params.agentId, params.sessionIds) ||
       (params.sessionIds.size > 0 &&
         chunk.source === "sessions" &&
-        (chunk.originClass === "system" ||
-          !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
-          referencesSession(chunk.path, params.agentId, params.excludedSessionIds)));
+        referencesSession(chunk.path, params.agentId, params.excludedSessionIds));
     const chunks: IndexedChunk[] = [];
     let currentPath: string | undefined;
     let pathChunks: IndexedChunk[] = [];
