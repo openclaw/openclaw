@@ -100,7 +100,9 @@ final class IOSChatViewModelOwner {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
-        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId)
+        // A known empty roster disables delivery but doesn't change the owner
+        // of the bare Home transcript when opening another chat on that agent.
+        let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId ?? appModel.gatewayDefaultAgentId)
         let routingContract = appModel.chatSessionRoutingContract ?? ""
         let connected = appModel.isOperatorGatewayConnected
         let controlUIInputs = appModel.activeGatewayConnectConfig?.controlUIInputs
@@ -142,14 +144,16 @@ final class IOSChatViewModelOwner {
             return
         }
         let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
-        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
-            ? self.viewModel : nil
+        let sameSelection = appModel.chatDeliveryAgentId != nil ||
+            Self.transportAgentID(appModel.selectedAgentId).isEmpty
+        let previousPresentation = self.isCurrent(appModel: appModel) && sameSelection &&
+            (controlUIInputs != nil || verifiedOffline) ? self.viewModel : nil
         let carriesDraft = previousPresentation?.sessionKey == appModel.chatSessionKey &&
             previousPresentation?.canCarryNewChatDraft == true
         guard carriesDraft || self.viewModel?.isAttachmentOwnerPinned != true else { return }
         let isDefaultAgentHydration = self.viewModel?.isQuestionAuthorityRetired == false &&
             self.ownerID == ownerID && self.controlUIInputs == controlUIInputs &&
-            self.transportAgentID.isEmpty && !agentID.isEmpty &&
+            self.transportAgentID.isEmpty && !agentID.isEmpty && sameSelection &&
             self.viewModel?.sessionKey == appModel.chatSessionKey
         // Preserve the accepted turn and optimistic row until its captured run settles.
         if isDefaultAgentHydration, self.hasPendingSend,

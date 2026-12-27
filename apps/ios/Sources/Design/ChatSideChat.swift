@@ -57,6 +57,7 @@ enum ChatSideChat {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    private let isPrivate: Bool
 
     func installNewChatHandler(appModel: NodeAppModel, dismiss: @escaping @MainActor () -> Void) {
         self.model.openNewChat = { [weak appModel, weak model = self.model] onAccepted in
@@ -68,6 +69,11 @@ struct ChatSideChatVisit: Identifiable {
     }
 
     func startQuote(_ excerpt: OpenClawChatReplyTarget, appModel: NodeAppModel, focus: Bool) -> Bool {
+        guard !self.isPrivate else {
+            self.model.errorText = String(
+                localized: "Incognito quotes stay in Side Chat. Use Add to Chat to reply here.")
+            return false
+        }
         let owner = appModel.chatPresentation
         guard self.model.canCreateSessionForImmediateSwitch(), let parent = owner.viewModel else { return false }
         return owner.startQuotedNewChat(
@@ -80,6 +86,7 @@ struct ChatSideChatVisit: Identifiable {
 
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
+        self.isPrivate = isPrivate
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(

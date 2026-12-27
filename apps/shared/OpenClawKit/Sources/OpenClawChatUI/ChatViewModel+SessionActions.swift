@@ -1299,9 +1299,12 @@ extension OpenClawChatViewModel {
         }
     }
 
+    public var ownsNewChatDraft: Bool {
+        self.newChatDraft?.key == self.sessionKey
+    }
+
     public var isNewChatDraft: Bool {
-        self.newChatDraft?.key == self.sessionKey &&
-            !self.messages.contains(where: { $0.role == "user" })
+        self.ownsNewChatDraft && !self.messages.contains(where: { $0.role == "user" })
     }
 
     func unappliedNewChatDraft(for session: SessionSnapshot) -> NewChatDraft? {

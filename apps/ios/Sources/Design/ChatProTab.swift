@@ -799,7 +799,7 @@ struct ChatProTab: View {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) &&
-                (!viewModel.isNewChatDraft || self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey))
+                (!viewModel.ownsNewChatDraft || self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey))
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -946,9 +946,9 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
-        let agents = self.appModel.selectableGatewayAgents ?? []
+        let agents = self.appModel.newChatAgents ?? []
         let selectedAgent = agents.first { $0.id == self.currentAgentID }
-        let unavailable = self.appModel.selectableGatewayAgents != nil &&
+        let unavailable = self.appModel.newChatAgents != nil &&
             !self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey)
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)

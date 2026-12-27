@@ -611,10 +611,11 @@ final class NodeAppModel {
     private var reconnectRoster: [AgentSummary]?
     private var gatewayAgentRoster: [AgentSummary]?
     private var gatewayAgentRosterLoadFailed = false
+    @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
     private(set) var isRetryingGatewayAgentRoster = false
 
     var showsGatewayAgentRosterRetry: Bool {
-        self.operatorConnected && self.gatewayAgentRoster == nil && self.gatewayAgentRosterLoadFailed
+        self.operatorConnected && self.gatewayAgentRosterLoadFailed
     }
 
     var gatewayAgents: [AgentSummary] {
@@ -1224,6 +1225,14 @@ final class NodeAppModel {
         self.mainSessionBaseKey = identity.mainSessionKey
         self.gatewayDefaultAgentId = identity.defaultAgentID
         self.chatSessionRoutingGatewayKey = gatewayKey
+        if !self.operatorConnected, self.lastKnownSelectableAgents == nil,
+           let ids = GatewaySettingsStore.loadSelectableAgentIDs(stableID: gatewayKey.rawValue)
+        {
+            let displayed = self.displayAgents
+            self.reconnectRoster = ids.map { id in
+                displayed.first { $0.id == id } ?? AgentSummary(id: id, name: nil)
+            }
+        }
         self.synchronizeTalkSessionKey()
     }
 
@@ -2350,11 +2359,13 @@ final class NodeAppModel {
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
+        self.rosterRefreshGeneration &+= 1
+        let refresh = self.rosterRefreshGeneration
         let generation = self.operatorAuthorityGeneration
         guard let sourceGatewayID = self.chatTranscriptCacheGatewayID else { return }
         func isCurrent() -> Bool {
             shouldApply() && !Task.isCancelled && self.operatorConnected &&
-                self.operatorAuthorityGeneration == generation &&
+                self.operatorAuthorityGeneration == generation && self.rosterRefreshGeneration == refresh &&
                 GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
         }
         let sourceStore = await self.prepareChatOfflineStore()
@@ -2379,6 +2390,8 @@ final class NodeAppModel {
             if !self.isBackgrounded { self.isAgentListStale = false }
 
             self.applyGatewayAgentRoster(decoded.agents)
+            GatewaySettingsStore.saveSelectableAgentIDs(
+                self.selectableGatewayAgents?.map(\.id), stableID: sourceGatewayID)
             if let routingIdentity, let sourceStore,
                GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID)
             {
@@ -2386,7 +2399,7 @@ final class NodeAppModel {
             }
         } catch {
             guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
-                  isCurrent(), self.gatewayAgentRoster == nil else { return }
+                  isCurrent() else { return }
             self.gatewayAgentRosterLoadFailed = true
         }
     }
@@ -2430,15 +2443,18 @@ final class NodeAppModel {
         // A local draft has no session row to reopen. Keep its owner and contents
         // until access returns or the user explicitly moves it to another agent.
         let focusedDraft = self.chatPresentation.viewModel.flatMap { draft in
-            draft.isNewChatDraft && draft.sessionKey == self.focusedChatSessionKey ? draft : nil
+            draft.ownsNewChatDraft && draft.sessionKey == self.focusedChatSessionKey ? draft : nil
         }
         let keepDraft = focusedDraft.map {
-            $0.hasDraftToSend || $0.replyTarget != nil || $0.isAttachmentOwnerPinned
+            !$0.isNewChatDraft || $0.isSubmittingDraft || $0.hasDraftToSend ||
+                $0.replyTarget != nil || $0.isAttachmentOwnerPinned
         } ?? false
         if let selected = Self.trimmedOrNil(self.selectedAgentId),
            !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
         {
-            self.setSelectedAgentId(nil, preservingFocusedChatSession: keepDraft)
+            let focusedAgent = self.focusedChatSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) }
+            let stillAllowed = agents.contains { $0.isSelectableAgent && $0.id == focusedAgent }
+            self.setSelectedAgentId(nil, preservingFocusedChatSession: keepDraft || stillAllowed)
         }
         if let focusedDraft, !keepDraft, !self.isSelectableChatDraft(sessionKey: focusedDraft.sessionKey) {
             self.focusChatSession(nil)
@@ -2582,10 +2598,16 @@ final class NodeAppModel {
             struct Changed: Decodable { let changedPaths: [String] }
             // Logging verbosity cannot change the accent or the session route. For other
             // paths (including indirect changes and older gateways), read the snapshot.
-            if let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths,
-               !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
-            {
+            let paths = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.changedPaths ?? []
+            if !paths.isEmpty, paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" }) {
                 return
+            }
+            if paths.contains(where: {
+                $0 == "agents" || $0.hasPrefix("agents.") || $0 == "gateway.roles" || $0.hasPrefix("gateway.roles.")
+            }) {
+                self.clearLiveRoster(keepingRoute: true)
+                await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
+                guard shouldContinue() else { return }
             }
             self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
@@ -4026,18 +4048,28 @@ extension NodeAppModel {
         }
     }
 
-    var canStartNewChat: Bool {
+    var newChatAgents: [AgentSummary]? {
         if self.isOperatorGatewayConnected {
-            return self.gatewayAgentRoster != nil && self.activeAgentID != nil
+            return self.gatewayAgentRosterLoadFailed ? nil : self.selectableGatewayAgents
         }
-        return self.hasVerifiedChatOfflineRoutingIdentity && self.activeAgentID != nil
+        return self.lastKnownSelectableAgents
+    }
+
+    private func isSelectableChatAgent(_ agentID: String?) -> Bool {
+        guard let agentID else { return false }
+        if let agents = self.newChatAgents {
+            return agents.contains { $0.id == agentID }
+        }
+        return !self.isOperatorGatewayConnected && agentID == self.activeAgentID
+    }
+
+    var canStartNewChat: Bool {
+        (self.isOperatorGatewayConnected || self.hasVerifiedChatOfflineRoutingIdentity) &&
+            self.isSelectableChatAgent(self.activeAgentID)
     }
 
     func isSelectableChatDraft(sessionKey: String) -> Bool {
-        guard let agentID = OpenClawChatSessionKey.agentID(from: sessionKey) else { return false }
-        if self.isOperatorGatewayConnected, self.gatewayAgentRoster == nil { return false }
-        guard let agents = self.lastKnownSelectableAgents else { return agentID == self.activeAgentID }
-        return agents.contains { $0.id == agentID }
+        self.isSelectableChatAgent(OpenClawChatSessionKey.agentID(from: sessionKey))
     }
 
     @discardableResult
@@ -4049,14 +4081,8 @@ extension NodeAppModel {
         onRefused: (String) -> Void = { _ in },
         onAccepted: () -> Void = {}) -> Bool
     {
-        guard let target = agentID ?? self.activeAgentID else { return false }
-        if let agents = self.selectableGatewayAgents {
-            guard agents.contains(where: { $0.id == target }) else { return false }
-        } else {
-            guard !self.isOperatorGatewayConnected, self.canStartNewChat, target == self.activeAgentID else {
-                return false
-            }
-        }
+        guard self.canStartNewChat, let target = agentID ?? self.activeAgentID,
+              self.isSelectableChatAgent(target) else { return false }
         guard viewModel.startNewChatDraft(
             agentID: agentID,
             fallbackAgentID: target,
@@ -4110,7 +4136,7 @@ extension NodeAppModel {
                     comment: "%@ is the Try again button in the sidebar that reloads the agent list."),
                 String(localized: "Try again"))
         }
-        if self.gatewayAgentRoster == nil {
+        if self.newChatAgents == nil {
             return String(localized: "Agents are loading. Try again shortly.")
         }
         return String(

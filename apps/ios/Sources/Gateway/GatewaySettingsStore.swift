@@ -900,6 +900,20 @@ extension GatewaySettingsStore {
     private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
     private static let focusedChatSessionDefaultsPrefix = "gateway.focusedChatSessionKey."
 
+    private static let selectableAgentsPrefix = "gateway.selectableAgents."
+
+    static func loadSelectableAgentIDs(stableID: String) -> [String]? {
+        guard let id = GatewayStableIdentifier.exact(stableID) else { return nil }
+        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
+        return UserDefaults.standard.stringArray(forKey: key)
+    }
+
+    static func saveSelectableAgentIDs(_ ids: [String]?, stableID: String) {
+        guard let id = GatewayStableIdentifier.exact(stableID) else { return }
+        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
+        UserDefaults.standard.set(ids, forKey: key)
+    }
+
     static func loadGatewaySelectedAgentId(stableID: String) -> String? {
         self.loadGatewayDefault(prefix: self.selectedAgentDefaultsPrefix, stableID: stableID)
     }

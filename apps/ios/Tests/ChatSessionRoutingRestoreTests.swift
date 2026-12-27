@@ -280,6 +280,7 @@ struct ChatSessionRoutingRestoreTests {
         app.connectedGatewayID = gatewayID
         app.gatewayDefaultAgentId = "agent-a"
         app.selectedAgentId = "agent-b"
+        defer { GatewaySettingsStore.saveSelectableAgentIDs(nil, stableID: gatewayID) }
         let rosterRequests = Mutex(0)
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             let data: Data = switch message {
@@ -296,7 +297,7 @@ struct ChatSessionRoutingRestoreTests {
                     count += 1
                     return count
                 }
-                if attempt < 3 {
+                if attempt < 3 || attempt == 4 {
                     response = [
                         "type": "res", "id": id, "ok": false,
                         "error": ["code": "UNAVAILABLE", "message": "Fixture roster unavailable"],
@@ -381,6 +382,22 @@ struct ChatSessionRoutingRestoreTests {
 
         await app.retryGatewayAgentRoster()
         #expect(rosterRequests.withLock { $0 } == 3)
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(!app.canStartNewChat)
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-b:ios-draft"))
+        #expect(!app.requestNewChat())
+        #expect(app.displayAgents.map(\.id) == (recoversWithEmptyRoster ? [] : ["agent-b"]))
+        await app.retryGatewayAgentRoster()
+        #expect(rosterRequests.withLock { $0 } == 5)
+        #expect(!app.showsGatewayAgentRosterRetry)
+        #expect(app.canStartNewChat == !recoversWithEmptyRoster)
+        await app.handleOperatorGatewayServerEvent(EventFrame(
+            type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": ["agents.entries"]])))
+        #expect(rosterRequests.withLock { $0 } == 6)
+        #expect(GatewaySettingsStore.loadSelectableAgentIDs(stableID: gatewayID) ==
+            (recoversWithEmptyRoster ? [] : ["agent-b"]))
+        #expect(app.canStartNewChat == !recoversWithEmptyRoster)
         app.apply(.dropped, to: .operator, route: nil)
         #expect(app.activeAgentID == (recoversWithEmptyRoster ? nil : "agent-b"))
         #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-a:ios-draft"))
@@ -463,6 +480,141 @@ struct ChatSessionRoutingRestoreTests {
         app.applyGatewayAgentRoster([])
         #expect(!app.startNewChatDraft(in: selectedDraft))
         #expect(app.chatDeliveryAgentId == nil)
+    }
+
+    @Test @MainActor func `a verified offline draft switches only to confirmed agents`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.applyGatewayAgentRoster([
+            AgentSummary(id: "agent-b", name: "Bravo"),
+            AgentSummary(id: "agent-c", name: "Charlie"),
+        ])
+        app.apply(.dropped, to: .operator, route: nil)
+        try #require(app.requestNewChat())
+        let draft = try #require(app.chatPresentation.viewModel)
+        await draft.composerDraftSync.load?.value
+        #expect(draft.activeAgentId == "agent-b")
+        draft.input = "Offline caption"
+        draft.attachments = [.init(
+            url: nil, data: Data([1, 2, 3]), fileName: "Photo.jpg", mimeType: "image/jpeg", preview: nil)]
+        await draft.persistComposerDraft()
+        #expect(!app.startNewChatDraft(in: draft, selecting: "main"))
+        try #require(app.startNewChatDraft(in: draft, selecting: "agent-c"))
+        app.chatPresentation.sync(appModel: app)
+        let switched = try #require(app.chatPresentation.viewModel)
+        #expect(app.chatDeliveryAgentId == "agent-c")
+        #expect(switched.input == "Offline caption")
+        #expect(switched.attachments.map(\.data) == [Data([1, 2, 3])])
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(!app.startNewChatDraft(in: switched, selecting: "agent-b"))
+        #expect(!app.isSelectableChatDraft(sessionKey: switched.sessionKey))
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `cold offline new chat uses the saved roster for the restored Gateway`(
+        empty: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer { fixture.close() }
+        _ = try await fixture.seed("main")
+        let store = fixture.databases.store(gatewayID: fixture.gatewayID)
+        await store.storeAgentIdentities(["bravo", "charlie"].map {
+            .init(agentID: $0, rosterName: $0, identityName: nil, emoji: nil, isDefault: false, avatar: nil)
+        })
+        let ids = empty ? [] : ["bravo", "charlie"]
+        GatewaySettingsStore.saveSelectableAgentIDs(ids, stableID: fixture.gatewayID)
+        defer { GatewaySettingsStore.saveSelectableAgentIDs(nil, stableID: fixture.gatewayID) }
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(app.newChatAgents?.map(\.id) == ids)
+        #expect(app.activeAgentID == ids.first)
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:main:ios-draft"))
+        #expect(app.isSelectableChatDraft(sessionKey: "agent:charlie:ios-draft") == !empty)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(!app.canStartNewChat)
+    }
+
+    @Test @MainActor func `removing a preference keeps a different allowed conversation open`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.setSelectedAgentId("agent-b")
+        app.focusChatSession("agent:agent-c:saved")
+        app.applyGatewayAgentRoster([AgentSummary(id: "agent-c", name: "Charlie")])
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == "agent:agent-c:saved")
+    }
+
+    @Test @MainActor func `removing the chosen agent keeps a refused first send reachable`() async throws {
+        let app = NodeAppModel()
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        let charlie = AgentSummary(id: "agent-c", name: "Charlie")
+        app.applyGatewayAgentRoster([charlie, AgentSummary(id: "agent-b", name: "Bravo")])
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.voiceWake.stop()
+        }
+        app.setSelectedAgentId("agent-b")
+        owner.sync(appModel: app)
+        let source = try #require(owner.viewModel)
+        try #require(app.startNewChatDraft(in: source, selecting: "agent-b"))
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        try #require(draft.isNewChatDraft)
+        let key = draft.sessionKey
+        let quote = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "First reply", senderLabel: "Bravo")
+        draft.input = "Keep this"
+        draft.replyTarget = quote
+        let send = try #require(draft.send())
+        #expect(!draft.isNewChatDraft)
+        app.applyGatewayAgentRoster([charlie])
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == key)
+        owner.sync(appModel: app)
+        await send.value
+        owner.sync(appModel: app)
+        let retained = try #require(owner.viewModel)
+        #expect(retained.sessionKey == key)
+        #expect(retained.input == "Keep this")
+        #expect(retained.replyTarget == quote)
+        #expect(!app.isSelectableChatDraft(sessionKey: key))
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `private Side Chat refuses a quote without changing the ordinary composer`(
+        explicit: Bool) throws
+    {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        app.openChat(sessionKey: "agent:main:source")
+        app.chatPresentation.sync(appModel: app)
+        let parent = try #require(app.chatPresentation.viewModel)
+        let visit = ChatSideChatVisit(
+            key: explicit ? "agent:main:side" : "agent:main:dashboard:incognito-visit",
+            appModel: app, incognito: explicit)
+        defer {
+            visit.model.detachTransport()
+            parent.detachTransport()
+            app.focusChatSession(nil)
+            app.voiceWake.stop()
+        }
+        parent.input = "Ordinary draft"
+        let quote = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Private quote", senderLabel: "Main")
+        #expect(!visit.startQuote(quote, appModel: app, focus: true))
+        #expect(parent.sessionKey == "agent:main:source")
+        #expect(parent.input == "Ordinary draft")
+        #expect(parent.replyTarget == nil)
+        #expect(visit.model.errorText?.contains("Incognito") == true)
     }
 
     @Test @MainActor func `side chat protects staging and requests destination focus on same-agent handoff`() throws {
