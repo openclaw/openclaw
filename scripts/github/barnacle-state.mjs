@@ -542,10 +542,10 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id);
   const approvalCapable = (run) =>
-    required(run) || (run.actor?.id === GITHUB_ACTIONS_BOT && !singleSkip(run));
-  const shared =
-    sameRepository && !uniqueSource && ordered.some((run) => !run.pull_requests?.length);
-  if (shared && !ordered.some(approvalCapable)) {
+    required(run) || (sameRepository && run.actor?.id === GITHUB_ACTIONS_BOT && !singleSkip(run));
+  const unattributed = uniqueSource ? [] : ordered.filter((run) => !run.pull_requests?.length);
+  const shared = unattributed.length > 0;
+  if (shared && (sameRepository ? !ordered.some(approvalCapable) : ordered.every(singleSkip))) {
     return {};
   }
   let pendingApproval;
@@ -570,7 +570,7 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
     }
     pendingApproval = required(run) ? run : undefined;
   }
-  const confirmed = matchingCiHandoff(pr, matching.toReversed(), uniqueSource, unexecuted);
+  const confirmed = matchingCiHandoff(pr, matching.toReversed(), unexecuted);
   if (!shared) {
     return confirmed;
   }
@@ -579,9 +579,10 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
     : (confirmed.released ?? 0);
   if (
     !confirmed.task &&
-    ordered.some(
-      (run) =>
-        !run.pull_requests?.length && approvalCapable(run) && time(run.created_at) >= boundary,
+    unattributed.some((run) =>
+      !sameRepository && !boundary
+        ? !singleSkip(run)
+        : approvalCapable(run) && time(run.created_at) >= boundary,
     )
   ) {
     return { ...unknown, needsSourceCheck: true };
@@ -589,7 +590,7 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   return { ...confirmed, needsSourceCheck: true };
 }
 
-function matchingCiHandoff(pr, matching, uniqueSource, unexecuted) {
+function matchingCiHandoff(pr, matching, unexecuted) {
   const unknown = { protection: "unknown-ci-authorization" };
   const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
   if (index < 0) {
@@ -605,29 +606,9 @@ function matchingCiHandoff(pr, matching, uniqueSource, unexecuted) {
   ) {
     return unknown;
   }
-  if (!uniqueSource && !run.pull_requests?.length) {
-    const confirmed = ciHandoff({
-      pr,
-      workflowRuns: matching.filter((candidate) => candidate.pull_requests?.length),
-      uniqueSource: true,
-      unexecuted,
-    });
-    const lastConfirmed = matching.findIndex((candidate) => candidate.pull_requests?.length);
-    const unresolved = matching
-      .slice(0, lastConfirmed < 0 ? matching.length : lastConfirmed)
-      .some(required);
-    return confirmed.task || (!unresolved && (confirmed.released || confirmed.forkRun))
-      ? { ...confirmed, needsSourceCheck: true }
-      : { ...unknown, needsSourceCheck: true };
-  }
   let approvalSince = 0;
-  let needsSourceCheck = false;
   const approvalIntervals = [];
   for (const earlier of matching.slice(index + 1).toReversed()) {
-    if (!uniqueSource && !earlier.pull_requests?.length) {
-      needsSourceCheck = true;
-      continue;
-    }
     if (required(earlier)) {
       approvalSince ||= time(earlier.created_at);
       continue;
@@ -643,22 +624,11 @@ function matchingCiHandoff(pr, matching, uniqueSource, unexecuted) {
   }
   if (required(run)) {
     const since = approvalSince || time(run.created_at);
-    const ambiguous = !uniqueSource && replacement && !replacement.pull_requests?.length;
-    const successor = ambiguous
-      ? matching.slice(0, index).findLast((candidate) => candidate.pull_requests?.length)
-      : replacement;
-    const confirmed = successor
-      ? { released: time(successor.created_at), approvalSince: since }
-      : { task: "authorize CI", since };
-    return {
-      ...confirmed,
-      approvalIntervals,
-      needsSourceCheck: Boolean(ambiguous || needsSourceCheck),
-    };
+    return replacement
+      ? { released: time(replacement.created_at), approvalSince: since, approvalIntervals }
+      : { task: "authorize CI", since, approvalIntervals };
   }
-  return pr.base?.repo?.id
-    ? { forkRun: run, approvalSince, approvalIntervals, needsSourceCheck }
-    : {};
+  return pr.base?.repo?.id ? { forkRun: run, approvalSince, approvalIntervals } : {};
 }
 
 async function uniqueCiSource(io, pr) {
