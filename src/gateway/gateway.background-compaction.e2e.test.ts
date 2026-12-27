@@ -613,6 +613,26 @@ it("tries due notes once for a reply that also starts a summary", async () => {
   expect(stored(key)?.idleSummary).toBeUndefined();
 }, 180_000);
 
+it("saves notes only once after an earlier failure", async () => {
+  await start("memory");
+  const key = "agent:main:notes-recovered";
+  summaries = "write";
+  notes = "fail";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForSessionMaintenance(key);
+  notes = "write";
+  await send(key, "Next question", ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  expect(stored(key)?.memoryFlush).toBeUndefined();
+  requests.length = 0;
+  await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  await waitForSessionMaintenance(key);
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
 it("stores the summary once failed notes are given up for this compaction", async () => {
   await start("memory");
   const key = "agent:main:notes-given-up";
