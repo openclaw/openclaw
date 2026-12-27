@@ -15,11 +15,13 @@ const CONFIGURED_PATH_LOOKUPS: ReadonlySet<PropertyKey> = new Set([
 ]);
 
 type SandboxStart = (signal?: AbortSignal) => Promise<void>;
-const sandboxStarts = new WeakMap<SandboxBackendHandle, SandboxStart>();
+const sandboxStarts = new WeakMap<SandboxBackendHandle | SandboxFsBridge, SandboxStart>();
 
-/** Waits for the container of a backend whose sandbox may still be starting. */
-export function getSandboxStart(backend: SandboxBackendHandle): SandboxStart | undefined {
-  return sandboxStarts.get(backend);
+/** Waits for the container behind a backend or file bridge that may still be starting. */
+export function getSandboxStart(
+  owner: SandboxBackendHandle | SandboxFsBridge,
+): SandboxStart | undefined {
+  return sandboxStarts.get(owner);
 }
 
 type StartedSandbox = SandboxContext & {
@@ -62,8 +64,6 @@ export function createStartingSandboxContext(
     },
   };
 
-  sandboxStarts.set(backend, async (signal) => void (await ready(signal)));
-
   // The started bridge owns staging; this makes the proxy offer it before then.
   bindSandboxInputStager(planned.fsBridge, async () => {
     throw new Error("The sandbox container has not finished starting.");
@@ -84,6 +84,10 @@ export function createStartingSandboxContext(
       };
     },
   });
+
+  for (const owner of [backend, fsBridge]) {
+    sandboxStarts.set(owner, async (signal) => void (await ready(signal)));
+  }
 
   void start.then(
     (sandbox) => {

@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
@@ -42,7 +44,7 @@ afterEach(async () => {
   for (const sandbox of openSandboxes.splice(0)) {
     sandbox[Symbol.dispose]?.();
   }
-  await new Promise((resolve) => setImmediate(resolve));
+  await nextTurn();
 });
 
 function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxBackendHandle {
@@ -104,10 +106,7 @@ async function open(
 }
 
 const pending = async (work: Promise<unknown>) =>
-  (await Promise.race([
-    work.then(() => "done"),
-    new Promise((r) => setImmediate(r, "waiting")),
-  ])) === "waiting";
+  (await Promise.race([work.then(() => "done"), nextTurn("waiting")])) === "waiting";
 
 it("returns before the container runs, and commands wait for it", async () => {
   const { sandbox, backend, bridge, workspaceDir } = await open();
@@ -176,6 +175,21 @@ it("reports a failed start to every operation that needed the container", async 
   sandbox[Symbol.dispose]?.();
 });
 
+it.each(["./fourth.png", "/uploads/fourth.png"])(
+  "stops a turn that names %s when the container cannot start",
+  async (name) => {
+    const { sandbox, bridge, workspaceDir } = await open();
+    const images = detectAndLoadPromptImages({
+      prompt: `describe ${name}`,
+      model: { input: ["text", "image"] },
+      workspaceDir,
+      sandbox: { root: sandbox.workspaceDir, bridge },
+    });
+    start.reject(new Error("no space left on device"));
+    await expect(images).rejects.toThrow("no space left on device");
+  },
+);
+
 it("lets a cancelled command stop waiting while the container still starts", async () => {
   const { backend } = await open();
   const controller = new AbortController();
@@ -206,10 +220,10 @@ it("keeps the turn's container in use after its start failed", async () => {
   const scopeKey = createBackend.mock.calls[0]![0].scopeKey;
   start.reject(new Error("no space left on device"));
   await expect(getSandboxStart(backend)!()).rejects.toThrow("no space left on device");
-  await new Promise((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(isSandboxContainerInUse(scopeKey)).toBe(true);
   sandbox[Symbol.dispose]?.();
-  await new Promise((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(isSandboxContainerInUse(scopeKey)).toBe(false);
 });
 
@@ -220,7 +234,7 @@ it("keeps an ended turn's container in use until its start settles", async () =>
   expect(isSandboxContainerInUse(scopeKey)).toBe(true);
   start.resolve(startedBackend());
   await getSandboxStart(backend)!();
-  await new Promise((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(isSandboxContainerInUse(scopeKey)).toBe(false);
 });
 
