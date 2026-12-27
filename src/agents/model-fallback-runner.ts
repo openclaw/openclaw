@@ -701,5 +701,6 @@ async function runWithModelFallbackInternal<T>(
       profileIdsByCandidate,
     })),
     attribution: runAttribution,
+    onCliSlotSuspension: params.onCliSlotSuspension,
   });
 }
