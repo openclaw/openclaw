@@ -553,7 +553,8 @@ export function observeTranscriptOffset(
       return;
     }
     const command = owner.state.scrollCommand;
-    const { hiddenOffset } = owner.state;
+    const lostOffset = offset === 0 && !element?.clientHeight ? nativeOffset : null;
+    const hiddenOffset = owner.state.hiddenOffset ?? lostOffset;
     publishOffset(hiddenOffset ?? offset, scrolling);
     settleMessageReveal();
     if (event?.currentTarget === element && hiddenOffset === null) {

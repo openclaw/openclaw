@@ -227,13 +227,37 @@ suite.define(() => {
           .poll(() => historyMessageCount(page.locator(".chat-pane-cache__pane")))
           .toBe(61);
         const requests = (await gateway.getRequests("chat.history")).length;
+        const furthestFromEnd = page.locator(".chat-thread").evaluate(
+          (element) =>
+            new Promise<number>((resolve) => {
+              const distances: number[] = [];
+              const painted = new MessageChannel();
+              const nextFrame = () =>
+                requestAnimationFrame(() =>
+                  element.clientHeight ? painted.port2.postMessage(null) : nextFrame(),
+                );
+              painted.port1.addEventListener("message", () => {
+                distances.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+                if (distances.length === 20) {
+                  painted.port1.close();
+                  resolve(Math.max(...distances));
+                } else {
+                  nextFrame();
+                }
+              });
+              painted.port1.start();
+              nextFrame();
+            }),
+        );
         await page.getByRole("button", { name: "Sessions", exact: true }).click();
+        const openedFromEnd = await furthestFromEnd;
         await waitForTranscriptScrollIdle(thread);
 
         if (reading) {
           expect(Math.abs((await topIn(thread, target)) - before)).toBeLessThanOrEqual(1);
         } else {
           await thread.locator(".chat-text", { hasText: "Field note 61." }).waitFor();
+          expect(openedFromEnd).toBeLessThanOrEqual(1);
           expect(
             await thread.evaluate(
               (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
