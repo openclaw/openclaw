@@ -582,6 +582,63 @@ function posixTerminal(terminal: { code: number; stdout: string; stderr: string 
   };
 }
 
+const gitPreflightDiagnostic =
+  "autoreview incomplete: Git preflight failed (executable or environment missing or untrusted); executable: /private/fixture/git\n" +
+  rejectedFinding;
+
+it.each(["python", "native"] as const)(
+  "reports the %s exit before the first pass without copying helper text",
+  async (guest) => {
+    guestKind = guest;
+    const terminal = json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic);
+    const run = context.sandbox!.run;
+    context.sandbox!.run = async (options) => {
+      if (options.argv[3] === "autoreview-capture") {
+        return terminal;
+      }
+      if (options.argv[0] !== "/bin/sh") {
+        return options.signal!.aborted
+          ? Promise.reject(options.signal!.reason)
+          : rejectOnAbort(options.signal);
+      }
+      return run(options);
+    };
+    const failure = await execute({}).catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).toBe(
+      guest === "python"
+        ? "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry."
+        : invalidRecovery,
+    );
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
+it("withholds a Git preflight marker after the reviewer ran", async () => {
+  posixTerminal(json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic));
+  await expect(execute({})).rejects.toThrow(invalidRecovery);
+  expect(command).toHaveBeenCalledTimes(1);
+});
+
+it.each(["windows", "posix"])(
+  "rejects blank revisions before the %s helper starts",
+  async (guest) => {
+    if (guest === "windows") {
+      windowsExchange([], 2);
+    }
+    const run = vi.spyOn(context.sandbox!, "run");
+    for (const field of ["commit", "base"]) {
+      await expect(execute({ [field]: " \t " })).rejects.toThrow(
+        `requires a nonblank value for --${field}`,
+      );
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
 it.each(
   (["windows", "native", "python"] as const).flatMap((guest) => [
     { guest, diagnostic: "empty", stderr: "" },

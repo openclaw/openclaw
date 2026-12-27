@@ -63,6 +63,7 @@ type PreparedPass = {
 };
 
 type ReviewTransport = {
+  releasedPython?: boolean;
   exited: AbortSignal;
   stop?: () => Promise<void>;
   read: (pass: number, activeSignal: AbortSignal) => Promise<string | undefined>;
@@ -265,6 +266,9 @@ function helperArgs(params: ReviewParams, windows: boolean): string[] {
     ["--prompt", params.prompt],
   ] as const) {
     if (value !== undefined) {
+      if (flag !== "--prompt" && !value.trim()) {
+        throw new Error(`Auto Review requires a nonblank value for ${flag}.`);
+      }
       args.push(flag, value);
     }
   }
@@ -276,6 +280,7 @@ function helperArgs(params: ReviewParams, windows: boolean): string[] {
   ] as const) {
     for (const value of values ?? []) {
       if (
+        !value.trim() ||
         path.posix.isAbsolute(value) ||
         value.split("/").includes("..") ||
         (windows && (path.win32.parse(value).root || value.split(/[\\/]/).includes("..")))
@@ -428,6 +433,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           completed: Awaited<ReturnType<typeof python>>,
           engineFailure?: string,
           model?: string,
+          releasedPythonStartup = false,
         ) => {
           context.assertInvocationCurrent();
           const invalidFinal =
@@ -453,6 +459,21 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           } catch {
             return fail(invalidFinal);
           }
+          // The released helper checks Git before opening the handoff or producing artifacts.
+          // Its diagnostic includes an operator path. Return only fixed recovery guidance.
+          if (
+            releasedPythonStartup &&
+            completed.code === 2 &&
+            isRecord(result) &&
+            result.code === 2 &&
+            result.report === null &&
+            result.status === null &&
+            completed.stderr.startsWith("autoreview incomplete: Git preflight failed (")
+          ) {
+            throw new Error(
+              "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry.",
+            );
+          }
           if (
             !isRecord(result) ||
             result.code !== completed.code ||
@@ -472,7 +493,14 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           assertCompleteResult(text);
           return { content: [{ type: "text" as const, text }], details };
         };
-        const review = async ({ exited, read, submit, finish, stop }: ReviewTransport) => {
+        const review = async ({
+          exited,
+          read,
+          submit,
+          finish,
+          stop,
+          releasedPython,
+        }: ReviewTransport) => {
           const readRequest = async (
             pass: number,
             activeSignal: AbortSignal,
@@ -485,7 +513,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           const first = await readRequest(1, callerSignal);
           stalledPhase = "waiting for the helper to deliver the final report";
           if (!first) {
-            return completeResult(await finish());
+            return completeResult(await finish(), undefined, undefined, releasedPython);
           }
           return await modelExecution.run(
             { model: first.model, explicit: params.model !== undefined },
@@ -787,6 +815,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
               },
             );
             return await review({
+              releasedPython: !nativeGuest,
               exited: helperSettled.signal,
               stop: finishHelper,
               read,
