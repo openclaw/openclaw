@@ -33,6 +33,7 @@ import { registerChatNoticeContentEnglish } from "../../ui/src/i18n/locales/en-c
 import { registerChatOutboxRecoveryEnglish } from "../../ui/src/i18n/locales/en-chat-outbox-recovery.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
+import { registerChatPrivateDraftReviewEnglish } from "../../ui/src/i18n/locales/en-chat-private-draft-review.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
@@ -177,6 +178,7 @@ const sourceFiles = [
   "en-chat-commands.ts",
   "en-chat-composer.ts",
   "en-chat-outbox-recovery.ts",
+  "en-chat-private-draft-review.ts",
   "en-chat-queue-blocked.ts",
   "en-chat-recall.ts",
   "en-chat-details.ts",
@@ -419,7 +421,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const composer = registerChatComposerEnglish.catalog.chat;
-  const recovery = registerChatOutboxRecoveryEnglish.catalog.chat;
+  const recovery = registerChatPrivateDraftReviewEnglish.catalog.chat;
   const { resumeAfterReview, resumeUnavailable, states, ...queueActions } =
     registerChatQueueBlockedEnglish.catalog.chat.queue;
   const queue: TranslationMap = {};
