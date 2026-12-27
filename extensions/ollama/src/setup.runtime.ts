@@ -619,8 +619,17 @@ export async function configureOllamaNonInteractive(params: {
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
+    const preferredFallbackModelId = explicitModel
+      ? undefined
+      : selectAppGuidedOllamaModelFromDiscovery(
+          [...discoveredModelsByName.values()].filter((model) =>
+            isUsableOllamaFallback(params.nextConfig, baseUrl, model),
+          ),
+        );
     let fallbackModelId: string | undefined;
-    for (const name of allModelNames) {
+    for (const name of preferredFallbackModelId
+      ? [preferredFallbackModelId, ...allModelNames]
+      : allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (
         availableName &&

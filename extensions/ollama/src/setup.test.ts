@@ -1261,32 +1261,62 @@ describe("Ollama non-interactive onboarding", () => {
     },
   );
 
-  it("uses the smallest capable discovered model as the non-interactive default", async () => {
-    const { fetchMock, configure } = startNonInteractive({
-      fallbackCapabilities: true,
-      tags: [],
-      tagModels: [
-        { name: "qwen3:4b-instruct", size: 2_497_293_803 },
-        { name: "gemma4:latest", size: 9_608_350_718 },
-        { name: "llama3.2:latest", size: 2_019_393_189 },
-      ],
-      show: {
-        "qwen3:4b-instruct": 262_144,
-        "gemma4:latest": 131_072,
-        "llama3.2:latest": 131_072,
+  it.each([
+    { name: "uncapped", cappedModels: [], primary: "ollama/small-tools" },
+    {
+      name: "preferred model capped",
+      cappedModels: ["small-tools"],
+      primary: "ollama/large-tools",
+    },
+    {
+      name: "all tools models capped",
+      cappedModels: ["small-tools", "large-tools", "thinking-tools"],
+      primary: "ollama/plain-chat",
+    },
+  ])("ranks eligible automatic models ($name)", async ({ cappedModels, primary }) => {
+    const { fetchMock, configure } = startNonInteractive(
+      {
+        fallbackCapabilities: true,
+        tags: [],
+        tagModels: [
+          { name: "plain-chat", size: 100 },
+          { name: "small-tools", size: 200 },
+          { name: "large-tools", size: 400 },
+          { name: "thinking-tools", size: 100 },
+        ],
+        show: {
+          "plain-chat": 8_192,
+          "small-tools": 32_768,
+          "large-tools": 32_768,
+          "thinking-tools": 32_768,
+        },
+        capabilities: {
+          "plain-chat": ["completion"],
+          "small-tools": ["completion", "tools"],
+          "large-tools": ["completion", "tools"],
+          "thinking-tools": ["completion", "tools", "thinking"],
+        },
       },
-      capabilities: {
-        "qwen3:4b-instruct": ["completion", "tools", "thinking"],
-        "gemma4:latest": ["completion", "tools", "thinking"],
-        "llama3.2:latest": ["completion", "tools"],
+      {
+        models: {
+          providers: {
+            ollama: {
+              baseUrl: "http://127.0.0.1:11434",
+              models: cappedModels.map((id) => ({
+                ...buildOllamaModelDefinition(id, 32_768),
+                params: { num_ctx: 2_048 },
+              })),
+            },
+          },
+        },
       },
-    });
+    );
     const result = await configure();
 
     expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
       "http://127.0.0.1:11434/api/pull",
     );
-    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/llama3.2:latest" });
+    expect(result.agents?.defaults?.model).toEqual({ primary });
   });
 
   it("preserves the capabilities of an explicitly selected model beyond the discovery limit", async () => {
