@@ -91,6 +91,10 @@ public final class OpenClawChatViewModel {
     var modelAvailabilityIsSessionScoped = false
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
+    #if os(iOS)
+    var refreshingConfirmedModel = false
+    var isAwaitingModelCatalog = false
+    #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
@@ -1160,6 +1164,10 @@ extension OpenClawChatViewModel {
         self.bootstrapTask?.cancel()
         self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
+        #if os(iOS)
+        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata && self.hasReceivedModelCatalog &&
+            self.selectedModelChoice(for: self.currentSessionEntry()) != nil
+        #endif
         self.isLoading = true
         self.errorText = nil
         self.invalidateSessionMetadataReadiness()
@@ -1236,6 +1244,9 @@ extension OpenClawChatViewModel {
             }
             return
         }
+        #if os(iOS)
+        let models = self.presentationModelCatalogRead(session: context.session)
+        #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
         await pollHealthIfNeeded(
@@ -1252,7 +1263,11 @@ extension OpenClawChatViewModel {
             context.session,
             fallbackEntry: activationEntry)
         guard self.isCurrentBootstrap(context) else { return }
+        #if os(iOS)
+        await models.value
+        #else
         await self.presentationModelCatalogRead(session: context.session).value
+        #endif
         guard self.isCurrentBootstrap(context) else { return }
         // An optional progress fetch may already have reported a required Gateway update.
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {

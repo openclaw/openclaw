@@ -5,6 +5,121 @@ import Testing
 
 @MainActor
 struct ChatModelPickerPhoneTests {
+    private actor CatalogReads {
+        nonisolated let first = AsyncTestGate()
+        nonisolated let second = AsyncTestGate()
+        nonisolated let finishFirst = AsyncTestGate()
+        nonisolated let finishSecond = AsyncTestGate()
+        private var started = false
+
+        func read() async {
+            if self.started {
+                self.second.open()
+                await self.finishSecond.wait()
+            } else {
+                self.started = true
+                self.first.open()
+                await self.finishFirst.wait()
+            }
+        }
+    }
+
+    private struct OpeningTransport: OpenClawChatTransport {
+        var catalog: CatalogReads?
+        let checking = AsyncTestGate()
+        let release = AsyncTestGate()
+        let listing = AsyncTestGate()
+        let publish = AsyncTestGate()
+
+        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            self.checking.open()
+            await self.release.wait()
+            return true
+        }
+
+        func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
+            await self.catalog?.read()
+            return [
+                .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
+                .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
+            ]
+        }
+
+        func listSessions(
+            limit _: Int?,
+            search _: String?,
+            archived _: Bool) async throws -> OpenClawChatSessionsListResponse
+        {
+            self.listing.open()
+            await self.publish.wait()
+            let row = OpenClawChatSessionEntry(key: "agent:main:notes", modelProvider: "fixture", model: "nova")
+            return .init(ts: nil, path: nil, count: 1, defaults: nil, sessions: [row])
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey _: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            throw CancellationError()
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    @Test(arguments: [OpenClawChatTransportEvent.modelSelectionChanged, .chatMetadataChanged()])
+    func `a replacement catalog keeps the model pending after startup`(_ event: OpenClawChatTransportEvent) async {
+        let catalog = CatalogReads()
+        let transport = OpeningTransport(catalog: catalog)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await transport.checking.wait()
+        await catalog.first.wait()
+        let replacement = model.handleTransportEvent(event)
+        await catalog.second.wait()
+        catalog.finishFirst.open()
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(!model.isLoading)
+        #expect(model.isWaitingForComposerModelName)
+        catalog.finishSecond.open()
+        await replacement?.value
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+    }
+
+    @Test func `chat starts the model read before health finishes`() async {
+        let transport = OpeningTransport()
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:main", transport: transport)
+        defer { model.detachTransport() }
+        let old = OpenClawChatSessionEntry(key: "agent:main:notes", modelProvider: "fixture", model: "atlas")
+        model.sessions = [old]
+        model.hasAppliedLiveSessions = true
+        model.switchSession(to: old.key)
+        await transport.checking.wait()
+        let started = model.presentationModelCatalogRequest != nil || model.hasReceivedModelCatalog
+        transport.release.open()
+        await transport.listing.wait()
+        await model.presentationModelCatalogRequest?.task.value
+        #expect(started)
+        #expect(model.hasReceivedModelCatalog)
+        #expect(model.isWaitingForComposerModelName)
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+    }
+
     @Test func `omitting a provisional model name keeps cached names and settled fallbacks`() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)

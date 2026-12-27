@@ -24,7 +24,11 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
-    func invalidateModelChoices() {
+    func invalidateModelChoices(forPolicyChange: Bool = false) {
+        #if os(iOS)
+        self.refreshingConfirmedModel = false
+        self.isAwaitingModelCatalog = forPolicyChange
+        #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
@@ -72,6 +76,16 @@ extension OpenClawChatViewModel {
     }
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+        #if os(iOS)
+        if self.isLoading, !self.hasReceivedModelCatalog, requestID == self.nextModelCatalogRequestID {
+            self.isAwaitingModelCatalog = true
+        }
+        defer {
+            if self.isAwaitingModelCatalog, requestID == self.nextModelCatalogRequestID {
+                self.isAwaitingModelCatalog = false
+            }
+        }
+        #endif
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
@@ -79,7 +93,9 @@ extension OpenClawChatViewModel {
         self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
-            self.syncSelectedModel()
+            if self.inFlightSettingsPatchCountsByTarget[target] == nil {
+                self.syncSelectedModel()
+            }
             self.syncThinkingLevelOptions()
         }
         do {
@@ -438,10 +454,11 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
-    /// On first load, show a cached name immediately, but never paint a provisional raw ID.
-    /// An empty or failed catalog still gets the usual label, including on background refresh.
     var isWaitingForComposerModelName: Bool {
-        self.isLoading && !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
+        if self.isAwaitingModelCatalog { return true }
+        guard self.isLoading else { return false }
+        guard self.hasCurrentSessionMetadata || self.refreshingConfirmedModel else { return true }
+        return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
             self.selectedModelChoice(for: self.currentSessionEntry()) == nil
     }
     #endif
