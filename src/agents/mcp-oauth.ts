@@ -1,8 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
-import { formatCliCommand } from "../cli/command-format.js";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import {
   type OpenClawStateAsyncLeaseContext,
@@ -18,6 +16,7 @@ import {
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
   McpOAuthDiagnosticError,
+  mcpOAuthLoginCommand,
   requesterMcpOAuthStoreKeyPrefix,
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
@@ -624,10 +623,10 @@ async function completeMcpOAuthAuthorizationUnderLease(
     throw new Error("Missing MCP OAuth authorization session. Run the login flow again.");
   }
   if (!assertAdmitted && readMcpOAuthAttemptSession(store)) {
-    const command = formatCliCommand(`openclaw mcp login ${quoteCliArg(identity.serverName)}`);
+    const command = mcpOAuthLoginCommand(identity.serverName);
     throw new McpOAuthClientConfigError(
       `This sign-in to MCP server "${identity.serverName}" was started in a chat, so only a running Gateway can finish it. ` +
-        `Start the Gateway and open the redirect address again, or run ${command} to start a new sign-in.`,
+        `Start the Gateway and open the redirect address again. Or leave the Gateway stopped and run ${command} to start a new sign-in.`,
     );
   }
   assertMcpOAuthClientRedirect(identity.serverName, config.oauth, store.redirectUrl);

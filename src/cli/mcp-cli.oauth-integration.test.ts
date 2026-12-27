@@ -652,9 +652,9 @@ it.each([
         });
         const unavailable = await load(undefined);
         if (pasted) {
-          await expect(finishIn("chat", callback, connection(unavailable))).rejects.toThrow(
-            `Set the missing environment variable ${secretRef.id}`,
-          );
+          const refused = finishIn("chat", callback, connection(unavailable));
+          await expect(refused).rejects.toThrow(missingSecret);
+          await expect(refused).rejects.toThrow("A running Gateway reads it after a restart.");
         } else {
           expect(await finishInBrowser(callback, unavailable)).toEqual({
             status: 400,
@@ -1082,7 +1082,8 @@ it.each(["--code", "local callback"] as const)(
         }
         const reported = error.mock.calls.map(([line]) => String(line)).join("\n");
         expect(reported).toContain("was started in a chat");
-        expect(reported).toContain("openclaw mcp login fixture");
+        expect(reported).toContain("Start the Gateway and open the redirect address again.");
+        expect(reported).toContain("leave the Gateway stopped and run openclaw mcp login fixture");
         expect(reported).not.toContain(chatSession.sessionKey);
         expect(tokenRequests).toEqual([]);
         const kept = await readMcpOAuthStore(storeKey);

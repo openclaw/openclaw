@@ -38,7 +38,7 @@ export async function resolveMcpOAuthClientSecret<Server extends Record<string, 
     const ref = oauth.clientSecret;
     throw new McpOAuthClientConfigError(
       isSecretRef(ref) && ref.source === "env" && !process.env[ref.id]?.trim()
-        ? `Set the missing environment variable ${ref.id} to the app secret, then try signing in again.`
+        ? `Set the missing environment variable ${ref.id} to the app secret, then try signing in again. A running Gateway reads it after a restart.`
         : `${unresolvedRefReason ?? `${path} is empty.`} Check the saved app secret, then try again.`,
       "secret-unavailable",
     );
