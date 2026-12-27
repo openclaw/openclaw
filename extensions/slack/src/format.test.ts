@@ -588,6 +588,14 @@ describe("Slack Markdown message lists", () => {
     expect(markdownToSlackMessages(markdown, 4000)).toEqual([{ text }]);
   });
 
+  it("shows an angle token the formatted text escapes as literal text", () => {
+    const [message] = markdownToSlackMessages("- &lt;HTTPS://example.com|Docs>", 4000);
+    expect(message?.text).toBe("• &lt;HTTPS://example.com|Docs&gt;");
+    expect(message?.blocks).toEqual([
+      { type: "rich_text", elements: [list("bullet", 0, "<HTTPS://example.com|Docs>")] },
+    ]);
+  });
+
   it("keeps zero-based ordered lists in mrkdwn", () => {
     expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
       { text: "0. Root\n1. Branch" },

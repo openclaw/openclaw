@@ -86,8 +86,11 @@ function pushInlineText(
       tokenText = trimBareLink(match[2]);
       token = bareLinkElement(tokenText, style);
     } else {
+      if (!isAllowedSlackAngleToken(match[0])) {
+        continue;
+      }
       token = slackInlineToken(match[1] ?? "", style);
-      if (!token && isAllowedSlackAngleToken(match[0])) {
+      if (!token) {
         return false;
       }
     }
