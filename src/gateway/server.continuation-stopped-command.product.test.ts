@@ -122,7 +122,8 @@ it.skipIf(process.platform === "win32")(
               return "Elected work done.";
             }
             if (child.elects === "continue_work" && body.includes(WAKE_MARKER)) {
-              child.electedTurns++;
+              // A silent answer makes the runtime ask once more, so count wakes, not requests.
+              child.electedTurns = body.split(WAKE_MARKER).length - 1;
               return "NO_REPLY";
             }
             child.childCalls++;
