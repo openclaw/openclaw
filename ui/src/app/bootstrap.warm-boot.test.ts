@@ -51,8 +51,8 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   return record;
 }
-function createRecoveryTestClient() {
-  return createTestGatewayClient(async (method) => {
+function captureRecoveryAccount(read: () => { scope?: string; profile?: string }) {
+  const client = createTestGatewayClient(async (method) => {
     if (method === "agents.list") {
       return makeBootRoster();
     }
@@ -61,6 +61,15 @@ function createRecoveryTestClient() {
     }
     return { valid: true, config: {} };
   });
+  const publish = captureGatewayConnection(() => {
+    const { scope, profile } = read();
+    return {
+      client,
+      hello: { type: "hello-ok", protocol: 1, auth: { method: "token", recoveryScope: scope } },
+      selfUser: profile === undefined ? undefined : { id: profile },
+    };
+  });
+  return { client, publish, retireClient: vi.spyOn(client, "retireOfflineRecoveryScope") };
 }
 function expectDefaults(
   runtime: ReturnType<typeof createApplication>,
@@ -318,17 +327,10 @@ describe("warm boot profile validation", () => {
     window.history.replaceState({}, "", "/chat");
     const { scope } = seedBootRecord({ recoveryScope: "account-a", profileId: "account-a" });
     const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    const client = createRecoveryTestClient();
-    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
     let account = "account-a";
-    const publish = captureGatewayConnection(() => ({
-      client,
-      hello: {
-        type: "hello-ok",
-        protocol: 1,
-        auth: { method: "token", recoveryScope: account },
-      },
-      selfUser: { id: account },
+    const { publish, retireClient } = captureRecoveryAccount(() => ({
+      scope: account,
+      profile: account,
     }));
     const runtime = bootstrapApplication();
     publish("connected");
@@ -359,23 +361,41 @@ describe("warm boot profile validation", () => {
     expect(retireClient).not.toHaveBeenCalled();
   });
 
+  it("waits until the client resolves an omitted scope before retiring the saved account", () => {
+    window.history.replaceState({}, "", "/chat");
+    const { scope } = seedBootRecord({ recoveryScope: "account-a" });
+    const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+    const { client, publish } = captureRecoveryAccount(() => ({ profile: "profile-a" }));
+    let resolved: string | undefined;
+    Object.defineProperties(client, {
+      recoveryScopeReady: { get: () => resolved !== undefined },
+      recoveryScope: { get: () => resolved ?? "" },
+    });
+    const runtime = bootstrapApplication();
+    publish("connected");
+    resolved = "account-a";
+    publish("connected");
+    expect(runtime.warmBoot).toBe(true);
+    publish("reconnecting");
+    resolved = undefined;
+    publish("connected");
+    expect(clear).not.toHaveBeenCalled();
+    resolved = "account-b";
+    publish("connected");
+    expect(runtime.warmBoot).toBe(false);
+    expect(clear).toHaveBeenCalledExactlyOnceWith(
+      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
+    );
+    expect(client.offlineRecoveryRetired).toBe(false);
+  });
+
   it("tracks a cold-start owner and waits for the replacement profile without retiring it twice", () => {
     window.history.replaceState({}, "", "/chat");
     const scope = gatewayCredentialScope(loadSettings().gatewayUrl);
     const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    const client = createRecoveryTestClient();
-    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
     let account = "account-a";
     let profile: string | undefined = "profile-a";
-    const publish = captureGatewayConnection(() => ({
-      client,
-      hello: {
-        type: "hello-ok",
-        protocol: 1,
-        auth: { method: "token", recoveryScope: account },
-      },
-      selfUser: profile === undefined ? undefined : { id: profile },
-    }));
+    const { publish, retireClient } = captureRecoveryAccount(() => ({ scope: account, profile }));
     bootstrapApplication();
     publish("connected");
     publish("reconnecting");
@@ -400,20 +420,13 @@ describe("warm boot profile validation", () => {
       window.history.replaceState({}, "", "/chat");
       const { scope } = seedBootRecord({ profileId: "legacy-profile" });
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-      let profile = delayed ? undefined : { id: "current-profile" };
-      const publish = captureGatewayConnection(() => ({
-        hello: {
-          type: "hello-ok",
-          protocol: 1,
-          auth: { method: "token", recoveryScope: "current-account" },
-        },
-        selfUser: profile,
-      }));
+      let profile = delayed ? undefined : "current-profile";
+      const { publish } = captureRecoveryAccount(() => ({ scope: "current-account", profile }));
       const runtime = bootstrapApplication();
       expect(runtime.warmBoot).toBe(true);
       publish("connected");
       if (delayed) {
-        profile = { id: "current-profile" };
+        profile = "current-profile";
         publish("connected");
       }
       expect(runtime.warmBoot).toBe(false);
@@ -432,17 +445,10 @@ describe("warm boot profile validation", () => {
       });
       const { scope } = record;
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-      const client = createRecoveryTestClient();
-      const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
       let profile = "profile-a";
-      const publish = captureGatewayConnection(() => ({
-        client,
-        hello: {
-          type: "hello-ok",
-          protocol: 1,
-          auth: { method: "token", recoveryScope: "shared-scope" },
-        },
-        selfUser: { id: profile },
+      const { publish, retireClient } = captureRecoveryAccount(() => ({
+        scope: "shared-scope",
+        profile,
       }));
       bootstrapApplication();
       publish("connected");

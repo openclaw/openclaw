@@ -99,7 +99,11 @@ export function subscribeWarmBootConnection(
     if (snapshot.phase !== "connected") {
       return;
     }
-    const liveScope = snapshot.hello?.auth?.recoveryScope;
+    const liveScope =
+      snapshot.hello?.auth?.recoveryScope ??
+      (snapshot.client?.recoveryScopeReady === false
+        ? retainedScope
+        : snapshot.client?.recoveryScope || undefined);
     const profileId = snapshot.selfUser === undefined ? undefined : (snapshot.selfUser?.id ?? null);
     const scopeMismatch = retainedScope !== undefined && liveScope !== retainedScope;
     const profileMismatch =
