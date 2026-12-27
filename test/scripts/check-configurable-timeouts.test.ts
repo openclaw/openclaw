@@ -837,6 +837,9 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["RUN <<'SCRIPT' bash -Eeuo pipefail", null],
     ["curl --max-time=30 example.test", true],
     ["SCRIPT", null],
+    ["RUN <<'SCRIPT' bash -r", null],
+    ["/usr/bin/curl --max-time=30 example.test || true", false],
+    ["SCRIPT", null],
     ...shellExamples,
   ] as const;
   write("Dockerfile", dockerfile.map(([line]) => line).join("\n"));
