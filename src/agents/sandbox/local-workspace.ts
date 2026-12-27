@@ -240,6 +240,16 @@ export async function prepareLocalSandboxWorkspace(params: {
           },
           { provision: true, signal },
         ),
+      // Only existing cleanup handles may outlive the execution projection.
+      retainCleanup: retainOwner,
+      probeCleanup: async (run: () => Promise<boolean>) => {
+        const release = retainOwner();
+        try {
+          return await withLocalWorkspaceProjection(owner, run, { provision: true });
+        } finally {
+          release();
+        }
+      },
       terminate: async (run: () => Promise<void>) => {
         const release = retainOwner();
         try {
@@ -265,8 +275,14 @@ export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
     NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-    "protectRuntimeScope"
-  >,
+    "protectRuntimeScope" | "retainCleanup" | "probeCleanup"
+  > &
+    Partial<
+      Pick<
+        NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
+        "retainCleanup" | "probeCleanup"
+      >
+    >,
 ) {
   const backend = sandbox.backend;
   if (!backend) {
@@ -298,8 +314,18 @@ export function bindLocalSandboxWorkspace(
     backend.prepareProcessCleanup = (env) => {
       projection.assertCurrent();
       const cleanup = prepareCleanup(env);
+      const probe = cleanup.hasSurvivors?.bind(cleanup);
       return {
         env: cleanup.env,
+        ...(probe
+          ? {
+              hasSurvivors: () =>
+                projection.probeCleanup
+                  ? projection.probeCleanup(probe)
+                  : projection.provision(probe),
+              retainSurvivors: projection.retainCleanup ?? projection.retain,
+            }
+          : {}),
         terminate: () => projection.terminate(() => cleanup.terminate()),
         interrupt: (timeoutMs) => {
           const signal = AbortSignal.timeout(timeoutMs);

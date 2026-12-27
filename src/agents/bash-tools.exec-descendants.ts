@@ -2,8 +2,9 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import type { ManagedRun } from "../process/supervisor/index.js";
+import { registerSandboxStop, type StopOutcome } from "../process/supervisor/released-processes.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
-import { adoptExecSurvivors } from "./bash-process-adopted.js";
+import { adoptExecSurvivors, adoptSandboxGroup } from "./bash-process-adopted.js";
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
 import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
@@ -23,6 +24,45 @@ function withNote(
   }
   appendOutput(session, "stderr", `\n${note}\n`);
   return { ...outcome, aggregated: joinExecFailureOutput(outcome.aggregated, note) };
+}
+
+export async function settleSandboxDescendants(
+  session: ProcessSession,
+  outcome: ExecProcessOutcome,
+  warnings: string[],
+  probe: () => Promise<boolean>,
+  terminate: () => Promise<void>,
+  stopParent: () => Promise<StopOutcome>,
+  handOff: () => (() => void) | undefined,
+): Promise<ExecProcessOutcome> {
+  const unregister = registerSandboxStop(stopParent);
+  let uncertain = false;
+  try {
+    if (!(await probe())) {
+      return outcome;
+    }
+  } catch {
+    uncertain = true;
+  } finally {
+    unregister();
+  }
+  if (session.requestCancelled || session.cancellationRequested) {
+    if ((await stopParent()).status === "stopped") {
+      return outcome;
+    }
+    // Keep a retryable process handle when parent cleanup could not confirm extinction.
+    uncertain = true;
+  }
+  const group = adoptSandboxGroup(session, probe, terminate, handOff());
+  const note = uncertain
+    ? "Sandbox processes may still be running"
+    : "Sandbox processes still running";
+  return withNote(
+    session,
+    outcome,
+    warnings,
+    `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`,
+  );
 }
 
 export async function settleHostExecDescendants(

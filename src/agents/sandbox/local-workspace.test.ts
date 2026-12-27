@@ -71,6 +71,32 @@ function createLocalSandbox(
   return { backend, bridge, bind };
 }
 
+it("guards managed sandbox survivor checks with the projection lease", async () => {
+  const probe = vi.fn(async () => true);
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      hasSurvivors: probe,
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  let current = true;
+  bind({
+    provision: async (run) => {
+      if (!current) {
+        throw new Error("stale projection");
+      }
+      return await run();
+    },
+  });
+  const cleanup = backend.prepareProcessCleanup!({});
+  await expect(cleanup.hasSurvivors!()).resolves.toBe(true);
+  current = false;
+  await expect(cleanup.hasSurvivors!()).rejects.toThrow("stale projection");
+  expect(probe).toHaveBeenCalledOnce();
+});
+
 const finalization = (status: "completed" | "failed", token: unknown) => ({
   status,
   exitCode: status === "completed" ? 0 : null,

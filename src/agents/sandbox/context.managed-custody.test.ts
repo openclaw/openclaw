@@ -166,6 +166,10 @@ it.skipIf(process.platform === "win32")(
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
       protectRuntimeScope: async () => {},
+      retainCleanup: () => {
+        throw new Error("Unexpected cleanup lease");
+      },
+      probeCleanup: async (callback) => callback(),
       retain: () => {
         throw new Error("Unexpected retain");
       },
@@ -230,6 +234,8 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       workspaceCwd: workspaceDir,
       assertCurrent,
       protectRuntimeScope: async () => {},
+      retainCleanup: unexpected,
+      probeCleanup: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,

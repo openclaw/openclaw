@@ -188,13 +188,31 @@ export async function forgetReleasedProcesses(scopeKey: string): Promise<Release
   return handedOff;
 }
 
+const sandboxStops = resolveGlobalSingleton(
+  Symbol.for("openclaw.releasedSandboxGroups"),
+  () => new Set<() => Promise<StopOutcome>>(),
+);
+
+export function registerSandboxStop(stop: () => Promise<StopOutcome>) {
+  sandboxStops.add(stop);
+  return () => sandboxStops.delete(stop);
+}
+
 export async function stopReleasedProcesses(): Promise<void> {
   const entries = [...state.adopted];
-  const outcomes = await Promise.all(entries.map(stopEntry));
+  const [outcomes, sandboxOutcomes] = await Promise.all([
+    Promise.all(entries.map(stopEntry)),
+    Promise.all([...sandboxStops].map((stop) => stop())),
+  ]);
   const unconfirmed = entries.flatMap((entry, index) => {
     const outcome = outcomes[index]!;
     return outcome.status === "uncertain" ? [`pid ${entry.pid} (${outcome.reason})`] : [];
   });
+  for (const outcome of sandboxOutcomes) {
+    if (outcome.status === "uncertain") {
+      unconfirmed.push(`sandbox group (${outcome.reason})`);
+    }
+  }
   if (unconfirmed.length > 0) {
     const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
     warnProcessSupervisorFailure(

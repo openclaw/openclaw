@@ -21,12 +21,28 @@ export function createSandboxProcessCleanup(
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
 ): {
   env: Record<string, string>;
+  hasSurvivors?: () => Promise<boolean>;
   terminate: () => Promise<void>;
   interrupt: (timeoutMs: number) => Promise<boolean>;
 } {
   const marker = randomUUID();
   return {
     env: { ...env, [SANDBOX_EXEC_MARKER]: marker },
+    hasSurvivors: async () => {
+      const result = await runTermination({
+        script: `${SANDBOX_REMOTE_FIND_OWNED_PIDS}\nowned="$(find_owned_pids "$1")"\n[ -z "$owned" ] || exit ${SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE}`,
+        args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
+        allowFailure: true,
+        signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
+      });
+      if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
+        return true;
+      }
+      if (result.code !== 0) {
+        throw new Error("Could not check sandbox process completion");
+      }
+      return false;
+    },
     interrupt: async (timeoutMs) => {
       const result = await runShellCommand({
         script: `${SANDBOX_REMOTE_FIND_OWNED_PIDS}\nowned="$(find_owned_pids "$1")"\n[ -n "$owned" ] || exit ${SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE}\nkill -INT $owned 2>/dev/null || true`,

@@ -1,9 +1,10 @@
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
+import { stopReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
@@ -16,6 +17,7 @@ import {
   deleteSession,
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
+  listRunningSessions,
   markBackgrounded,
   waitForExecScope,
 } from "./bash-process-registry.js";
@@ -379,6 +381,127 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
     expect(session?.[field], field).toBeUndefined();
   }
 }
+
+it.each([
+  "empty",
+  "stop",
+  "shutdown",
+  "cancel during probe",
+  "shutdown during probe",
+  "retry",
+  "early retry",
+  "kill",
+  "overlap",
+])("sandbox launcher exit: %s", async (mode) => {
+  const release = vi.fn();
+  const retainSurvivors = vi.fn(() => release);
+  const retry = mode === "retry" || mode === "early retry";
+  const survives = retry || ["stop", "shutdown", "kill", "overlap"].includes(mode);
+  const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
+  const terminate = vi.fn(async () => {});
+
+  if (retry) {
+    terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
+  }
+  await withExecRequestTurn({ identity }, async () => {
+    const stop = captureExecRequestCancellation(identity);
+    const probe = vi.fn(async () => {
+      if (mode === "cancel during probe") {
+        stop.cancel();
+      } else if (mode === "shutdown during probe" || mode === "retry") {
+        await stopReleasedProcesses();
+      }
+      return mode !== "empty";
+    });
+    if (mode === "overlap") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+    queueRun(
+      async () =>
+        createRunExit(
+          mode === "early retry" ? { reason: "manual-cancel", exitCode: null } : { exitCode: 0 },
+        ),
+      "",
+      (input) => {
+        if (mode === "early retry") {
+          input.onCancel?.("manual-cancel");
+        }
+        return {};
+      },
+    );
+    const warnings: string[] = [];
+    const run = await runTestExecProcess({
+      scopeKey: "sandbox-handoff",
+      requestOwners: captureExecRequestOwners(identity),
+      warnings,
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate,
+          hasSurvivors: probe,
+          retainSurvivors,
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    await run.promise;
+    expect(probe).toHaveBeenCalledOnce();
+    const groups = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
+    expect(groups).toHaveLength(survives ? 1 : 0);
+    expect(retainSurvivors).toHaveBeenCalledTimes(survives ? 1 : 0);
+    expect(release).not.toHaveBeenCalled();
+    if (mode === "cancel during probe" || mode === "shutdown during probe") {
+      await stop.settle();
+      expect(terminate).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(terminate).toHaveBeenCalledTimes(retry ? 1 : 0);
+    if (survives) {
+      expect(warnings.join(" ")).toContain(groups[0]!.id);
+      const captured = groups[0]!.adopted!.stop;
+      if (mode === "kill" || retry) {
+        await createProcessTool({ scopeKey: "sandbox-handoff" }).execute("kill-group", {
+          action: "kill",
+          sessionId: groups[0]!.id,
+        });
+      } else if (mode === "overlap") {
+        const pending = createDeferred<boolean>();
+        const cleanup = createDeferred();
+        probe.mockReturnValueOnce(pending.promise);
+        terminate.mockReturnValueOnce(cleanup.promise);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(probe).toHaveBeenCalledTimes(2);
+        const stopping = captured();
+        pending.resolve(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getFinishedSession(groups[0]!.id)).toBeUndefined();
+        cleanup.resolve();
+        await stopping;
+      } else if (mode === "shutdown") {
+        await stopReleasedProcesses();
+      } else {
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+      }
+      expect(getFinishedSession(groups[0]!.id)).toBeDefined();
+      expect(release).toHaveBeenCalledOnce();
+      expect(await captured()).toEqual({ status: "stopped" });
+      expect(terminate).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(getFinishedSession(groups[0]!.id)).toBeDefined();
+    }
+  });
+});
 
 it.each([
   ["manual-cancel", false, false, "none"],

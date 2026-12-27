@@ -4,7 +4,11 @@ import {
   retainExecRequestProcess,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
-import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
+import {
+  adoptReleasedProcess,
+  registerSandboxStop,
+  type StopOutcome,
+} from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createProcessSessionId } from "./bash-process-id.js";
@@ -65,7 +69,11 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
   return command ? `pid ${pid} (${command})` : `pid ${pid}`;
 }
 
-function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+function adoptSurvivor(
+  parent: ProcessSession,
+  survivor: { pid?: number; command?: string },
+  attach: (onExit: () => void) => { stop: () => Promise<StopOutcome> } | undefined,
+) {
   const requestOwners = readExecRequestOwners(parent);
   const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
@@ -107,7 +115,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
       session.adopted!.stop().then(() => {}),
     );
   };
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
+  const adopted = attach(() => {
     signal?.removeEventListener("abort", cancel);
     session.cleanupUncertain = false;
     markExited(
@@ -131,7 +139,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
           appendOutput(
             session,
             "stderr",
-            `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
+            `\nOpenClaw could not confirm that ${survivor.pid === undefined ? "sandbox processes" : `pid ${survivor.pid}`} stopped: ${outcome.reason}. It may still be running.\n`,
           );
         }
         return outcome;
@@ -152,7 +160,9 @@ export function adoptExecSurvivors(
   survivors: readonly ReleasedProcess[],
 ): string[] {
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor);
+    const session = adoptSurvivor(parent, survivor, (exit) =>
+      adoptReleasedProcess(parent.scopeKey ?? "", survivor, exit),
+    );
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
   return adopted.length > 0
@@ -160,4 +170,62 @@ export function adoptExecSurvivors(
         `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
       ]
     : [];
+}
+
+export function adoptSandboxGroup(
+  parent: ProcessSession,
+  probe: () => Promise<boolean>,
+  terminate: () => Promise<void>,
+  release?: () => void,
+) {
+  const group = adoptSurvivor(parent, { command: parent.command }, (onExit) => {
+    let done = false;
+    let stopping = false;
+    let delay = 2000;
+    let timer: NodeJS.Timeout;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        unregister();
+        clearTimeout(timer);
+        try {
+          release?.();
+        } finally {
+          onExit();
+        }
+      }
+    };
+    const check = async () => {
+      if (!(await probe().catch(() => true)) && !stopping) {
+        finish();
+      } else if (!done) {
+        delay = Math.min(30000, delay * 2);
+        timer = setTimeout(() => {
+          void check();
+        }, delay).unref();
+      }
+    };
+    timer = setTimeout(() => {
+      void check();
+    }, delay).unref();
+    return {
+      async stop() {
+        if (done) {
+          return { status: "stopped" };
+        }
+        stopping = true;
+        try {
+          await terminate();
+          finish();
+          return { status: "stopped" };
+        } catch {
+          return { status: "uncertain", reason: "sandbox cleanup failed" };
+        } finally {
+          stopping = false;
+        }
+      },
+    };
+  })!;
+  const unregister = registerSandboxStop(group.adopted!.stop);
+  return group;
 }

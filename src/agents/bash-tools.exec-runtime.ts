@@ -51,7 +51,10 @@ import {
   resolveProcessCleanupMs,
   waitForExecSession,
 } from "./bash-process-registry.js";
-import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
+import {
+  settleHostExecDescendants,
+  settleSandboxDescendants,
+} from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
@@ -435,6 +438,8 @@ export async function runExecProcess({
   let assertSandboxCurrent: (() => void) | undefined;
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
+  let retainSandboxGroup: (() => () => void) | undefined;
+  let probeSandboxProcess: (() => Promise<boolean>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
@@ -485,6 +490,34 @@ export async function runExecProcess({
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
+      }
+      // A failed early stop still needs an owner until extinction is confirmed.
+      const earlyTermination = sandboxTermination ? await sandboxTermination : undefined;
+      if (
+        !session.independentService &&
+        (earlyTermination || (!sandboxTermination && outcome.exitReason === "exit")) &&
+        probeSandboxProcess &&
+        terminateSandboxProcess
+      ) {
+        finalOutcome = await settleSandboxDescendants(
+          session,
+          outcome,
+          opts.warnings,
+          probeSandboxProcess,
+          terminateSandboxProcess,
+          async () => {
+            session.requestCancelled = true;
+            beginSandboxTermination();
+            return (await sandboxTermination)
+              ? { status: "uncertain", reason: "sandbox cleanup failed" }
+              : { status: "stopped" };
+          },
+          () => {
+            const release = retainSandboxGroup?.();
+            terminateSandboxProcess = undefined;
+            return release;
+          },
+        );
       }
       await sandboxTermination;
       const [artifacts] = await Promise.allSettled([
@@ -551,6 +584,8 @@ export async function runExecProcess({
       }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
+      retainSandboxGroup = cleanup?.retainSurvivors?.bind(cleanup);
+      probeSandboxProcess = cleanup?.hasSurvivors?.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,

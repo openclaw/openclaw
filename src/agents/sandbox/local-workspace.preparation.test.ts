@@ -98,10 +98,14 @@ it("protects managed preparation and retained cleanup from pruning", async () =>
     sessionKey: fixture.owner.sessionKey,
     sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
   });
-  const release = workspace!.retain();
+  const releaseExec = workspace!.retain();
   await workspace!.protectRuntimeScope("synthetic-scope");
   workspace![Symbol.dispose]();
+  const release = workspace!.retainCleanup();
+  releaseExec();
   try {
+    expect(() => workspace!.assertCurrent()).toThrow("released");
+    await expect(workspace!.probeCleanup(async () => false)).resolves.toBe(false);
     await prune();
     await withSandboxRuntimePrune({ sessionKey: "synthetic-scope" }, remove);
     expect(remove).not.toHaveBeenCalled();
