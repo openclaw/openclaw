@@ -187,7 +187,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (options?.withheldReason) {
         context.returnTextToEditor(
           autoMessage,
-          `initial message not sent — ${options.withheldReason}; choose a chat and resend`,
+          `message not sent — ${options.withheldReason}; it's in this chat's input box`,
         );
       } else if (
         (options?.history && !(await options.history).loaded) ||

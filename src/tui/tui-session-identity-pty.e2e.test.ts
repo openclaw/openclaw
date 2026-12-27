@@ -479,7 +479,7 @@ it.for([
     const stateDir = tempDirs.make("openclaw-tui-deleted-launch-");
     const initialMessage = "launch only for the deleted chat";
     const notice =
-      "initial message not sent — remembered chat no longer available; choose a chat and resend";
+      "message not sent — remembered chat no longer available; it's in this chat's input box";
     await seedRememberedSession(stateDir, "agent:main:deleted-target");
     const fixture = await sessionFixture(stateDir, {
       OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
@@ -499,7 +499,9 @@ it.for([
         (entry) => entry.method === "sendChat",
         1,
       );
-      expect(markerSends(sent, initialMessage)).toHaveLength(1);
+      expect(markerSends(sent, initialMessage)).toMatchObject([
+        { payload: { sessionKey: "main" } },
+      ]);
     });
   },
 );
@@ -520,7 +522,7 @@ it("keeps the launch message in the input box when the remembered chat is damage
   await withFixture(fixture, async () => {
     await fixture.write(draft);
     await fixture.containing(
-      "initial message not sent — remembered chat could not be read; choose a chat and resend",
+      "message not sent — remembered chat could not be read; it's in this chat's input box",
       "session main",
     );
     await fixture.containing("local ready", initialMessage, draft);
@@ -529,7 +531,9 @@ it("keeps the launch message in the input box when the remembered chat is damage
     ).toEqual([]);
     await fixture.write("\r");
     const sent = await waitForLogCount(fixture, signal, (entry) => entry.method === "sendChat", 1);
-    expect(markerSends(sent, `${initialMessage}\n${draft}`)).toHaveLength(1);
+    expect(markerSends(sent, `${initialMessage}\n${draft}`)).toMatchObject([
+      { payload: { sessionKey: "main" } },
+    ]);
   });
 }, 65_000);
 it.for([

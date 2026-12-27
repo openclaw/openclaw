@@ -2544,9 +2544,9 @@ async function runConfiguredTui(
         }
       }
       if (startupSubmitQueue.hasPending()) {
-        if (!historyResult.loaded || sessionRestore.pending || sessionRestore.withheldReason) {
+        if (!historyResult.loaded || sessionRestore.pending) {
           restoreQueuedStartupSubmit(
-            sessionRestore.pending || sessionRestore.withheldReason
+            sessionRestore.pending
               ? "session changed during startup — queued message restored to editor"
               : "session history not ready — queued message restored to editor",
           );
