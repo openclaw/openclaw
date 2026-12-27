@@ -332,24 +332,45 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
   return merged;
 }
 
-export function hasOnlyFieldDeclarations(schema: Record<string, unknown>): boolean {
-  return Object.keys(schema).every(
-    (key) =>
-      key === "type" || key === "properties" || key === "required" || SCHEMA_ANNOTATIONS.has(key),
+function isFieldDeclaration(key: string): boolean {
+  return (
+    key === "type" || key === "properties" || key === "required" || SCHEMA_ANNOTATIONS.has(key)
   );
 }
 
-// A closed definition can evaluate names through a plain allOf. Move only
-// compatible field declarations into the same object before provider filtering.
+export function hasOnlyFieldDeclarations(schema: Record<string, unknown>): boolean {
+  return Object.keys(schema).every(isFieldDeclaration);
+}
+
+function* allOfMembers(parts: unknown[]): Generator {
+  for (const part of parts) {
+    if (isSchemaRecord(part) && Array.isArray(part.allOf) && Object.keys(part).length === 1) {
+      yield* allOfMembers(part.allOf);
+    } else {
+      yield part;
+    }
+  }
+}
+
+// Make plain field and tuple declarations visible before provider filtering.
+// Reapply the outer limits only after all the declarations are combined.
 function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, unknown> {
-  if (!("unevaluatedProperties" in schema) || !Array.isArray(schema.allOf)) {
+  if (
+    !Array.isArray(schema.allOf) ||
+    !("unevaluatedProperties" in schema || "unevaluatedItems" in schema)
+  ) {
     return schema;
   }
-  const { allOf, unevaluatedProperties, ...base } = schema;
+  const { allOf, unevaluatedProperties, unevaluatedItems, ...base } = schema;
   let visible = base;
   const remaining: unknown[] = [];
-  for (const part of allOf) {
-    if (!isSchemaRecord(part) || !hasOnlyFieldDeclarations(part)) {
+  for (const part of allOfMembers(allOf)) {
+    if (
+      !isSchemaRecord(part) ||
+      !Object.keys(part).every(
+        (key) => isFieldDeclaration(key) || key === "patternProperties" || key === "prefixItems",
+      )
+    ) {
       remaining.push(part);
       continue;
     }
@@ -372,7 +393,12 @@ function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, 
   if (visible === base) {
     return schema;
   }
-  return { ...visible, ...(remaining.length ? { allOf: remaining } : {}), unevaluatedProperties };
+  return {
+    ...visible,
+    ...(remaining.length ? { allOf: remaining } : {}),
+    ...(unevaluatedProperties !== undefined ? { unevaluatedProperties } : {}),
+    ...(unevaluatedItems !== undefined ? { unevaluatedItems } : {}),
+  };
 }
 
 function isScopeKeyword(key: string): boolean {
@@ -436,11 +462,31 @@ export function intersectToolSchemas(
     reference.nullable === true || constraints.nullable === true
       ? applyOpenApiNullable(reference)
       : reference;
-  const siblings = constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints;
   const target = exposeEvaluatedFields(normalized);
+  const siblings = exposeEvaluatedFields(
+    constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints,
+  );
   const flat = flattenRefSiblings(target, siblings);
   if (flat) {
     return flat;
+  }
+  if (
+    ("unevaluatedItems" in target && "unevaluatedProperties" in siblings) ||
+    ("unevaluatedProperties" in target && "unevaluatedItems" in siblings)
+  ) {
+    // A single positive branch preserves the definition's annotations
+    // without letting sibling fields or indices open its closed scope.
+    const scoped = { ...siblings };
+    copySchemaMeta(target, scoped);
+    copySchemaMeta(siblings, scoped);
+    if (!("anyOf" in siblings)) {
+      scoped.anyOf = [target];
+    } else if (!("oneOf" in siblings)) {
+      scoped.oneOf = [target];
+    } else {
+      scoped.allOf = [target, ...(Array.isArray(siblings.allOf) ? siblings.allOf : [])];
+    }
+    return scoped;
   }
 
   const result = { ...target };

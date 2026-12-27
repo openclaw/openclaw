@@ -595,6 +595,73 @@ it("resolves identical reference fragments in different schema resources", () =>
   expect(validator.Check({ billing: { code: "xx" } })).toBe(false);
 });
 
+it("keeps fields evaluated by sibling allOf when the reference closes array items", () => {
+  const city = { type: "string" };
+  const schema = {
+    ...required({
+      weather: {
+        ...reference("place"),
+        allOf: [{ properties: { city } }],
+        unevaluatedProperties: false,
+      },
+    }),
+    $defs: { place: { type: ["object", "array"], unevaluatedItems: false } },
+  };
+  for (const unsupportedToolSchemaKeywords of [[], ["allOf"]]) {
+    const parameters = normalize(schema, { modelCompat: { unsupportedToolSchemaKeywords } });
+    const input = { weather: { city: "Oslo" } };
+    expect(validate(parameters, input)).toEqual(input);
+    const validator = Compile(parameters);
+    expect(validator.Check({ weather: { city: 1 } })).toBe(false);
+    expect(validator.Check({ weather: { other: "Oslo" } })).toBe(false);
+    expect(validator.Check({ weather: [] })).toBe(true);
+    expect(validator.Check({ weather: ["C"] })).toBe(false);
+    expect(parameters).toHaveProperty("properties.weather.properties.city", city);
+  }
+});
+
+it("keeps a tuple declared by sibling allOf when the reference limits object fields", () => {
+  const text = { type: "string" };
+  const schema = {
+    ...required({
+      values: {
+        ...reference("list"),
+        allOf: [{ prefixItems: [text] }],
+        unevaluatedItems: false,
+      },
+    }),
+    $defs: { list: { type: ["object", "array"], unevaluatedProperties: text } },
+  };
+  for (const unsupportedToolSchemaKeywords of [[], ["allOf"]]) {
+    const parameters = normalize(schema, { modelCompat: { unsupportedToolSchemaKeywords } });
+    const validator = Compile(parameters);
+    expect(validator.Check({ values: ["C"] })).toBe(true);
+    expect(validator.Check({ values: ["C", "F"] })).toBe(false);
+    expect(validator.Check({ values: { extra: 1 } })).toBe(false);
+    expect(parameters).toHaveProperty("properties.values.prefixItems", [text]);
+  }
+});
+
+it("does not open a referenced array while evaluating object fields in a sibling branch", () => {
+  const text = { type: "string" };
+  const parameters = normalize({
+    ...required({
+      weather: {
+        ...reference("place"),
+        anyOf: [{}, { properties: { city: text }, prefixItems: [text] }],
+        unevaluatedProperties: false,
+      },
+    }),
+    $defs: {
+      place: { type: ["object", "array"], properties: { country: text }, unevaluatedItems: false },
+    },
+  });
+  const input = { weather: { city: "Oslo", country: "NO" } };
+  expect(validate(parameters, input)).toEqual(input);
+  expect(() => validate(parameters, { weather: { other: "Oslo" } })).toThrow();
+  expect(() => validate(parameters, { weather: ["C"] })).toThrow();
+});
+
 it("tracks evaluated object keys independently of array items across a reference", () => {
   const input = { type: ["object", "array"] };
   const text = { type: "string" };
