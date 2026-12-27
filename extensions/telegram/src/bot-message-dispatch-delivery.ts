@@ -8,7 +8,6 @@ import {
   deriveDurableFinalDeliveryRequirements,
   preserveReplyPayloadMediaSelection,
   resolveTranscriptBackedChannelFinalText,
-  selectLongerFinalText,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import {
@@ -694,10 +693,9 @@ export function createDeliveryState(
         allowWebAppButtons:
           resolveTelegramTargetChatType(String(getTurn().context.chatId)) === "direct",
       }),
-    resolveFinalPayloadCandidate: async ({ finalText, payload, candidateTexts }) => {
+    resolveFinalPayloadCandidate: async ({ finalText, payload }) => {
       const turn = getTurn();
       const transcriptFinal = await turn.resolveCurrentTurnTranscriptFinal();
-      const previewText = selectLongerFinalText({ finalText, candidateTexts });
       const selectedText = await resolveTranscriptBackedChannelFinalText({
         payload,
         finalText,
@@ -706,12 +704,7 @@ export function createDeliveryState(
       if (selectedText === finalText) {
         return undefined;
       }
-      const recovered = recoverFinalPayload(turn, payload, selectedText, transcriptFinal);
-      return recovered &&
-        previewText &&
-        previewText.length > (recovered.text ?? "").trimEnd().length
-        ? applyTextToPayload(recovered, previewText)
-        : recovered;
+      return recoverFinalPayload(turn, payload, selectedText, transcriptFinal);
     },
     log: logVerbose,
     markDelivered: deliveryState.markDelivered,

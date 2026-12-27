@@ -82,7 +82,6 @@ type CreateLaneTextDelivererParams = {
     finalText: string;
     laneName: LaneName;
     payload: ReplyPayload;
-    candidateTexts: readonly (string | undefined)[];
   }) => Promise<ReplyPayload | undefined> | ReplyPayload | undefined;
   resolveFinalPresentationText?: (params: {
     payload: ReplyPayload;
@@ -166,14 +165,24 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       streamedErrorDraftText =
         existing && !existing.endsWith(notice) ? `${existing}\n\n${notice}` : existing || notice;
     }
-    const previewCandidateTexts = () => {
+    const previewCandidate = (finalText: string) => {
       const clipped = lane.stream?.currentMessageSnapshot()?.clippedFrom;
       const settled = clipped?.sourceText ?? lane.stream?.lastDeliveredText();
       const partial = lane.lastPartialText;
-      // A plain prefix can differ from its Markdown source. Never recover a final from that prefix.
-      return settled && partial.startsWith(settled)
-        ? [partial, clipped?.plainText]
-        : [settled, partial, clipped?.plainText];
+      const source = selectLongerFinalText({
+        finalText,
+        candidateTexts: settled && partial.startsWith(settled) ? [partial] : [settled, partial],
+      });
+      if (source) {
+        return { source, match: source };
+      }
+      // A plain prefix can identify a Markdown answer, but parsing the projection
+      // again would turn literal punctuation inside code into formatting.
+      if (!clipped?.plainText) {
+        return undefined;
+      }
+      const rendered = selectLongerFinalText({ finalText, candidateTexts: [clipped.plainText] });
+      return rendered ? { source: clipped.sourceText, match: rendered } : undefined;
     };
     const recoveryText = streamedErrorDraftText ?? text;
     const canRecoverFromTextPreview =
@@ -200,14 +209,17 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             finalText: recoveryText,
             laneName,
             payload,
-            candidateTexts: previewCandidateTexts(),
           });
           return candidate?.text;
         },
       });
       if (candidate) {
-        payload = candidate;
-        text = candidate.text ?? "";
+        const preview = previewCandidate(recoveryText);
+        payload =
+          preview && preview.match.length > (candidate.text ?? "").trimEnd().length
+            ? applyTextToPayload(candidate, preview.source)
+            : candidate;
+        text = payload.text ?? "";
         reply = resolveSendableOutboundReplyParts(payload, { text });
         streamedErrorDraftText = streamedErrorDraftText === undefined ? undefined : text;
       }
@@ -238,17 +250,18 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       }
 
       const finalText = previewInput.trimEnd();
-      const recoveredText = isDurableFinal
+      const preview =
+        isDurableFinal && isPotentialTruncatedFinal(finalText)
+          ? previewCandidate(finalText)
+          : undefined;
+      const matchedText = preview
         ? await resolveTranscriptBackedChannelFinalText({
             payload,
             finalText,
-            resolveCandidateText: async () =>
-              selectLongerFinalText({
-                finalText,
-                candidateTexts: previewCandidateTexts(),
-              }),
+            resolveCandidateText: async () => preview.match,
           })
         : finalText;
+      const recoveredText = preview && matchedText === preview.match ? preview.source : finalText;
       if (recoveredText !== finalText && !allowErrorPayload) {
         // A failed final edit must fall back with the same answer we tried to show.
         text = recoveredText;

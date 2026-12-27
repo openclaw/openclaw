@@ -162,14 +162,23 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     { kind: "full", replyToMode: "off" },
     { kind: "ellipsized", replyToMode: "first" },
     { kind: "Markdown", replyToMode: "batched" },
+    { kind: "rendered prefix", replyToMode: "first" },
   ] as const)(
     "delivers the entire $kind answer after a clipped plain preview",
     async ({ kind, replyToMode }) => {
       const context = http.createContext();
+      const prefix = "a".repeat(80);
       const firstText =
-        kind === "Markdown" ? `${"a".repeat(100)} **bold** ${"a".repeat(4894)}` : "a".repeat(5000);
+        kind === "rendered prefix"
+          ? `**${prefix}** ${"b".repeat(120)} \`**value**\` ${"c".repeat(4800)}`
+          : kind === "Markdown"
+            ? `${"a".repeat(100)} **bold** ${"a".repeat(4894)}`
+            : "a".repeat(5000);
       const finalText = `${firstText}b`;
-      const rendered = finalText.replace("**bold**", "bold");
+      const rendered =
+        kind === "rendered prefix"
+          ? `${prefix} ${"b".repeat(120)} **value** ${"c".repeat(4800)}b`
+          : finalText.replace("**bold**", "bold");
       const previewText = rendered.slice(0, 4000);
       const rejections: string[] = [];
       let previewId: number | undefined;
@@ -204,11 +213,15 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           );
           expect(http.texts()).toEqual([previewText]);
           previewId = visibleMessages.keys().next().value;
+          await vi.waitFor(() =>
+            expect(liveTelegramStopButtons.has(`default:123:${previewId}`)).toBe(true),
+          );
 
           await options?.onPartialReply?.({ text: finalText });
           await waitForBotApiCall(
             (call) =>
               call.method === "editMessageText" &&
+              Number(call.fields.message_id) === previewId &&
               call.fields.text === previewText &&
               rejections.includes("message is not modified"),
           );
@@ -227,13 +240,20 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
               ? undefined
               : /^telegram sendRichMessage failed: .*400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID\)?$/u,
           finalReply: {
-            text: kind === "full" ? finalText : `${"a".repeat(80)}…`,
+            text: kind === "full" ? finalText : `${prefix}…`,
             replyToCurrent: replyToMode !== "off",
           },
         },
       );
       expect(previewId).toBeDefined();
       expect(rejections).toContain("message is too long");
+      expect(
+        http
+          .callsFor("editMessageText")
+          .some(
+            ({ fields }) => Number(fields.message_id) === previewId && fields.text === rendered,
+          ),
+      ).toBe(true);
       expect(http.texts()).toEqual([previewText, rendered.slice(previewText.length)]);
       const target = replyToMode === "off" ? undefined : context.msg.message_id;
       expect(sends().map((call) => telegramReplyId(call.fields))).toEqual([
@@ -246,6 +266,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       );
       expect(retiredAt).toBeGreaterThan(acceptedCalls.indexOf(sends()[2]!));
       expect(visibleMessages.has(previewId!)).toBe(false);
+      expect(liveTelegramStopButtons.size).toBe(0);
     },
   );
 

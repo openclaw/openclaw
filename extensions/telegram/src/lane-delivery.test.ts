@@ -38,6 +38,35 @@ describe("createLaneTextDeliverer", () => {
     expect(harness.answer?.lastDeliveredText()).toBe("answer");
   });
 
+  it.each(["shorter", "longer"] as const)(
+    "compares the rendered match with a %s transcript and preserves its payload",
+    async (length) => {
+      const prefix = "a".repeat(80);
+      const sourceText = `**${prefix}** ${"b".repeat(120)} \`**value**\``;
+      const plainText = `${prefix} ${"b".repeat(120)} **value**`;
+      const transcript = length === "shorter" ? plainText.slice(0, 150) : `${plainText}!`;
+      const answer = createTestDraftStream({ messageId: 999 });
+      answer.update(prefix);
+      answer.currentMessageSnapshot.mockReturnValue({
+        text: prefix,
+        sourceText: prefix,
+        clippedFrom: { sourceText, plainText },
+      });
+      const harness = createHarness({
+        answerStream: answer,
+        resolveFinalPayloadCandidate: () => ({ text: transcript, mediaUrl: photoPayload.mediaUrl }),
+      });
+      harness.lanes.answer.hasStreamedMessage = true;
+      harness.lanes.answer.lastPartialText = sourceText;
+      await deliver(harness, `${prefix}…`);
+      expect(answer.lastDeliveredText()).toBe(length === "shorter" ? sourceText : transcript);
+      expect(harness.sendPayload).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaUrl: photoPayload.mediaUrl }),
+        expect.anything(),
+      );
+    },
+  );
+
   it("preserves a finalized preview receipt when the final history write fails", async () => {
     const harness = createHarness({ answerMessageId: 999 });
     const historyFailure = new Error("retained Telegram history write failed");
