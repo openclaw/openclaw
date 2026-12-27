@@ -5,6 +5,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   buildFileEntry,
   ensureMemoryIndexSchema,
+  listMemoryFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
@@ -67,6 +68,38 @@ it("skips unsupported paths before inspection and validates supported files afte
     "Skipped disguised.jpg (unsupported media format: image/webp).",
   ]);
   await expect(scan(jpeg)).rejects.toBe(unreadable);
+});
+
+it("skips an explicitly selected unsupported dotfile without reading it", async () => {
+  const { workspaceDir } = await fixture(false);
+  const dir = path.join(workspaceDir, "media");
+  await fs.mkdir(dir);
+  const webp = path.join(dir, ".webp");
+  const jpeg = path.join(dir, ".jpg");
+  await fs.writeFile(webp, "");
+  await fs.writeFile(jpeg, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+  const result = await resolveMemorySourceFileEntries({
+    workspaceDir,
+    settings: {
+      extraPaths: [{ path: webp }, { path: jpeg }],
+      mediaMimeTypes: ["image/jpeg"],
+      multimodal: { enabled: true, modalities: ["image"], maxFileBytes: 1024 },
+    },
+    concurrency: 1,
+    files: {
+      listFiles: listMemoryFiles,
+      inspectFile: async (file, ...args) => {
+        if (file === webp) {
+          throw new Error("unsupported dotfile opened");
+        }
+        return buildFileEntry(file, ...args);
+      },
+    },
+  });
+  expect(result.entries.map((entry) => entry.path)).toEqual(["media/.jpg"]);
+  expect(result.skippedMedia).toEqual([
+    "Skipped media/.webp (unsupported media format: image/webp).",
+  ]);
 });
 
 it("stops dispatching file inspections after discovery is cancelled", async () => {

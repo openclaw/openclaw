@@ -73,7 +73,8 @@ export async function resolveMemorySourceFileEntries(params: {
         if (!classifyMemoryMultimodalPath(file, params.settings.multimodal)) {
           return true;
         }
-        const mimeType = mimeTypeFromFilePath(file);
+        // Discovery matches suffixes even for dotfiles like ".webp", where extname is empty.
+        const mimeType = mimeTypeFromFilePath(`media-${path.basename(file).trimEnd()}`);
         if (!mimeType || mediaMimeTypes.includes(mimeType)) {
           return true;
         }
