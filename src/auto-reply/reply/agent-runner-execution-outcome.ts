@@ -398,11 +398,9 @@ export async function runAgentTurnWithOutcome(
   } catch (error) {
     eventExecution?.onFailed?.(error);
     if (!outcomeRecorded) {
-      outcomeRecorded = true;
       await recordAgentTurnExecutionOutcome(params, executionResult, { threw: true });
     }
     if (!eventTerminalRecorded) {
-      eventTerminalRecorded = true;
       await recordSessionEventTerminalOutcome(
         eventExecution,
         runId,
