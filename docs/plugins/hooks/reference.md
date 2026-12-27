@@ -185,6 +185,11 @@ The `heartbeatEventQueueSessionKey` context field is no longer supplied. Use
 A successful compaction emits `after_compaction` even when no history changes, with
 `compactedCount: 0`. Failed or aborted attempts do not emit it.
 
+`before_compaction` and `before_reset` can include `messages`, the conversation
+being compacted or reset. Only plugins with
+[conversation access](/plugins/hooks#permissions-and-scope) receive it; other
+plugins still get the hook without `messages`.
+
 `session_end.reason` is one of `new`, `reset`, `idle`, `daily`, `compaction`,
 `deleted`, `shutdown`, `restart`, or `unknown`. `session_start` has no reason
 field; it can include `resumedFrom`.
