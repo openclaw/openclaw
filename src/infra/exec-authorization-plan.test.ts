@@ -57,6 +57,11 @@ it.each([
     "-c",
     "echo $(case y in y) printf yes;; esac)",
   ]),
+  direct("bash -c '{ declare -a list=(\n  alpha\n  beta\n); true; }'", [
+    "bash",
+    "-c",
+    "{ declare -a list=(\n  alpha\n  beta\n); true; }",
+  ]),
   direct("bash -c 'if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi'", [
     "bash",
     "-c",
