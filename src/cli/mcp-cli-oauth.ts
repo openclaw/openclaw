@@ -5,6 +5,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import { mcpOAuthLoginCommand, operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import {
+  McpOAuthAttemptMissingError,
   McpOAuthClientConfigError,
   type McpOAuthLoginLifecycle,
 } from "../agents/mcp-oauth-provider.js";
@@ -97,7 +98,8 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             await loginMcpServer({ ...opts, name, config, server, owner, fail });
           } catch (error) {
             const refusal =
-              error instanceof McpOAuthClientConfigError
+              error instanceof McpOAuthClientConfigError ||
+              error instanceof McpOAuthAttemptMissingError
                 ? error
                 : findMcpOAuthTransportError(error);
             if (refusal) {

@@ -24,6 +24,7 @@ import {
   configuredMcpOAuthClient,
   createMcpOAuthClientProvider,
   isMcpOAuthDiscoveryStateForClient,
+  McpOAuthAttemptMissingError,
   McpOAuthClientConfigError,
   type McpOAuthConfig,
   type McpOAuthLoginLifecycle,
@@ -610,7 +611,9 @@ async function completeMcpOAuthAuthorizationUnderLease(
 ): Promise<"authorized"> {
   const authorizationCode = normalizeOptionalString(input.code);
   if (!authorizationCode) {
-    throw new Error("Missing MCP OAuth authorization code. Run the login flow again.");
+    throw new McpOAuthAttemptMissingError(
+      "Missing MCP OAuth authorization code. Run the login flow again.",
+    );
   }
   const storeKey = identity.storeKey;
   login?.assertCurrent();
@@ -623,7 +626,9 @@ async function completeMcpOAuthAuthorizationUnderLease(
     !store.redirectUrl ||
     !isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClient(config.oauth))
   ) {
-    throw new Error("Missing MCP OAuth authorization session. Run the login flow again.");
+    throw new McpOAuthAttemptMissingError(
+      "Missing MCP OAuth authorization session. Run the login flow again.",
+    );
   }
   if (!assertAdmitted && readMcpOAuthAttemptSession(store)) {
     const command = mcpOAuthLoginCommand(identity.serverName);

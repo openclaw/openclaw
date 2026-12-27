@@ -1346,11 +1346,8 @@ async function withRegisteredOfflineSignIn(
           (await fs.readFile(reads, "utf8").catch(() => "")).split("\n").length - 1,
         refusal: async (...args) => {
           error.mockClear();
-          const thrown = await cli.run(...args).then(
-            () => expect.fail("Expected a refusal"),
-            (reason: unknown) => reason,
-          );
-          return [formatErrorMessage(thrown), ...error.mock.calls.map(([line]) => line)].join("\n");
+          await expect(cli.run(...args)).rejects.toMatchObject({ code: 1 });
+          return error.mock.calls.map(([line]) => String(line)).join("\n");
         },
         signInUrl: () =>
           vi.waitFor(() => {

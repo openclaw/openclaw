@@ -52,6 +52,10 @@ export class McpOAuthClientConfigError extends Error {
   }
 }
 
+export class McpOAuthAttemptMissingError extends Error {
+  override name = "McpOAuthAttemptMissingError";
+}
+
 export function withConfiguredMcpOAuthAuthorizationServer(
   fetchFn: FetchLike,
   config: McpOAuthConfig | undefined,
