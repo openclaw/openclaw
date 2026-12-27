@@ -75,6 +75,7 @@ export async function attachNativeAudio(params: {
         headerMime: source.mime ?? facts[index]?.contentType,
         filePath: source.fileName,
       });
+      signal?.throwIfAborted();
       const clip = isNativeAudioMime(mime)
         ? { buffer: source.buffer, contentType: mime }
         : await transcodeAudioBufferForModel({

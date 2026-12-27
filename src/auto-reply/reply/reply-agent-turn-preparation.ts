@@ -28,6 +28,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import { admitNativeAudio } from "./admit-native-audio.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
@@ -393,6 +394,13 @@ export async function prepareReplyAgentTurn<TConfigured>(
         }
         assertAdmissionCurrent();
         Object.assign(queued, refresh?.edited);
+      }
+      if (queued.media?.some((fact) => fact.audioTurnOnly)) {
+        queued.media = admitNativeAudio(queued.media, config, {
+          Surface: queued.originatingChannel ?? run.messageProvider,
+          ChatType: queued.originatingChatType ?? run.chatType,
+          SessionKey: replySessionKey,
+        });
       }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
