@@ -737,7 +737,7 @@ fi
   );
 
   it.each([false, true])(
-    "surfaces captured npm-version support without changing JSON output (json=%s)",
+    "surfaces the captured npm-version reason and support without changing JSON output (json=%s)",
     (json) => {
       const root = tempDirs.make("openclaw-install-cli-version-failure-");
       const npm = join(root, "npm"),
@@ -754,7 +754,11 @@ fi
       );
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
-      expect(result.stderr).toBe(json ? "" : "Support: https://community.openclaw.ai/\n");
+      expect(result.stderr).toBe(
+        json
+          ? ""
+          : "ERROR: unable to determine npm version; no package changes were made\nSupport: https://community.openclaw.ai/\n",
+      );
       expect(existsSync(args)).toBe(false);
     },
   );
