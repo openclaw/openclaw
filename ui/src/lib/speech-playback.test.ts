@@ -7,7 +7,11 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../test-helpers/gateway-client.ts";
-import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "./speech-playback.ts";
+import {
+  GatewaySpeechPlayback,
+  resolveSpeechTextLimit,
+  type SpeechSegment,
+} from "./speech-playback.ts";
 
 const chunking = vi.hoisted(() => ({ loaded: false }));
 vi.mock("../../../packages/markdown-core/src/chunk-text.js", async (importOriginal) => {
@@ -146,6 +150,29 @@ it("uses the configured speech bound and stops before another chunk is requested
   await speaking;
   expect(request).toHaveBeenCalledTimes(1);
   expect(revokeUrl).toHaveBeenCalledOnce();
+});
+
+it("skips a streamed chunk that has nothing to say after the speech bound splits a row", async () => {
+  const request = createGatewayRequestMock(async () => speechResult);
+  const row = new ReadableStream<SpeechSegment>({
+    start(controller) {
+      controller.enqueue({ text: "| ---- | Drive |", signal: new AbortController().signal });
+      controller.close();
+    },
+  });
+  const speaking = player().speak(
+    createTestGatewayClient(request),
+    row,
+    "talk.speak",
+    () => true,
+    8,
+  );
+  await started.promise;
+  const spoken = () => request.mock.calls.map(([, params]) => params);
+  expect(spoken()).toEqual([{ text: "| Drive" }]);
+  expectDefined(audio[0], "speech element").dispatchEvent(new Event("ended"));
+  await speaking;
+  expect(spoken()).toEqual([{ text: "| Drive" }]);
 });
 
 it("releases a cancelled pending synthesis without playing its late result", async () => {
