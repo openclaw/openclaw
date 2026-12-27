@@ -2,7 +2,7 @@ import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { sourceSettlements } from "./session-controller.context.js";
 import {
-  isSettlingAfterClear,
+  operationDefersImplicitReset,
   type SessionEffectRef,
   type SessionEffectInterrupt,
 } from "./session-controller.contracts.js";
@@ -74,11 +74,11 @@ export function shouldDeferImplicitReset(
   if (!staleSessionId) {
     return false;
   }
-  if (active?.sessionId === staleSessionId && active.phase !== "queued") {
+  if (active && operationDefersImplicitReset(active, staleSessionId)) {
     return true;
   }
   for (const operation of selectedOperations([target])) {
-    if (operation.sessionId === staleSessionId && isSettlingAfterClear(operation)) {
+    if (operation !== active && operationDefersImplicitReset(operation, staleSessionId)) {
       return true;
     }
   }

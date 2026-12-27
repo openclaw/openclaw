@@ -575,6 +575,7 @@ describe("session controller executable pilot", () => {
       const sessionKey = `agent:main:pilot-delivery-${outcome}`;
       const alias = `${sessionKey}-alias`;
       const sessionId = "delivering-session";
+      const replacementId = "replacement-session";
       const storeScope = "pilot-store";
       const target = captureSessionTarget({ sessionKey, storeScope, aliases: [alias] });
       const lookup = captureSessionTarget({ sessionKey: alias, storeScope });
@@ -587,6 +588,11 @@ describe("session controller executable pilot", () => {
       const delivery = createDeferredCore();
       try {
         operation.setPhase("running");
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(true);
+        operation.updateSessionId(replacementId);
+        expect(operation.hasOwnedSessionId(sessionId)).toBe(true);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
         if (outcome === "failed") {
           operation.fail("run_failed", new Error("dispatch failed"));
         } else {
@@ -594,13 +600,15 @@ describe("session controller executable pilot", () => {
         }
         operation.completeWithAfterClearBarrier(delivery.promise);
         expect(operation.result?.kind).toBe(outcome);
-        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(true);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
       } finally {
         delivery.resolve();
         operation.complete();
         await operation.ownerSettlement;
       }
       expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+      expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(false);
     },
   );
 
