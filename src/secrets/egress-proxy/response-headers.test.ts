@@ -4,10 +4,8 @@ import { toForwardableResponseHeaders } from "./response-headers.js";
 const CJK_NAME = "附件_2026-09-21.log";
 const CJK_DISPOSITION =
   "attachment; filename=\"___2026-09-21.log\"; filename*=UTF-8''%E9%99%84%E4%BB%B6_2026-09-21.log";
-// IncomingMessage exposes received UTF-8 header bytes as latin1 characters.
 const received = (value: string) => Buffer.from(value, "utf8").toString("latin1");
 it("normalizes disposition variants while preserving opaque response headers", () => {
-  // Opaque validators such as ETag must retain their received bytes.
   const headers = {
     "content-length": "4",
     "set-cookie": ["a=1", "b=2"],

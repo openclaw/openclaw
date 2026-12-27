@@ -34,7 +34,6 @@ function isInsideMarkdownCode(
   return codeSpans.some(([start, end]) => index >= start && index < end);
 }
 
-/** Disclosure markup is structural only when it starts the current Markdown block line. */
 export function scanMarkdownDisclosureLine(
   line: string,
   codeSpans?: ReadonlyArray<readonly [number, number]>,
@@ -54,7 +53,6 @@ export function scanMarkdownDisclosureLine(
     ) {
       continue;
     }
-    // Unsupported spellings still belong to this line as literal text.
     tags.push({ end: start + match[0].length, kind: match[0].toLowerCase(), start });
   }
   return tags.length > 0 ? tags : null;
@@ -79,7 +77,6 @@ function pushInlineBlock(
   state.push(`${kind}_close`, tag, -1);
 }
 
-/** Share nesting decisions between rendered blocks and streaming-tail repair. */
 export function walkMarkdownDisclosureTags(
   tags: readonly MarkdownDisclosureTag[],
   stack: MarkdownDetailsFrame[],
@@ -108,7 +105,6 @@ export function walkMarkdownDisclosureTags(
       if (!frame || frame.hasSummary) {
         continue;
       }
-      // Search each candidate at most once, even with repeated unmatched openers.
       summaryClose = Math.max(summaryClose, index + 1);
       while (summaryClose < tags.length && tags[summaryClose]!.kind !== "</summary>") {
         summaryClose += 1;
@@ -135,7 +131,6 @@ function pushDisclosureLine(
 ): void {
   let cursor = 0;
   const flushText = (tag: MarkdownDisclosureTag, end = tag.end) => {
-    // Unaccepted tags stay in the literal span between structural events.
     pushInlineBlock(state, line.slice(cursor, tag.start), lineNumber);
     cursor = end;
   };
@@ -221,7 +216,6 @@ export function consumeMarkdownRawHtmlLine(
   return true;
 }
 
-/** Raw ownership ends at the native HTML token, including its enclosing container. */
 export function findMarkdownRawHtmlRanges(
   markdown: string,
   markdownParser: MarkdownIt,
@@ -261,9 +255,6 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
     alt: ["paragraph", "reference", "blockquote"],
   });
 
-  // CommonMark type-6/7 HTML blocks can absorb a later disclosure closer until
-  // the next blank line. Continue scanning those blocks while a disclosure is
-  // open, but leave raw HTML block types 1-5 entirely literal.
   markdownParser.core.ruler.after("block", "details_balance", (state) => {
     const output: DetailsToken[] = [];
     const stack: MarkdownDetailsFrame[] = [];
@@ -320,7 +311,6 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
       flushHtml();
     }
 
-    // Streaming can end with open details; balance only our structured tokens at EOF.
     while (stack.length > 0) {
       const token = new state.Token("details_close", "details", -1);
       token.block = true;
@@ -338,6 +328,43 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
       }
     }
     state.tokens = output;
+  });
+
+  markdownParser.core.ruler.after("inline", "summary_formatting", (state) => {
+    for (const [index, token] of state.tokens.entries()) {
+      if (token.type !== "inline" || state.tokens[index - 1]?.type !== "summary_open") {
+        continue;
+      }
+      const pending: DetailsToken[] = [];
+      for (const child of token.children ?? []) {
+        if (child.nesting === -1) {
+          while (pending.length && pending.at(-1)!.level > child.level) {
+            pending.pop();
+          }
+        }
+        const match =
+          child.type === "html_inline" && /^<(\/?)(strong|b|em|i|code)>$/i.exec(child.content);
+        if (!match) {
+          continue;
+        }
+        const name = match[2]!.toLowerCase();
+        if (!match[1]) {
+          pending.push(child);
+          continue;
+        }
+        const open = pending.at(-1);
+        if (!open || open.level !== child.level || open.content.toLowerCase() !== `<${name}>`) {
+          continue;
+        }
+        pending.pop();
+        const tag = name === "b" ? "strong" : name === "i" ? "em" : name;
+        open.type = tag + "_open";
+        open.tag = child.tag = tag;
+        open.nesting = 1;
+        child.type = tag + "_close";
+        child.nesting = -1;
+      }
+    }
   });
 
   markdownParser.renderer.rules.details_open = (tokens, index) =>

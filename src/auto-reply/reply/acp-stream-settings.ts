@@ -12,6 +12,8 @@ const ACP_TAG_VISIBILITY_DEFAULTS = {
   session_info_update: false,
   plan: false,
   agent_thought_chunk: false,
+  compaction_update: false,
+  compaction_summary_chunk: false,
 } satisfies Record<AcpSessionUpdateTag, boolean>;
 
 function isAcpSessionUpdateTag(tag: string): tag is keyof typeof ACP_TAG_VISIBILITY_DEFAULTS {

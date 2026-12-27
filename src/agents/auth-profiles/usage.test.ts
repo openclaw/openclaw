@@ -22,6 +22,7 @@ import {
   storeMocks,
   usageMocks,
 } from "./usage-fixture.test-support.js";
+import { getStoredRateLimitReset } from "./usage-state.js";
 import {
   isProfileInCooldown,
   markAuthProfileBlockedUntil,
@@ -123,8 +124,6 @@ beforeEach(() => {
     async (params: { agentDir?: string }) => params.agentDir,
   );
   resetAuthProfileUsageMocks();
-  // Vitest can bypass manual factories during concurrent lazy imports. Keep both
-  // quota operations on the same mocked export without serializing their work.
   resolveApiKeyForProfileSpy = vi
     .spyOn(oauth, "resolveApiKeyForProfile")
     .mockImplementation(resolveApiKeyForProfileMock);
@@ -712,7 +711,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       expect(stats?.blockedReason).toBe("subscription_limit");
       expect(stats?.cooldownUntil).toBeUndefined();
     } else {
-      // Available quota adds no local burst delay to a rate limit.
       expect(stats?.cooldownUntil).toBe(expectedMs === undefined ? undefined : now + expectedMs);
     }
   });
@@ -740,6 +738,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       const now = testNow;
       mockWhamResponse(status);
       const store = await markCodexFailureAt({ modelId: "gpt-5.6-luna" });
+      expect(store.usageStats?.[codexId]?.signInRejected).toBe(status === 403 ? true : undefined);
       expect(store.usageStats?.[codexId]).toMatchObject({
         cooldownUntil: now + hours * 3_600_000,
         cooldownReason: reason,
@@ -813,7 +812,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       const reason = failure === "network" ? "unknown" : "rate_limit";
       const store = await markCodexFailureAt({ reason });
       const stats = store.usageStats?.[codexId];
-      // A failed probe supplies no rate-limit deadline; other reasons keep local timing.
       expect(stats?.cooldownUntil).toBe(reason === "rate_limit" ? undefined : testNow + 30_000);
       expect(stats?.blockedUntil).toBeUndefined();
       expect(stats?.lastProbeAt).toBe(testNow);
@@ -837,8 +835,7 @@ describe("markAuthProfileFailure — per-model cooldown metadata", () => {
   it.each([
     ["rate_limit", undefined, sonnet, sonnet, undefined, false],
     ["model_not_found", "model_not_found", sonnet, sonnet, now + 30_000, false],
-    ["model_not_found", undefined, sonnet, sonnet, undefined, true], // #116464
-    ["rate_limit", "rate_limit", "gpt-4.1", undefined, undefined, false],
+    ["model_not_found", undefined, sonnet, sonnet, undefined, true],
     ["auth", "rate_limit", "claude-opus-4.6", undefined, undefined, false],
   ] as const)(
     "%s after %s on %s",
@@ -869,6 +866,28 @@ describe("markAuthProfileFailure — per-model cooldown metadata", () => {
       }
     },
   );
+
+  it("keeps a legacy model hold without inventing a provider reset for it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const store = makeStore({ [copilotId]: activeStats("rate_limit") });
+    store.profiles[copilotId] = createApiKeyCredential("github-copilot", "ghu_test");
+    mockLockedUpdateForStore(store);
+    await markAuthProfileFailure({
+      store,
+      profileId: copilotId,
+      reason: "rate_limit",
+      modelId: "gpt-4.1",
+      retryAfterMs: 30_000,
+    });
+    expect(isProfileInCooldown(store, copilotId, now, sonnet)).toBe(true);
+    expect(isProfileInCooldown(store, copilotId, now, "gpt-4.1")).toBe(true);
+    expect(isProfileInCooldown(store, copilotId, now, "healthy")).toBe(false);
+    expect(getStoredRateLimitReset(store, [copilotId], sonnet).rateLimitResetAt).toBeUndefined();
+    expect(getStoredRateLimitReset(store, [copilotId], "gpt-4.1").rateLimitResetAt).toBe(
+      now + 30_000,
+    );
+  });
 
   it("keeps a healthy fallback available after two different missing models", async () => {
     vi.useFakeTimers();

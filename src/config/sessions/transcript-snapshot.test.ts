@@ -1,5 +1,27 @@
-import { expect, it } from "vitest";
-import { cloneTranscriptView } from "./transcript-snapshot.js";
+import { expect, it, vi } from "vitest";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
+import { cloneTranscriptView, freezeTranscriptSnapshot } from "./transcript-snapshot.js";
+
+it("shares sealed rows in new transcript snapshots after the freezer memo rotates", () => {
+  const message = { role: "user", content: [{ type: "text", text: "retained" }] };
+  const entry = { type: "message", message };
+  const version = { generation: "synthetic", rawSeq: 1, updatedAt: 1 };
+  const previous = freezeTranscriptSnapshot({ events: [entry], version });
+  freezeTrustedJsonSnapshot(Array.from({ length: 262_145 }, () => ({})));
+  const appended = { type: "message", message: { role: "user", content: "new" } };
+  const freeze = vi.spyOn(Object, "freeze");
+  try {
+    const next = freezeTranscriptSnapshot({ events: [...previous.events, appended], version });
+    expect(cloneTranscriptView([...next.events])[0]).toBe(entry);
+    expect(() => {
+      message.content[0]!.text = "edited";
+    }).toThrow(TypeError);
+    expect(Object.isFrozen(appended.message)).toBe(true);
+    expect(freeze.mock.calls.some(([value]) => value === entry || value === message)).toBe(false);
+  } finally {
+    freeze.mockRestore();
+  }
+});
 
 it.each([true, false])(
   "preserves own symbol data and descriptors (sharing=%s)",

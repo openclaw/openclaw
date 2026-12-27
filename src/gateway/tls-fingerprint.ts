@@ -2,7 +2,6 @@ import { isWssUrl } from "@openclaw/net-policy/url-protocol";
 import { requireTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Resolve the certificate pin for one already-selected Gateway target. */
 export async function resolveGatewayConnectionTlsFingerprint(params: {
   config: OpenClawConfig;
   url: string;
@@ -16,8 +15,6 @@ export async function resolveGatewayConnectionTlsFingerprint(params: {
     return explicitTlsFingerprint;
   }
 
-  // Env overrides intentionally retain remote-mode pinning for private-cert deployments.
-  // CLI targets and local fallback are distinct trust decisions and must not inherit that pin.
   const remoteTlsFingerprint =
     params.config.gateway?.mode === "remote" &&
     (params.urlSource === "config gateway.remote.url" ||

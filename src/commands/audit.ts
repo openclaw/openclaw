@@ -1,4 +1,3 @@
-/** Operator CLI for bounded metadata-only activity audit pages. */
 import {
   parseStrictPositiveInteger,
   timestampMsToIsoString,
@@ -132,8 +131,6 @@ function isUnsupportedAuditMethodError(
   value: unknown,
   method: "audit.activity.list" | "audit.run.inspect",
 ): value is Error {
-  // Older gateways reject unknown methods directly or require operator.admin.
-  // These frozen replies select the legacy list or unsupported-inspection result.
   return (
     value instanceof Error &&
     value.name === "GatewayClientRequestError" &&
@@ -217,7 +214,6 @@ async function queryAuditActivity(
       signal,
     });
   } catch (error) {
-    // An accepted interrupt owns the exit status; skip the error and the legacy fallback.
     if (signal?.aborted) {
       return undefined;
     }
@@ -477,7 +473,7 @@ function formatAuditRunInspection(result: AuditRunInspectResult): string[] {
   }
   lines.push("", "Decisions");
   if (decisionDisplays.length === 0) {
-    lines.push("  none [absent]");
+    lines.push("  No decision receipts returned on this page.");
   } else {
     for (const receipt of decisionDisplays) {
       lines.push(...decisionLines(receipt));
@@ -523,7 +519,6 @@ function hasExplainIncompatibleFilters(options: AuditListCommandOptions): boolea
   );
 }
 
-/** Query one stable page. JSON output is a bounded export with its next cursor. */
 export async function auditListCommand(
   options: AuditListCommandOptions,
   runtime: RuntimeEnv,

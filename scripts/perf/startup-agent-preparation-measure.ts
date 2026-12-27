@@ -1,15 +1,3 @@
-/**
- * Measure scoped startup preparation after the boot-wide legacy inspection.
- * Five configured agents, 10,000 finished sessions and a retired main store.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/startup-agent-preparation-measure.ts \
- *   --state-dir "$PWD/.local/startup-preparation-candidate" --iterations 2000
- * Repeat with --allocations; sampling and timing use separate processes.
- * --owner accepts a historical startup-migration-runtime.ts copied beside its original
- * so relative imports use the same dependencies. Alternate baseline/candidate.
- * Report main-thread CPU, sampled main-thread allocation and wall time per
- * preparation. Fixture writes and the initial global inspection are excluded.
- * This measures the owner, not connection latency or interrupted-turn recovery.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";

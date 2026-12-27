@@ -52,7 +52,6 @@ it("turns links the Gateway cannot open into text and reuses answers", async () 
   );
   expect(document.body.getElementsByTagName("a")).toHaveLength(2);
 
-  // A re-rendered link reuses the answer without another request.
   await checkFileLinkAvailability(
     state,
     workspace,

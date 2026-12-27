@@ -48,6 +48,7 @@ export function createQaBusState() {
   const threads = new Map<string, QaBusThread>();
   const messages = new Map<string, QaBusMessage>();
   const events: QaBusEvent[] = [];
+  const observers = new Set<(cursor: number, message: QaBusMessage) => void>();
   const inboundReceipts = new Map<
     number,
     { accountId: string; adopted: boolean; completed: boolean }
@@ -82,6 +83,11 @@ export function createQaBusState() {
     message: QaBusMessage,
   ) => {
     pushEvent({ kind, accountId: message.accountId, message: cloneMessage(message) });
+    if (kind === "outbound-message" || kind === "message-edited") {
+      for (const observe of observers) {
+        observe(cursor, cloneMessage(message));
+      }
+    }
     return cloneMessage(message);
   };
 
@@ -129,14 +135,11 @@ export function createQaBusState() {
         thread.conversationId !== params.conversation.id ||
         params.conversation.kind !== "channel")
     ) {
-      // Unknown ids can represent externally observed threads; owned records
-      // must never cross account, conversation, or channel-kind boundaries.
       throw new Error("qa-bus thread not found in selected account and conversation");
     }
     const storedConversation = ensureConversation(params.accountId, params.conversation);
     const toolCalls = sanitizeQaBusToolCalls(params.toolCalls);
     const message: QaBusMessage = {
-      // Adopt native identity before indexing or publishing any message clone.
       id: params.messageId ?? randomUUID(),
       accountId: params.accountId,
       direction: params.direction,
@@ -158,7 +161,6 @@ export function createQaBusState() {
       ...(toolCalls ? { toolCalls } : {}),
       reactions: [],
     };
-    // Provider IDs are conversation-local and must never replace another chat's message.
     const { accountId, conversation, id } = message;
     messages.set(JSON.stringify([accountId, conversation.kind, conversation.id, id]), message);
     return message;
@@ -170,22 +172,22 @@ export function createQaBusState() {
       conversations.clear();
       threads.clear();
       messages.clear();
+      observers.clear();
       events.length = 0;
       inboundReceipts.clear();
-      // Keep the cursor monotonic across resets so long-poll clients do not
-      // miss events; terminal reset also fences late waiter timers.
       waiters.reset(undefined, terminal);
     },
     getSnapshot,
+    observeOutbound(observer: (cursor: number, message: QaBusMessage) => void) {
+      observers.add(observer);
+      return () => observers.delete(observer);
+    },
     addInboundMessage(input: QaBusInboundMessageInput, messageId?: string) {
       const accountId = normalizeAccountId(input.accountId);
       const message = createMessage({
         direction: "inbound",
         accountId,
         messageId,
-        // `dm:` is the canonical target spelling and is also used by manual
-        // QA-bus clients. Normalize its matching ingress alias before routing
-        // so a DM can never silently acquire group/channel privacy semantics.
         conversation: normalizeInboundConversation(input.conversation),
         senderId: input.senderId,
         senderName: input.senderName,
@@ -288,8 +290,6 @@ export function createQaBusState() {
     recordPollReceipts(input: QaBusPollInput = {}) {
       assertWritable();
       const accountId = normalizeAccountId(input.accountId);
-      // A confirmed adoption permits execution. Validate the entire batch first
-      // so a reset or foreign input cannot produce a false custody confirmation.
       const adopted = (input.adoptedEventCursors ?? []).map((eventCursor) => {
         const receipt = inboundReceipts.get(eventCursor);
         if (receipt?.accountId !== accountId) {
@@ -302,8 +302,6 @@ export function createQaBusState() {
       for (const receipt of adopted) {
         receipt.adopted = true;
       }
-      // Completion is exact, including terminal no-turn outcomes. Late duplicate
-      // receipts after reset and claims outside this account are harmless.
       for (const completedCursor of input.completedEventCursors ?? []) {
         const receipt = inboundReceipts.get(completedCursor);
         if (receipt?.accountId === accountId) {

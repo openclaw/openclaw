@@ -19,7 +19,6 @@ import {
   createService,
   setupWorkerEnvironmentServiceSuite,
   testState,
-  waitForFast,
 } from "./service.test-support.js";
 
 const bootstrapFailure = {
@@ -33,7 +32,6 @@ describe("worker environment service", () => {
     { bundle: "ordinary", advanceMs: 0 },
     { bundle: "large", advanceMs: 35 * 60_000 + 1 },
   ])("keeps a $bundle bundle bootstrapping until its receipt is durable", async ({ advanceMs }) => {
-    // Leave the monotonic clock on the same native epoch as the SQLite workers.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     if (advanceMs) {
       vi.mocked(testState.prepareInstallation).mockResolvedValue({
@@ -42,23 +40,22 @@ describe("worker environment service", () => {
       });
     }
     const pending = createDeferred();
-    let bootstrapSignal: AbortSignal | undefined;
+    const started = createDeferred<AbortSignal>();
     testState.bootstrapWorker = vi.fn(async ({ signal }) => {
-      bootstrapSignal = signal;
+      started.resolve(signal);
       await pending.promise;
       return BOOTSTRAP_RECEIPT;
     });
     const creation = create(providerService(), "request-bootstrap");
-    await waitForFast(() => {
+    try {
+      const signal = await beforeSettlement(started.promise, creation, "Bootstrap did not start");
       expect(testState.store.list()[0]).toMatchObject({
         state: "bootstrapping",
         bootstrapReceipt: null,
       });
       expect(testState.bootstrapWorker).toHaveBeenCalledOnce();
-    });
-    try {
       await vi.advanceTimersByTimeAsync(advanceMs);
-      expect(bootstrapSignal?.aborted).toBe(false);
+      expect(signal.aborted).toBe(false);
     } finally {
       pending.resolve();
       await creation;
@@ -67,7 +64,10 @@ describe("worker environment service", () => {
       state: "ready",
       bootstrapReceipt: BOOTSTRAP_RECEIPT,
     });
-    expect(testState.store.list()[0]).toMatchObject({ state: "ready" });
+    expect(testState.store.list()[0]).toMatchObject({
+      state: "ready",
+      bootstrapReceipt: BOOTSTRAP_RECEIPT,
+    });
   });
 
   it("records installation preparation failure before allocating a lease", async () => {
@@ -125,7 +125,6 @@ describe("worker environment service", () => {
   });
 
   it("projects bounded bootstrap detail through sessions.describe after failed dispatch", async () => {
-    // Assembled at runtime so review-bundle secret scanners do not flag a key-shaped literal.
     const secret = String.fromCharCode(115, 107) + "-proj-placement-abcdefghijklmnopqrstuvwxyz";
     vi.mocked(testState.bootstrapWorker).mockRejectedValue(
       new Error(`remote bootstrap rejected ${secret} ${"failure ".repeat(200)}`),

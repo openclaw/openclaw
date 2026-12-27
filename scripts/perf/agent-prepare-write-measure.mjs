@@ -1,22 +1,3 @@
-/**
- * Cold native preparation alongside retained sibling writes, using real SQLite workers.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-prepare-write-measure.mjs
- *   --source <saved-openclaw-agent-execution.worker.ts> --mode timing|allocation --iterations 20
- *
- * --workload owner --iterations 5000 [--baseline] measures only the removed
- * repeated schema computation on the same admitted real database, excluding IPC.
- * Run baseline/candidate in AB/BA order. A task-local backend wrapper replaces only
- * the requested worker source; the production native generation, broker, admission,
- * SQL, and cleanup execute unchanged. Seed 10,000 sessions once, then each iteration
- * opens/prepares/closes one native generation while a retained sibling database writes.
- * Acceptance: identical committed row hashes and preparation counts, less CPU or
- * allocation, and no material adverse aggregate transcript queue wait in timing passes.
- * Cold and sibling writes share the transcript request class; queue tails combine both.
- * Allocation runs separately and covers the main thread only; retiring workers are
- * not sampled. Process CPU includes all workers and cleanup. This intentionally
- * exercises cold-generation churn; it does not infer its production frequency or
- * claim whole-Gateway throughput. All state is synthetic under .local and removed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -50,8 +32,6 @@ process.env.OPENCLAW_STATE_DIR = root;
 const env = { OPENCLAW_STATE_DIR: root };
 const ownerUrl = pathToFileURL(path.resolve("src/state/openclaw-agent-execution.worker.ts")).href;
 const wrapper = path.join(root, "backend.mjs");
-// The production carrier supplies its own execArgv, so install the source hook
-// inside its imported backend rather than relying on an inherited preload.
 fs.writeFileSync(
   wrapper,
   `import { registerHooks, stripTypeScriptTypes } from 'node:module';
@@ -200,12 +180,7 @@ try {
     }
     globalThis.gc();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 512,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 512);
     }
     const hostLoadBefore = loadavg();
     const beforeCpu = process.threadCpuUsage();
@@ -321,12 +296,7 @@ try {
     );
     globalThis.gc();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const hostLoadBefore = loadavg();
     const beforeMemory = process.memoryUsage();

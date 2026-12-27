@@ -36,7 +36,6 @@ it("keeps complete history prefixes across appends and restarts the window after
     const streak = { length: 1, longest: 1, steps: 0 };
     for (let index = 30; index < 40; index++) {
       await appendTranscriptMessages(scope, { messages: turn(index) });
-      // Each read creates a fresh detached manager: no process-local cutoff can supply stability.
       const current = read().messages;
       expect(Buffer.byteLength(JSON.stringify(current))).toBeLessThan(limits.maxBytes);
       expect(current[0]?.role).toBe("user");
@@ -68,7 +67,6 @@ it("keeps complete history prefixes across appends and restarts the window after
     expect(read().messages).toEqual([makeUserMessage("fresh start", 40)]);
     source.appendMessage(makeUserMessage("old".repeat(700), 41));
     await appendTranscriptMessages(scope, { messages: turn(42, 14_500) });
-    // Headroom must not reject an atomic tool turn that fits the unchanged hard cap.
     expect(read().messages).toEqual(
       SessionManager.openModelContext(scope).buildSessionContext().messages.slice(-3),
     );

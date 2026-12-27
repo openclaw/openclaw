@@ -14,7 +14,6 @@ export function LobsterPetDismissMenu(params: {
   const id = createUniqueId();
   let menu!: MenuHandle;
   let removeListeners: (() => void) | undefined;
-  // Menu supplies its handle during settled setup; this owner retires its listeners.
   onSettled(() => () => removeListeners?.());
   return (
     <div
@@ -39,7 +38,6 @@ export function LobsterPetDismissMenu(params: {
           const stopClose = listen(handle.overlay.surface, "overlay-after-hide", () =>
             params.onClose(),
           );
-          // setReturnTarget would incorrectly count this outside element as inside the menu.
           const stopFocus = listen(trigger, "focus", () => {
             const focusRoot = trigger.getRootNode();
             const focused =
@@ -70,7 +68,6 @@ export function LobsterPetDismissMenu(params: {
         ]}
         onSelect={(item, event) => {
           event.preventDefault();
-          // Restore focus through the owner before dismissal removes this menu.
           if (menu.close()) {
             params.onDismiss(item.id === "dismiss-permanently");
           }

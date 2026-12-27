@@ -407,7 +407,6 @@ it.each(["allowed", "wrong caller", "revoked", "reassigned"] as const)(
           text: "Use the release branch",
           getToolAuthorityOverlayAsync: async () => {
             reads += 1;
-            // Selection reads current authority; the injection's own read observes the change.
             if (reads > 1 && scenario === "revoked") {
               throw new Error("Caller access changed");
             }

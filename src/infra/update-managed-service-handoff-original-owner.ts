@@ -26,7 +26,6 @@ export function managedHandoffOriginalGeneration({
   return { key, owner, payload, updatedAt };
 }
 
-/** Validate the unchanged acquisition object, never a decoded or copied row. */
 export function readManagedHandoffOriginalAdmission(
   original: ManagedHandoffLease,
   admissions: WeakMap<ManagedHandoffLease, ManagedHandoffOriginalAdmission>,
@@ -55,8 +54,6 @@ export function readManagedHandoffOriginalAdmission(
   return receipt;
 }
 
-/** Generic release, rebind and process-death reclamation cannot erase a bound
- * original generation or remove its cancellation protocol. */
 export function hasOriginalUpdateExecutorCustody(
   lease: ManagedHandoffLease,
   action: ManagedHandoffLeaseAction = lease.action,
@@ -72,8 +69,6 @@ export function hasOriginalUpdateExecutorCustody(
   );
 }
 
-/** Query existing native lineage, not a second authority registry. Top-level
- * occupied slots are not child-name aliases and must settle before generation changes. */
 export function readOriginalUpdateDependents(
   lease: ManagedHandoffLease,
   db: HandoffDatabase,

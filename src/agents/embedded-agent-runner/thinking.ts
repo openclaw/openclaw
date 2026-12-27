@@ -93,8 +93,6 @@ function beginAnthropicThinkingRecovery(
   stage: "request rejected" | "stream error" | "error during stream",
   yieldedOutput = false,
 ): boolean {
-  // Provider detail survives genericization in different carriers across the
-  // Anthropic SDK, failover wrapping, and terminal stream messages.
   const candidates = collectErrorGraphCandidates(error, (current) => [
     current.cause,
     current.error,
@@ -195,8 +193,6 @@ function settleRecoveryStream(
     producerCompleted = true;
   };
   void getEventStreamCompletion(stream)?.then(markProducerCompleted, markProducerCompleted);
-  // A partial-only consumer can close without waiting for ordinary provider work.
-  // Completed producers may still be scheduling their admitted repair notification.
   return wrapStreamObjectSettlement(
     stream,
     settle,

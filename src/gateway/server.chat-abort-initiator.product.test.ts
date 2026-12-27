@@ -1,4 +1,3 @@
-// Load the real Gateway/model owners outside the behavioral deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -12,6 +11,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
@@ -223,8 +223,7 @@ it(
           ...extra,
         });
 
-      // The same initiating source is cancellable after operator admission, before dispatch.
-      const prepared = createDeferred();
+      const prepared = createTestCheckpoint();
       const originalPrepare = sendPreparation.prepareChatSendAcpMetadata;
       prepareSend = vi
         .spyOn(sendPreparation, "prepareChatSendAcpMetadata")
@@ -237,13 +236,7 @@ it(
       const preparingId = randomUUID();
       const preparing = send(first, preparingId);
       void preparing.catch(() => {});
-      await wait(
-        awaitGateBeforeSettlement(
-          prepared.promise,
-          preparing,
-          "Input settled before operator preparation",
-        ),
-      );
+      await wait(prepared.waitBefore(preparing, "Input settled before operator preparation"));
       expect(await stop(second, preparingId)).toMatchObject({
         aborted: true,
         runIds: [preparingId],
@@ -262,7 +255,6 @@ it(
           "Run settled before provider",
         ),
       );
-      // Bob can write this shared conversation, but its assigned owner is not the initiator.
       expect(await stop(bob, "missing-run")).toMatchObject({ aborted: false });
       await expect(stop(bob, active.runId)).rejects.toMatchObject({
         code: "INVALID_REQUEST",
@@ -342,8 +334,6 @@ it(
           "Foreign run settled before provider",
         ),
       );
-      // Capture real dispatch custody; the fixture models only the external child effect.
-      // Retired Bob custody also exercises a foreign native owner in this same writable chat.
       const nativeRunIds = [sessionRun.runId, foreignRun.runId, bobQueued.runId];
       const children = nativeRunIds.map((runId) => {
         const requestCustody = expectDefined(custody.get(runId), "native request custody");
@@ -381,7 +371,6 @@ it(
         await reconnected.request("sessions.abort", { key: sessionKey, clearQueued: true }),
       ).toMatchObject({ status: "aborted" });
       expect(await wait(terminal(sessionRun.runId))).toBe("aborted");
-      // Stop acknowledges cancellation before raw source cleanup removes its foreign-owner fence.
       await wait(sessionSource.input.settlement.promise);
       expect(children[0]?.cancel).toHaveBeenCalledOnce();
       expect(children[1]?.cancel).not.toHaveBeenCalled();
@@ -403,8 +392,6 @@ it(
         pendingInputs: { queuedCount: 0 },
       });
 
-      // Authority is checked once at admission: revoking the role during an admitted Stop's
-      // metadata preparation closes the connection, but the admitted Stop still cancels.
       const revokeHold = holdNext();
       const revokeRun = await send(second);
       await wait(
@@ -414,7 +401,7 @@ it(
           "Revocation run settled before provider",
         ),
       );
-      const abortPrepared = createDeferred();
+      const abortPrepared = createTestCheckpoint();
       const originalAbort = abortPreparation.prepareChatAbortSessionSnapshot;
       prepareAbort = vi
         .spyOn(abortPreparation, "prepareChatAbortSessionSnapshot")
@@ -426,13 +413,7 @@ it(
         });
       const denied = stop(reconnected, revokeRun.runId);
       void denied.catch(() => {});
-      await wait(
-        awaitGateBeforeSettlement(
-          abortPrepared.promise,
-          denied,
-          "Stop settled before metadata preparation",
-        ),
-      );
+      await wait(abortPrepared.waitBefore(denied, "Stop settled before metadata preparation"));
       setUserProfileRole(aliceId, "none");
       releaseAbort.resolve();
       await expect(denied).rejects.toThrow("gateway closed (4001): gateway policy changed");
@@ -443,8 +424,6 @@ it(
       prepareAbort.mockRestore();
       prepareAbort = undefined;
 
-      // A role change alone never cancels a run; a Stop requested after revocation is refused
-      // at request admission and the run finishes normally.
       setUserProfileRole(aliceId, "writer");
       const restored = await connect("alice", identity("restored"));
       const keptHold = holdNext();

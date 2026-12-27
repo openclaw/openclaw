@@ -68,6 +68,13 @@ describe("pending input dismissal access", () => {
       canDismissPendingInputs: true,
       canSteerNow: true,
     });
+    expect(
+      createChatPanePendingInputControls(
+        member.access,
+        { ...member.session, invitedAccess: "send" },
+        options,
+      ).canSteerNow,
+    ).toBe(false);
     const owner = paneAccess(["operator.sessions.write"], "owner");
     expect(createChatPanePendingInputControls(owner.access, owner.session, options)).toEqual({
       canDismissPendingInputs: true,

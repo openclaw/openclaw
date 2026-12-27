@@ -1,5 +1,4 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
-// Resolves model suppression metadata declared by plugin manifests.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   findConfiguredProviderModel,
@@ -19,11 +18,11 @@ import {
 import type { ManifestModelSuppressionResolver } from "./manifest-model-suppression.types.js";
 import { getPluginMetadataSnapshotCache } from "./plugin-cache.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
   prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 type PreparedManifestSuppression = {
   entry: ManifestModelCatalogSuppressionEntry;
@@ -119,8 +118,6 @@ function manifestSuppressionMatchesConditions(params: {
   if (!when) {
     return true;
   }
-  // Retirement repairs durable model choices. A missing route is unknown, even
-  // when the provider's default endpoint is known; never retire a sibling auth route.
   if (entry.retirement && allowedHosts && !params.baseUrl) {
     return false;
   }
@@ -207,7 +204,6 @@ export function buildManifestBuiltInModelSuppressionResolver(params: {
             )
           : undefined,
     };
-    // Preserve planner order when a route condition skips an earlier same-model rule.
     const rules = suppressions.get(entry.model);
     if (rules) {
       rules.push(prepared);
@@ -263,7 +259,6 @@ export function buildManifestBuiltInModelSuppressionResolver(params: {
     const direct = candidates.find(
       (prepared) => prepared.entry.provider === provider && matches(prepared),
     );
-    // Endpoint policy does not transfer the logical provider or its account ownership.
     const physical =
       !direct && !input.unconditionalOnly
         ? physicalRetirement(provider, modelId, input.baseUrl, params.config, input.api)

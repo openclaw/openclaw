@@ -1,4 +1,3 @@
-// QA Lab host proof for real Linux gateway service diagnosis and recovery.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -191,9 +190,7 @@ async function runCommand(
       forceKillTimer = setTimeout(() => {
         try {
           process.kill(-child.pid!, "SIGKILL");
-        } catch {
-          // The command exited after SIGTERM.
-        }
+        } catch {}
       }, 5_000);
     }, timeoutMs);
     child.stdout.setEncoding("utf8");
@@ -244,8 +241,6 @@ function resolveOpenClawInvocation(
   profile: string,
   args: string[],
 ): { args: string[]; command: string } {
-  // QA Suite builds once before this producer starts. Keep every client command on that
-  // immutable dist tree so a rebuild cannot remove chunks beneath the installed gateway.
   return {
     args: [path.join(options.repoRoot, "openclaw.mjs"), "--profile", profile, ...args],
     command: process.execPath,
@@ -449,9 +444,7 @@ async function waitForGatewayHealthy(
       ) {
         return { healthJson, statusJson };
       }
-    } catch {
-      // The CLI may still be rebuilding or the gateway may still be starting.
-    }
+    } catch {}
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 500);
     });

@@ -24,7 +24,6 @@ export function PersonName(props: {
   );
 }
 
-/** Standalone avatars are navigation targets; named-link siblings stay outside keyboard and AT. */
 export function PersonAvatarLink(props: {
   children: JSX.Element;
   link: ActivityLink;

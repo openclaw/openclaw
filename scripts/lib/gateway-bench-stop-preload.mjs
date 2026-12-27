@@ -1,4 +1,3 @@
-// The benchmark owns this IPC channel; Gateway's existing SIGINT handler owns cleanup.
 const owner = new URL(import.meta.url);
 if (
   process.send &&

@@ -38,7 +38,6 @@ it("keeps TypeSafe native models and borrowed prices out of released catalogs", 
     inference: { chat: false, decision: { protocol: "typesafe-systemone" } },
   });
 
-  // Keep the publisher's released chat-catalog floor; native rows cannot satisfy it.
   const seedDir = path.join(rootDir, "extensions", "seeds");
   fs.mkdirSync(seedDir);
   const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));

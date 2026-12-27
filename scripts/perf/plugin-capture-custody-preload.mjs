@@ -1,4 +1,3 @@
-// Synthetic operation-completion delay; never load this in a real Gateway.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -16,7 +15,6 @@ export function installCaptureCreateProbe(target, delayMs, armPath) {
   const create = fs.mkdtempSync;
   let delayed = false;
   fs.mkdtempSync = function (...args) {
-    // Only successful creates count: native admission first probes a missing payload directory.
     const directory = Reflect.apply(create, fs, args);
     const prefix = typeof args[0] === "string" ? path.basename(args[0]) : "";
     const kind =

@@ -1,24 +1,3 @@
-/**
- * Owner-only synthetic recordEvent measurement; no Gateway or database writes.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-record-event-measure.ts
- *   --mode timing --iterations 2000
- * Repeat with --mode allocation or survivor, alternating five base/candidate samples.
- * Survivor sampling includes major-collected objects, excludes minor-collected ones;
- * it is a promotion-candidate proxy, not exact promoted bytes.
- * Baseline: OPENCLAW_BENCH_BASELINE_DIR=/absolute/source-overlay plus
- * --import ./scripts/perf/worker-retained-heap-preload.ts after the TSX preload.
- * The sink alone is replaced; runtime limiting, projection and serialization are real.
- * Compare outputHash before metrics. Acceptance: unchanged captured bytes, zero
- * omitted-replay reads, reduced allocation/CPU. Untraced timing owns CPU/GC evidence.
- * Eight event payloads cover attempt context (60 messages/40 tools), startup metadata
- * (40 plugins/10 skills), session start, tool call and tool result. Inputs are frozen
- * outside measurement; payload builders and sink persistence are excluded. Ordinary
- * subscribed tools and nested tool lifecycles use the same call/result record owner.
- * Oversized context has 12 30-KiB messages and 40 8-KiB tool descriptions; completion
- * snapshots and oversized results cover the other reduction paths. A separate byte
- * corpus covers escapes, Unicode, JSON leaves, colliding
- * marker keys, custom hooks and media projection before size measurement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

@@ -1,4 +1,3 @@
-// Lazily loads ACP dispatch runtime pieces outside the normal reply hot path.
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 
 type ShouldBypassAcpDispatchForCommand =

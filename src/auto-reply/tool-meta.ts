@@ -7,12 +7,6 @@ type ToolAggregateOptions = {
   markdown?: boolean;
 };
 
-/**
- * Formats one grouped tool-progress label and returns the detail segment it was
- * composed from. Callers that need both must not re-parse the label: recovering
- * the detail by stripping the rendered prefix silently yields nothing whenever
- * the prefix shape changes.
- */
 export function formatToolAggregateParts(
   toolName?: string,
   metas?: string[],
@@ -26,7 +20,6 @@ export function formatToolAggregateParts(
   }
 
   const rawSegments: string[] = [];
-  // Group by directory and brace-collapse filenames to keep progress text short.
   const grouped: Record<string, string[]> = {};
   for (const m of filtered) {
     if (!isPathLike(m) || m.includes("→")) {
@@ -54,7 +47,6 @@ export function formatToolAggregateParts(
   };
 }
 
-/** Formats one grouped tool-progress label from a tool name and metadata entries. */
 export function formatToolAggregate(
   toolName?: string,
   metas?: string[],
@@ -95,7 +87,6 @@ function isPathLike(value: string): boolean {
     !value.includes("·") &&
     !value.includes("&&") &&
     !value.includes("||") &&
-    // One `\S+` spans every later `/`. Repeating the group only adds exponential backtracking.
     /^~?\/\S+$/.test(value)
   );
 }

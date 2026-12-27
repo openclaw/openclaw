@@ -15,7 +15,12 @@ export const REEF_DURABLE_MIGRATION_KEY = "legacy-files";
 export const REEF_DURABLE_MIGRATION_MAX_ENTRIES = 1;
 export const REEF_REVIEWS_NAMESPACE = "reviews";
 export const REEF_REVIEWS_MAX_ENTRIES = 2_000;
-export type ReefReviewRecord = { review: ReviewRequest; approved?: boolean };
+export type ReefReviewRecord = {
+  review: ReviewRequest;
+  recipient?: { key: string; revision: number };
+  approved?: boolean;
+  sendFailure?: "rejected" | "unconfirmed";
+};
 
 export type ReefIdentityMigrationRecord = {
   pending: true;
@@ -33,6 +38,23 @@ export function parseReefReviewRecord(value: unknown): ReefReviewRecord | undefi
     (value.approved !== undefined && typeof value.approved !== "boolean")
   ) {
     throw new Error("invalid Reef review record");
+  }
+  let recipient: ReefReviewRecord["recipient"];
+  if (value.recipient !== undefined) {
+    if (!isRecord(value.recipient)) {
+      throw new Error("invalid Reef review recipient");
+    }
+    const { key, revision } = value.recipient;
+    if (
+      typeof key !== "string" ||
+      !key ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 0
+    ) {
+      throw new Error("invalid Reef review recipient");
+    }
+    recipient = { key, revision };
   }
   const review = value.review;
   if (
@@ -55,6 +77,10 @@ export function parseReefReviewRecord(value: unknown): ReefReviewRecord | undefi
       approvalDigest: review.approvalDigest,
       verdict: parseVerdict(review.verdict),
     },
+    ...(recipient === undefined ? {} : { recipient }),
+    ...(value.sendFailure === "rejected" || value.sendFailure === "unconfirmed"
+      ? { sendFailure: value.sendFailure }
+      : {}),
     ...(value.approved === undefined ? {} : { approved: value.approved }),
   };
 }

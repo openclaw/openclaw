@@ -73,7 +73,6 @@ export function isSetupCodeHandoffBootstrapClient(params: {
   );
 }
 
-/** Match the exact host-issued browser-owner profile and its closed requested scope set. */
 export function isControlUiOwnerBootstrapProfile(params: {
   profile: DeviceBootstrapProfile | null;
   requestedScopes: readonly string[];
@@ -214,8 +213,6 @@ export function resolvePinnedClientMetadata(params: {
     claimedPlatform !== "" &&
     resolveGatewayClientPlatformIdentity(claimedPlatform).platform ===
       pairedRuntimeIdentity.platform;
-  // Legacy unpinned runtime aliases may adopt their exact canonical tuple.
-  // Other platform changes and conflicting family pins still require approval.
   const isRuntimePlatformPin =
     isLegacyNodeHostPlatformPin ||
     (!hasPinnedDeviceFamily &&

@@ -14,7 +14,8 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "tsdown";
+import { readProcessIdentity } from "@openclaw/proc-safe/identity";
+import type { InlineConfig } from "tsdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { collectPackageDistImportErrors } from "../../scripts/lib/package-dist-imports.mjs";
 import { withUpdateCommandExecutor } from "../../src/cli/update-cli/update-command-executor.js";
@@ -34,8 +35,8 @@ import {
   writePrivateUpdateHandoffChildGuard,
 } from "../helpers/private-update-handoff-store.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
-// The test runner relocates worker declarations; the production factory needs source metadata.
 vi.mock(
   "../../src/infra/update-managed-service-handoff-runtime-assets.js",
   async (importOriginal) => {
@@ -149,9 +150,8 @@ it.each(
       expect(commandFacts(runCommand(command, action!))).toMatchObject({ operationId, phase });
     }
   };
-  // Use the production graph unchanged, not the invocation compiler's extra plugins.
-  const { bundles } = await build({ ...config, config: false, outDir, logLevel: "silent" });
-  try {
+  const buildOptions: InlineConfig = { ...config, outDir };
+  await withFixtureBuild(buildOptions, async () => {
     const runtimeWorker = await vi.importActual<
       typeof import("../../src/infra/runtime-worker-url.js")
     >("../../src/infra/runtime-worker-url.js");
@@ -173,7 +173,6 @@ it.each(
     expect(
       collectPackageDistImportErrors({ files: packageFiles, readText: readPackageText }),
     ).toEqual([]);
-    // Reproduce the original archive defect without compiling an unchanged baseline.
     expect(
       collectPackageDistImportErrors({
         files: packageFiles.filter((name) => name !== `dist/${helperName}`),
@@ -182,7 +181,6 @@ it.each(
     ).toContain(`dist/${runtimeEntry} imports missing dist/${helperName}`);
     let entry: string;
     if (kind === "managed") {
-      // The repository runner compiles a separate graph from this production build.
       const invocationAssets = await vi.importActual<
         typeof import("../../src/infra/update-managed-service-handoff-runtime-assets.js")
       >("../../src/infra/update-managed-service-handoff-runtime-assets.js");
@@ -220,7 +218,6 @@ it.each(
       mkdirSync(base, { mode: 0o700 });
       const prepare = async () => {
         const fixture = await createPackageSwapFixture(base);
-        // npm nests proc-safe and its FreeBSD addon inside the installed package.
         const nativeModules = path.join(fixture.packageRoot, "node_modules");
         if (freebsd && !existsSync(nativeModules)) {
           const procSafe = realpathSync(packageDir("@openclaw/proc-safe"));
@@ -262,8 +259,6 @@ it.each(
       entry = resolvePackageActivationHelper(prepared.anchor);
     }
 
-    // Recovery must survive loss of the old package and all its neighboring assets.
-    // The POSIX activation helper intentionally has no Windows executable in custody.
     rmSync(outDir, { recursive: true });
     const result = spawnSync(
       resolveTestNodeExecPath(),
@@ -294,6 +289,10 @@ it.each(
           for (const method of ["spawn", "spawnSync"]) {
             const original = childProcess[method];
             childProcess[method] = function(file, ...args) {
+              if (kind === "managed" && process.platform === "win32" &&
+                  (String(file).endsWith("wmic.exe") || String(args[0]).includes("GetProcessById("))) {
+                file = path.join(process.cwd(), "missing-creation-time-command.exe");
+              }
               if (String(file).endsWith("windows-security-helper.exe")) helperCalls.push(String(file));
               return Reflect.apply(original, this, [file, ...args]);
             };
@@ -303,8 +302,9 @@ it.each(
           if (kind === "managed") {
           if (process.platform === "win32") {
             const store = await runtime.prepareManagedHandoffLeaseStore({
-              databasePath: process.argv[5], serviceManagerEnv: {},
+              databasePath: process.argv[5], serviceManagerEnv: {}, readBirth: runtime.readStagedWindowsProcessBirth,
             });
+            assert.equal(store.readProcessStartIdentity(process.ppid), process.argv[6]);
             assert.deepEqual(store.read(process.cwd()), { kind: "absent" });
             const acquired = store.acquire(process.cwd(), "fixture-owner", { kind: "update" });
             assert.equal(acquired.kind, "acquired");
@@ -341,6 +341,7 @@ it.each(
         preparedPackage?.anchor ?? "",
         preparedPackage?.journal.read().descriptor.operationId ?? "",
         databasePath,
+        windows ? String(Math.floor(readProcessIdentity(process.pid)!.startTimeMicros / 1000)) : "",
       ],
       childOptions,
     );
@@ -358,9 +359,5 @@ it.each(
         ["retire", "complete"],
       ]);
     }
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });

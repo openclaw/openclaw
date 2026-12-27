@@ -15,17 +15,14 @@ import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generatio
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { SessionUpstreamLinkCurrentCheck } from "./session-upstream-links.worker-contract.js";
 
-/** Creation-only authority. Copied fields never identify an initializer to the host. */
 export type SessionInitialization = {
   assertCurrent: () => void;
   assertRollbackCurrent: () => void;
-  /** Prepares child policy data without constructing tools or acquiring run authority. */
   prepareNativeToolPolicy?: (
     model: SessionNativeToolModel,
   ) => Promise<Readonly<{ webSearchAllowed: boolean }>>;
 };
 
-/** Native model selection data; the creation owner fixes every authority-bearing input. */
 type SessionNativeToolModel = Readonly<{
   provider: string;
   runtimeProvider?: string;
@@ -48,7 +45,6 @@ type Source = {
   assertRollbackCurrent: () => void;
   upstreamLinkCurrent?: SessionUpstreamLinkCurrentCheck;
 };
-// Built core chunks and source plugins must redeem the same process-local owner.
 const { rollbackOwner, sources, upstreamLinks } = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionInitialization"),
   () => ({
@@ -58,7 +54,6 @@ const { rollbackOwner, sources, upstreamLinks } = resolveGlobalSingleton(
   }),
 );
 
-/** The message-cut owner supplies its exact source incarnation, never plugin-provided fields. */
 export async function withSessionInitializationSource<T>(
   source: Source,
   run: (assertCurrent: () => void) => Promise<T>,
@@ -213,7 +208,6 @@ export function createSessionInitialization(
   };
 }
 
-/** Only the host creation owner can bind a source predicate to an initializer. */
 export function getSessionInitializationUpstreamLinkCurrent(handle: SessionInitialization) {
   return upstreamLinks.get(handle);
 }
@@ -235,7 +229,6 @@ export function getSessionInitializationRollback(
   return owner.handle;
 }
 
-/** Called by the first deletion publication, only for a removal that crossed COMMIT. */
 export function commitSessionInitializationRollback(handle: SessionInitialization): void {
   const owner = rollbackOwner.getStore();
   if (owner?.handle === handle) {

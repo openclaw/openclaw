@@ -1,10 +1,16 @@
 {
   "id": "opencode",
   "categories": ["models"],
+  "homepage": "https://opencode.ai/console/models",
+  "privacyPolicyUrl": "https://opencode.ai/legal/privacy-policy",
+  "termsOfServiceUrl": "https://opencode.ai/legal/terms-of-service",
   "activation": { "onStartup": true },
   "providerCatalogEntry": "./provider-discovery.ts",
   "enabledByDefault": true,
   "providers": ["opencode"],
+  "providerNames": {
+    "opencode": "OpenCode Zen"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "opencode-native",

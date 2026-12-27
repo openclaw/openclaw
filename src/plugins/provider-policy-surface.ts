@@ -1,8 +1,8 @@
-/** Lightweight direct loader for bundled provider policy public artifacts. */
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveRuntimeFacadeOwner } from "../plugin-sdk/facade-resolution-shared.js";
 import { resolveBundledPluginsDir } from "./bundled-dir.js";
 import { getPluginCache } from "./plugin-cache.js";
-import { getPluginValueInstance } from "./plugin-instance-scope.js";
+import { getPluginInstance, getPluginValueInstance } from "./plugin-instance-scope.js";
 import type {
   BundledProviderPolicySurface,
   ProviderPolicySurface,
@@ -23,6 +23,8 @@ export type {
 export const PROVIDER_POLICY_ARTIFACT = "provider-policy-api.js";
 
 const PROVIDER_POLICY_HOOK_KEYS = [
+  "resolveModelProfileClasses",
+  "prepareModelProfileExtraParams",
   "resolveModelAuthPolicy",
   "resolveFastModeSupport",
   "resolveServiceTiers",
@@ -59,6 +61,9 @@ function extractBundledProviderPolicySurface(
   mod: Record<string, unknown>,
 ): BundledProviderPolicySurface | null {
   const surface: BundledProviderPolicySurface = extractProviderPolicySurface(mod) ?? {};
+  if (typeof mod.supportsNativeAudioInput === "function") {
+    Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
+  }
   if (typeof mod.projectRealtimeVoicePublicProjection === "function") {
     Object.assign(surface, {
       projectRealtimeVoicePublicProjection: mod.projectRealtimeVoicePublicProjection,
@@ -67,12 +72,9 @@ function extractBundledProviderPolicySurface(
   return Object.keys(surface).length > 0 ? surface : null;
 }
 
-/** Loads policy hooks directly by canonical bundled plugin id. */
 export function resolveDirectBundledProviderPolicySurface(
   pluginId: string,
 ): BundledProviderPolicySurface | null {
-  // Provider refs are not necessarily plugin directories. Let manifest-owned
-  // policy resolution handle namespaced refs without weakening artifact path checks.
   if (
     pluginId === "." ||
     pluginId === ".." ||
@@ -84,7 +86,6 @@ export function resolveDirectBundledProviderPolicySurface(
   }
   const registry = getPluginRegistryForContext();
   const version = getPluginRegistryVersion(registry);
-  // Private registries become immutable when their loader publishes its identity.
   const cacheable =
     !getPluginRegistryState()?.registrationContext &&
     (!registry ||
@@ -94,26 +95,33 @@ export function resolveDirectBundledProviderPolicySurface(
   resolveBundledPluginsDir();
   const selection = metadata.bundledPluginsDir;
   const owner = registry ?? metadata;
+  const record = registry && resolveRuntimeFacadeOwner(registry.plugins, pluginId);
+  const current = record ? getPluginInstance(record) : undefined;
+  const sourceOwner = current ?? record ?? owner;
   let surfaces = metadata.bundledProviderPolicySurfaces.get(owner);
   const cached = cacheable ? surfaces?.get(pluginId) : undefined;
   if (cached && cached.version === version && cached.selection === selection) {
-    return cached.read();
+    const surface = cached.byOwner.get(sourceOwner);
+    if (surface !== undefined) {
+      return cached.managed && current ? current.run(() => surface) : surface;
+    }
   }
   const mod = loadBundledPluginPublicArtifactModuleFromCandidatesSync<Record<string, unknown>>({
     dirName: pluginId,
     artifactCandidates: [PROVIDER_POLICY_ARTIFACT],
   });
   const surface = mod ? extractBundledProviderPolicySurface(mod) : null;
-  if (cacheable) {
+  const instance = mod ? getPluginValueInstance(mod) : undefined;
+  if (cacheable && (!instance || instance === current)) {
     if (!surfaces) {
       surfaces = new Map();
       metadata.bundledProviderPolicySurfaces.set(owner, surfaces);
     }
-    const instance = mod ? getPluginValueInstance(mod) : undefined;
     surfaces.set(pluginId, {
       version,
       selection,
-      read: instance ? () => instance.run(() => surface) : () => surface,
+      byOwner: new WeakMap([[sourceOwner, surface]]),
+      managed: instance !== undefined,
     });
   }
   return surface;

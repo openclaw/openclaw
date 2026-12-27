@@ -17,7 +17,6 @@ export const sessionUpstreamPresencePublication = createKeyedStateDomainPublicat
     fact.kind === "absent" || (fact.kind === "postimage" && fact.value === true),
 });
 
-/** Read preparation subscribes first, so a late read cannot replace a newer committed fact. */
 export function observeSessionUpstreamPresence(
   context: OpenClawStateWorkerContext,
   sessionKey: string,
@@ -59,7 +58,6 @@ export function observeSessionUpstreamPresence(
   };
 }
 
-/** Piggyback presence facts on the owning write's existing commit receipt. */
 export function withSessionUpstreamPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,

@@ -10,7 +10,6 @@ import {
 type PinSnapshot = { sessionKeys: readonly string[]; isCurrent: () => boolean };
 const snapshots = new WeakMap<OpenClawStateDatabaseReadAdmission, Promise<PinSnapshot>>();
 
-/** Share a worker-decoded union within its read admission and preference publication. */
 export async function preparePersonalSessionPins(
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
 ) {
@@ -53,8 +52,6 @@ export async function preparePersonalSessionPins(
         if (operations.has(operation)) {
           return;
         }
-        // A final commit guard calls this without yielding after snapshot validation.
-        // Planning and post-commit archive I/O must not block queued pin writers.
         retainUserPreferenceRead(context.admission, snapshot.isCurrent, operation);
         operations.add(operation);
       },

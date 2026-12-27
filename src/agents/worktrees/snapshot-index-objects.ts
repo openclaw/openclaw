@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 
-/** gitformat-index(5): raw index bytes do not themselves retain embedded Git objects. */
 export function exactIndexObjects(data: Buffer, hashSize: 20 | 32): Map<string, "blob" | "tree"> {
   const end = data.length - hashSize;
   const invalid = () => new Error("Unsupported or invalid exact-state index; source preserved");
@@ -48,8 +47,6 @@ export function exactIndexObjects(data: Buffer, hashSize: 20 | 32): Map<string, 
       offset += 2;
     }
     if (data.readUInt32BE(4) === 4) {
-      // The v4 pathname prefix is a bounded variable-length integer; only its
-      // encoded length matters when finding the following NUL-terminated suffix.
       let bytes = 0;
       do {
         if (offset >= end || ++bytes > 10) {
@@ -116,8 +113,6 @@ export function exactIndexObjects(data: Buffer, hashSize: 20 | 32): Map<string, 
         }
       }
     } else if (!["link", "UNTR", "FSMN", "EOIE", "IEOT"].includes(signature)) {
-      // Unknown optional extensions may carry object dependencies too. Ordinary
-      // Git can ignore them, but byte-exact recovery must not silently drop them.
       throw new Error(`Unsupported exact-state index extension ${signature}; source preserved`);
     }
     offset = limit;

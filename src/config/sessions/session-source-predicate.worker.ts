@@ -15,7 +15,6 @@ import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js"
 import type { SessionSourceValidation } from "./session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Currentness reads use the same admitted database and snapshot as entry reads. */
 export function readSessionSourceChecks(
   request: SessionExactEntriesWorkerInput,
   capturedDatabase?: OpenClawAgentReadOnlyDatabase,

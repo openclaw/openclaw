@@ -5,7 +5,6 @@ export function assertAllowedJsonFields(
   options: { fieldPrefix?: string; reportField?: boolean } = {},
 ): void {
   const unexpected = Object.keys(value).find((key) => !allowed.has(key));
-  // Empty JSON keys are valid; only undefined means every field was allowed.
   if (unexpected !== undefined) {
     const field = unexpected === "" ? '""' : unexpected;
     const detail =

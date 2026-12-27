@@ -51,7 +51,6 @@ it("repairs deep owner aliases without losing a large healthy transcript", async
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     closeOpenClawAgentDatabasesForTest();
     const child = resolveRuntimeWorkerUrl(doctorConfigRuntimeEntrypoints.canonicalSessionRepair);
-    // Doctor runs on Node's main thread; Vitest's worker-thread stack masks this overflow.
     const report = await runDoctorChild(
       [...resolveRuntimeWorkerArgv(child), stateDir, storeTemplate, "apply"],
       env,

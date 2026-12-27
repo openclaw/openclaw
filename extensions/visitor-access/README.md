@@ -433,7 +433,12 @@ work that depend on that grant lose their authority; unrelated staff work keeps
 its own authority, including work in a visitor-created session. Saved workspace
 changes, sessions, attribution, and existing PRs are retained. Renewing an active
 grant extends its lifetime; renewing after it ends requires fresh admission and
-does not revive canceled work.
+does not revive canceled work. `visitor_revoke` reports process termination
+separately as `stop.status: "stopped"` or `"unconfirmed"`. An unreachable or older
+worker can leave background-command termination unconfirmed; the result does not
+claim a command count. Revocation still fails if its authoritative local expiry,
+Cloudflare update, or local deletion fails. The durable record retains provider
+cleanup work, but process Stop is not automatically retried after restart.
 
 The plugin also removes expired targets from the named Cloudflare Access policy
 in the background after loading grants on Gateway startup, and hourly. Provider

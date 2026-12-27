@@ -25,12 +25,10 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  McpLoopbackToolCache,
-  resolveMcpLoopbackScopedTools,
-} from "../../gateway/mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -54,14 +52,17 @@ import { prepareCliRunTerminalReply } from "../cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createCronCreatorAuthorityCapability } from "../cron-creator-authority-context.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
+import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
   createSubagentAnnounceConfig,
   createCompletionHandoff,
@@ -102,10 +103,15 @@ const runAgentAttempt = (params: RunAgentAttemptOverrides) => {
   return runAgentAttemptImpl(prepared);
 };
 
+// Observe the command-to-entry visibility handoff without replacing fallback execution.
+vi.mock("../embedded-agent-runner/run-entry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../embedded-agent-runner/run-entry.js")>();
+  return { ...actual, runEmbeddedAgentEntry: vi.fn(actual.runEmbeddedAgentEntry) };
+});
+
 const runCliAgentMock = vi.hoisted(() => vi.fn());
 const runEmbeddedAgentMock = vi.hoisted(() => vi.fn());
 const executePreparedCliRunMock = vi.hoisted(() => vi.fn());
-const hasClaudeSessionMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("../cli-runner.js", () => ({
   runCliAgent: runCliAgentMock,
 }));
@@ -113,11 +119,6 @@ vi.mock("../cli-runner.js", () => ({
 vi.mock("../cli-runner/execute.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli-runner/execute.runtime.js")>()),
   executePreparedCliRun: executePreparedCliRunMock,
-}));
-
-vi.mock("../cli-runner/cli-live-session-registry.js", () => ({
-  getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: hasClaudeSessionMock,
 }));
 
 vi.mock("../model-selection.js", async () => ({
@@ -296,10 +297,9 @@ describe("CLI attempt execution", () => {
     tmpDir = await fixtureRoot.make();
     runCliAgentMock.mockReset();
     runEmbeddedAgentMock.mockReset();
+    vi.mocked(runEmbeddedAgentEntry).mockClear();
     executePreparedCliRunMock.mockReset();
     resetGeneratedMediaTaskActivityForTests();
-    hasClaudeSessionMock.mockReset();
-    hasClaudeSessionMock.mockReturnValue(false);
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
       resolvePluginSetupRegistry: () => ({ cliBackends: [] }) as never,
@@ -488,7 +488,6 @@ describe("CLI attempt execution", () => {
         lifecycleRevision: "admitted-revision",
       };
       const { runCli } = await createCliSession(sessionKey, sessionEntry);
-      hasClaudeSessionMock.mockReturnValue(true);
       runCliAgentMock.mockResolvedValueOnce(makeCliResult("completion delivered"));
       const admittedEntry: SessionEntry = {
         ...sessionEntry,
@@ -533,8 +532,6 @@ describe("CLI attempt execution", () => {
     workspaceDir = tmpDir,
     text = "old reply",
   ) {
-    // Claude stores resumable sessions under a workspace-derived project dir,
-    // so stale-session tests must create the same on-disk shape.
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir,
       homeDir,
@@ -557,6 +554,8 @@ describe("CLI attempt execution", () => {
     sessionEntry: SessionEntry;
     sessionStore: Record<string, SessionEntry>;
     runId: string;
+    childTimeoutMs?: number;
+    privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
       opts: RunAgentAttemptParams["opts"];
@@ -577,12 +576,13 @@ describe("CLI attempt execution", () => {
         defaults: { model: { primary: "claude-cli/sonnet", fallbacks: ["claude-cli/opus"] } },
       },
     };
-    const opts =
-      params.configuredSelection?.opts ??
-      ({
+    const opts: RunAgentAttemptParams["opts"] = {
+      ...(params.configuredSelection?.opts ?? {
         message: "outer fallback",
         modelFallbacksOverride: ["claude-cli/opus"],
-      } satisfies RunAgentAttemptParams["opts"]);
+      }),
+      ...(params.privateCompletion === true ? { privateCompletion: true as const } : {}),
+    };
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const manifestMetadataSnapshot = params.configuredSelection?.metadataSnapshot;
     const modelManifestContext = { manifestPlugins: manifestMetadataSnapshot ?? [] };
@@ -600,8 +600,8 @@ describe("CLI attempt execution", () => {
       thinkOverride: undefined,
       thinkOnce: undefined,
       verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
+      timeoutMs: params.childTimeoutMs ?? 10_000,
+      runTimeoutOverrideMs: params.childTimeoutMs,
       sessionId: params.sessionEntry.sessionId,
       storePath,
       isNewSession: false,
@@ -650,6 +650,18 @@ describe("CLI attempt execution", () => {
             thinkingCatalog: [],
             immutableThinkLevel: "off",
             effectiveTurnThinkLevel: "off",
+            preparedModelProfile: prepareCandidateModelProfile({
+              provider: "claude-cli",
+              modelId: "sonnet",
+              runtime: resolveEffectiveAgentRuntime({
+                cfg,
+                provider: "claude-cli",
+                modelId: "sonnet",
+                agentId: prepared.sessionAgentId,
+                sessionKey: params.sessionKey,
+                sessionEntry: params.sessionEntry,
+              }),
+            }),
             sessionFile: path.join(tmpDir, "session.jsonl"),
           };
     const selectedPrepared = {
@@ -899,8 +911,8 @@ describe("CLI attempt execution", () => {
           await finishFirst.promise;
           const result = makeCliResult("parent completed");
           if (!accepted) {
-            result.payloads = [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }];
-            result.meta.finalAssistantVisibleText = GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+            result.payloads = [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }];
+            result.meta.finalAssistantVisibleText = LEGACY_EXTERNAL_RUN_FAILURE_TEXT;
           }
           if (outcome === "rejected-clear") {
             result.meta.agentMeta!.clearCliSessionBinding = true;
@@ -964,7 +976,7 @@ describe("CLI attempt execution", () => {
     );
     const runId = "cli-settlement-owner-loss-run";
     const output = {
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
       rawText: "Captured raw action result",
       sessionId: "captured-native-session",
       usage: { input: 71, output: 9, total: 80 },
@@ -985,7 +997,6 @@ describe("CLI attempt execution", () => {
     let uninstallReplacement: (() => void) | undefined;
     runCliAgentMock
       .mockImplementationOnce(async (runParams: RunCliAgentParams) => {
-        // Replace the placement owner after effects, without aborting the turn.
         uninstallReplacement = installSessionPlacementAdmissionProvider({ ...provider });
         expect(runParams.abortSignal?.aborted).toBe(false);
         return cliResult;
@@ -1013,6 +1024,67 @@ describe("CLI attempt execution", () => {
       uninstallReplacement?.();
       uninstallOriginal();
     }
+  });
+
+  it.each(["overall timeout", "late fallback", "early fallback"])(
+    "bounds a spawned CLI child across %s",
+    async (scenario) => {
+      const session = await createCliSession("agent:main:subagent:deadline");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const budgets: number[] = [];
+      let aborted = false;
+      runCliAgentMock
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          await run.onExecutionStarted?.();
+          budgets.push(run.timeoutMs);
+          const overall = scenario === "overall timeout";
+          await vi.advanceTimersByTimeAsync(overall ? 60_000 : 45_000);
+          aborted = run.abortSignal?.aborted === true;
+          throw new FailoverError("primary failed", {
+            reason: overall ? "timeout" : "rate_limit",
+            code: overall ? "cli_overall_timeout" : undefined,
+            provider: "claude-cli",
+            model: "sonnet",
+          });
+        })
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          budgets.push(run.timeoutMs);
+          await vi.advanceTimersByTimeAsync(scenario === "early fallback" ? 10_000 : 15_000);
+          aborted = run.abortSignal?.aborted === true;
+          return makeCliResult("fallback result");
+        });
+      const result = await runOuterCliFallback({
+        ...session,
+        runId: "deadline-run",
+        childTimeoutMs: 60_000,
+      }).catch((error: unknown) => error);
+      expect.soft(budgets).toEqual(scenario === "overall timeout" ? [60_000] : [60_000, 15_000]);
+      expect.soft(aborted).toBe(scenario !== "early fallback");
+      if (scenario === "early fallback") {
+        expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
+      } else {
+        expect(result).toMatchObject({ name: "TimeoutError" });
+      }
+    },
+  );
+
+  it("forwards private completion from command options to the embedded entry", async () => {
+    const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
+      "agent:main:private-completion-forward",
+    );
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("private completion finished"));
+
+    await runOuterCliFallback({
+      sessionKey,
+      sessionEntry,
+      sessionStore,
+      runId: "private-completion-forward",
+      privateCompletion: true,
+    });
+
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ privateCompletion: true }),
+    );
   });
 
   function makeClaudeCliSessionEntry(
@@ -1163,14 +1235,12 @@ describe("CLI attempt execution", () => {
     const { sessionStore, runCli } = await createBoundSession(sessionKey, cliSessionId, {
       transcript: false,
     });
-    hasClaudeSessionMock.mockReturnValue(true);
     const abortError = Object.assign(new Error("aborted after media admission"), {
       name: "AbortError",
     });
     let retryAllowed: boolean | undefined;
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       const retry = cliRetry(runArgs, cliSessionId);
-      // The real session read yields after the initial media check.
       registerGeneratedMediaTaskActivity("tool:image_generate:retry-read", sessionKey);
       retryAllowed = await retry;
       throw abortError;
@@ -1300,31 +1370,41 @@ describe("CLI attempt execution", () => {
     expectBindingIds(sessionStore, sessionKey, concurrentCliSessionId);
   });
 
-  it("preserves a stopped Claude session whose transcript is in CLAUDE_CONFIG_DIR", async () => {
-    const sessionKey = "agent:main:direct:claude-config-root";
-    const cliSessionId = "configured-root-session";
-    const configDir = path.join(tmpDir, "claude-config");
-    setTestEnvValue("HOME", path.join(tmpDir, "home"));
-    setTestEnvValue("CLAUDE_CONFIG_DIR", configDir);
-    const workspaceKey = (await fs.realpath(tmpDir)).normalize("NFC").replace(/[^a-zA-Z0-9]/g, "-");
-    const projectDir = path.join(configDir, "projects", workspaceKey);
-    await fs.mkdir(projectDir, { recursive: true });
-    await fs.writeFile(
-      path.join(projectDir, `${cliSessionId}.jsonl`),
-      `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: "prior answer" } })}\n`,
-    );
-    const sessionEntry = makeClaudeCliSessionEntry("configured-root-chat", cliSessionId);
-    const { sessionStore, runCli } = await createCliSession(sessionKey, sessionEntry);
-    runCliAgentMock.mockImplementationOnce(async () => {
-      expectBindingIds(sessionStore, sessionKey, cliSessionId);
-      return makeCliResult("continued answer", cliSessionId);
-    });
+  it.each(["gateway", "skill"] as const)(
+    "preserves a stopped Claude session in the %s config root",
+    async (source) => {
+      const sessionKey = "agent:main:direct:claude-config-root";
+      const cliSessionId = "configured-root-session";
+      const configDir = path.join(tmpDir, "claude-config");
+      setTestEnvValue("HOME", path.join(tmpDir, "home"));
+      if (source === "gateway") {
+        setTestEnvValue("CLAUDE_CONFIG_DIR", configDir);
+      }
+      const workspaceKey = (await fs.realpath(tmpDir))
+        .normalize("NFC")
+        .replace(/[^a-zA-Z0-9]/g, "-");
+      const projectDir = path.join(configDir, "projects", workspaceKey);
+      await fs.mkdir(projectDir, { recursive: true });
+      await fs.writeFile(
+        path.join(projectDir, `${cliSessionId}.jsonl`),
+        `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: "prior answer" } })}\n`,
+      );
+      const sessionEntry = makeClaudeCliSessionEntry("configured-root-chat", cliSessionId);
+      const { sessionStore, runCli } = await createCliSession(sessionKey, sessionEntry);
+      runCliAgentMock.mockImplementationOnce(async () => {
+        expectBindingIds(sessionStore, sessionKey, cliSessionId);
+        return makeCliResult("continued answer", cliSessionId);
+      });
 
-    await runCli();
+      await runCli({
+        cfg: { skills: { entries: { "claude-root": { env: { CLAUDE_CONFIG_DIR: configDir } } } } },
+        skillsSnapshot: { prompt: "", skills: [{ name: "claude-root" }] },
+      });
 
-    expect(firstRunCliAgentArg().cliSessionId).toBe(cliSessionId);
-    expect(claudeBinding(readSessionStore()[sessionKey])?.sessionId).toBe(cliSessionId);
-  });
+      expect(firstRunCliAgentArg().cliSessionId).toBe(cliSessionId);
+      expect(claudeBinding(readSessionStore()[sessionKey])?.sessionId).toBe(cliSessionId);
+    },
+  );
 
   it("clears the persisted Claude CLI binding but still forwards the candidate when the stored transcript is missing", async () => {
     const sessionKey = "agent:main:direct:claude-missing-transcript";
@@ -1337,7 +1417,12 @@ describe("CLI attempt execution", () => {
         transcript: false,
       },
     );
-    runCliAgentMock.mockImplementationOnce(async () => {
+    runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
+      // The runner reports its child-environment validation before executing a fresh session.
+      await expectDefined(
+        run.onMissingCliSessionTranscript,
+        "missing transcript callback",
+      )("phantom-claude-session");
       expectBindings(sessionStore, sessionKey, undefined);
       return makeCliResult("fresh cli response");
     });
@@ -1345,7 +1430,6 @@ describe("CLI attempt execution", () => {
     await runCli();
 
     expect(runCliAgentMock).toHaveBeenCalledTimes(1);
-    // Clear stale continuity without losing the candidate needed by transcript reseeding.
     expectMockArgFields(runCliAgentMock, {
       cliSessionId: "phantom-claude-session",
       cliSessionBinding: {
@@ -1363,7 +1447,6 @@ describe("CLI attempt execution", () => {
   it("keeps the bound claude-cli session id as the reuse candidate when the native transcript is missing (so reseed can recover)", async () => {
     const sessionKey = "agent:main:direct:claude-missing-transcript-reseed";
     const cliSessionId = "cli-sid-abc";
-    // A live child keeps both continuity and its candidate despite a missing transcript.
     const homeDir = path.join(tmpDir, "home-missing-transcript");
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir: tmpDir,
@@ -1373,7 +1456,6 @@ describe("CLI attempt execution", () => {
     await fs.mkdir(projectsDir, { recursive: true });
     const sessionEntry = makeClaudeCliSessionEntry("openclaw-sid", cliSessionId);
     const { sessionStore, runCli } = await createCliSession(sessionKey, sessionEntry);
-    hasClaudeSessionMock.mockReturnValue(true);
     runCliAgentMock.mockResolvedValueOnce(makeCliResult("ok", cliSessionId));
 
     await runCli();
@@ -1382,12 +1464,6 @@ describe("CLI attempt execution", () => {
     expectMockArgFields(runCliAgentMock, {
       cliSessionId,
       cliSessionBinding: { sessionId: cliSessionId, authProfileId: "anthropic:claude-cli" },
-    });
-    expect(hasClaudeSessionMock).toHaveBeenCalledWith({
-      backendId: "claude-cli",
-      agentId: "main",
-      sessionId: "openclaw-sid",
-      sessionKey,
     });
     expectBindingIds(sessionStore, sessionKey, cliSessionId);
   });
@@ -1398,6 +1474,7 @@ describe("CLI attempt execution", () => {
     profiles: () => Parameters<typeof saveTestAuthProfiles>[1];
     order?: NonNullable<OpenClawConfig["auth"]>["order"];
     expectedProfile?: string;
+    expectedSource?: "auto" | "user";
     error?: RegExp;
   }>([
     {
@@ -1411,6 +1488,7 @@ describe("CLI attempt execution", () => {
       }),
       order: { "google-gemini-cli": ["google-gemini-cli:user@example.test"] },
       expectedProfile: "google-gemini-cli:user@example.test",
+      expectedSource: "auto",
     },
     {
       name: "forwards pinned canonical Google API-key profiles to Google models routed through Gemini CLI",
@@ -1419,6 +1497,7 @@ describe("CLI attempt execution", () => {
         "google:api-key": createApiKeyCredential("google", "gemini-api-key"),
       }),
       expectedProfile: "google:api-key",
+      expectedSource: "user",
     },
     {
       name: "rejects incompatible pinned profiles before selecting another CLI identity",
@@ -1443,8 +1522,9 @@ describe("CLI attempt execution", () => {
       }),
       order: { google: ["google:api-key"] },
       expectedProfile: "google:api-key",
+      expectedSource: "auto",
     },
-  ])("$name", async ({ entry, profiles, order, expectedProfile, error }) => {
+  ])("$name", async ({ entry, profiles, order, expectedProfile, expectedSource, error }) => {
     const sessionKey = "agent:main:direct:gemini-cli-auth";
     const sessionEntry = makeSessionEntry("openclaw-session-gemini", entry);
     const sessionStore = error
@@ -1476,6 +1556,7 @@ describe("CLI attempt execution", () => {
       expect(firstRunCliAgentArg()).toMatchObject({
         provider: "google-gemini-cli",
         authProfileId: expectedProfile,
+        authProfileIdSource: expectedSource,
       });
     }
   });
@@ -1694,9 +1775,10 @@ describe("CLI attempt execution", () => {
     const sessionKey = "agent:main:direct:acp-media-only";
     const sessionEntry = makeSessionEntry("session-acp-media-only");
     const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    const body = "[media attached: media://inbound/image-1]";
 
     await persistAcpTurnTranscript({
-      body: "[media attached: media://inbound/image-1]",
+      body,
       terminalOutcome: { reason: "completed", status: "ok" },
       transcriptBody: "",
       userInput: {
@@ -1713,6 +1795,7 @@ describe("CLI attempt execution", () => {
         role: "user",
         content: "",
         __openclaw: {
+          modelPromptProjection: { version: 1, text: body },
           media: [
             expect.objectContaining({
               path: "/media/inbound/image-1.png",
@@ -1873,9 +1956,6 @@ describe("CLI attempt execution", () => {
         messageChannel: "telegram",
       });
 
-      // The command loop is a second fallback entry point; its CLI grant must
-      // carry the same gate as the auto-reply candidate or the loopback surface
-      // resolves to full.
       const grantContext = buildCliMcpGrantContext({
         run: firstRunCliAgentArg() as unknown as Parameters<
           typeof buildCliMcpGrantContext
@@ -1887,6 +1967,35 @@ describe("CLI attempt execution", () => {
         modelId: "claude-opus-4-7",
       });
       expect(grantContext.delegationCapability).toBe(expected);
+    },
+  );
+
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
     },
   );
 
@@ -2113,6 +2222,44 @@ describe("CLI attempt execution", () => {
   });
 
   it.each([
+    { provider: "openai", account: "backup", source: "user", expected: "anthropic:backup" },
+    { provider: "openai", account: "removed", source: "user", expected: "anthropic:removed" },
+    { provider: "openai", account: undefined, source: "user", expected: undefined },
+    { provider: "anthropic", account: "backup", source: "user", expected: "anthropic:work" },
+    { provider: "anthropic", account: "backup", source: "auto", expected: "anthropic:backup" },
+    { provider: "alternate", account: "backup", source: "user", expected: "anthropic:work" },
+  ] as const)(
+    "selects the backup account with a $source pin on $provider (account=$account)",
+    async ({ provider, account, source, expected }) => {
+      const pin = provider === "openai" ? "openai:work" : "anthropic:work";
+      saveTestAuthProfiles(agentDir, {
+        "openai:work": createApiKeyCredential("openai", "synthetic-primary"),
+        "anthropic:work": createApiKeyCredential("anthropic", "synthetic-work"),
+        "anthropic:default": createApiKeyCredential("anthropic", "synthetic-default"),
+        "anthropic:backup": createApiKeyCredential("anthropic", "synthetic-backup"),
+      });
+      const run = await runOpenClawEmbeddedAttemptForTest({
+        providerOverride: "anthropic",
+        modelOverride: "claude",
+        originalProvider: provider,
+        authProfileProvider: provider,
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "anthropic", providerAuthAliases: { alternate: "anthropic" } }],
+        }),
+        isFallbackRetry: true,
+        configuredAuthProfileId: account ? `anthropic:${account}` : undefined,
+        sessionEntry: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+
+      expect(run).toMatchObject({
+        authProfileId: expected,
+        authProfileIdSource: expected ? "user" : undefined,
+        execSession: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+    },
+  );
+
+  it.each([
     { reportedId: "openai:configured", source: "user" },
     { reportedId: "openai:rotated", source: "auto" },
     { reportedId: undefined, source: undefined },
@@ -2200,7 +2347,7 @@ describe("CLI attempt execution", () => {
     },
   );
 
-  it.each(["direct", "cached", "awaiting cache"])(
+  it.each(["direct", "awaiting"])(
     "preserves inherited denies and rechecks lineage for a %s lookup",
     async (mode) => {
       const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
@@ -2211,19 +2358,14 @@ describe("CLI attempt execution", () => {
         runEmbeddedAgentMock,
       });
       const cfg = { session: { store: storePath } };
-      const cache = new McpLoopbackToolCache();
-      const resolve = () =>
-        mode === "direct"
-          ? resolveMcpLoopbackScopedTools({ cfg, context })
-          : cache.resolve({ cfg, context, grantToken: "completion-grant" });
+      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
       const first = await resolve();
       expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
       const replacement = {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding, even on a cache hit.
-      const pending = mode === "awaiting cache" ? resolve() : undefined;
+      const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
       } else {
@@ -2236,5 +2378,3 @@ describe("CLI attempt execution", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

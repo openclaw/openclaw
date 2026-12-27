@@ -13,7 +13,6 @@ import {
   type JsonObject,
 } from "./app-server/protocol.js";
 
-/** Identifies a timer that expired in the bound-turn collector itself. */
 export class CodexConversationTurnTimeoutError extends Error {
   constructor() {
     super("codex app-server bound turn timed out");
@@ -85,8 +84,6 @@ export function createCodexConversationTurnCollector(threadId: string) {
           normalizeOptionalString(readRecord(turn?.error)?.message) ??
           "codex app-server turn failed";
       } else if (status === "interrupted") {
-        // Codex reports an interrupted turn as a terminal completion without a
-        // final answer; streamed partial text must not become a successful reply.
         failedError = "codex app-server turn interrupted";
       } else if (status !== "completed") {
         failedError = "codex app-server turn completed without a valid terminal status";

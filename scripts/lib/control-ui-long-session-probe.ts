@@ -34,11 +34,8 @@ export async function sampleTranscriptScrollFrames(
     const now = await new Promise<number>(requestAnimationFrame);
     const rows = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")];
     let coverage: number | undefined;
-    // Geometry reads can force an extra layout; timing runs collect coverage separately.
     if (options.geometry !== false) {
       const viewport = element.getBoundingClientRect();
-      // Retained preparation rows are outside the active range. Measuring their
-      // skipped descendants here would turn the coverage probe into scroll work.
       const segments = rows
         .filter((row) => row.dataset.preparedRow !== "true")
         .map((row) => row.getBoundingClientRect())
@@ -100,7 +97,6 @@ export function readLongSessionMessageCount(page: Page, sessionKey: string): Pro
   }, sessionKey);
 }
 
-/** Read only metadata and numeric nodes; large edge/string tables never enter the JS heap. */
 function countDetachedHeapNodes(file: string) {
   const fd = openSync(file, "r");
   const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -218,7 +214,6 @@ function countDetachedHeapNodes(file: string) {
   }
 }
 
-/** Caller owns the production server, synthetic fixture, and enabled Performance CDP domain. */
 export async function probeLongSession(options: {
   page: Page;
   cdp: CDPSession;
@@ -383,14 +378,12 @@ export async function probeLongSession(options: {
     const { value, longTasks, maxLongTaskMs, ...timing } = await measureRendered(
       async () => {
         await movePointerToTranscript();
-        // Reader input retires initial placement and follow commands before the trajectory.
         await page.mouse.wheel(0, direction === "top" ? -1 : 1);
         const trajectory = await thread.evaluate(sampleTranscriptScrollFrames, {
           direction,
           trajectory: true,
           count: 61,
         });
-        // Preserve the synthetic sweep's gap before testing real reader completion.
         let endpoint = await thread.evaluate(sampleTranscriptScrollFrames, {
           direction,
           trajectory: false,
@@ -452,8 +445,6 @@ export async function probeLongSession(options: {
             destination === "top"
               ? scroller.scrollTop
               : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-          // Preserve failed endpoints so the report also retains their CPU and long tasks.
-          // Acceptance scoring rejects misses; aborting here loses the failed sample.
           return distance;
         }, direction);
       },
@@ -492,7 +483,6 @@ export async function probeLongSession(options: {
       const scrollTop = await scroll("top");
       const scrollBottom = await scroll("bottom");
       await beforeMemory?.();
-      // GC and heap snapshots must never enter either direction's action timing.
       cycles.push({
         cycle,
         scrollTop,
@@ -645,7 +635,6 @@ export async function probeLongSession(options: {
               Reflect.get(document.querySelector(selector)!, "state").chatMessages.length === count,
             { selector: paneSelector, count: expectedPage.loadedMessages },
           );
-          // Trace eight post-publication frames rather than just the final anchor position.
           await renderFrames(8);
         });
         const positions = await anchorSample.evaluate((state) => {
@@ -752,7 +741,6 @@ export async function probeLongSession(options: {
     await page.screenshot({ path: path.join(artifactDir, `${prefix}.bottom.png`) });
     let collapse;
     if (workload.scenario === "single-run") {
-      // A fragmented run does not retain its offscreen disclosure at the bottom.
       await pane.locator(".chat-thread").evaluate((thread) => {
         thread.scrollTop = 0;
       });
@@ -852,7 +840,6 @@ export async function probeLongSession(options: {
       .getByText("Team metric 12", { exact: true })
       .waitFor();
   if (scrollCycles > 1) {
-    // Compare settled widget ownership in every repeated memory sample.
     await settleBottomWidget();
   }
   const firstScrollMemory = await memory("after-scroll");
@@ -864,7 +851,6 @@ export async function probeLongSession(options: {
         )
       : undefined;
   const finalMemory = cycles?.at(-1)?.memory ?? firstScrollMemory;
-  // Single-cycle runs retain their capture-only widget readiness wait.
   await settleBottomWidget();
   await page.screenshot({ path: path.join(artifactDir, `${prefix}.bottom.png`) });
   return save({

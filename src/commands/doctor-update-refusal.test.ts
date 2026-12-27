@@ -46,7 +46,6 @@ vi.mock("./doctor-service-repair-policy.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-service-repair-policy.js")>()),
   shouldManageGatewayService: async () => true,
 }));
-// These cases exercise service/schema refusal after update admission, not ledger admission.
 vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-run-reader.js")>()),
   createUpdateRunAdmissionReader: () => () => [],
@@ -112,7 +111,6 @@ function createCheckout(root: string, history: History) {
   };
   const intermediate = makeCommit("intermediate", previous);
   const candidate = makeCommit(history === "same-tree" ? "previous" : "candidate", intermediate);
-  // Prepare candidate objects without adding a checkout to the driver's reflog sequence.
   git("read-tree", "--reset", "-u", previous);
   if (history === "main-rebase") {
     git("branch", "main", intermediate);
@@ -132,7 +130,6 @@ function createCheckout(root: string, history: History) {
     }
     git("checkout", "--detach", candidate);
     if (history === "expired") {
-      // Expiry can remove a destination record without rewriting the next checkout's source.
       git("reflog", "delete", "HEAD@{1}");
     }
   }
@@ -170,7 +167,6 @@ async function withFixture(
       },
     },
     async (state) => {
-      // The enclosing test-state scope owns environment restoration.
       deleteTestEnvValue("OPENCLAW_HOME");
       const root = state.path("checkout");
       const commits = createCheckout(root, history);
@@ -290,7 +286,6 @@ it.each([
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
     const before = fs.readFileSync(databasePath);
     const error = await (kind === "schema" ? schemaRefusal(schemas) : maintenanceRefusal(root));
-    // Both released-driver paths retain only the last ten lines.
     const output =
       kind === "schema"
         ? formatCliFailureLines({

@@ -68,7 +68,6 @@ export function startSessionListDiagnostics(
       const used = process.threadCpuUsage(started);
       cpuMetrics[metric] = (cpuMetrics[metric] ?? 0) + (used.user + used.system) / 1_000;
     } catch {
-      // Failed probes omit CPU totals for this request without replacing its result.
       cpuMetrics = undefined;
     }
   };
@@ -108,7 +107,6 @@ export function startSessionListDiagnostics(
         return;
       }
       try {
-        // Repair repeats phases; sum them without retaining row or yield records.
         const phaseDurationsMs: Record<string, number> = {};
         for (const stage of timing.snapshot().stages) {
           phaseDurationsMs[stage.name] = (phaseDurationsMs[stage.name] ?? 0) + stage.durationMs;
@@ -138,9 +136,7 @@ export function startSessionListDiagnostics(
             }),
           );
         }
-      } catch {
-        // Diagnostic sinks cannot replace the response or original exception.
-      }
+      } catch {}
     },
   };
 }

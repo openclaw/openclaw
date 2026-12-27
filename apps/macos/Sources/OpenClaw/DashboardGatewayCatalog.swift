@@ -166,7 +166,7 @@ enum DashboardGatewayCatalog {
                 sshTarget: state.remoteTarget,
                 resolvedHostLabel: connectivity.resolvedHostLabel),
             profiles: profiles,
-            primaryHealth: self.primaryHealth(for: ControlChannel.shared.state),
+            primaryHealth: self.primaryHealth(for: ControlChannel.shared.gatewayStatus),
             hostsLocalGateway: state.hostsLocalGatewayWithRemotePrimary,
             localHealth: GatewaysMainMenu.shared.localHealth,
             retainedProfileIDs: WebChatManager.shared.openProfileIDs)

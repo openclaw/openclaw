@@ -27,24 +27,21 @@ export type PortDescriptor = PortSchema & {
   version: number;
   minimumPostgresVersion: number;
   fragments?: readonly (PortSchema & { id: string; dependencies: readonly string[] })[];
-  /** Populated from the admitted source, never from the configured feature set. */
   activeFragments?: readonly string[];
-  /** Select the exact historical layout before admitting a backup source. */
   selectSourceLayout?: (hasColumn: (table: string, column: string) => boolean) => PortDescriptor;
-  /** Retired source tables may be omitted only when empty. */
   retainedSqliteTables?: readonly string[];
-  /** Inspection notes bound to this admitted source. */
   notes?: readonly string[];
-  /** Engine-owned derived DDL is rendered for the namespace under verification. */
   postgresPostData?: (namespace: string) => string;
-  /** Source-only projections are validated against their owner before omission. */
   postgresSourcePostData?: (
     source: Extract<PortEndpoint, { engine: "postgres" }>,
   ) => Promise<((namespace: string) => string) | undefined>;
   postgresDerivedTables?: readonly string[];
-  /** Canonical logical values may have a different physical SQLite encoding. */
+  postgresRebuildableRelations?: (
+    source: Extract<PortEndpoint, { engine: "postgres" }>,
+  ) => Promise<readonly string[]>;
+  postgresDerivedViews?: readonly string[];
+  postgresOnlyTriggers?: readonly { name: string; table: string }[];
   decodeSqlite?: Readonly<Record<string, (row: PortRow) => PortRow>>;
-  /** Optional triggers owned by omitted SQLite projections are not installed on the target. */
   omittedSqliteTriggers?: readonly { name: string; table: string; sql: string }[];
   inspectSqliteSource?: (db: DatabaseSync) => {
     version: number;
@@ -52,7 +49,6 @@ export type PortDescriptor = PortSchema & {
     pendingColumns: Readonly<Record<string, readonly string[]>>;
     pendingTables?: readonly string[];
   };
-  /** Caller supplies an exclusively owned private copy, never the live source. */
   migrateSqliteSource?: (
     path: string,
     sourceVersion: number,
@@ -60,6 +56,9 @@ export type PortDescriptor = PortSchema & {
   ) => void | Promise<void>;
   admit?: (path: string, input?: DatabaseEngineInput) => void | Promise<void>;
   derive?: Readonly<Record<string, (row: PortRow) => PortRow>>;
+  sqliteSourceOnlyColumns?: Readonly<Record<string, readonly string[]>>;
+  readMinReader?: (source: PortEndpoint) => Promise<number>;
+  writeSqliteMinReader?: (db: DatabaseSync, minReader: number) => void;
 };
 export type PortEndpoint =
   | { engine: "sqlite"; db: DatabaseSync }

@@ -4,7 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fingerprint, signStatement } from "../../packages/openclaw-id-protocol/src/index.js";
+import {
+  bytesToBase64url,
+  fingerprint,
+  formatIrohEndpointKey,
+  randomBytes,
+  signStatement,
+} from "../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld, WORLD_NOW } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { createBoundedChildOutput } from "../../test/helpers/bounded-child-output.js";
@@ -35,18 +41,12 @@ import {
   refreshNodeHostOpenClawIdTarget,
   type NodeHostConfig,
 } from "./config.js";
-import {
-  dialableNodeHostOpenClawIdTarget,
-  type NodeHostOpenClawIdTarget,
-} from "./openclaw-id-target.js";
+import { dialableNodeHostOpenClawIdTarget, type NodeV1Target } from "./openclaw-id-target.js";
 
 const fixtureDigest = ["fixture", "digest"].join("-");
 const fixture = createFixtureLifetime();
 
-async function idTarget(
-  bindingSeq = 1,
-  snapshotSeq = bindingSeq,
-): Promise<NodeHostOpenClawIdTarget> {
+async function idTarget(bindingSeq = 1, snapshotSeq = bindingSeq): Promise<NodeV1Target> {
   const world = await buildWorld();
   return {
     hostname: world.binding.body.hostname,
@@ -135,7 +135,6 @@ async function runConcurrentImplicitConfigures(
   });
 
   try {
-    // Both real processes must finish imports before either can choose its implicit id.
     const children = await withinTest(Promise.all(workers.map(({ ready }) => ready)), signal);
     for (const child of children) {
       child.send("start");
@@ -173,6 +172,48 @@ describe("node-host SQLite config", () => {
       load: () => loadNodeHostConfig(env),
     };
   }
+
+  it("preserves the v2 route across restart and rejects forks, stale completions and rejoined grants", async () => {
+    const { env, configure, load } = makeTestEnv();
+    const digest = () => bytesToBase64url(randomBytes(32));
+    const bindingDigest = digest();
+    const initial = {
+      v: 2 as const,
+      hostname: "node.example",
+      clawId: "node:fixture",
+      generation: "g2",
+      bindingDigest,
+      inviteId: "fbcf4bfb-3a7f-46b8-b817-22218c9f69bf",
+      requestId: digest(),
+      discoveryUrl: "https://discovery.example",
+      relayUrl: "https://relay.example/",
+      peerKey: formatIrohEndpointKey(randomBytes(32)),
+      nodeKeyId: digest(),
+      scopeDigest: digest(),
+      grantId: "node-grant",
+      route: { bindingDigest, revision: 0, routeDigest: digest() },
+    };
+    const gateway = { kind: "openclaw-id" as const, openclawId: initial };
+    const { nodeId } = await configure({ gateway });
+    const advanced = { ...initial, route: { bindingDigest, revision: 1, routeDigest: digest() } };
+    const persist = (target: typeof initial) =>
+      refreshNodeHostOpenClawIdTarget({ env, nodeId, expected: initial, target });
+    await expect(persist(advanced)).resolves.toEqual(advanced);
+    await expect(persist(initial)).rejects.toThrow("advanced during refresh");
+    await expect(
+      persist({ ...advanced, route: { ...advanced.route, routeDigest: digest() } }),
+    ).rejects.toThrow("conflicting node routes");
+    await configure({ gateway });
+    await closeOpenClawStateDatabaseAsync();
+    expect((await load())?.gateway?.openclawId).toEqual(advanced);
+    await configure({
+      gateway: {
+        ...gateway,
+        openclawId: { ...initial, grantId: "new-grant", requestId: digest() },
+      },
+    });
+    await expect(persist(advanced)).rejects.toThrow("configuration changed");
+  });
 
   it("retains stronger OpenClaw ID trust when startup rewrites a stale saved endpoint", async () => {
     const { configure, load } = makeTestEnv();
@@ -221,11 +262,8 @@ describe("node-host SQLite config", () => {
       commands: ["fixture.read"],
       installedAppsSharing: true,
     });
-    const refresh = (
-      target: NodeHostOpenClawIdTarget,
-      expected = initial,
-      nodeId = config.nodeId,
-    ) => refreshNodeHostOpenClawIdTarget({ env, nodeId, expected, target });
+    const refresh = (target: NodeV1Target, expected = initial, nodeId = config.nodeId) =>
+      refreshNodeHostOpenClawIdTarget({ env, nodeId, expected, target });
     await expect(refresh(advanced)).resolves.toEqual(advanced);
     await expect(refresh(initial)).rejects.toThrow("advanced during refresh");
     await expect(refresh(advanced, initial, "another-node")).rejects.toThrow(
@@ -234,7 +272,6 @@ describe("node-host SQLite config", () => {
     await expect(
       refresh(advanced, { ...initial, discoveryUrl: "https://other.example" }),
     ).rejects.toThrow("configuration changed");
-    // The client verified binding 3 but refused it (stale snapshot), so its pin stays at 2.
     const staleBinding = {
       ...advanced,
       freshness: {
@@ -394,7 +431,6 @@ describe("node-host SQLite config", () => {
 
   it("keeps the first committed implicit node id across processes", async ({ signal }) => {
     const { env, stateDir } = makeTestEnv();
-    // Finish exclusive schema initialization before racing the first node-config writes.
     openOpenClawStateDatabase({ env });
     expect(readConfigMachineState(NODE_HOST_CONFIG_KEY, { env })).toBeUndefined();
     await closeOpenClawStateDatabaseAsync();
@@ -422,7 +458,6 @@ describe("node-host SQLite config", () => {
     expect(() => dialableNodeHostOpenClawIdTarget(saved!)).toThrow(
       "re-join this node with a new link and --discovery-url",
     );
-    // A refused rejoin retains stronger trust without inventing routing.
     const stronger = { ...(await idTarget(3, 4)), discoveryUrl: undefined };
     await expect(
       refreshNodeHostOpenClawIdTarget({
@@ -432,7 +467,6 @@ describe("node-host SQLite config", () => {
         target: stronger,
       }),
     ).resolves.toMatchObject({ pin: { binding_seq: 3 } });
-    // An admitted rejoin saves the explicit origin and keeps the retained trust.
     await configure({ gateway: { kind: "openclaw-id", openclawId: await idTarget() } });
     await closeOpenClawStateDatabaseAsync();
     const rejoined = (await load())?.gateway?.openclawId;

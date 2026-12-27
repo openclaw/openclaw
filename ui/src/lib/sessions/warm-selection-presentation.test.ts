@@ -4,9 +4,11 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import * as reconciliation from "./reconcile.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
+import { sessionChanged } from "./session-rpc.test-support.ts";
 
 const requireRecord = createRequireRecord("object", "expected-label");
 const cleanup: Array<() => void> = [];
@@ -30,7 +32,6 @@ const mainQuery = {
   force: true,
 };
 
-// Hold the returning agent's RPC so assertions cannot pass through network revalidation.
 async function createWarmSelectionHarness(holdObserver = false) {
   const pending = createDeferred<SessionsListResult>();
   const heldMainReadStarted = createDeferred();
@@ -52,25 +53,20 @@ async function createWarmSelectionHarness(holdObserver = false) {
       ],
       1,
     );
-  const request = vi.fn(async (method: string, params?: unknown) => {
-    if (method === "sessions.subscribe") {
-      return holdObserver ? observer.promise : { subscribed: true };
-    }
-    if (method === "sessions.delete") {
-      return { deleted: true };
-    }
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    const agentId = requireRecord(params, "sessions.list params").agentId;
-    if (typeof agentId !== "string") {
-      throw new Error("Session query has no agent owner");
-    }
-    if (holdMain && agentId === "main") {
-      heldMainReadStarted.resolve();
-      return pending.promise;
-    }
-    return result(agentId);
+  const request = sessionRequest({
+    "sessions.subscribe": () => (holdObserver ? observer.promise : { subscribed: true }),
+    "sessions.delete": () => ({ deleted: true }),
+    "sessions.list": (params) => {
+      const agentId = requireRecord(params, "sessions.list params").agentId;
+      if (typeof agentId !== "string") {
+        throw new Error("Session query has no agent owner");
+      }
+      if (holdMain && agentId === "main") {
+        heldMainReadStarted.resolve();
+        return pending.promise;
+      }
+      return result(agentId);
+    },
   });
   const client = createTestGatewayClient(request);
   const harness = createGatewayHarness(client);
@@ -153,7 +149,6 @@ it.each([
       h.emitEvent({ type: "event", event: "config.changed", payload: {} });
       stale.resolve(h.result("main"));
       await refresh;
-      // Navigate before the scheduled corrective read can repair the old agent.
     }
     h.select("writer");
     await vi.advanceTimersByTimeAsync(0);
@@ -181,7 +176,6 @@ it.each([
           expectedSessionId: "main-incarnation",
         }),
       );
-      // The delete promise waits on this held read; its start proves confirmation.
       await h.heldMainReadStarted;
       expect(h.sessions.deletionState("agent:main:main", "main", "main-incarnation")).toBe(
         "confirmed",
@@ -233,21 +227,18 @@ it.each([
     for (const target of [{ ...rows[1]!, key: "agent:other:work-0", agentId: "other" }, rows[1]!]) {
       project.mockClear();
       for (let i = 0; i < events; i++) {
-        h.emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: {
+        h.emitEvent(
+          sessionChanged({
             reason: "patch",
             agentId: target.agentId,
             session: { ...target, label: `Live ${i}`, updatedAt: size + 10 + i },
             ancestorSessions: [],
-          },
-        });
+          }),
+        );
       }
       if (target.agentId === "other") {
         expect(h.sessions.state.result).toBe(before);
       }
-      // The retained window cannot cost a second full pass over the same rows.
       const projectedRows = project.mock.calls.reduce(
         (total, [, projected]) => total + projected.length,
         0,
@@ -324,10 +315,8 @@ it.each(["archive", "delete"] as const)(
       }),
     );
     expect(displayed).toEqual(h.result("main"));
-    h.emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    h.emitEvent(
+      sessionChanged({
         agentId: "main",
         sessionKey: "agent:main:main",
         reason,
@@ -337,8 +326,8 @@ it.each(["archive", "delete"] as const)(
           sessionId: "main-incarnation",
           archived: true,
         },
-      },
-    });
+      }),
+    );
     expect(h.sessions.presentation.result).toBeNull();
     expect(displayed).toBeNull();
   },

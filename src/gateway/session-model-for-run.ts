@@ -5,7 +5,6 @@ import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { resolveSessionSelectedModelRefAsync } from "./session-utils-model-selection.js";
 import { prepareGatewaySessionEntryReader } from "./session-utils-store-lineage.js";
 
-/** Prepare the session's selected model (including its parent's pick) before leasing a runtime. */
 export async function resolveGatewaySessionModelForRun(
   params: {
     cfg: OpenClawConfig;

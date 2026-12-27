@@ -20,8 +20,8 @@ vi.mock("../../scripts/check-tsgo-core-boundary.mts", () => ({
 afterEach(() => inspectGraphs.mockReset());
 
 const source = "src/value.ts";
-const allocation = "config/test-lines-allocations/ci-example.txt";
 const extension = "extensions/example/value.ts";
+const qualification = "scripts/lib/ci-test-native-bun-qualification.json";
 function workspace(files = [source]) {
   const cwd = tempDirs.make("ci-type-");
   for (const file of files) {
@@ -70,9 +70,9 @@ it.for([
   [],
   ["src/types/runtime.d.ts"],
   ["package.json"],
-  [allocation],
+  ["scripts/lib/unowned.json"],
+  [qualification, "tsconfig.json"],
   [source, "src/deleted.ts"],
-  [allocation, "src/deleted.ts"],
 ])("keeps uncertain or deleted input full: %j", async (paths) => {
   if (paths.length !== 2) {
     expect(selectChangedCiTsgoGraphs(paths, graphs())).toBeUndefined();
@@ -131,18 +131,58 @@ it.each([
   expect(selectChangedCiTsgoGraphs(paths, inventory, { scope: "noncore" })).toBeUndefined();
 });
 
-it.each([false, true])("checks all root consumers with allocation=%s", async (withAllocation) => {
-  const file = "test/helpers/shared-type.ts";
-  const paths = withAllocation ? [file, allocation] : [file];
-  const consumers = ["test-root-tooling", "test-root-e2e"];
-  const cwd = workspace([file]);
-  const inventory = graphs((name) =>
-    consumers.some((consumer) => consumer === name) ? [file] : [],
+it.each(["test/helpers/shared-type.ts", qualification])(
+  "checks all root consumers of %s",
+  async (file) => {
+    const paths = [file];
+    const consumers = ["test-root-tooling", "test-root-e2e"];
+    const cwd = workspace([file]);
+    if (file === qualification) {
+      writeFileSync(join(cwd, file), '{"setup":{},"tests":{},"helpers":{}}\n');
+    }
+    const inventory = graphs((name) =>
+      consumers.some((consumer) => consumer === name) ? [file] : [],
+    );
+    inspectGraphs.mockResolvedValue(inventory);
+    const plan = await createChangedCiTypeCheckPlan(paths, { cwd });
+    expect(plan.mode).toBe("changed");
+    expect(plan.graphs.map(({ name }) => name)).toEqual(consumers);
+    inspectGraphs.mockResolvedValue(inventory.slice(0, -1));
+    await expectFull(paths, { cwd }, true);
+  },
+);
+
+it.each(["missing", "symlink", "directory", "deleted-during", "symlink-during"])(
+  "keeps unavailable qualification JSON full: %s",
+  async (kind) => {
+    const cwd = workspace([source, ...(kind.endsWith("-during") ? [qualification] : [])]);
+    const file = join(cwd, qualification);
+    mkdirSync(dirname(file), { recursive: true });
+    if (kind === "symlink") {
+      symlinkSync(join(cwd, source), file, "file");
+    } else if (kind === "directory") {
+      mkdirSync(file);
+    }
+    inspectGraphs.mockResolvedValue(graphs((name) => (name === "scripts" ? [qualification] : [])));
+    if (kind.endsWith("-during")) {
+      inspectGraphs.mockImplementation(async () => {
+        unlinkSync(file);
+        if (kind === "symlink-during") {
+          symlinkSync(join(cwd, source), file, "file");
+        }
+        return graphs((name) => (name === "scripts" ? [qualification] : []));
+      });
+    }
+    await expectFull([qualification], { cwd }, kind !== "missing");
+  },
+);
+
+it("unions JSON module and TypeScript consumers", async () => {
+  const cwd = workspace([source, qualification]);
+  inspectGraphs.mockResolvedValue(
+    graphs((name) => (name === "core" ? [source] : name === "scripts" ? [qualification] : [])),
   );
-  inspectGraphs.mockResolvedValue(inventory);
-  const plan = await createChangedCiTypeCheckPlan(paths, { cwd });
+  const plan = await createChangedCiTypeCheckPlan([source, qualification], { cwd });
   expect(plan.mode).toBe("changed");
-  expect(plan.graphs.map(({ name }) => name)).toEqual(consumers);
-  inspectGraphs.mockResolvedValue(inventory.slice(0, -1));
-  await expectFull(paths, { cwd }, true);
+  expect(plan.graphs.map(({ name }) => name)).toEqual(["core", "scripts"]);
 });

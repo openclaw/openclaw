@@ -38,6 +38,7 @@ export function connectExtension(
   listenForClose = false,
 ) {
   const extension = bridge.attachExtensionSocket({
+    bufferedAmount: 0,
     send: (raw) => harness.socket.receive(JSON.parse(raw)),
     close: () => harness.socket.close(),
   });

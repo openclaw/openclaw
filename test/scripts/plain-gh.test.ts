@@ -39,7 +39,6 @@ const normalizedColors = {
 
 function makeCommandFixture() {
   const root = commandDirs.make("plain-gh-commands-");
-  // Extensionless fixture commands use CommonJS.
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"commonjs"}\n');
   const home = path.join(root, "home");
   const protectedBin = path.join(home, "bin");
@@ -86,7 +85,6 @@ if (argv[0] === "auth" && argv[1] === "token") {
 
 function makeFixture() {
   const root = tempDirs.make("plain-gh-");
-  // Share executable files only; environments and outputs stay private to each test.
   const { home, protectedBin, secondBin, toolsBin } = commands;
   const calls = path.join(root, "calls.jsonl");
   fs.writeFileSync(calls, "");
@@ -176,7 +174,6 @@ describe.each(engines)("%s plain gh execution", (engine) => {
     } else {
       fixture.env.OPENCLAW_GH_BIN = path.join(fixture.root, "not-executable");
       fs.writeFileSync(fixture.env.OPENCLAW_GH_BIN, "not executable");
-      // Existing ambient credentials isolate executable validation from split-auth probing.
       fixture.env.GH_TOKEN = "fixture-ambient";
     }
     expect(() => runGh(engine, fixture.env)).toThrow();
@@ -303,7 +300,6 @@ describe("plain gh subprocess contracts", () => {
     "preserves bytes, streams, and limits (%#)",
     (execute) => {
       const fixture = makeFixture();
-      // Explicit selection also keeps this payload proof harmless on the pre-fix resolver.
       fixture.env.OPENCLAW_GH_BIN = fixture.override;
       fixture.env.GH_TOKEN = "fixture-ambient";
       fixture.env.FAKE_GH_BYTES = String(2 * 1024 * 1024);

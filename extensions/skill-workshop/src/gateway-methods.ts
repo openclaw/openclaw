@@ -16,8 +16,7 @@ import {
   type GatewayRequestHandlerOptions,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeAgentIdSelectorStrict } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { applyWorkshopDraft, discardWorkshopDraft, viewWorkshopDraft } from "./drafts.js";
 import {
   archiveWorkshopSkill,
@@ -32,22 +31,23 @@ import { buildSkillsWorkshopListResult } from "./workshop-list.js";
 type Validator<T> = ((params: unknown) => params is T) & { errors?: ValidationError[] | null };
 type ResolvedWorkshopAgent = { cfg: OpenClawConfig; agentId: string };
 
-/** The selected agent, or an INVALID_REQUEST answer naming why none could be selected. */
 function resolveWorkshopAgent(
   params: { agentId?: string },
   cfg: OpenClawConfig,
 ): { ok: true; resolved: ResolvedWorkshopAgent } | { ok: false; message: string } {
-  const agentIdRaw = normalizeOptionalString(params.agentId);
+  if (params.agentId !== undefined) {
+    const selector = normalizeAgentIdSelectorStrict(params.agentId);
+    return selector.ok && listAgentIds(cfg).includes(selector.value)
+      ? { ok: true, resolved: { cfg, agentId: selector.value } }
+      : { ok: false, message: `unknown agent id "${params.agentId}"` };
+  }
   let agentId: string;
   try {
-    agentId = agentIdRaw
-      ? normalizeAgentId(agentIdRaw)
-      : resolveDefaultAgentId(cfg, {
-          surface: "skills workspace",
-          hint: "Pass agentId to select a configured agent.",
-        });
+    agentId = resolveDefaultAgentId(cfg, {
+      surface: "skills workspace",
+      hint: "Pass agentId to select a configured agent.",
+    });
   } catch (error) {
-    // AgentSelectionRequiredError: several agents and no default under explicit ownership.
     if (
       !(error instanceof Error) ||
       !("code" in error) ||
@@ -57,15 +57,9 @@ function resolveWorkshopAgent(
     }
     return { ok: false, message: error.message };
   }
-  if (agentIdRaw && !listAgentIds(cfg).includes(agentId)) {
-    return { ok: false, message: `unknown agent id "${agentIdRaw}"` };
-  }
   return { ok: true, resolved: { cfg, agentId } };
 }
 
-/**
- * Keep final file effects inside the request lifetime and session mutation fence.
- */
 function captureRequesterAuthority(invocation: GatewayRequestHandlerOptions): () => void {
   const { signal, sessionMutationCommitGuard } = invocation;
   return () => {
@@ -128,11 +122,9 @@ function defineWorkshopMethod<TParams extends { agentId?: string } & Record<stri
   };
 }
 
-// Reads need operator.read, changes operator.admin; none depend on a person profile.
 const READ = { scope: "operator.read", profileAccess: "independent" } as const;
 const ADMIN = { scope: "operator.admin", profileAccess: "independent" } as const;
 
-/** The `skills.workshop.*` Gateway methods, unchanged in name, params, results and scope. */
 export function registerSkillWorkshopGatewayMethods(api: OpenClawPluginApi): void {
   const register = (
     method: string,
@@ -216,7 +208,6 @@ export function registerSkillWorkshopGatewayMethods(api: OpenClawPluginApi): voi
     ),
     ADMIN,
   );
-  // Draft methods take the read params: `name` is the skill the caller reviewed.
   register(
     "skills.workshop.applyDraft",
     defineWorkshopMethod(

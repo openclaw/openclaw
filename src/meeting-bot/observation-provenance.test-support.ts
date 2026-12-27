@@ -88,7 +88,6 @@ export const TEST_MEETING_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   },
 });
 
-/** Exercise the real parser and browser return boundary, without starting a browser. */
 export async function readTestMeetingTranscript(payload: unknown) {
   return await readMeetingTranscriptWithBrowser({
     adapter: TEST_MEETING_PLATFORM_ADAPTER,

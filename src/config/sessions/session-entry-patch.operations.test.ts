@@ -130,7 +130,6 @@ it("accepts hydrated owner ordering but rejects a changed owner during callback 
     const result = await patchSessionEntryCore(
       f.scope,
       (entry) => {
-        // Retained facts keep owner before new metadata; SQL hydration appends it last.
         const keys = Object.keys(entry);
         expect(keys.indexOf("owner")).toBeLessThan(keys.indexOf("pinnedAt"));
         return { label: "prepared with the same owner" };
@@ -187,7 +186,6 @@ it("keeps resident SQL metadata out of callback patch preparation and commit byt
       operationLabel: "session-entry.patch" as const,
       validateCanonicalKeys: true,
     };
-    // The logical preimage is required for CAS; its duplicate SQL JSON is not.
     const logicalEntryBudget = Buffer.byteLength(prompt) + Buffer.byteLength(label) + 4_096;
     expect(serialize(prepared).byteLength).toBeLessThan(logicalEntryBudget);
     expect(serialize(input).byteLength).toBeLessThan(logicalEntryBudget);
