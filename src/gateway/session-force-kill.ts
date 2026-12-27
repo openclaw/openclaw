@@ -46,8 +46,16 @@ export type SessionForceKillReceipt =
       runsStopped: number;
       queuedCancelled: number;
       resultsPending: number;
+      storeUnanswered?: true;
       failures: string[];
     };
+
+export class SessionForceKillAccessLostError extends Error {
+  constructor() {
+    super("Your admin access changed before force-kill started, so nothing was stopped.");
+    this.name = "SessionForceKillAccessLostError";
+  }
+}
 
 export class SessionForceKillReadError extends Error {
   constructor(sessionKey: string, cause: unknown) {
@@ -118,9 +126,7 @@ export async function forceKillSession(params: {
       ),
     );
   }
-  result.receipt.failures.unshift(
-    `The session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s, so force-kill acted on the session's running turn instead.`,
-  );
+  result.receipt.storeUnanswered = true;
   return result;
 }
 
@@ -135,10 +141,18 @@ function captureLiveSessionSnapshot(params: {
       entry.target !== undefined &&
       (!agentId || !entry.target.agentId || normalizeAgentId(entry.target.agentId) === agentId),
   );
+  const active = owners[0]?.active;
   const target = owners[0]?.target;
-  const sessionId = target?.incarnation ?? owners[0]?.active?.sessionId;
+  const sessionId = active?.sessionId;
   const ownerAgentId = target?.agentId ?? agentId;
-  if (owners.length !== 1 || !target || !sessionId || !ownerAgentId) {
+  if (
+    owners.length !== 1 ||
+    !active ||
+    !target ||
+    !sessionId ||
+    !ownerAgentId ||
+    (target.incarnation !== undefined && !active.hasOwnedSessionId(target.incarnation))
+  ) {
     return undefined;
   }
   return {

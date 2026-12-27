@@ -52,15 +52,21 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
     const spawner = entry.requesterTurnRunId
       ? subagentRuns.get(entry.requesterTurnRunId)
       : undefined;
+    const spawnedByParent = spawner !== undefined && isSameSubagentRunOwner(spawner, parent);
+    const recordedForParent =
+      Boolean(entry.completionRequesterSessionId) &&
+      Boolean(parent.childSessionIdentity?.sessionId) &&
+      matchesSubagentChildSessionIdentity(parent, {
+        sessionId: entry.completionRequesterSessionId,
+        lifecycleRevision: entry.completionRequesterLifecycleRevision,
+      });
     return (
-      (!spawner || isSameSubagentRunOwner(spawner, parent)) &&
-      (!entry.completionRequesterSessionId ||
-        matchesSubagentChildSessionIdentity(parent, {
-          sessionId: entry.completionRequesterSessionId,
-          lifecycleRevision: entry.completionRequesterLifecycleRevision,
-        }))
+      inAdmittedStore(entry, owner.storePaths) &&
+      (spawner === undefined || spawnedByParent) &&
+      (spawnedByParent || recordedForParent)
     );
   };
+
   const belongs = (entry: SubagentRunRecord) =>
     ownsRoot(entry) ||
     (parentsByKey.get(resolveControllerSessionKey(entry)) ?? []).some((parent) =>

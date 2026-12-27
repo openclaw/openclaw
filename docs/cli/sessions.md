@@ -470,7 +470,8 @@ background cleanup. If the session stays stuck, restart the Gateway.
 Force-kill reads the session's store entry first and then targets the same turns,
 queued messages and commands that Stop would, bound to that session's store and ID.
 If the session store doesn't answer within 2 seconds, for example because saves are
-stuck, force-kill acts on the session's running turn instead and says so. If it can't
+stuck, force-kill acts on the session's running turn instead and says so with
+`"storeUnanswered": true`. If it can't
 read the entry and finds no single running turn, it stops nothing and says so. It doesn't cover everything Stop does. Use
 Stop, or restart the Gateway, for:
 

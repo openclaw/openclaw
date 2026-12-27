@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { forceKillTestContext } from "./session-force-kill.test-support.js";
 
@@ -41,8 +45,12 @@ it("acts on the running turn when the session store doesn't answer", async () =>
   const { receipt } = await killed;
 
   expect(operation.abortSignal.aborted).toBe(true);
-  expect(receipt).toMatchObject({ found: true, turnsSignalled: 1 });
-  expect(receipt.found && receipt.failures[0]).toContain("didn't answer");
+  expect(receipt).toMatchObject({
+    found: true,
+    turnsSignalled: 1,
+    storeUnanswered: true,
+    failures: [],
+  });
 });
 
 it("says the store didn't answer when there is no running turn to act on", async () => {
@@ -55,4 +63,27 @@ it("says the store didn't answer when there is no running turn to act on", async
   const rejected = expect(killed).rejects.toBeInstanceOf(SessionForceKillReadError);
   await vi.advanceTimersByTimeAsync(FORCE_KILL_SESSION_READ_TIMEOUT_MS);
   await rejected;
+});
+
+it("keeps queued messages when the store doesn't answer and nothing is running", async () => {
+  vi.useFakeTimers();
+  const sessionKey = "agent:main:force-kill-hung-queued";
+  const sessionId = randomUUID();
+  const queued = reserveSessionControllerSource(sessionKey, {
+    target: captureSessionTarget({
+      storeScope: "/synthetic/force-kill/hung-queued.json",
+      sessionKey,
+      incarnation: sessionId,
+      agentId: "main",
+    }),
+    policy: { mode: "followup" },
+  });
+  onTestFinished(() => retireSessionControllerInput(queued));
+
+  const killed = forceKillSession({ context: forceKillTestContext(), sessionKey, agentId: "main" });
+  const rejected = expect(killed).rejects.toBeInstanceOf(SessionForceKillReadError);
+  await vi.advanceTimersByTimeAsync(FORCE_KILL_SESSION_READ_TIMEOUT_MS);
+  await rejected;
+
+  expect(queued.abortSignal.aborted).toBe(false);
 });

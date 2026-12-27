@@ -16,6 +16,7 @@ import { ADMIN_SCOPE, authorizeOperatorScopesForRequiredScope } from "./method-s
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   forceKillSession,
+  SessionForceKillAccessLostError,
   SessionForceKillReadError,
   type SessionForceKillReceipt,
 } from "./session-force-kill.js";
@@ -92,8 +93,20 @@ export async function handleSessionForceKillHttpRequest(
       context,
       sessionKey,
       agentId: requestedAgent.agentId,
+      assertCurrent: () => {
+        if (requestAuth.hasCurrentClientAuthority?.() === false) {
+          throw new SessionForceKillAccessLostError();
+        }
+      },
     }));
   } catch (error) {
+    if (error instanceof SessionForceKillAccessLostError) {
+      sendJson(res, 403, {
+        ok: false,
+        error: { type: "forbidden", message: error.message },
+      });
+      return true;
+    }
     if (error instanceof SessionForceKillReadError) {
       sendJson(res, 503, { ok: false, error: { type: "unavailable", message: error.message } });
       return true;
