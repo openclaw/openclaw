@@ -232,6 +232,66 @@ suite.define(() => {
     },
   );
 
+  it("shows unset SSH access as none and saves All as the wildcard", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const config = {
+        agents: { entries: { main: { tools: { exec: { mode: "ask" } } } } },
+        gateway: {
+          nodes: { ssh: { Cedar: { host: "cedar.example", port: 22, user: "operator" } } },
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      const cedar = page.getByRole("switch", { name: "Cedar", exact: true });
+      await expect.poll(() => cedar.isChecked()).toBe(false);
+      await expect.poll(() => page.getByText("The default allows no machines.").count()).toBe(1);
+      await gateway.deferNext("config.set");
+      await page.getByRole("button", { name: "All saved machines", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: {
+          entries: { main: { tools: { exec: { mode: "ask", allowMachines: ["*"] } } } },
+        },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+      await expect.poll(() => cedar.count()).toBe(0);
+    });
+  });
+
+  it("returns an agent to the global SSH default", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const config = {
+        agents: {
+          entries: { main: { tools: { exec: { mode: "ask", allowMachines: [] } } } },
+        },
+        gateway: {
+          nodes: { ssh: { Cedar: { host: "cedar.example", port: 22, user: "operator" } } },
+        },
+        tools: { exec: { allowMachines: ["*"] } },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      await gateway.deferNext("config.set");
+      await page.getByRole("button", { name: "Use default", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: { entries: { main: { tools: { exec: { mode: "ask" } } } } },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+      await expect
+        .poll(() => page.getByText("The default allows every saved machine").count())
+        .toBe(1);
+    });
+  });
+
   it("keeps an empty SSH selection distinct from access to all saved machines", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const machines = { Cedar: { host: "cedar.example", port: 22, user: "operator" } };
