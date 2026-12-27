@@ -160,6 +160,7 @@ it.each([
   { restoring: false, routeLoadingSkeleton: true },
   { restoring: false, routeLoadingSkeleton: false },
   { restoring: false, routeLoadingSkeleton: false, mobile: true },
+  { restoring: false, routeLoadingSkeleton: true, mobile: true },
   { restoring: false, routeLoadingSkeleton: true, initialMobile: true, mobile: false },
   { restoring: false, routeLoadingSkeleton: false, initialMobile: true, mobile: false },
   { restoring: false, routeLoadingSkeleton: true, initialMobile: false, mobile: true },
@@ -199,12 +200,17 @@ it.each([
       flush();
     }
     if (mobile) {
-      expect(
-        requireElement(view.container, ".skeleton").checkVisibility({
-          visibilityProperty: true,
-          opacityProperty: true,
-        }),
-      ).toBe(true);
+      const expectVisible = () =>
+        expect(
+          requireElement(view.container, ".chat-conversation-loading .skeleton").checkVisibility({
+            visibilityProperty: true,
+            opacityProperty: true,
+          }),
+        ).toBe(true);
+      expectVisible();
+      setMobile(false);
+      flush();
+      expectVisible();
       return;
     }
     const loader = requireElement(

@@ -377,6 +377,9 @@ function ChatThreadContent(
     }
   });
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
+  const keepColdSkeleton = createMemo(
+    (shown = false) => showLoadingSkeleton() && (shown || input.coldSkeleton),
+  );
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
   const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
@@ -447,7 +450,7 @@ function ChatThreadContent(
       );
     }
     geometry().read();
-    if (routeLoading() && mobile()) {
+    if (keepColdSkeleton() || (routeLoading() && mobile())) {
       return (
         <div class="chat-thread-inner">
           <ChatConversationLoading route />
@@ -459,8 +462,8 @@ function ChatThreadContent(
         <div class="chat-thread-inner">
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
-            input.coldSkeleton || mobile() ? (
-              <ChatConversationLoading route={input.coldSkeleton} />
+            mobile() ? (
+              <ChatConversationLoading route={false} />
             ) : routeLoading() ? (
               <LoadingState messagesOnly />
             ) : (
