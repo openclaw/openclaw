@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentExecScratch } from "../agents/exec-scratch.js";
+import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import {
@@ -12,7 +13,10 @@ import {
   withNodeRepositoryPublication,
 } from "../node-host/node-worker-repository-transfers.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
-import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
+import {
+  captureGitHubPublicationWorkspaceSnapshot,
+  captureSettledGitHubPublicationWorkspaceSnapshot,
+} from "./github-publication-git-transport.js";
 import { prepareRepositoryPublicationRestore } from "./github-repository-publication-restore.js";
 import {
   REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS,
@@ -217,10 +221,14 @@ it.each([
     f.git("config", "core.ignorecase", ignoreCase);
     await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
     await f.write(".openclaw/TMP/fixture.json", "{}\n");
-    const captured = await local(f);
     const remote = await remoteSnapshot(f);
     expect(remote.entries.map((entry) => entry.path)).toEqual(published);
-    expect(captured.workspaceTree).toBe(remote.workspaceTree);
+    for (const sourceOnly of [false, true]) {
+      const captured = await withWorktreeGitConfig(f.cwd, sourceOnly, {}, (policy) =>
+        captureSettledGitHubPublicationWorkspaceSnapshot({ cwd: f.cwd }, policy),
+      );
+      expect(captured.workspaceTree).toBe(remote.workspaceTree);
+    }
   },
 );
 

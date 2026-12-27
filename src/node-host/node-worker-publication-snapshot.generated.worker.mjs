@@ -140,14 +140,13 @@ try {
   git(["write-tree"]);
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
   git(["add", "-u"]);
-  env.GIT_ICASE_PATHSPECS = text([
-    "config",
-    "--bool",
-    "--default=false",
-    "--get",
-    "core.ignorecase",
-  ]);
-  const untracked = ["--", ...[":/", ":(top,exclude,glob)[.]openclaw/tmp/**"]];
+  const ignoreCase =
+    text(["config", "--bool", "--default=false", "--get", "core.ignorecase"]) === "true";
+  const pathspecs = {
+    matchCase: [":/", ":(top,exclude,glob)[.]openclaw/tmp/**"],
+    ignoreCase: [":/", ":(top,exclude,glob,icase)[.]openclaw/tmp/**"],
+  };
+  const untracked = ["--", ...(ignoreCase ? pathspecs.ignoreCase : pathspecs.matchCase)];
   if (git(["ls-files", "-z", "--others", "--exclude-standard", ...untracked]).length) {
     git(["add", "-A", ...untracked]);
   }

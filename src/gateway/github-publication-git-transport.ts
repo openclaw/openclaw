@@ -14,6 +14,7 @@ import { runCommandBuffered } from "../process/exec.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
+  GITHUB_PUBLICATION_IGNORE_CASE_ARGS,
   GITHUB_PUBLICATION_UNTRACKED_PATHSPECS,
   githubPublicationUnsafeConfigArgs,
   parseGitHubPublicationBaseRef,
@@ -494,13 +495,11 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     }
     try {
       params.markPhase?.("operation.snapshotStage");
-      const ignoreCase = ["config", "--bool", "--default=false", "--get", "core.ignorecase"];
-      const stagingEnv = { ...env, GIT_ICASE_PATHSPECS: await git(ignoreCase, env) };
       const run = async (subcommand: "add" | "ls-files", ...rest: string[]) => {
         const args = ["-c", `core.attributesFile=${os.devNull}`, subcommand, ...rest];
         const options = {
           cwd: params.cwd,
-          env: stagingEnv,
+          env,
           timeoutMs: 600_000,
           noOutputTimeoutMs: 180_000,
           discardOutput: { stdout: subcommand === "add" },
@@ -517,7 +516,9 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
         }
         return result.stdout;
       };
-      const untracked = ["--", ...GITHUB_PUBLICATION_UNTRACKED_PATHSPECS];
+      const ignoreCase = (await git(GITHUB_PUBLICATION_IGNORE_CASE_ARGS, env)) === "true";
+      const pathspecs = GITHUB_PUBLICATION_UNTRACKED_PATHSPECS;
+      const untracked = ["--", ...(ignoreCase ? pathspecs.ignoreCase : pathspecs.matchCase)];
       await run("add", "-u", "--verbose");
       if ((await run("ls-files", "-z", "--others", "--exclude-standard", ...untracked)).length) {
         await run("add", "-A", "--verbose", ...untracked);

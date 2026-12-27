@@ -5,6 +5,7 @@ import { root as fsRoot } from "../infra/fs-safe.js";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
 import {
   GITHUB_PUBLICATION_CONFIG_GUARD,
+  GITHUB_PUBLICATION_IGNORE_CASE_ARGS,
   GITHUB_PUBLICATION_UNTRACKED_PATHSPECS,
 } from "./github-publication-base.js";
 import {
@@ -90,8 +91,9 @@ try {
   git(["write-tree"]);
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
   git(["add", "-u"]);
-  env.GIT_ICASE_PATHSPECS = text(["config", "--bool", "--default=false", "--get", "core.ignorecase"]);
-  const untracked = ["--", ...${JSON.stringify(GITHUB_PUBLICATION_UNTRACKED_PATHSPECS)}];
+  const ignoreCase = text(${JSON.stringify(GITHUB_PUBLICATION_IGNORE_CASE_ARGS)}) === "true";
+  const pathspecs = ${JSON.stringify(GITHUB_PUBLICATION_UNTRACKED_PATHSPECS)};
+  const untracked = ["--", ...(ignoreCase ? pathspecs.ignoreCase : pathspecs.matchCase)];
   if (git(["ls-files", "-z", "--others", "--exclude-standard", ...untracked]).length) {
     git(["add", "-A", ...untracked]);
   }
