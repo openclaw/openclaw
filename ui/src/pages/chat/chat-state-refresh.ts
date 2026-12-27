@@ -1,9 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
 import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
-import type {
-  ChatMetadataResult,
-  ChatMetadataRefresh,
+import {
+  chatMetadataCache,
+  type ChatMetadataResult,
+  type ChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-cache.ts";
 import {
   peekChatMetadata,
@@ -32,6 +33,7 @@ import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
 import { cacheChatComposerSnapshot } from "./chat-composer-snapshot.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { startupCommandScope } from "./chat-history-request.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
@@ -162,7 +164,8 @@ function retainHistoryCommands(host: ChatPageHost, { commands, revision }: ChatM
     snapshot.sessionId !== host.currentSessionId ||
     !snapshot.deltaCursor ||
     snapshot.deltaCursor !== readChatHistoryCursor(host) ||
-    snapshot.historyState.stateRevision.commands === revision
+    (snapshot.historyState.stateRevision.commands === revision &&
+      snapshot.historyState.commands !== undefined)
   ) {
     return;
   }
@@ -594,11 +597,19 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   }
   const refreshOptions = { ...opts };
   const commandsDeferred = binding && pendingReconnectReply(binding.client);
-  const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    if (!binding || !publication?.isCurrent()) {
+  const scope = binding && startupCommandScope(host);
+  const onStartupMetadata = async (history: ObservedChatHistoryResult | undefined) => {
+    if (!binding?.isCurrent() || !publication?.isCurrent() || scope !== startupCommandScope(host)) {
       return;
     }
+    const metadata = history?.metadata;
+    const revision = history?.stateRevision?.commands;
     if (metadata?.commands !== undefined) {
+      const cache = chatMetadataCache.get(binding.client);
+      if (cache) {
+        cache.startupCommands =
+          scope && revision ? { scope, revision, commands: metadata.commands } : undefined;
+      }
       publication.publish(metadata);
       return;
     }
@@ -606,7 +617,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       if (metadata.requiredWorkerInferenceProfileId) {
         publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
       }
-      if (!commandsDeferred) {
+      if (!commandsDeferred && !revision) {
         return;
       }
     }
@@ -729,10 +740,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   });
   const startupMetadataRefresh =
     refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
+      ? historyLoad.then(onStartupMetadata, () => onStartupMetadata(undefined))
       : Promise.resolve();
   flushChatQueueAfterIdleSessionReconciliation(
     host,

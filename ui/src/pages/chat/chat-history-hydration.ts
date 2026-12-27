@@ -24,6 +24,7 @@ import {
   type ChatHistoryRecovery,
   captureChatHistoryRun,
   chatHistoryRequestParams,
+  readStartupCommands,
   requestSharedHistory,
 } from "./chat-history-request.ts";
 import {
@@ -415,6 +416,7 @@ export async function hydrateChatHistory(
             inputRunIds,
             undefined,
             compactOpening,
+            receipt.commandRevision,
           ),
         )
     );
@@ -459,6 +461,11 @@ export async function hydrateChatHistory(
       initialHistory,
       compactOpening,
       fresh,
+      initialHistory
+        ? initialHistory.commandRevision
+        : method === "chat.startup"
+          ? readStartupCommands(state)?.revision
+          : undefined,
     );
     retainedHistory = undefined;
     return response;
@@ -723,6 +730,16 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
+    if (
+      response.metadata &&
+      response.metadata.commands === undefined &&
+      response.stateRevision?.commands
+    ) {
+      const retained = readStartupCommands(state);
+      if (retained?.revision === response.stateRevision.commands) {
+        response.metadata = { ...response.metadata, commands: retained.commands };
+      }
+    }
     const historyState = response.stateRevision
       ? {
           stateRevision: {
@@ -831,6 +848,7 @@ export async function hydrateChatHistory(
       return {
         messages: state.chatMessages,
         deltaCursor: response.deltaCursor,
+        stateRevision: response.stateRevision,
         pendingInputs: response.pendingInputs,
         inputReceipts: response.inputReceipts,
         sessionInfo: response.sessionInfo,

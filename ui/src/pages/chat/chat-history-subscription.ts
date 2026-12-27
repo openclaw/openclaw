@@ -19,7 +19,11 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
+import {
+  captureChatHistoryRun,
+  chatHistoryRequestParams,
+  readStartupCommands,
+} from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -290,6 +294,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               readChatInputRunIds(state),
               readChatHistoryState(state, cursor),
               shouldRequestCompactOpening(state),
+              readStartupCommands(state)?.revision,
             )
           : undefined;
         admit();
@@ -317,6 +322,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
             paramsKey: JSON.stringify(params),
+            commandRevision: params.knownState.commands,
             result: subscribed.initialHistory,
             observation,
             owner: state,

@@ -2,6 +2,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { chatMetadataCache } from "../../lib/chat/chat-metadata-cache.ts";
 import {
   nativeHistoryMessageSourceId,
   oldestNativeHistoryMessage,
@@ -12,6 +13,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
@@ -34,6 +36,31 @@ import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
+
+export function startupCommandScope(state: ChatState) {
+  const { client, hello, selfUser } = state;
+  const auth = hello?.auth;
+  if (!state.connected || !client || client.offlineRecoveryRetired || !auth) {
+    return undefined;
+  }
+  return JSON.stringify([
+    client.connectionGeneration,
+    state.connectionEpoch,
+    auth.recoveryScope,
+    selfUser?.id,
+    auth.profileActivityViewerId,
+    auth.role,
+    auth.scopes?.toSorted(),
+    auth.sessionCap,
+    hello.features?.capabilities,
+    resolveChatAgentId(state),
+  ]);
+}
+
+export function readStartupCommands(state: ChatState) {
+  const receipt = state.client && chatMetadataCache.get(state.client)?.startupCommands;
+  return receipt && receipt.scope === startupCommandScope(state) ? receipt : undefined;
+}
 
 export function captureChatHistoryRun(
   state: ChatState,
@@ -111,6 +138,7 @@ type SharedChatHistoryArgs = [
   initialHistory?: InitialChatHistoryReceipt,
   compactOpening?: boolean,
   fresh?: boolean,
+  commandRevision?: string,
 ];
 
 export function requestSharedHistory(
@@ -137,6 +165,7 @@ export function requestSharedHistory(
     initialHistory,
     compactOpening,
     fresh = false,
+    commandRevision,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
@@ -148,6 +177,7 @@ export function requestSharedHistory(
     inputRunIds,
     historyState,
     compactOpening,
+    commandRevision,
   );
   const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
