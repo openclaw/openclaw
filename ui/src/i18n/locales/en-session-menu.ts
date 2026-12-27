@@ -97,6 +97,7 @@ const catalog = {
     stopWorker: sharedSessions.stopWorker,
     stopWorkerConfirm: sharedSessions.stopWorkerConfirm,
     stopWorkerDescription: sharedSessions.stopWorkerDescription,
+    stopDiscardsUnsaved: sharedSessions.stopDiscardsUnsaved,
     stopWorkerConfirmAction: sharedSessions.stopWorkerConfirmAction,
     stopCloudWorker: sharedSessions.stopCloudWorker,
     stopCloudWorkerDescription: sharedSessions.stopCloudWorkerDescription,
