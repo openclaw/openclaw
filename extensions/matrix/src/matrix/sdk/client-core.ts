@@ -9,7 +9,11 @@ import { MatrixClientBase } from "./client-base.js";
 import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
 import { noop } from "./logger.js";
 import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
-import { captureMatrixSendContext, withoutMatrixSendCurrentness } from "./send-currentness.js";
+import {
+  captureMatrixSendContext,
+  withMatrixSendCurrentness,
+  withoutMatrixSendCurrentness,
+} from "./send-currentness.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
 import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
 
@@ -224,17 +228,38 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     send: () => Promise<T>,
   ): Promise<T> {
     const context = captureMatrixSendContext(this);
-    return (await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted"
-      ? await this.withLiveEncryptedRoom(roomId, send, context)
-      : await send();
+    if ((await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted") {
+      return await this.withLiveEncryptedRoom(roomId, send, context);
+    }
+    // SDK 45 chooses encryption at dequeue. A changed room needs fresh media
+    // and live sync preparation outside the shared queue, even for unscoped sends.
+    return await withMatrixSendCurrentness(
+      this,
+      context?.assertCurrent ?? noop,
+      send,
+      context?.abortSignal,
+      async () => {
+        const room = this.client.getRoom(roomId);
+        const crypto = this.client.getCrypto();
+        return (
+          !(await this.hasLocalRoomEncryption(roomId)) &&
+          this.client.getRoom(roomId) === room &&
+          this.client.getCrypto() === crypto &&
+          !room?.hasEncryptionStateEvent()
+        );
+      },
+    );
+  }
+
+  private async hasLocalRoomEncryption(roomId: string): Promise<boolean> {
+    return (
+      this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true ||
+      (await this.client.getCrypto()?.isEncryptionEnabledInRoom(roomId)) === true
+    );
   }
 
   async getMessageWireEventType(roomId: string): Promise<"m.room.message" | "m.room.encrypted"> {
-    if (this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true) {
-      return "m.room.encrypted";
-    }
-    const crypto = this.client.getCrypto();
-    if (crypto && (await crypto.isEncryptionEnabledInRoom(roomId))) {
+    if (await this.hasLocalRoomEncryption(roomId)) {
       return "m.room.encrypted";
     }
     try {

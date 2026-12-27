@@ -6,6 +6,7 @@ const sendCurrentness = new AsyncLocalStorage<{
   client: object;
   assertCurrent: MatrixSendCurrentnessCheck;
   abortSignal?: AbortSignal;
+  isStillPlaintext?: () => Promise<boolean>;
 }>();
 
 export function withMatrixSendCurrentness<T>(
@@ -13,9 +14,10 @@ export function withMatrixSendCurrentness<T>(
   assertCurrent: MatrixSendCurrentnessCheck,
   run: () => T,
   abortSignal?: AbortSignal,
+  isStillPlaintext?: () => Promise<boolean>,
 ): T {
   assertCurrent();
-  return sendCurrentness.run({ client, assertCurrent, abortSignal }, run);
+  return sendCurrentness.run({ client, assertCurrent, abortSignal, isStillPlaintext }, run);
 }
 
 export function captureMatrixSendContext(client: object) {

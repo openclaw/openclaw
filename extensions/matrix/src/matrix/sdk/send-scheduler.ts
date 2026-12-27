@@ -50,10 +50,19 @@ export class MatrixSendScheduler extends MatrixScheduler {
       retry?: "encrypted-retry",
     ): Promise<SendOutcome> => {
       let refusal: SendOutcome | undefined;
+      let encryptionChanged = false;
       try {
         const check = () => {
           try {
             sender?.assertCurrent(retry);
+            // A room can also change during the SDK's own async encryption check.
+            // Refuse key sharing or dispatch for a message prepared as plaintext.
+            if (
+              sender?.isStillPlaintext &&
+              (encryptionChanged || event.status === EventStatus.ENCRYPTING || event.isEncrypted())
+            ) {
+              throw new Error("Matrix room encryption changed before dispatch. Retry the send.");
+            }
           } catch (error) {
             refusal = { kind: "rejected", error };
             if (event.status === EventStatus.ENCRYPTING) {
@@ -64,7 +73,13 @@ export class MatrixSendScheduler extends MatrixScheduler {
             throw error;
           }
         };
-        const send = () => processEvent(event);
+        const send = async () => {
+          if (sender?.isStillPlaintext) {
+            encryptionChanged = !(await sender.isStillPlaintext());
+            check();
+          }
+          return processEvent(event);
+        };
         const result = sender
           ? await withMatrixSendCurrentness(this.client, check, send, sender.abortSignal)
           : await send();

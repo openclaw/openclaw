@@ -13,7 +13,10 @@ import { clearTestUndiciRuntimeDepsOverride, stubRuntimeFetch } from "./undici.t
 
 const userId = "@bot:example.org";
 
-async function encryptedRoom(client: ReturnType<typeof createClient>) {
+async function createCryptoRoom(
+  client: ReturnType<typeof createClient>,
+  initial: "encrypted" | "plaintext" = "encrypted",
+) {
   await client.initRustCrypto({ useIndexedDB: false });
   const crypto = client.getCrypto();
   expect.assert(crypto instanceof RustCrypto);
@@ -24,7 +27,9 @@ async function encryptedRoom(client: ReturnType<typeof createClient>) {
     state_key: "",
     content: { algorithm: "m.megolm.v1.aes-sha2" },
   });
-  room.currentState.setStateEvents([encryption]);
+  if (initial === "encrypted") {
+    room.currentState.setStateEvents([encryption]);
+  }
   client.store.storeRoom(room);
   return { crypto, room, encryption };
 }
@@ -125,7 +130,7 @@ it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
     });
 
     try {
-      const { crypto, room } = await encryptedRoom(client);
+      const { crypto, room } = await createCryptoRoom(client);
       const failure = new ConnectionError("key sharing failed");
       vi.spyOn(crypto, "encryptEvent").mockImplementation(async (event) => {
         if (reason === "key sharing") {
@@ -226,7 +231,7 @@ it.each(["in flight", "canceled during backoff", "active during backoff"])(
     });
 
     try {
-      const { crypto, room, encryption } = await encryptedRoom(client.sdk);
+      const { crypto, room, encryption } = await createCryptoRoom(client.sdk);
       await crypto.onCryptoEvent(room, encryption);
       // Keep the SDK session manager, HTTP retry loop and queue in the test.
       vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
@@ -335,7 +340,7 @@ it.each(["connected", "reconnecting", "left", "canceled", "cached"] as const)(
     });
 
     try {
-      const { crypto, room, encryption } = await encryptedRoom(client.sdk);
+      const { crypto, room, encryption } = await createCryptoRoom(client.sdk);
       room.updateMyMembership("join");
       await crypto.onCryptoEvent(room, encryption);
       client.setSync("SYNCING");
@@ -355,6 +360,58 @@ it.each(["connected", "reconnecting", "left", "canceled", "cached"] as const)(
       }
       expect(puts[0]?.path).toContain("/rooms/!first:example.org/send/m.room.encrypted/txn");
     } finally {
+      await client.stopWithoutPersist();
+      clearTestUndiciRuntimeDepsOverride();
+    }
+  },
+);
+
+it.each(["room state", "crypto memory"] as const)(
+  "stops a queued plaintext send when %s enables encryption",
+  async (source) => {
+    const client = createTestClient();
+    const first = createDeferred<Response>();
+    const puts: string[] = [];
+    stubSdkFetch((path) => {
+      if (path.includes("/state/m.room.encryption")) {
+        return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+      }
+      if (path.includes("/send/")) {
+        puts.push(path);
+        return puts.length === 1 ? first.promise : Response.json({ event_id: "$later" });
+      }
+      return undefined;
+    });
+    try {
+      const { crypto, room, encryption } = await createCryptoRoom(client.sdk, "plaintext");
+      room.updateMyMembership("join");
+      client.setSync("SYNCING");
+      const encrypt = vi.spyOn(crypto, "encryptEvent");
+      const pending = Promise.allSettled([
+        client.sdk.sendTextMessage("!other:example.org", "first"),
+        client.sendMessage(room.roomId, { msgtype: "m.text", body: "waiting" }, "txn"),
+      ]);
+      try {
+        await expect.poll(() => room.getEventForTxnId("txn")?.status).toBe(EventStatus.QUEUED);
+        if (source === "room state") {
+          room.currentState.setStateEvents([encryption]);
+        } else {
+          await crypto.onCryptoEvent(room, encryption);
+        }
+        client.setSync("RECONNECTING");
+      } finally {
+        first.resolve(Response.json({ event_id: "$first" }));
+      }
+      const [sent, refused] = await pending;
+      expect(sent).toEqual({ status: "fulfilled", value: { event_id: "$first" } });
+      expect.assert(refused.status === "rejected");
+      expect(refused.reason).toMatchObject({
+        message: expect.stringContaining("encryption changed"),
+      });
+      expect(encrypt).not.toHaveBeenCalled();
+      expect(puts).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
       await client.stopWithoutPersist();
       clearTestUndiciRuntimeDepsOverride();
     }
