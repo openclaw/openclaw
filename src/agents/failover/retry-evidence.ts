@@ -260,10 +260,11 @@ export function classifyRateLimitWindow(
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const raw = resolveRetryMessage(typeof message === "object" ? message.message : message)?.trim();
-  if (!raw) {
+  const reported = (typeof message === "object" ? message.message : message)?.trim();
+  if (!reported) {
     return { kind: "unknown" };
   }
+  const raw = resolveRetryMessage(reported)?.trim() ?? "";
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterSeconds = retryTextSeconds(raw, nowMs);
 
@@ -278,7 +279,13 @@ export function classifyRateLimitWindow(
   if (isLongWindow(raw)) {
     return { kind: "long" };
   }
-  if (SHORT_WINDOW_RATE_LIMIT_RE.test(raw) || extractLeadingHttpStatus(raw)?.code === 429) {
+  // A status-only attempt can leave the selected text empty. Keep the
+  // transport's 429 default after honoring the selected wait or quota.
+  if (
+    SHORT_WINDOW_RATE_LIMIT_RE.test(raw) ||
+    extractLeadingHttpStatus(raw)?.code === 429 ||
+    (raw !== reported && extractLeadingHttpStatus(reported)?.code === 429)
+  ) {
     return { kind: "short" };
   }
   return { kind: "unknown" };

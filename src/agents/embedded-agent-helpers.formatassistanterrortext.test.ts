@@ -1661,6 +1661,25 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each([undefined, "Busy.", 'Invalid value for mode: "daily limit reached"'])(
+    "retains the short 429 default without a selected wait (%s)",
+    (message) => {
+      const body = JSON.stringify({ attempts: [{ status: 429, message }] });
+      expect(classifyRateLimitWindow("429 " + body)).toEqual({ kind: "short" });
+      expect(classifyRateLimitWindow({ message: "HTTP 429 " + body })).toEqual({ kind: "short" });
+      expect(classifyRateLimitWindow("503 " + body)).toEqual({ kind: "unknown" });
+    },
+  );
+
+  it.each([
+    ["Daily limit reached.", { kind: "long" }],
+    ["Retry in 75 seconds.", { kind: "long" }],
+    ["Retry in 2 seconds.", { kind: "short", retryAfterSeconds: 2 }],
+  ])("keeps a selected quota above the short 429 default (%s)", (message, expected) => {
+    const body = JSON.stringify({ attempts: [{ status: 429, message }] });
+    expect(classifyRateLimitWindow("429 " + body)).toEqual(expected);
+  });
+
   it("keeps the last attempt's wait and quota independent of wrapper prose", () => {
     const echo = `Invalid value for 'mode': "retry in 75 seconds"`;
     const scope = "Rate limit reached in organization example on tokens per minute";
