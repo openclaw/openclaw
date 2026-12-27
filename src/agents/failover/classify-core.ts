@@ -25,6 +25,7 @@ import {
   classifyFailoverReasonFrom402Text,
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
+  hasTemporaryServerOutageEvidence,
   inferSignalStatus,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
@@ -132,6 +133,7 @@ function classifyFailoverClassificationFromMessage(
   errorType?: string,
   status?: number,
   requestBodyTooLarge = false,
+  temporaryServerOutage = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
@@ -173,6 +175,7 @@ function classifyFailoverClassificationFromMessage(
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
     requestBodyTooLarge,
+    temporaryServerOutage,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -190,6 +193,7 @@ function classifyFailoverDetailCandidates(
   provider: string | undefined,
   status: number | undefined,
   requestBodyTooLarge: boolean,
+  temporaryServerOutage: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
     if (
@@ -204,6 +208,7 @@ function classifyFailoverDetailCandidates(
       undefined,
       status,
       requestBodyTooLarge,
+      temporaryServerOutage,
     );
     if (classification) {
       return classification;
@@ -271,6 +276,7 @@ export function classifyFailoverSignalCore(
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
     signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
+  const temporaryServerOutage = hasTemporaryServerOutageEvidence(signal, inferredStatus);
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
@@ -278,6 +284,7 @@ export function classifyFailoverSignalCore(
         signal.errorType,
         inferredStatus,
         requestBodyTooLarge,
+        temporaryServerOutage,
       )
     : null;
   const detailClassification = classifyFailoverDetailCandidates(
@@ -285,6 +292,7 @@ export function classifyFailoverSignalCore(
     signal.provider,
     inferredStatus,
     requestBodyTooLarge,
+    temporaryServerOutage,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
@@ -293,6 +301,7 @@ export function classifyFailoverSignalCore(
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
     signal.errorType,
     requestBodyTooLarge,
+    temporaryServerOutage,
   );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
@@ -370,7 +379,14 @@ export function classifyFailoverSignalCore(
   }
   const codeReason =
     classifyFailoverReasonFromCode(signal.code) ??
-    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code);
+    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code) ??
+    // A validation code in a provider body keeps the request terminal, even when outage
+    // evidence lifts the generic invalid-request type.
+    (signal.details?.some(
+      (detail) => classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code) === "format",
+    )
+      ? "format"
+      : null);
   const effectiveMessageClassification = providerPluginReason
     ? toPluginClassification(providerPluginReason)
     : codeReason === "format"

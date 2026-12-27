@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { isCloudCodeAssistFormatError } from "./classify-core.js";
 import {
   classifyFailoverReason,
@@ -33,6 +34,11 @@ const validationError = {
   type: validation.errorType,
   code: validation.code,
   message: "Unsupported parameter: context_length_exceeded",
+};
+const catalogMiss = {
+  type: validation.errorType,
+  code: "model_temporarily_unavailable",
+  message: "Model synthetic-model is not in its catalog right now",
 };
 
 describe("failover classification", () => {
@@ -82,6 +88,84 @@ describe("failover classification", () => {
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "server_error" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([
+    {
+      status: 503,
+      retryAfterMs: 15_000,
+      errorType: catalogMiss.type,
+      code: catalogMiss.code,
+      message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
+      details: [JSON.stringify({ error: catalogMiss })],
+    },
+    {
+      status: 503,
+      errorType: catalogMiss.type,
+      code: catalogMiss.code,
+      message: catalogMiss.message,
+    },
+    { message: `503 ${JSON.stringify({ error: catalogMiss })}` },
+    {
+      status: 502,
+      retryAfterMs: 15_000,
+      errorType: catalogMiss.type,
+      message: "502 Model synthetic-model is temporarily unavailable; Retry-After: 15 seconds",
+    },
+    {
+      status: 503,
+      message: catalogMiss.message,
+      details: [JSON.stringify({ error: catalogMiss })],
+    },
+  ])("retries a 5xx with outage evidence despite a generic invalid-request type: %j", (signal) => {
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([500, 502, 503])(
+    "keeps an invalid request terminal when Retry-After is its only outage sign (HTTP %i)",
+    (status) => {
+      const error = {
+        type: validation.errorType,
+        message: "Unrecognized request argument supplied: logprobs",
+      };
+      const projected = projectProviderError({
+        status,
+        message: `${status} ${error.message}`,
+        headers: new Headers({ "retry-after": "15" }),
+        error,
+      });
+      expect(projected).toMatchObject({
+        errorMessage: `${status} ${error.message}; Retry-After: 15 seconds`,
+        errorType: validation.errorType,
+        retryAfterMs: 15_000,
+      });
+      const signal = {
+        status,
+        retryAfterMs: 15_000,
+        errorType: projected.errorType,
+        message: projected.errorMessage,
+        details: projected.errorBody ? [projected.errorBody] : [],
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    },
+  );
+
+  it("keeps a validation code in a detail body terminal despite an outage code", () => {
+    const signal = {
+      status: 502,
+      code: catalogMiss.code,
+      retryAfterMs: 15_000,
+      errorType: validation.errorType,
+      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
+      details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
   it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
@@ -138,6 +222,18 @@ describe("failover classification", () => {
     [
       "format",
       '404 {"error":{"type":"invalid_request_error","message":"Unsupported parameter: logprobs"}}',
+    ],
+    [
+      "format",
+      '500 {"error":{"type":"invalid_request_error","message":"Unsupported parameter: logprobs"}}',
+    ],
+    [
+      "format",
+      '502 {"error":{"type":"invalid_request_error","message":"Unrecognized request argument supplied: logprobs"}}',
+    ],
+    [
+      "format",
+      '502 {"error":{"type":"invalid_request_error","message":"The \'logprobs\' parameter is not supported by this model"}}',
     ],
     [
       null,

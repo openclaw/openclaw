@@ -389,15 +389,33 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
+const TEMPORARILY_UNAVAILABLE_RE = /temporarily[_ ]unavailable/i;
+// Whether a 5xx names a temporary outage in its code or text. Retry timing alone does not count: a
+// gateway can attach it to a rejected request too, and that rejection must stay terminal (#140987).
+export function hasTemporaryServerOutageEvidence(
+  signal: FailoverSignal,
+  status: number | undefined,
+): boolean {
+  return (
+    status !== undefined &&
+    status >= 500 &&
+    status < 600 &&
+    [signal.code, signal.message, ...(signal.details ?? [])].some((text) =>
+      Boolean(text && TEMPORARILY_UNAVAILABLE_RE.test(text)),
+    )
+  );
+}
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
   requestBodyTooLarge: boolean,
+  temporaryServerOutage = false,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
   if (requestBodyTooLarge && normalized === "invalid_request_error") {
     return null;
   }
-  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
+  const reason = normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
+  return temporaryServerOutage && reason === "format" ? null : reason;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
   if (hasBillingApiErrorType(raw)) {
