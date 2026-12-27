@@ -289,7 +289,10 @@ async function deliverAgentHarnessCompletionBound(
             receipt.path === "direct" &&
             isDurableAgentHarnessCompletionDelivery(receipt)
           ) {
-            await resumeParkedGoal(requester.canonicalKey, sourceRunId).catch(() =>
+            await resumeParkedGoal(requester.canonicalKey, sourceRunId, {
+              storePath: requester.storePath,
+              agentId: requester.agentId,
+            }).catch(() =>
               getInProcessGatewayRequestContext(resolveGatewayContext)?.logGateway.warn(
                 "Child result delivered, but Goal continuation failed. Check the session before resuming.",
               ),
