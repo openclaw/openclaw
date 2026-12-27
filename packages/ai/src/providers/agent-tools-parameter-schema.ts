@@ -425,9 +425,15 @@ function normalizeToolParameterSchemaForPolicy(
   const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
   const requiredCounts = new Map<string, number>();
+  // Even an always-valid alternative must not hide annotations from the
+  // other successful branches when the root checks unevaluated names.
+  const evaluatesNames =
+    base.additionalProperties === undefined &&
+    (base.unevaluatedProperties === false || isSchemaRecord(base.unevaluatedProperties));
 
   for (const entry of variants) {
     if (
+      !evaluatesNames &&
       flattenableVariantKey === "anyOf" &&
       (entry === true || (isSchemaRecord(entry) && Object.keys(entry).length === 0))
     ) {
@@ -493,6 +499,16 @@ function normalizeToolParameterSchemaForPolicy(
     if (declared && alternatives.length !== variants.length) {
       continue;
     }
+    // If a successful branch omits the field, its value can instead pass
+    // the root's schema for names left unevaluated.
+    if (
+      evaluatesNames &&
+      !declared &&
+      alternatives.length < variants.length &&
+      isSchemaRecord(base.unevaluatedProperties)
+    ) {
+      alternatives.push(base.unevaluatedProperties);
+    }
     const allowUnconstrainedString = alternatives.every(
       (alternative) =>
         isUnconstrainedStringSchema(alternative) ||
@@ -501,7 +517,7 @@ function normalizeToolParameterSchemaForPolicy(
     // A first-branch approximation can narrow a declared field. Project the
     // disjunction on that field when it cannot be represented by one enum.
     if (
-      declared &&
+      (declared || evaluatesNames) &&
       alternatives.length > 1 &&
       !allowUnconstrainedString &&
       !alternatives.every((item) => extractEnumValues(item, true) !== undefined)

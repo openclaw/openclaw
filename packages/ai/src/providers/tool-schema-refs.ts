@@ -233,6 +233,20 @@ function changesEvaluatedLocations(
   );
 }
 
+// Only like-for-like bounds can be tightened without changing the keyword's scope.
+const tighterBound = new Map([
+  ["minimum", Math.max],
+  ["maximum", Math.min],
+  ["exclusiveMinimum", Math.max],
+  ["exclusiveMaximum", Math.min],
+  ["minLength", Math.max],
+  ["maxLength", Math.min],
+  ["minItems", Math.max],
+  ["maxItems", Math.min],
+  ["minProperties", Math.max],
+  ["maxProperties", Math.min],
+]);
+
 function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
   if (
     needsSeparateScope(target, siblings) ||
@@ -258,15 +272,12 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
         return undefined;
       }
       merged.enum = common;
-    } else if (
-      (key === "minLength" ||
-        key === "maxLength" ||
-        key === "minProperties" ||
-        key === "maxProperties") &&
-      typeof original === "number" &&
-      typeof value === "number"
-    ) {
-      merged[key] = key.startsWith("min") ? Math.max(original, value) : Math.min(original, value);
+    } else if (typeof original === "number" && typeof value === "number") {
+      const tighten = tighterBound.get(key);
+      if (!tighten) {
+        return undefined;
+      }
+      merged[key] = tighten(original, value);
     } else if (key === "properties" && isSchemaRecord(original) && isSchemaRecord(value)) {
       const properties = { ...original, ...value };
       for (const [name, property] of Object.entries(value)) {
@@ -301,23 +312,26 @@ function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, 
   }
   const { allOf, unevaluatedProperties, ...base } = schema;
   let visible = base;
+  const remaining: unknown[] = [];
   for (const part of allOf) {
-    if (
-      !isSchemaRecord(part) ||
-      !isSchemaRecord(part.properties) ||
-      !Object.keys(part).every(
+    // A properties declaration and its required list may be separate members.
+    // Leave unrelated assertions in their own scopes.
+    const compatible =
+      isSchemaRecord(part) &&
+      Object.keys(part).every(
         (key) => key === "properties" || key === "required" || key === "type",
-      )
-    ) {
-      return schema;
+      );
+    const next = compatible ? flattenRefSiblings(visible, part) : undefined;
+    if (next) {
+      visible = next;
+    } else {
+      remaining.push(part);
     }
-    const next = flattenRefSiblings(visible, part);
-    if (!next) {
-      return schema;
-    }
-    visible = next;
   }
-  return { ...visible, unevaluatedProperties };
+  if (remaining.length === allOf.length) {
+    return schema;
+  }
+  return { ...visible, ...(remaining.length ? { allOf: remaining } : {}), unevaluatedProperties };
 }
 
 function isScopeKeyword(key: string): boolean {
@@ -420,18 +434,20 @@ function inlineLocalSchemaRefsWithDefs(
     return schema;
   }
   const obj = schema;
+  const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
+  // In Draft-07 a reference ignores its sibling identifier and definitions.
+  const legacyRef = refValue && resource.legacyRefs;
   // A nested resource has its own fragment base, and inherits the dialect
   // unless it declares its own. Sibling branches keep the enclosing resource.
   const active =
-    obj !== resource.root && typeof obj.$id === "string" && obj.$id !== ""
+    !legacyRef && obj !== resource.root && typeof obj.$id === "string" && obj.$id !== ""
       ? {
           root: obj,
           legacyRefs:
             typeof obj.$schema === "string" ? ignoresRefSiblings(obj) : resource.legacyRefs,
         }
       : resource;
-  const nextDefs = extendSchemaDefs(active === resource ? defs : undefined, obj);
-  const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
+  const nextDefs = legacyRef ? defs : extendSchemaDefs(active === resource ? defs : undefined, obj);
   const resolved = refValue ? tryResolveLocalRef(refValue, nextDefs, active.root) : undefined;
   let target: Record<string, unknown> | undefined;
   // Identical fragments in two resources can point at different schemas.

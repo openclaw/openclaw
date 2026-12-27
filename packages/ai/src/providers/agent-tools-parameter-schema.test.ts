@@ -241,6 +241,90 @@ it("keeps the root requirements when a union has an empty alternative", () => {
   expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
 });
 
+describe("filtered Responses parameter constraints", () => {
+  const text = { type: "string" };
+  function project(schema: TSchema, unsupportedToolSchemaKeywords = ["allOf"]) {
+    return normalize(schema, { modelCompat: { unsupportedToolSchemaKeywords } });
+  }
+
+  it.each([{}, true])("keeps optional branch fields evaluated beside %j", (empty) => {
+    const parameters = project({
+      ...required({ id: text }),
+      unevaluatedProperties: false,
+      anyOf: [empty, { properties: { city: text } }],
+    });
+    expect(parameters).toHaveProperty("properties.city", text);
+    const validator = Compile(parameters);
+    expect(validator.Check({ id: "1", city: "Oslo" })).toBe(true);
+    expect(validator.Check({ id: "1" })).toBe(true);
+    expect(validator.Check({ id: "1", city: 1 })).toBe(false);
+    expect(validator.Check({ id: "1", extra: true })).toBe(false);
+  });
+
+  it("keeps both city patterns and the fallback for an unevaluated name", () => {
+    const parameters = project({
+      ...required({ id: text }),
+      unevaluatedProperties: { type: "number" },
+      anyOf: [{}, ...["^O", "^P"].map((pattern) => required({ city: { ...text, pattern } }))],
+    });
+    const validator = Compile(parameters);
+    for (const city of ["Oslo", "Paris", 1]) {
+      expect(validator.Check({ id: "1", city })).toBe(true);
+    }
+    expect(validator.Check({ id: "1", city: "London" })).toBe(false);
+  });
+
+  it("ignores a Draft-07 identifier beside a reference before filtering the reference", () => {
+    const parameters = project(
+      {
+        ...required({ language: { ...reference("Locale", "definitions"), $id: "locale" } }),
+        $schema: "http://json-schema.org/draft-07/schema#",
+        definitions: { Locale: { ...text, enum: ["en", "en-US"] } },
+      },
+      ["$ref"],
+    );
+    expect(parameters).toHaveProperty("properties.language.enum", ["en", "en-US"]);
+    expect(Compile(parameters).Check({ language: "xx" })).toBe(false);
+  });
+
+  it("keeps separate required and properties members of a closed allOf", () => {
+    const parameters = project({
+      ...required({ weather: { ...reference("place"), minProperties: 1 } }),
+      $defs: {
+        place: {
+          type: "object",
+          unevaluatedProperties: false,
+          allOf: [{ properties: { city: text } }, { required: ["city"] }],
+        },
+      },
+    });
+    expect(parameters).toHaveProperty("properties.weather.required", ["city"]);
+    const validator = Compile(parameters);
+    expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);
+    expect(validator.Check({ weather: { unit: "C" } })).toBe(false);
+  });
+
+  it.each([
+    ["minimum", "maximum"],
+    ["exclusiveMinimum", "exclusiveMaximum"],
+  ])("keeps the tighter %s and %s on each side of a reference", (lower, upper) => {
+    const parameters = project({
+      ...required({ count: { ...reference("Count"), [lower]: -2, [upper]: 5 } }),
+      $defs: { Count: { type: "integer", [lower]: 1, [upper]: 10 } },
+    });
+    const validator = Compile(parameters);
+    expect(validator.Check({ count: 3 })).toBe(true);
+    expect(validator.Check({ count: 7 })).toBe(false);
+    expect(validator.Check({ count: 0 })).toBe(false);
+    expect(validator.Check({ count: 5 })).toBe(upper === "maximum");
+    expect(parameters).toHaveProperty("properties.count", {
+      type: "integer",
+      [lower]: 1,
+      [upper]: 5,
+    });
+  });
+});
+
 it.each(["anyOf", "oneOf"])(
   "keeps later %s alternatives callable on a declared field",
   (keyword) => {
