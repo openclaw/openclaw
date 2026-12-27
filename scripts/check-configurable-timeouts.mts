@@ -63,17 +63,16 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
   return cancels(callback) || Boolean(visit(callback));
 }
 
-function isObjectFreeze(callee: ts.Expression) {
+function objectMethod(callee: ts.Expression) {
   const node = unwrapExpression(callee);
-  return (
-    ts.isPropertyAccessExpression(node) &&
+  return ts.isPropertyAccessExpression(node) &&
     ts.isIdentifier(node.expression) &&
-    node.expression.text === "Object" &&
-    node.name.text === "freeze"
-  );
+    node.expression.text === "Object"
+    ? node.name.text
+    : undefined;
 }
 
-function inspectsData(callee: ts.Expression, inspectingResult: boolean): boolean {
+function inspectsData(callee: ts.Expression): boolean {
   const node = unwrapExpression(callee);
   if (!ts.isPropertyAccessExpression(node)) {
     return false;
@@ -83,10 +82,7 @@ function inspectsData(callee: ts.Expression, inspectingResult: boolean): boolean
   if (ts.isIdentifier(owner)) {
     switch (owner.text) {
       case "Object":
-        if (method === "entries" || method === "values") {
-          return inspectingResult;
-        }
-        return /^(?:keys|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
+        return /^(?:keys|entries|values|fromEntries|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
           method,
         );
       case "Reflect":
@@ -161,7 +157,11 @@ function fixedTimeouts(source: ts.SourceFile) {
       if (initializer) {
         collectOptions(initializer, keys, seen, properties);
       }
-    } else if (ts.isCallExpression(node) && isObjectFreeze(node.expression) && node.arguments[0]) {
+    } else if (
+      ts.isCallExpression(node) &&
+      node.arguments[0] &&
+      ["freeze", "entries", "values", "fromEntries"].includes(objectMethod(node.expression) ?? "")
+    ) {
       collectOptions(node.arguments[0], keys, seen, properties);
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, properties);
@@ -189,10 +189,10 @@ function fixedTimeouts(source: ts.SourceFile) {
       }
     }
   }
-  function collectRequestObjects(node: ts.Node, inspectingResult = false): void {
-    const inspection = ts.isCallExpression(node) && inspectsData(node.expression, inspectingResult);
+  function collectRequestObjects(node: ts.Node): void {
+    const inspection = ts.isCallExpression(node) && inspectsData(node.expression);
     if (
-      (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
+      (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
       ts.isNewExpression(node)
     ) {
       const properties = inspection ? otherProperties : requestProperties;
@@ -200,9 +200,7 @@ function fixedTimeouts(source: ts.SourceFile) {
         collectOptions(argument, new Set(), new Set(), properties);
       }
     }
-    node.forEachChild((child) =>
-      collectRequestObjects(child, inspection || ts.isExpressionStatement(node)),
-    );
+    node.forEachChild(collectRequestObjects);
   }
   collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
