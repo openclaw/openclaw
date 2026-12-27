@@ -230,6 +230,8 @@ registration when the plugin stops.
 
 A backend with identical host and guest paths can implement
 `attestInstalledSkill({ sourceFile, sourceRoot, synchronizedSourceFile, materializedFile })`.
+This hook applies to session- and agent-scoped backends with a custom `createFsBridge`.
+Backends using the standard filesystem bridge or `readOnlyResourceMounts` use the Gateway's mount-based skill projection.
 The Gateway calls it for a skill that matched the turn's trusted installation and completed synchronization.
 Check the source directory against its recorded physical identity and the synchronized content against the source.
 Return `{ assertCommand }` when the existing command policy protects both directories from writable aliases.

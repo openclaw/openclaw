@@ -192,6 +192,33 @@ it("checks a native attestation before launching a command for the selected sour
   expect(attest).toHaveBeenCalledOnce();
 });
 
+it("runs a command for one installation when another selected installation has changed", async () => {
+  const { sandbox, snapshot, capabilities } = sandboxFixture();
+  const first = snapshot.resolvedSkills![0]!;
+  const second = { ...first, name: "other", filePath: "/managed/other/SKILL.md" };
+  snapshot.resolvedSkills!.push(second);
+  snapshot.skills.push({
+    name: second.name,
+    source: { filePath: second.filePath, fileHost: "gateway" },
+  });
+  const checkSelected = vi.fn().mockResolvedValue(undefined);
+  const checkOther = vi.fn().mockRejectedValue(new Error("Installation changed"));
+  sandbox.backend!.capabilities = {};
+  sandbox.attestedSkills = [first, second].map((skill) => ({
+    name: skill.name,
+    sourceFile: skill.filePath,
+    containerRoot: path.dirname(skill.filePath),
+    assertCommand: skill === first ? checkSelected : checkOther,
+  }));
+  const commands = capabilities().sandbox!;
+  run.mockResolvedValue({ termination: "exit", code: 0, stdout: "selected", stderr: "" });
+  await expect(
+    commands.run({ argv: [path.join(commands.installedSkillRoots[first.name]!, "helper")] }),
+  ).resolves.toMatchObject({ stdout: "selected" });
+  expect(checkSelected).toHaveBeenCalledOnce();
+  expect(checkOther).not.toHaveBeenCalled();
+});
+
 it("withholds protected installations on the SSH backend's mutable upload view", async () => {
   const fixture = sandboxFixture();
   const cfg = resolveSandboxConfigForAgent();
