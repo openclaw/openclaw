@@ -227,11 +227,11 @@ export async function resolveTelegramNativeCommandAdmission(
       Parameters<typeof resolveTelegramCommandIngressAuthorization>[0],
       "accountId" | "cfg" | "dmPolicy" | "isGroup" | "chatId" | "senderId"
     >,
-): Promise<boolean> {
-  return (
-    resolveTelegramNativeCommandBody(params) !== undefined &&
-    (await resolveTelegramCommandIngressAuthorization(params)).authorizedByConfig
-  );
+) {
+  if (resolveTelegramNativeCommandBody(params) === undefined) {
+    return undefined;
+  }
+  return await resolveTelegramCommandIngressAuthorization(params);
 }
 
 export async function resolveTelegramEventIngressAuthorization(params: {

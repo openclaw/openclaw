@@ -47,6 +47,8 @@ import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-tr
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
@@ -89,6 +91,10 @@ import {
 } from "./chat-server-timing.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionWorkspace } from "./session-create-project.js";
+
+const steeredRepliesLoader = createLazyImportLoader(
+  () => import("../talk/relay/steered-replies.js"),
+);
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
   const {
@@ -656,6 +662,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
+      if (
+        (dispatchResult.deferredToActiveRun === "steer" || acceptedMessageInjection) &&
+        resolveClientVoiceRunBinding(clientRunId)
+      ) {
+        const { followSteeredRelayConsult } = await steeredRepliesLoader.load();
+        followSteeredRelayConsult(clientRunId);
+      }
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
         const notices = replyDispatch.deliveredReplies

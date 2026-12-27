@@ -65,6 +65,7 @@ import {
   describeGatewayClientClose,
   type GatewayClientCloseInfo,
   type GatewayClientConnectionMetadata,
+  type GatewayProtocolClientOptions,
 } from "./protocol-client-contract.js";
 import {
   GatewayProtocolClient,
@@ -173,6 +174,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     onClose?: (code: number, reason: string, info?: GatewayClientCloseInfo) => void;
     onGap?: (info: { expected: number; received: number }) => void;
     onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
+    traceRequest?: GatewayProtocolClientOptions<unknown>["traceRequest"];
   };
 
 export type {
@@ -576,6 +578,7 @@ export class GatewayClient {
       onEvent: (event) => this.opts.onEvent?.(event),
       onGap: (info) => this.opts.onGap?.(info),
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
+      traceRequest: opts.traceRequest,
       onActivity: () => {
         this.recordActivity();
         this.requestTimedOutSinceLastActivity = false;
