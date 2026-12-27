@@ -622,19 +622,18 @@ function assignedInInterval(snapshot, marker, status, applied, removed = Infinit
   );
 }
 
-function clearedPrHandoff(snapshot, removed, witnesses) {
+function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HANDOFFS) {
   if (!removed) {
     return {};
   }
   const event = snapshot.timeline.findLast(
     (entry) =>
       entry.event === "unlabeled" &&
-      PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()) &&
+      statuses.includes(entry.label?.name?.toLowerCase()) &&
       time(entry.created_at) === removed,
   );
   const status = event?.label.name.toLowerCase();
   const applied = labelTime(snapshot, [status], "labeled");
-  const marker = reviewMarker(snapshot);
   if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
   }
@@ -687,6 +686,29 @@ function labelHandoff(snapshot, witnesses) {
   }
   const labels = labelsOf(pr);
   const active = PR_HANDOFFS.filter((name) => labels.includes(name));
+  const marker = reviewMarker(snapshot);
+  if (
+    marker?.handback &&
+    marker.head === pr.head.sha &&
+    active.every((name) => name === marker.handback)
+  ) {
+    const outgoing = [marker.handback];
+    const applied = labelTime(snapshot, outgoing, "labeled");
+    const cleared = active.length ? Infinity : labelTime(snapshot, outgoing, "unlabeled");
+    const incoming = PR_HANDOFFS.filter(
+      (status) => status !== marker.handback && matchesHandoff(marker, status),
+    );
+    const removed = labelTime(snapshot, incoming, "unlabeled");
+    if (
+      applied &&
+      applied <= marker.at &&
+      marker.at <= removed &&
+      removed <= cleared &&
+      typedOutgoing(snapshot, marker, marker.handback, applied, cleared)
+    ) {
+      return clearedPrHandoff(snapshot, removed, witnesses, marker, incoming);
+    }
+  }
   const released = labelTime(snapshot, active.length ? active : PR_HANDOFFS, "unlabeled");
   const unknown = UNKNOWN_HANDOFF;
   if (!Number.isFinite(released)) {
@@ -694,14 +716,13 @@ function labelHandoff(snapshot, witnesses) {
   }
   if (!active.length) {
     const labeled = labelTime(snapshot, PR_HANDOFFS, "labeled");
-    return labeled <= released ? clearedPrHandoff(snapshot, released, witnesses) : unknown;
+    return labeled <= released ? clearedPrHandoff(snapshot, released, witnesses, marker) : unknown;
   }
   const [status] = active;
   const since = labelTime(snapshot, active, "labeled");
   if (active.length !== 1 || !since || released > since) {
     return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
   }
-  const marker = reviewMarker(snapshot);
   if (!marker?.at) {
     return unknown;
   }

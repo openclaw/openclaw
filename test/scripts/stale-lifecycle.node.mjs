@@ -990,6 +990,37 @@ describe("Barnacle maintainer handoffs", () => {
     );
   });
 
+  it("keeps the newer proof return through delayed cleanup of the old ready label", async () => {
+    const seed = handOff(snapshot(), DECISION, firstProof);
+    seed.timeline.unshift(statusEvent(READY, WARNING));
+    seed.reviews = requestedChanges("2026-09-01T00:00:00Z").reviews;
+    seed.comments[0] = comment(1, noticeBody(seed.pr), "2026-09-10T00:00:00Z");
+    const review = seed.comments.at(-1);
+    review.body = review.body.replace(
+      " handoff=",
+      ` handback=ready_for_maintainer_look handoff_reviewed_at=${WARNING} handoff=`,
+    );
+    seed.pr.labels = ["stale", READY];
+    seed.timeline.push(statusEvent(DECISION, RECENT, "unlabeled"));
+    const h = harness(seed);
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    const writer = h.state.reviews.pop();
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    h.state.pr.labels.pop();
+    h.state.timeline.push(statusEvent(READY, new Date(NOW).toISOString(), "unlabeled"));
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    h.state.reviews.push(writer);
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(due + 7 * DAY)).action, "close");
+  });
+
   it("only lets a verified repository writer release the current handoff", async () => {
     const h = harness(requestedChanges());
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
