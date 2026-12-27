@@ -30,6 +30,8 @@ export type SystemAgentOperation =
   | { kind: "doctor-fix" }
   | { kind: "status" }
   | { kind: "health" }
+  | { kind: "recommendations-read"; agentId: string }
+  | { kind: "recommendations-acknowledge"; agentId: string; offerHash?: string }
   | { kind: "config-validate" }
   | { kind: "config-get"; path: string }
   | { kind: "config-schema"; path?: string }

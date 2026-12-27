@@ -221,6 +221,23 @@ export function secretStoreNameForConfigPath(path: string): string {
   return (name || "OPENCLAW_SECRET").slice(0, 128);
 }
 
+export function parseSystemAgentHostCommand(
+  input: string,
+  requesterAgentId?: string,
+): SystemAgentOperation | null {
+  const agentId = requesterAgentId?.trim();
+  if (agentId) {
+    const command = input.trim().replace(/^openclaw\s+/u, "");
+    if (command === "onboard recommendations --json") {
+      return { kind: "recommendations-read", agentId };
+    }
+    if (command === "onboard recommendations acknowledge") {
+      return { kind: "recommendations-acknowledge", agentId };
+    }
+  }
+  return parseSystemAgentConfigCommand(input);
+}
+
 export function parseSystemAgentConfigCommand(input: string): SystemAgentOperation | null {
   const operation = parseSystemAgentOperation(input);
   return operation.kind === "config-set" ||
@@ -409,6 +426,7 @@ function trimShellishToken(value: string | undefined): string | undefined {
 
 export function isPersistentSystemAgentOperation(operation: SystemAgentOperation): boolean {
   return (
+    operation.kind === "recommendations-acknowledge" ||
     operation.kind === "set-default-model" ||
     operation.kind === "channel-bot-setting" ||
     operation.kind === "config-set" ||
@@ -431,6 +449,8 @@ export function isPersistentSystemAgentOperation(operation: SystemAgentOperation
 
 export function describeSystemAgentPersistentOperation(operation: SystemAgentOperation): string {
   switch (operation.kind) {
+    case "recommendations-acknowledge":
+      return `acknowledge onboarding recommendations for agent ${operation.agentId}`;
     case "set-default-model":
       return operation.agentId
         ? `set agent ${operation.agentId}'s model to ${operation.model}`

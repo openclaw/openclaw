@@ -56,7 +56,7 @@ import {
   describeSystemAgentPersistentOperation,
   executeSystemAgentOperation,
   isPersistentSystemAgentOperation,
-  parseSystemAgentConfigCommand,
+  parseSystemAgentHostCommand,
   parseSystemAgentOperation,
   redactSensitiveCommandText,
   SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF,
@@ -240,7 +240,7 @@ export class SystemAgentChatEngine {
       }
       const exactConfig =
         !this.wizard.active &&
-        (parseSystemAgentConfigCommand(text) ||
+        (parseSystemAgentHostCommand(text, this.options.requesterAgentId) ||
           (this.pendingExactConfig && classifySystemAgentApprovalText(text) !== "other"));
       const delegatedApprovalPending =
         !this.wizard.active &&
@@ -429,7 +429,16 @@ export class SystemAgentChatEngine {
     if (this.options.operatorApprovalOnly && this.getPendingOperatorProposal()) {
       return { text: "Approval pending. Human must decide in OpenClaw UI.", action: "none" };
     }
-    const configCommand = parseSystemAgentConfigCommand(text);
+    const configCommand = parseSystemAgentHostCommand(text, this.options.requesterAgentId);
+    if (configCommand?.kind === "recommendations-acknowledge") {
+      const { loadPendingRecommendationOffer } =
+        await import("../commands/onboard-recommendations.js");
+      const offer = await loadPendingRecommendationOffer(configCommand.agentId);
+      if (!offer) {
+        return { text: "No pending onboarding recommendations.", action: "none" };
+      }
+      return await this.runOperation({ ...configCommand, offerHash: offer.hash }, true);
+    }
     if (configCommand) {
       return isInvalidConfigSetOperation(configCommand)
         ? { text: configCommand.message, action: "none" }
