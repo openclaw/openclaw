@@ -839,6 +839,35 @@ it("keeps a quiet interval on its actual cadence after Run Now", () => {
   expect(job.state.nextRunAtMs).toBe(anchorMs + 65 * 60_000);
 });
 
+it("keeps a healthy triggered interval after a failed Run Now", () => {
+  const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+  const { job, apply } = outcomeFixture(anchorMs + 50 * 60_000, {
+    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
+    trigger: { script: "return { fire: true }" },
+  });
+  apply({ status: "ok", delivered: true });
+  expect(job.state.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
+  apply(
+    {
+      status: "error",
+      error: "429 rate limited",
+      startedAt: anchorMs + 55 * 60_000,
+      endedAt: anchorMs + 55 * 60_000 + 10,
+    },
+    { scheduleMode: "preserve" },
+  );
+  apply(
+    {
+      status: "ok",
+      delivered: true,
+      startedAt: anchorMs + 56 * 60_000,
+      endedAt: anchorMs + 56 * 60_000 + 10,
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
+});
+
 it("keeps provider backoff when a forced report fails required delivery", () => {
   const resetAt = startedAt + 3 * 24 * 60 * 60_000;
   const { job, apply } = outcomeFixture(startedAt, {

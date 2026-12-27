@@ -561,7 +561,6 @@ export function applyJobResult(
         naturalNext !== undefined &&
         naturalNext < nextRunAtMs &&
         (job.schedule.kind !== "every" ||
-          priorRunFailed ||
           (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
       if (naturalNext !== undefined && (earlyRetry || lateRetry)) {
         const recoveredNext = computeNaturalNext(true);
