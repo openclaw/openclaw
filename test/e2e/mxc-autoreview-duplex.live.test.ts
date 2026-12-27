@@ -208,11 +208,11 @@ function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<vo
     expect(await setupMxcWorkspace(resources, state.root)).toBe(prepared.workspace);
     // Retire the registry and its source-capture cache while this fixture still
     // owns the Gateway state. Close only databases in this test's selected root.
-    resources.defer(() =>
-      closeOpenClawStateDatabaseByPathAsync(
+    resources.defer(async () => {
+      await closeOpenClawStateDatabaseByPathAsync(
         resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: state.root }),
-      ),
-    );
+      );
+    });
     resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
     const cache = createPluginCache();
     resources.defer(async () => {
