@@ -10,12 +10,14 @@ import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
 import { resolveOpenClawPluginToolsForOptionsAsync } from "../../src/agents/openclaw-plugin-tools.js";
+import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
 import {
   acquireOwner,
   createConfig,
 } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { isMissingPathError } from "../../src/infra/errno.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
 import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
@@ -234,6 +236,56 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       "+  return total > 100;",
     );
 
+    async function diagnoseGitStartup() {
+      const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
+      const summary: string[] = [];
+      async function probe(label: string, argv: string[], expected: RegExp) {
+        let outcome: string;
+        let diagnostic: string;
+        try {
+          const result = await commands.run({
+            argv,
+            signal: AbortSignal.timeout(15_000),
+            maxOutputBytes: 8_192,
+          });
+          outcome = expected.test(result.stdout) ? "ok" : "unexpected output";
+          if (result.code !== 0) {
+            outcome = `exit ${result.code}`;
+          }
+          diagnostic = result.stderr;
+        } catch (error) {
+          outcome = "launcher error";
+          diagnostic = error instanceof Error ? error.message : "";
+        }
+        const status = /0xc[0-9a-f]{7}/iu.exec(diagnostic)?.[0];
+        summary.push(`${label}=${outcome}${status ? " " + status : ""}`);
+      }
+      await probe("system console", ["cmd.exe", "/d", "/c", "ver"], /Windows/i);
+      const prefix = path.resolve((await git("--exec-path")).stdout.trim(), "..", "..");
+      const install = path.dirname(prefix);
+      for (const [label, executable] of [
+        ["bin", path.join(install, "bin", "git.exe")],
+        ["cmd", path.join(install, "cmd", "git.exe")],
+        ["native", path.join(prefix, "bin", "git.exe")],
+      ] as const) {
+        const entry = await fs.stat(executable).then(
+          (stat) => (stat.isFile() ? "file" : "not a file"),
+          (error: unknown) => (isMissingPathError(error) ? "absent" : "inspection error"),
+        );
+        if (entry !== "file") {
+          summary.push(`${label}=${entry}`);
+          continue;
+        }
+        await probe(`${label} version`, [executable, "--version"], /^git version /u);
+        await probe(
+          `${label} HEAD`,
+          [executable, "symbolic-ref", "-q", "HEAD"],
+          /^refs\/heads\/main\s*$/u,
+        );
+      }
+      return summary.join(", ");
+    }
+
     async function resolve(caller: AbortController, authority: AbortController, denied = false) {
       const tools = await resolveOpenClawPluginToolsForOptionsAsync({
         options: {
@@ -292,7 +344,14 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
         caller.signal,
       );
       if (phase === "allowed") {
-        expect((await run).details).toMatchObject({
+        const result = await run.catch(async (error: unknown) => {
+          if (error instanceof Error && error.message.includes("git symbolic-ref failed")) {
+            const checks = await diagnoseGitStartup().catch(() => "diagnostics unavailable");
+            throw new Error(`${error.message}. MXC startup checks: ${checks}`, { cause: error });
+          }
+          throw error;
+        });
+        expect(result.details).toMatchObject({
           report: { findings: [{ code_location: { file_path: "discount.js", line: 3 } }] },
           status: {
             status: "findings",
