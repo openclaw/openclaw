@@ -184,14 +184,17 @@ export function retryDetailKeys(response: boolean) {
 
 // A provider can put a reason phrase or RPC status before its JSON.
 // Quota text and retry delays must agree about where that response begins.
-function diagnosticBody(text: string, hasHttpStatus: boolean) {
-  const message = hasHttpStatus ? text.replace(RETRY_REASON_PREFIX_RE, "") : text;
+function diagnosticBody(text: string, httpStatus: number | undefined) {
+  const message = httpStatus !== undefined ? text.replace(RETRY_REASON_PREFIX_RE, "") : text;
   const plain = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
   const body = plain.replace(
-    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*/i,
+    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:\s*/i,
     "",
   );
-  if (body === plain || !/^(?:event:|data:|id:|retry:|:)/.test(body)) {
+  // Only read event framing inside an HTTP error. The SDK may have
+  // already stripped a numeric status before the response body.
+  const failure = body !== plain || (httpStatus !== undefined && httpStatus >= 400);
+  if (!failure || !/^(?:event:|data:|id:|retry:|:)/.test(body)) {
     return body;
   }
   // Interactions can include keepalives around a single SSE error.
@@ -217,7 +220,7 @@ function diagnosticBody(text: string, hasHttpStatus: boolean) {
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
   const status = extractErrorHttpStatus(text, "rejection");
-  const body = diagnosticBody(status?.rest ?? text, Boolean(status));
+  const body = diagnosticBody(status?.rest ?? text, status?.code);
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;
@@ -346,9 +349,7 @@ export function parseApiErrorInfo(
   // Never interpret a trace or superseded attempt in JSON as plain prose.
   const payload =
     purpose === "rejection"
-      ? readDiagnostic(
-          body.includes('"attempts"') ? diagnosticBody(body, Boolean(httpPrefix)) : body,
-        )
+      ? readDiagnostic(body.includes('"attempts"') ? diagnosticBody(body, httpPrefix?.code) : body)
       : parseApiErrorPayload(body);
   return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose, rejectedAttempt) : null;
 }

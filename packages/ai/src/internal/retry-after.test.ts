@@ -173,6 +173,12 @@ describe("provider error retry authority", () => {
     expect(googleDelay(frame + metadata)).toBe(75);
     const keepalive = [": ping", "", metadata, "", ": pong"].join(newline);
     expect(googleDelay(frame + keepalive)).toBe(75);
+    expect(googleDelay(frame + newline + keepalive)).toBe(75);
+    expect(googleDelay("429: data: " + data)).toBe(75);
+    expect(googleDelay("HTTP 503:" + newline + keepalive)).toBe(75);
+    expect(googleDelay("200: data: " + data)).toBeUndefined();
+    expect(googleDelay("Invalid value: data: " + data)).toBeUndefined();
+    expect(googleDelay("data: " + data)).toBeUndefined();
     expect(googleDelay(frame + metadata.replace("event: error", "event: update"))).toBeUndefined();
     expect(googleDelay(frame + "event: update" + newline + "data: " + data)).toBeUndefined();
     expect(googleDelay(frame + "data: {}" + newline + newline + "data: " + data)).toBeUndefined();
