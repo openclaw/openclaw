@@ -2,9 +2,11 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatRecordedSource
+import ai.openclaw.app.chat.gatewayMountPrefix
+import ai.openclaw.app.chat.isSameGatewayOrigin
+import ai.openclaw.app.chat.parseHttpSessionUrl
 import ai.openclaw.app.takeUtf16Safe
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.commonmark.node.Code
 import org.commonmark.node.Document
 import org.commonmark.node.FencedCodeBlock
@@ -38,11 +40,7 @@ private data class SourceCandidates(
   var search: ChatRecordedSource? = null,
 )
 
-internal fun chatSourceUrl(value: String?): HttpUrl? =
-  value
-    ?.takeIf { it.length <= 2_048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
-    ?.toHttpUrlOrNull()
-    ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+internal fun chatSourceUrl(value: String?): HttpUrl? = parseHttpSessionUrl(value)
 
 internal fun chatSourceKey(value: String): String? =
   chatSourceUrl(value)
@@ -201,14 +199,10 @@ private fun hasDedicatedSourcePresentation(
   ) {
     return true
   }
-  val local =
-    listOfNotNull(context.gatewayUrl, context.publicOrigin).mapNotNull(::chatSourceUrl).any {
-      it.scheme == url.scheme && it.host == url.host && it.port == url.port
-    }
-  if (!local) return false
-  val prefix = context.basePath.trimEnd('/')
+  if (!isSameGatewayOrigin(url, context.gatewayUrl, context.publicOrigin)) return false
+  val prefix = gatewayMountPrefix(context.basePath)
   val path = url.encodedPath.trimEnd('/')
-  val route = listOf("chat", "dashboard").firstOrNull { path.startsWith("$prefix/$it/") } ?: return false
-  val segments = path.removePrefix("$prefix/$route/").split('/')
+  val route = listOf("chat", "dashboard").firstOrNull { path.startsWith("$prefix$it/") } ?: return false
+  val segments = path.removePrefix("$prefix$route/").split('/')
   return segments.all(String::isNotBlank) && (segments.getOrNull(1) != "~key" || segments.size > 2)
 }

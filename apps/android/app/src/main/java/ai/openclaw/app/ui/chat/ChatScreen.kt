@@ -238,7 +238,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -1167,6 +1169,17 @@ internal fun ChatScreen(
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     sourcePreviewConfig = sourcePreviewConfig,
     loadSourceFavicon = viewModel::loadChatSourceFavicon,
+    onOpenSessionLink = { uri ->
+      val link = viewModel.parseChatSessionLink(uri)
+      if (link != null) {
+        scope.launch {
+          if (!viewModel.openChatSessionLink(link)) {
+            Toast.makeText(context, nativeString("Could not open this session."), Toast.LENGTH_SHORT).show()
+          }
+        }
+      }
+      link != null
+    },
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -1931,6 +1944,7 @@ private fun ChatMessageList(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   sourcePreviewConfig: GatewaySourcePreviewConfig?,
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
+  onOpenSessionLink: (String) -> Boolean,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -2026,7 +2040,20 @@ private fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      val previousUriHandler = LocalUriHandler.current
+      val currentOpenSessionLink by rememberUpdatedState(onOpenSessionLink)
+      val messageUriHandler =
+        remember(previousUriHandler) {
+          object : UriHandler {
+            override fun openUri(uri: String) {
+              if (!currentOpenSessionLink(uri)) previousUriHandler.openUri(uri)
+            }
+          }
+        }
+      CompositionLocalProvider(
+        LocalChatReaderNavigation provides readerScroll.navigation,
+        LocalUriHandler provides messageUriHandler,
+      ) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
@@ -2038,7 +2065,14 @@ private fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+          ChatBrowserLayout(
+            browser = { availableHeight ->
+              CompositionLocalProvider(LocalUriHandler provides previousUriHandler) {
+                browser(availableHeight)
+              }
+            },
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+          ) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,

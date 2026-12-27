@@ -1,0 +1,594 @@
+package ai.openclaw.app.ui.chat
+
+import ai.openclaw.app.GatewayWireRequest
+import ai.openclaw.app.GatewayWireTestServer
+import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.NodeApp
+import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatSessionLink
+import ai.openclaw.app.chat.parseChatSessionLink
+import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.design.ClawTheme
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+
+private const val SOURCE_CHAT = "agent:main:source"
+private const val TARGET_CHAT = "agent:main:dashboard:launch-plan"
+private const val MISSING_CHAT = "agent:main:dashboard:missing"
+private const val SHORT_CHAT = "agent:main:launch-12345678-90ab-cdef-1234-567890abcdef"
+private const val RESEARCH_MAIN_CHAT = "agent:research:desk"
+private const val PUBLIC_ORIGIN = "https://public.example"
+private const val BASE_PATH = "/ui"
+private const val TARGET_MESSAGE = "Launch plan checklist is ready."
+private const val LINK_READY_TIMEOUT_MS = 15_000L
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-rUS-w360dp-h800dp-mdpi")
+class ChatSessionLinkTapTest {
+  private val composeRule = createComposeRule()
+
+  @get:Rule
+  val fixtureRules: RuleChain =
+    RuleChain
+      .outerRule(
+        object : ExternalResource() {
+          override fun after() = tearDown()
+        },
+      ).around(composeRule)
+
+  private lateinit var app: NodeApp
+  private lateinit var runtime: NodeRuntime
+  private lateinit var model: MainViewModel
+  private lateinit var activity: Activity
+  private lateinit var gateway: SessionLinkGateway
+  private val models = ViewModelStore()
+  private var previousRuntime: NodeRuntime? = null
+  private var restoreAnimatorScale: (() -> Unit)? = null
+
+  @Before
+  fun setUp() {
+    ShadowToast.reset()
+    app = RuntimeEnvironment.getApplication() as NodeApp
+    previousRuntime = app.peekRuntime()
+    val resolver = app.contentResolver
+    val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
+    restoreAnimatorScale = { Settings.Global.putString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale) }
+    Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+  }
+
+  private fun startConnectedChat(
+    config: JsonObject? = JsonObject(emptyMap()),
+    mainKey: String = "main",
+    sourceMarkdown: (String) -> String = { defaultSourceMarkdown(it) },
+  ) {
+    gateway = SessionLinkGateway(config = config, mainKey = mainKey, sourceMarkdown = sourceMarkdown)
+    val prefs = SecurePrefs(app, app.getSharedPreferences("session-link-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    prefs.setManualTls(false)
+    prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-session-link-proof")
+    runtime = NodeRuntime(app, prefs)
+    bindNodeRuntimeTestFixture(app, runtime)
+    model = MainViewModel(app, prefs, SavedStateHandle())
+    models.put("chat", model)
+    model.setForeground(true)
+    composeRule.setContent {
+      activity = requireNotNull(LocalActivity.current)
+      ClawDesignTheme {
+        Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas)) {
+          ChatScreen(model, false, true, {}, {}, {}, {})
+        }
+      }
+    }
+    composeRule.runOnIdle { model.connect(gateway.endpoint) }
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      runtime.gatewayConnectionDisplay.value.isConnected &&
+        (config == null || model.gatewaySourcePreviewConfig.value != null)
+    }
+    composeRule.runOnIdle { model.switchChatSession(SOURCE_CHAT, ownerAgentId = "main") }
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatSessionKey.value == SOURCE_CHAT &&
+        !model.chatHistoryLoading.value &&
+        model.chatMessages.value
+          .lastOrNull()
+          ?.entryId == "source-answer" &&
+        model.chatHealthOk.value
+    }
+    composeRule.waitForIdle()
+  }
+
+  @Test
+  fun sessionLinkDoesNotOpenBrowser() {
+    startConnectedChat()
+    tapLink("its thread")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatSessionKey.value == TARGET_CHAT && !model.chatHistoryLoading.value
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    val described = gateway.describeRequestsFor(TARGET_CHAT)
+    assertEquals(1, described.size)
+    assertEquals("main", described.single()["agentId"]?.jsonPrimitive?.content)
+    composeRule.onNodeWithText(TARGET_MESSAGE, useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun ordinaryWebLinkOpensBrowser() {
+    startConnectedChat()
+    tapLink("the guide")
+
+    val launched = shadowOf(activity).nextStartedActivity
+    assertNotNull(launched)
+    assertEquals(Intent.ACTION_VIEW, launched.action)
+    assertEquals("https://example.com/guide", launched.dataString)
+    assertTrue(gateway.linkDescribeRequests().isEmpty())
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+  }
+
+  @Test
+  fun missingSessionLinkStaysInCurrentChat() {
+    startConnectedChat()
+    tapLink("gone thread")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      gateway.describeRequestsFor(MISSING_CHAT).isNotEmpty() && ShadowToast.getTextOfLatestToast() != null
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+    assertEquals("Could not open this session.", ShadowToast.getTextOfLatestToast())
+  }
+
+  @Test
+  fun catalogLinkOpensBrowser() {
+    startConnectedChat()
+    val expected = "${gateway.baseUrl}/chat/main?catalog=codex&host=local&thread=abc"
+    tapLink("catalog thread")
+
+    val launched = shadowOf(activity).nextStartedActivity
+    assertNotNull(launched)
+    assertEquals(Intent.ACTION_VIEW, launched.action)
+    assertEquals(expected, launched.dataString)
+    assertTrue(gateway.linkDescribeRequests().isEmpty())
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+  }
+
+  @Test
+  fun otherHostLinkOpensBrowser() {
+    startConnectedChat()
+    val expected = "https://other.example/chat/main/~key/dashboard/launch-plan"
+    tapLink("other gateway")
+
+    val launched = shadowOf(activity).nextStartedActivity
+    assertNotNull(launched)
+    assertEquals(Intent.ACTION_VIEW, launched.action)
+    assertEquals(expected, launched.dataString)
+    assertTrue(gateway.linkDescribeRequests().isEmpty())
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+  }
+
+  @Test
+  fun publicOriginBasePathShortIdSwitchesInApp() {
+    val config =
+      buildJsonObject {
+        put(
+          "gateway",
+          buildJsonObject {
+            put("publicOrigin", JsonPrimitive(PUBLIC_ORIGIN))
+            put("controlUi", buildJsonObject { put("basePath", JsonPrimitive(BASE_PATH)) })
+          },
+        )
+      }
+    startConnectedChat(config = config) {
+      "Open [launch short]($PUBLIC_ORIGIN$BASE_PATH/chat/main/launch-12345678)."
+    }
+
+    tapLink("launch short")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatSessionKey.value == SHORT_CHAT && !model.chatHistoryLoading.value
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    val resolve = gateway.resolveRequests.single()
+    assertEquals("12345678", resolve["shortId"]?.jsonPrimitive?.content)
+    assertEquals("launch", resolve["slugHint"]?.jsonPrimitive?.content)
+    assertEquals("main", resolve["agentId"]?.jsonPrimitive?.content)
+    assertEquals(1, gateway.describeRequestsFor(SHORT_CHAT).size)
+  }
+
+  @Test
+  fun ambiguousShortIdStaysInCurrentChat() {
+    startConnectedChat { baseUrl ->
+      "Open [ambiguous thread]($baseUrl/chat/main/dup-deadbeef)."
+    }
+
+    tapLink("ambiguous thread")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      gateway.resolveRequests.isNotEmpty() && ShadowToast.getTextOfLatestToast() != null
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertTrue(gateway.linkDescribeRequests().isEmpty())
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+    assertEquals("Could not open this session.", ShadowToast.getTextOfLatestToast())
+  }
+
+  @Test
+  fun configGetForbiddenFallsBackToControlPage() {
+    startConnectedChat(config = null)
+    tapLink("its thread")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatSessionKey.value == TARGET_CHAT && !model.chatHistoryLoading.value
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(1, gateway.describeRequestsFor(TARGET_CHAT).size)
+  }
+
+  @Test
+  fun mainSessionLinkSwitchesUsingRoutingMainKey() {
+    startConnectedChat(mainKey = "desk") { baseUrl ->
+      "Open [research desk]($baseUrl/chat/research)."
+    }
+
+    tapLink("research desk")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatSessionKey.value == RESEARCH_MAIN_CHAT && !model.chatHistoryLoading.value
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    val described = gateway.describeRequestsFor(RESEARCH_MAIN_CHAT).single()
+    assertEquals("research", described["agentId"]?.jsonPrimitive?.content)
+  }
+
+  @Test
+  fun parseChatSessionLinkCoversGrammarAndBoundaries() {
+    val gatewayUrl = "https://gateway.example:8448"
+    val publicOrigin = "https://public.example"
+    val basePath = "/ui"
+
+    fun parse(
+      raw: String,
+      mainKey: String = "main",
+    ) = parseChatSessionLink(raw, gatewayUrl, basePath, publicOrigin, mainKey)
+
+    assertEquals(
+      ChatSessionLink("research", ChatSessionLink.Reference.Key("agent:research:desk")),
+      parse("$gatewayUrl/ui/chat/research/", mainKey = "desk"),
+    )
+    assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Key("agent:main:cron:.:..:~dot")),
+      parse("$gatewayUrl/ui/chat/main/~key/cron/~dot/~dotdot/~~dot"),
+    )
+    assertEquals(
+      ChatSessionLink("research", ChatSessionLink.Reference.Key("agent:research:dashboard:first pass")),
+      parse("$publicOrigin/ui/chat/research/~key/dashboard/first%20pass"),
+    )
+    assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Slug("agent:main:a+b", "a+b")),
+      parse("$gatewayUrl/ui/chat/main/a+b"),
+    )
+    assertEquals(
+      ChatSessionLink("research", ChatSessionLink.Reference.Key("agent:research:planning")),
+      parse("$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning"),
+    )
+    assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Short("agent:main:launch-12345678", "12345678", "launch")),
+      parse("$gatewayUrl/ui/chat/main/launch-12345678"),
+    )
+    assertEquals(
+      ChatSessionLink(
+        "main",
+        ChatSessionLink.Reference.Short("agent:main:12345678-90ab-cdef-1234-567890abcdef", "567890abcdef", "12345678-90ab-cdef-1234"),
+      ),
+      parse("$gatewayUrl/ui/chat/main/12345678-90ab-cdef-1234-567890abcdef"),
+    )
+    assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Key("agent:main:release-deadbeef")),
+      parse("$gatewayUrl/ui/chat/main/~key/release-deadbeef"),
+    )
+    for (reserved in listOf("main", "global", "boot", "sessions", "desk")) {
+      assertEquals(
+        reserved,
+        ChatSessionLink("main", ChatSessionLink.Reference.Key("agent:main:$reserved")),
+        parse("$gatewayUrl/ui/chat/main/$reserved", mainKey = "desk"),
+      )
+    }
+    assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Slug("agent:main:release-${"a".repeat(33)}", "release-${"a".repeat(33)}")),
+      parse("$gatewayUrl/ui/chat/main/release-${"a".repeat(33)}"),
+    )
+    for (outside in listOf(
+      "https://other.example/ui/chat/research",
+      "https://gateway.example/ui/chat/research",
+      "http://public.example/ui/chat/research",
+      "https://user:pass@public.example/ui/chat/research",
+      "$gatewayUrl/chat/research",
+      "$gatewayUrl/ui/dashboard/research/planning",
+      "$gatewayUrl/ui/chat/research?catalog=",
+      "$gatewayUrl/ui/chat/research?catalog=codex&host=local&thread=1",
+      "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&catalog=codex",
+      "$gatewayUrl/ui/chat/research/~key",
+      "$gatewayUrl/ui/chat//review",
+      "$gatewayUrl/ui/chat/research/%ZZ",
+      "$gatewayUrl/ui/chat",
+      "$gatewayUrl/ui/automations?job=review",
+    )) {
+      assertNull(outside, parse(outside))
+    }
+  }
+
+  private fun defaultSourceMarkdown(baseUrl: String): String =
+    """
+    Reply in [its thread]($baseUrl/chat/main/~key/dashboard/launch-plan).
+    Read [the guide](https://example.com/guide).
+    Check [gone thread]($baseUrl/chat/main/~key/dashboard/missing).
+    Open [catalog thread]($baseUrl/chat/main?catalog=codex&host=local&thread=abc).
+    Visit [other gateway](https://other.example/chat/main/~key/dashboard/launch-plan).
+    """.trimIndent()
+
+  private fun tapLink(label: String) {
+    val node = composeRule.onNodeWithText(label, substring = true, useUnmergedTree = true).assertIsDisplayed()
+    val layouts = mutableListOf<TextLayoutResult>()
+    node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+    val layout = layouts.single()
+    val text = layout.layoutInput.text.text
+    val start = text.indexOf(label)
+    assertTrue("Missing link label $label in $text", start >= 0)
+    val box = layout.getBoundingBox(start)
+    node.performTouchInput { click(box.center) }
+    composeRule.waitForIdle()
+  }
+
+  private fun tearDown() {
+    try {
+      models.clear()
+    } finally {
+      try {
+        if (::runtime.isInitialized) closeNodeRuntimeTestFixture(runtime)
+      } finally {
+        try {
+          if (::app.isInitialized) bindNodeRuntimeTestFixture(app, previousRuntime)
+        } finally {
+          try {
+            if (::gateway.isInitialized) gateway.close()
+          } finally {
+            restoreAnimatorScale?.invoke()
+          }
+        }
+      }
+    }
+  }
+}
+
+private class SessionLinkGateway(
+  private val config: JsonObject?,
+  private val mainKey: String,
+  private val sourceMarkdown: (String) -> String,
+) : AutoCloseable {
+  val describeRequests = CopyOnWriteArrayList<JsonObject>()
+  val resolveRequests = CopyOnWriteArrayList<JsonObject>()
+  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val endpoint get() = server.endpoint
+  val baseUrl get() = "http://127.0.0.1:${endpoint.port}"
+
+  fun describeRequestsFor(key: String): List<JsonObject> = describeRequests.filter { it["key"]?.jsonPrimitive?.content == key }
+
+  fun linkDescribeRequests(): List<JsonObject> =
+    describeRequests.filter {
+      it["key"]?.jsonPrimitive?.content in setOf(TARGET_CHAT, MISSING_CHAT, SHORT_CHAT, RESEARCH_MAIN_CHAT, "agent:main:main")
+    }
+
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val method = request.method
+    val params = request.params
+
+    fun respond(payload: JsonElement?) {
+      if (payload != null) {
+        request.reply(payload.toString())
+      } else {
+        request.reject(ErrorShape("UNAVAILABLE", "Unsupported method $method"))
+      }
+    }
+    if (method == "config.get" && config == null) {
+      request.reject(ErrorShape("FORBIDDEN", "Config unavailable"))
+      return {}
+    }
+    respond(
+      when (method) {
+        "connect" -> {
+          val role = params.getValue("role").jsonPrimitive.content
+          Json.parseToJsonElement(
+            """{"type":"hello-ok","protocol":3,"server":{"host":"session-link-proof","version":"proof"},"features":{"methods":["agents.list","chat.history","chat.metadata","config.get","models.list","health","sessions.describe","sessions.list","sessions.resolve"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:$mainKey","mainKey":"$mainKey"}}}""",
+          )
+        }
+
+        "config.get" -> {
+          buildJsonObject { put("config", checkNotNull(config)) }
+        }
+
+        "agents.list" -> {
+          Json.parseToJsonElement("""{"defaultId":"main","mainKey":"$mainKey","agents":[{"id":"main"},{"id":"research"}]}""")
+        }
+
+        "sessions.describe" -> {
+          describeRequests += params
+          val key = params["key"]?.jsonPrimitive?.content
+          val session =
+            when (key) {
+              TARGET_CHAT -> {
+                buildJsonObject {
+                  put("key", JsonPrimitive(TARGET_CHAT))
+                  put("agentId", JsonPrimitive("main"))
+                  put("displayName", JsonPrimitive("Launch plan"))
+                }
+              }
+
+              SHORT_CHAT -> {
+                buildJsonObject {
+                  put("key", JsonPrimitive(SHORT_CHAT))
+                  put("agentId", JsonPrimitive("main"))
+                }
+              }
+
+              RESEARCH_MAIN_CHAT -> {
+                buildJsonObject {
+                  put("key", JsonPrimitive(RESEARCH_MAIN_CHAT))
+                  put("agentId", JsonPrimitive("research"))
+                }
+              }
+
+              else -> {
+                JsonNull
+              }
+            }
+          buildJsonObject { put("session", session) }
+        }
+
+        "sessions.resolve" -> {
+          resolveRequests += params
+          when (params["shortId"]?.jsonPrimitive?.content) {
+            "12345678" -> {
+              buildJsonObject {
+                put("ok", JsonPrimitive(true))
+                put("key", JsonPrimitive(SHORT_CHAT))
+                put("agentId", JsonPrimitive("main"))
+              }
+            }
+
+            "deadbeef" -> {
+              buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put(
+                  "candidates",
+                  JsonArray(
+                    listOf(
+                      buildJsonObject {
+                        put("key", JsonPrimitive("agent:main:dup-1"))
+                        put("agentId", JsonPrimitive("main"))
+                      },
+                      buildJsonObject {
+                        put("key", JsonPrimitive("agent:main:dup-2"))
+                        put("agentId", JsonPrimitive("main"))
+                      },
+                    ),
+                  ),
+                )
+              }
+            }
+
+            else -> {
+              buildJsonObject { put("ok", JsonPrimitive(false)) }
+            }
+          }
+        }
+
+        "chat.history" -> {
+          val key = params["sessionKey"]?.jsonPrimitive?.content
+          val messages =
+            if (key == TARGET_CHAT) {
+              JsonArray(
+                listOf(
+                  buildJsonObject {
+                    put("role", JsonPrimitive("assistant"))
+                    put("content", JsonPrimitive(TARGET_MESSAGE))
+                    put("__openclaw", buildJsonObject { put("id", JsonPrimitive("target-answer")) })
+                  },
+                ),
+              )
+            } else {
+              JsonArray(
+                listOf(
+                  buildJsonObject {
+                    put("role", JsonPrimitive("assistant"))
+                    put("content", JsonPrimitive(sourceMarkdown(baseUrl)))
+                    put("__openclaw", buildJsonObject { put("id", JsonPrimitive("source-answer")) })
+                  },
+                ),
+              )
+            }
+          buildJsonObject {
+            put("sessionId", JsonPrimitive("session-link-$key"))
+            put("messages", messages)
+          }
+        }
+
+        "chat.metadata" -> {
+          Json.parseToJsonElement("""{"commands":[]}""")
+        }
+
+        "models.list" -> {
+          Json.parseToJsonElement("""{"models":[]}""")
+        }
+
+        "sessions.list" -> {
+          Json.parseToJsonElement("""{"sessions":[]}""")
+        }
+
+        "health", "sessions.subscribe", "sessions.messages.subscribe" -> {
+          JsonObject(emptyMap())
+        }
+
+        else -> {
+          null
+        }
+      },
+    )
+    return {}
+  }
+
+  override fun close() = runBlocking { server.close() }
+}

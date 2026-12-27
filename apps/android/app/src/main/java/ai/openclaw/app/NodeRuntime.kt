@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionLink
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -23,6 +24,8 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
+import ai.openclaw.app.chat.parseChatSessionLink
+import ai.openclaw.app.chat.parseHttpSessionUrl
 import ai.openclaw.app.gateway.DeviceAuthEntry
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -5929,6 +5932,44 @@ class NodeRuntime internal constructor(
   }
 
   suspend fun switchChatSessionBranch(leafEntryId: String): Boolean = chat.switchSessionBranch(chat.sessionKey.value, leafEntryId)
+
+  internal fun parseChatSessionLink(url: String): ChatSessionLink? {
+    val config = _gatewaySourcePreviewConfig.value
+    val gatewayUrl = config?.gatewayUrl ?: _gatewayControlPage.value?.baseUrl ?: return null
+    return parseChatSessionLink(
+      raw = url,
+      gatewayUrl = gatewayUrl,
+      basePath = config?.basePath ?: parseHttpSessionUrl(gatewayUrl)?.encodedPath.orEmpty(),
+      publicOrigin = config?.publicOrigin,
+      mainKey = operatorSession.sessionRouting?.mainKey?.takeIf(String::isNotBlank) ?: "main",
+    )
+  }
+
+  internal suspend fun openChatSessionLink(link: ChatSessionLink): Boolean {
+    val gatewayScope = captureGatewayDataScope() ?: return false
+    val sequence = chatSelectionSeq.get()
+    val selectionGeneration = chat.selectionGeneration.value
+    val entry =
+      try {
+        chat.resolveLinkedSession(gatewayScope.stableId, link)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
+      }
+    return synchronized(gatewayDataScopeLock) {
+      if (
+        !isGatewayDataScopeCurrent(gatewayScope) ||
+        chatSelectionSeq.get() != sequence ||
+        chat.selectionGeneration.value != selectionGeneration
+      ) {
+        return@synchronized true
+      }
+      if (entry == null) return@synchronized false
+      applyChatSessionSelection(entry.key, entry.ownerAgentId ?: link.agentId)
+      true
+    }
+  }
 
   fun switchChatSession(
     sessionKey: String,
