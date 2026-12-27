@@ -78,6 +78,91 @@ describe("createLaneTextDeliverer", () => {
     expectFinal(harness, result, HELLO_FINAL);
   });
 
+  it.each(["applied", "lost after apply", "lost before apply", "rejected", "removed", "revoked"])(
+    "requires an authorized, visible final after an overlapping edit (%s)",
+    async (outcome) => {
+      const api = createMockDraftApi();
+      const pending = Promise.withResolvers<true>();
+      let visible = "Final";
+      api.editMessageText
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce(async (_chatId, _messageId, text: string) => {
+          if (text === visible) {
+            throw new Error("400: Bad Request: message is not modified");
+          }
+          visible = text;
+          return true;
+        });
+      const stream = createDraftStream(api);
+      stream.update(visible);
+      await stream.flush();
+      stream.update("Later draft");
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+      const harness = streamedHarness(stream);
+      const stop = vi.spyOn(stream, "stop");
+      const onPlatformSendDispatch = vi.fn(async () => {});
+      const assertPlatformSendAuthorized = vi.fn(() => {
+        if (outcome === "revoked") {
+          throw new Error("No final custody");
+        }
+      });
+      const final = deliver(harness, "Final", {
+        onPlatformSendDispatch,
+        assertPlatformSendAuthorized,
+      });
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(harness.markDelivered).not.toHaveBeenCalled();
+      if (outcome === "applied" || outcome === "lost after apply") {
+        visible = "Later draft";
+      }
+      if (outcome === "applied") {
+        pending.resolve(true);
+      } else if (outcome === "removed") {
+        visible = "";
+        pending.reject(
+          Object.assign(new Error("400: Bad Request: message to edit not found"), {
+            error_code: 400,
+          }),
+        );
+      } else if (outcome === "rejected" || outcome === "revoked") {
+        pending.reject(Object.assign(new Error("Bad Request"), { error_code: 400 }));
+      } else {
+        pending.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+      }
+      await flushing;
+      if (outcome === "removed") {
+        expect((await final).kind).toBe("sent");
+        expectSentPayload(harness, { text: "Final" }, true);
+        expect(harness.markDelivered).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "revoked") {
+        await expect(final).rejects.toThrow("No final custody");
+        expect(harness.markDelivered).not.toHaveBeenCalled();
+        expect(harness.sendPayload).not.toHaveBeenCalled();
+        return;
+      }
+      expect(expectPreviewFinalized(await final)).toMatchObject({
+        messageId: 17,
+        content: "Final",
+      });
+      expect(onPlatformSendDispatch).toHaveBeenCalledOnce();
+      expect(assertPlatformSendAuthorized).toHaveBeenCalled();
+      expect(visible).toBe("Final");
+      expect(api.editMessageText.mock.calls).toEqual(
+        outcome === "rejected"
+          ? [[123, 17, "Later draft"]]
+          : [
+              [123, 17, "Later draft"],
+              [123, 17, "Final"],
+            ],
+      );
+      expect(api.sendMessage).toHaveBeenCalledOnce();
+      expect(harness.sendPayload).not.toHaveBeenCalled();
+    },
+  );
+
   it("retains the targeted preview if its replacement fails", async () => {
     const api = createMockDraftApi();
     const rejected = new Error("400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID");

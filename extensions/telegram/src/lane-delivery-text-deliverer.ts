@@ -264,21 +264,26 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       lane.hasStreamedMessage = true;
       lane.finalized = false;
       const previewAlreadyVisible = stream.lastDeliveredText() === previewText;
+      let needsClaim =
+        finalizePreview && Boolean(onPlatformSendDispatch || assertPlatformSendAuthorized);
+      const claimPreview = async () => {
+        await onPlatformSendDispatch?.();
+        assertPlatformSendAuthorized?.();
+        needsClaim = false;
+      };
       if (!previewAlreadyVisible) {
-        if (finalizePreview && onPlatformSendDispatch) {
+        if (needsClaim) {
           stream.update(previewText, {
-            onPlatformSendDispatch,
+            onPlatformSendDispatch: claimPreview,
             assertPlatformSendAuthorized,
           });
         } else {
           stream.update(previewText);
         }
-      } else if (finalizePreview) {
-        await onPlatformSendDispatch?.();
-        assertPlatformSendAuthorized?.();
       }
       if (finalizePreview) {
         if (previewAlreadyVisible) {
+          await claimPreview();
           await stream.stop({ keepVisible: true }).catch(() => undefined);
         } else {
           await stream.stop();
@@ -332,6 +337,11 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         return undefined;
       }
 
+      // A rejected edit can leave the final already visible without dispatching
+      // the queued update. Claim that message before issuing its receipt.
+      if (needsClaim) {
+        await claimPreview();
+      }
       params.markDelivered();
       const activeSnapshot =
         finalizePreview || buttons ? stream.currentMessageSnapshot() : undefined;

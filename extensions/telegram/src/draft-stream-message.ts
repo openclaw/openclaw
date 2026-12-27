@@ -95,6 +95,7 @@ export async function editTelegramDraftMessage(params: {
   page: TelegramTextDeliveryPage;
   linkPreviewParams: NonNullable<Parameters<Bot["api"]["editMessageText"]>[3]>;
   replyMarkup?: InlineKeyboardMarkup;
+  assertCurrent: () => void;
   request: <T>(send: () => Promise<T>) => Promise<T>;
   warn?: (message: string) => void;
   previewFallback?: boolean;
@@ -107,6 +108,8 @@ export async function editTelegramDraftMessage(params: {
     request: params.request,
     previewFallback: params.previewFallback,
     send: async ({ text, parseMode, richMessage, entities }) => {
+      // Fallback can run after the original message was retired.
+      params.assertCurrent();
       try {
         if (richMessage) {
           return await params.api.raw.editMessageText({

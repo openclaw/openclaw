@@ -1283,6 +1283,44 @@ describe("rich draft plain fallback limits", () => {
     },
   );
 
+  it.each(["discard", "keep", "rotate", "revoke"])(
+    "does not issue a plain edit after a rich edit loses its target (%s)",
+    async (retire) => {
+      const api = createMockDraftApi();
+      const pending = createDeferred<true>();
+      api.raw.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, { richMessages: true });
+      await updateAndFlush(stream, "Visible");
+      let authorized = true;
+      stream.update("b".repeat(5000), {
+        assertPlatformSendAuthorized: () => {
+          if (!authorized) {
+            throw new Error("Retired preview");
+          }
+        },
+      });
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.raw.editMessageText).toHaveBeenCalledOnce());
+      let retired: Promise<void> | undefined;
+      if (retire === "discard") {
+        retired = stream.discard();
+      } else if (retire === "keep") {
+        retired = stream.stop({ keepVisible: true });
+      } else if (retire === "rotate") {
+        stream.forceNewMessage();
+      } else {
+        authorized = false;
+      }
+      pending.reject(new Error(RICH_REJECTION));
+      await Promise.all([flushing, retired]);
+      expect(api.editMessageText).not.toHaveBeenCalled();
+      expect(stream.currentMessageSnapshot()?.text).toBe(
+        retire === "rotate" ? undefined : "Visible",
+      );
+      await stream.discard();
+    },
+  );
+
   it("ignores an unchanged edit after the preview target rotates", async () => {
     const api = createMockDraftApi();
     const pending = createDeferred<true>();
@@ -1317,7 +1355,7 @@ describe("rich draft plain fallback limits", () => {
     expect(stream.sendMayHaveLanded(answer.slice(0, 4000))).toBe(true);
   });
 
-  it("does not retry a queued edit after accepting the visible prefix as final", async () => {
+  it("drops queued edits and withdraws delivery credit after a lost edit response", async () => {
     await withFakeTimers(async () => {
       const api = createMockDraftApi();
       const pending = createDeferred<true>();
@@ -1335,7 +1373,8 @@ describe("rich draft plain fallback limits", () => {
       await stream.stop();
 
       expect(api.editMessageText).toHaveBeenCalledOnce();
-      expect(stream.lastDeliveredText()).toBe("Visible");
+      expect(stream.lastDeliveredText()).toBe("");
+      expect(stream.messageId()).toBe(17);
       expect(api.editMessageReplyMarkup).toHaveBeenCalledOnce();
       expect(liveTelegramStopButtons.has("queued:123:17")).toBe(false);
     });
@@ -1358,7 +1397,9 @@ describe("rich draft plain fallback limits", () => {
           throw notModified;
         }
         if (text.length > 4096) {
-          throw new Error("400: Bad Request: message is too long");
+          throw Object.assign(new Error("400: Bad Request: message is too long"), {
+            error_code: 400,
+          });
         }
         return true;
       });

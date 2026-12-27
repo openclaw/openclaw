@@ -29,6 +29,7 @@ import {
   isRetryableTelegramApiError,
   isSafeToRetrySendError,
   isTelegramClientRejection,
+  isTelegramEditTargetMissingError,
   isTelegramMessageNotModifiedError,
   isTelegramRateLimitError,
   readTelegramRetryAfterMs,
@@ -188,10 +189,7 @@ export function createTelegramDraftStream(params: {
     );
     previewRetryTimer.unref?.();
   };
-  const previewRequest = <T>(
-    assertCurrent: (() => void) | undefined,
-    run: () => Promise<T>,
-  ): Promise<T> =>
+  const previewRequest = <T>(assertCurrent: () => void, run: () => Promise<T>): Promise<T> =>
     runAuthorizedTelegramRequest(assertCurrent, () =>
       streamState.final
         ? run()
@@ -230,15 +228,21 @@ export function createTelegramDraftStream(params: {
       ? ({ link_preview_options: { is_disabled: true } } as const)
       : {};
     const target = previewTarget;
-    if (pendingPlatformSendDispatch) {
-      await pendingPlatformSendDispatch();
-      if (target !== previewTarget) {
-        return false;
-      }
-      pendingPlatformSendDispatch = undefined;
-    }
     const assertPlatformSendAuthorized = pendingPlatformSendAuthorization;
-    assertPlatformSendAuthorized?.();
+    const assertCurrent = () => {
+      if (streamState.stopped || target !== previewTarget) {
+        throw new TelegramRequestNotStartedError("Telegram preview stopped");
+      }
+      assertPlatformSendAuthorized?.();
+    };
+    if (pendingPlatformSendDispatch) {
+      const dispatch = pendingPlatformSendDispatch;
+      await dispatch();
+      if (pendingPlatformSendDispatch === dispatch) {
+        pendingPlatformSendDispatch = undefined;
+      }
+    }
+    assertCurrent();
     const showStopButton = params.stopButtonAccountId !== undefined && !streamState.final;
     const targetMessageId = streamMessageId;
     if (typeof targetMessageId === "number") {
@@ -251,9 +255,10 @@ export function createTelegramDraftStream(params: {
         ...(showStopButton ? { replyMarkup: STOP_KEYBOARD } : {}),
         warn: params.warn,
         previewFallback: !streamState.final,
-        request: (send) => previewRequest(assertPlatformSendAuthorized, send),
+        assertCurrent,
+        request: (send) => previewRequest(assertCurrent, send),
       });
-      if (streamMessageId === targetMessageId) {
+      if (target === previewTarget && streamMessageId === targetMessageId) {
         streamMessageSnapshot = acceptedSnapshot;
         setStopButtonShown(showStopButton);
       }
@@ -266,7 +271,7 @@ export function createTelegramDraftStream(params: {
     };
     let sent: Awaited<ReturnType<typeof sendTelegramDraftMessage>>;
     try {
-      sent = await previewRequest(assertPlatformSendAuthorized, () =>
+      sent = await previewRequest(assertCurrent, () =>
         sendTelegramDraftMessage({
           api: params.api,
           chatId,
@@ -276,10 +281,7 @@ export function createTelegramDraftStream(params: {
           warn: params.warn,
           previewFallback: !streamState.final,
           assertCurrentSend: (plainText) => {
-            if (streamState.stopped || target !== previewTarget) {
-              throw new TelegramRequestNotStartedError("Telegram preview stopped");
-            }
-            assertPlatformSendAuthorized?.();
+            assertCurrent();
             // If the response is lost, only the attempted part may have landed.
             attemptedText = plainText === page.plainText ? requestedText : plainText.trimEnd();
           },
@@ -356,9 +358,13 @@ export function createTelegramDraftStream(params: {
       return false;
     }
 
-    const previousSentPreviewKey = lastSentPreviewKey;
     const targetAtSend = previewTarget;
-    lastSentPreviewKey = renderedPreviewKey;
+    const isEdit = typeof streamMessageId === "number";
+    const previousText = lastDeliveredText;
+    // A concurrent final must not claim the old text while an edit can replace it.
+    if (isEdit) {
+      lastDeliveredText = "";
+    }
     const updateAtSend = requestedUpdates;
     const settleAuthorization = () => {
       if (requestedUpdates === updateAtSend) {
@@ -373,6 +379,7 @@ export function createTelegramDraftStream(params: {
         preview.silent,
       );
       if (sent && targetAtSend === previewTarget) {
+        lastSentPreviewKey = renderedPreviewKey;
         settleAuthorization();
         consecutivePreviewFailures = 0;
       }
@@ -384,8 +391,21 @@ export function createTelegramDraftStream(params: {
         }
         return false;
       }
-      const isEdit = typeof streamMessageId === "number";
-      lastSentPreviewKey = previousSentPreviewKey;
+      if (isEdit) {
+        // A lost response may mean Telegram applied the edit. Keep its ID but
+        // require a fresh confirmation before deduping against the old content.
+        if (
+          isSafeToRetrySendError(err) ||
+          (isTelegramClientRejection(err) && !isTelegramEditTargetMissingError(err))
+        ) {
+          lastDeliveredText = previousText;
+        } else {
+          lastSentPreviewKey = "";
+        }
+      }
+      if (streamState.stopped) {
+        return false;
+      }
       if (!streamState.final && isTelegramRateLimitError(err)) {
         if (isTelegramSkippedUpdateError(err)) {
           retrySkippedPreview(err);
