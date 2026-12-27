@@ -34,7 +34,12 @@ import type { GroupedMessagePresentation } from "./chat-message-bubble-presentat
 import { ExpandedToolCardContent } from "./chat-message-deferred.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { SubagentName } from "./chat-subagent-badge.tsx";
-import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import {
+  ChatToolIcon,
+  ToolIcon,
+  openToolRows,
+  syncToolDisclosureOverflow,
+} from "./chat-tool-card-chrome.tsx";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
 import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
@@ -528,7 +533,10 @@ function ToolMessageSummary(props: {
       onClick={() => {
         if (!props.state.toolMessageExpanded) {
           for (const tool of props.state.toolCards) {
-            if (props.options.toolCardOverrides?.get(tool) !== null) {
+            const operation = props.options.toolCardOverrides?.get(tool);
+            if (operation) {
+              openToolRows([operation.group], operation);
+            } else if (operation !== null) {
               props.options.pluginToolIcons?.get(unwrapToolCallForDisplay(tool).name);
             }
           }

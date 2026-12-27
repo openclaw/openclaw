@@ -122,7 +122,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         await Promise.resolve();
         const target = readSource().session;
         if (
-          isPresented() &&
           this.isConnectionScopeCurrent(scope) &&
           gatewayPresentationScope(scope.context.gateway) === reader &&
           target?.sessionKey === session.sessionKey &&

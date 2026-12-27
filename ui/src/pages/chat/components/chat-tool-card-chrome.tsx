@@ -1,8 +1,23 @@
 import type { JSX } from "@solidjs/web";
 import { omit, Show } from "solid-js";
+import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { iconData } from "../../../components/icon-data.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
+import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
+
+export function openToolRows(
+  groups: ActivityOperationProps["group"][],
+  { options, contexts }: Pick<ActivityOperationProps, "options" | "contexts">,
+) {
+  const rows = [...groups];
+  for (const { card, children } of rows) {
+    options.pluginToolIcons?.get(unwrapToolCallForDisplay(card).name);
+    if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
+      rows.push(...children);
+    }
+  }
+}
 
 const TOOL_ICON_CLASSES: Partial<Record<IconName, string>> = {
   pencil: "chat-tool-icon--diagonal",

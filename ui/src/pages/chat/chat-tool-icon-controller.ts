@@ -26,19 +26,15 @@ export function createChatToolIcons(
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot } = context.gateway;
-    return snapshot.client &&
+    const { client, hello } = snapshot;
+    const generation = snapshot.pluginCapabilities?.generation;
+    return client &&
       session &&
       !snapshot.accessLost &&
-      !snapshot.client.offlineRecoveryRetired &&
+      !client.offlineRecoveryRetired &&
       canCallGatewayMethod(snapshot, "plugins.list", "operator.read") &&
       canCallGatewayMethod(snapshot, "tools.effective", "operator.read")
-      ? {
-          client: snapshot.client,
-          session,
-          scope: gatewayPresentationScope(context.gateway),
-          hello: snapshot.hello,
-          generation: snapshot.pluginCapabilities?.generation,
-        }
+      ? { client, session, hello, generation, scope: gatewayPresentationScope(context.gateway) }
       : null;
   };
   type Binding = ReturnType<typeof readBinding>;

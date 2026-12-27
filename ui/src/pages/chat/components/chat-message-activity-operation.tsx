@@ -1,6 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
@@ -16,7 +15,7 @@ import {
 import { descendantCards } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
-import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
+import { ChatToolIcon, openToolRows } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
@@ -30,19 +29,6 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 function operationRunInterrupted(operation: ActivityOperationProps): boolean {
   const runId = operation.contexts.get(operation.group.card)?.runId;
   return Boolean(runId && operation.options.interruptedRunIds?.has(runId));
-}
-
-export function openOperationArtwork(
-  groups: ActivityOperationProps["group"][],
-  { options, contexts }: Pick<ActivityOperationProps, "options" | "contexts">,
-) {
-  const rows = [...groups];
-  for (const { card, children } of rows) {
-    options.pluginToolIcons?.get(unwrapToolCallForDisplay(card).name);
-    if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
-      rows.push(...children);
-    }
-  }
 }
 
 export function ActivityOperation(props: ActivityOperationProps & { hideSummary?: boolean }) {
@@ -64,7 +50,7 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
         hideSummary: props.hideSummary,
         onToggleExpanded: () => {
           if (!expanded()) {
-            openOperationArtwork(props.group.children, props);
+            openToolRows(props.group.children, props);
           }
           props.options.onToggleToolExpanded?.(context().disclosureId, expanded());
         },
@@ -265,10 +251,7 @@ export function LifecycleOperations(props: {
           onClick={() => {
             if (!expanded()) {
               for (const op of props.operations) {
-                openOperationArtwork(
-                  props.operations.length === 1 ? op.group.children : [op.group],
-                  op,
-                );
+                openToolRows(props.operations.length === 1 ? op.group.children : [op.group], op);
               }
             }
             first().options.onToggleToolExpanded?.(disclosureId(), expanded());

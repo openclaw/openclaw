@@ -249,13 +249,12 @@ it.each(["retained pane", "hidden document", "covered conversation"])(
     }
     await present(false);
     for (const visibility of ["hidden", "visible"] as const) {
+      if (scenario === "retained pane") {
+        setVisibility(visibility);
+      }
       reconnect(fixture);
       await vi.dynamicImportSettled();
       expectReads(1);
-      if (scenario === "retained pane") {
-        setVisibility(visibility);
-        flush();
-      }
     }
     await present(true);
     await openTool(1);

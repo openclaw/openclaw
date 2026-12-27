@@ -40,7 +40,6 @@ import {
 import { ChatCompactionActivity } from "./chat-compaction-activity.tsx";
 import {
   ActivityOperation,
-  openOperationArtwork,
   PreparedActivityRow,
   LifecycleOperations,
 } from "./chat-message-activity-operation.tsx";
@@ -50,7 +49,7 @@ import type {
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
-import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { openToolRows, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
@@ -289,9 +288,12 @@ function prepareActivityGroup(
     groupSummaryLabel,
     visibleActivity,
     openArtwork() {
-      for (const { operation, activity } of source.entries) {
+      for (const { key, operation, activity, message } of source.entries) {
+        const first = message?.operations[0]?.card;
         if (operation) {
-          openOperationArtwork([operation.group], operation);
+          openToolRows([operation.group], operation);
+        } else if (message && opts.isToolMessageExpanded?.(`toolmsg:${key}`, first)) {
+          openToolRows(message.operations, { options: opts, contexts: toolContexts });
         } else if (activity?.name && !activity.compaction && activity.kind !== "status") {
           opts.pluginToolIcons?.get(activity.name);
         }
