@@ -136,13 +136,14 @@ export function createOpenAiCompatibleImageGenerationProvider(
       }
 
       const providerConfig = req.cfg?.models?.providers?.[providerConfigKey];
+      const configuredBaseUrl = normalizeOptionalString(providerConfig?.baseUrl);
       const resolvedBaseUrl =
         options.resolveBaseUrl?.({
           req,
           providerConfig,
           defaultBaseUrl: options.defaultBaseUrl,
         }) ??
-        normalizeOptionalString(providerConfig?.baseUrl) ??
+        configuredBaseUrl ??
         options.defaultBaseUrl;
       const allowPrivateNetwork = options.resolveAllowPrivateNetwork?.({
         baseUrl: resolvedBaseUrl,
@@ -152,14 +153,28 @@ export function createOpenAiCompatibleImageGenerationProvider(
       const configuredRequest = options.useConfiguredRequest
         ? sanitizeConfiguredModelProviderRequest(providerConfig?.request)
         : undefined;
+      // A saved Authorization must not replace the selected bearer credential, and
+      // relay-scoped headers must not follow the hosted fallback when the configured
+      // base URL normalizes to empty. Explicit request overrides keep precedence.
+      const endpointFellBack = configuredBaseUrl !== undefined && !resolvedBaseUrl.trim();
+      const providerHeaders =
+        endpointFellBack || !providerConfig?.headers
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(providerConfig.headers).filter(
+                ([name]) => name.toLowerCase() !== "authorization",
+              ),
+            );
       const {
         baseUrl,
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
         headers,
         dispatcherPolicy,
+        resolveProviderHeaderNames,
       } = resolveProviderHttpRequestConfig({
         baseUrl: resolvedBaseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
+        providerHeaders,
         allowPrivateNetwork,
         request: configuredRequest,
         defaultHeaders: {
@@ -202,6 +217,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
         ssrfPolicy: req.ssrfPolicy,
         dispatcherPolicy,
+        resolveProviderHeaderNames,
       };
       if (requestBody.kind === "multipart") {
         requestOptions.headers.delete("Content-Type");
@@ -218,13 +234,14 @@ export function createOpenAiCompatibleImageGenerationProvider(
         await assertOkOrThrowHttpError(
           response,
           options.failureLabels?.[mode] ?? `${operation} failed`,
-          { bodyTimeoutMs: remainingTimeoutMs },
+          { bodyTimeoutMs: remainingTimeoutMs, requestHeaders: requestOptions.headers },
         );
         const maxImages = options.capabilities[mode].maxCount ?? count;
         const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
         const payload = await readProviderJsonResponse(response, `${options.id}.image-generation`, {
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
+          requestHeaders: requestOptions.headers,
         });
         const inlinePayload = await inlineOpenAiCompatibleImageUrls(payload, {
           providerId: options.id,

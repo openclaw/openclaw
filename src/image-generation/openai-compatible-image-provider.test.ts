@@ -16,18 +16,8 @@ const { http, auth, availability } = vi.hoisted(() => ({
     postJsonRequest: vi.fn<typeof import("../plugin-sdk/provider-http.js").postJsonRequest>(),
     postMultipartRequest:
       vi.fn<typeof import("../plugin-sdk/provider-http.js").postMultipartRequest>(),
-    resolveProviderHttpRequestConfig: vi.fn((params: Record<string, unknown>) => {
-      const request =
-        typeof params.request === "object" && params.request !== null
-          ? (params.request as Record<string, unknown>)
-          : undefined;
-      return {
-        baseUrl: params.baseUrl ?? params.defaultBaseUrl,
-        allowPrivateNetwork: Boolean(params.allowPrivateNetwork ?? request?.allowPrivateNetwork),
-        headers: new Headers(params.defaultHeaders as HeadersInit | undefined),
-        dispatcherPolicy: request ? { request } : undefined,
-      };
-    }),
+    readProviderJsonResponse:
+      vi.fn<typeof import("../plugin-sdk/provider-http.js").readProviderJsonResponse>(),
     resolveProviderOperationTimeoutMs: vi.fn(
       (params: Record<string, unknown>) => params.defaultTimeoutMs,
     ),
@@ -50,6 +40,7 @@ vi.mock("openclaw/plugin-sdk/provider-http", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/provider-http")>(
     "openclaw/plugin-sdk/provider-http",
   );
+  http.readProviderJsonResponse.mockImplementation(actual.readProviderJsonResponse);
   return { ...actual, ...http };
 });
 
@@ -137,6 +128,21 @@ it("checks config-backed auth under the credential owner, not its HTTP config al
   expect(availability.isProviderApiKeyConfigured).toHaveBeenCalledWith(authContext);
   expect(await provider.isConfiguredAsync?.({ cfg, agentDir: "/tmp/agent" })).toBe(true);
   expect(availability.isProviderApiKeyConfiguredAsync).toHaveBeenCalledWith(authContext);
+
+  mockResponse([{ b64_json: Buffer.from("png").toString("base64") }]);
+  await generate(provider, {
+    cfg: configuredProviders({
+      sample: providerConfig({ apiKey: "sample-config-key" }),
+      "different-http-provider": providerConfig({
+        apiKey: "wrong-owner-key",
+        baseUrl: "https://different-http-provider.example/v1/",
+        headers: { Authorization: "Bearer saved-alias-value" },
+        request: { auth: { mode: "authorization-bearer", token: "explicit-token" } },
+      }),
+    }),
+  });
+  const sent = new Headers(http.postJsonRequest.mock.calls[0]![0].headers);
+  expect(sent.get("authorization")).toBe("Bearer explicit-token");
 });
 
 it("posts JSON generation requests and parses OpenAI-compatible image data", async () => {
@@ -151,7 +157,14 @@ it("posts JSON generation requests and parses OpenAI-compatible image data", asy
     ssrfPolicy: { allowRfc2544BenchmarkRange: true },
     cfg: {
       ...configuredProviders({
-        sample: providerConfig({ request: { allowPrivateNetwork: true } }),
+        sample: providerConfig({
+          request: { allowPrivateNetwork: true, headers: { "x-region": "request-region" } },
+          headers: {
+            "x-tenant": "acme",
+            "x-region": "provider-region",
+            Authorization: "Bearer saved-provider-value",
+          },
+        }),
       }),
       agents: { defaults: { mediaMaxMb: 8 } },
     },
@@ -162,13 +175,14 @@ it("posts JSON generation requests and parses OpenAI-compatible image data", asy
   );
   expect(http.sanitizeConfiguredModelProviderRequest).toHaveBeenCalledWith({
     allowPrivateNetwork: true,
+    headers: { "x-region": "request-region" },
   });
   const jsonRequest = http.postJsonRequest.mock.calls[0]![0];
   expect(jsonRequest).toMatchObject({
     url: "https://sample.example/v1/images/generations",
     allowPrivateNetwork: true,
     ssrfPolicy: { allowRfc2544BenchmarkRange: true },
-    dispatcherPolicy: { request: { allowPrivateNetwork: true } },
+    dispatcherPolicy: undefined,
   });
   expect(jsonRequest.body).toEqual({
     model: "custom-image",
@@ -178,6 +192,18 @@ it("posts JSON generation requests and parses OpenAI-compatible image data", asy
     response_format: "b64_json",
   });
   expect(new Headers(jsonRequest.headers).get("Content-Type")).toBe("application/json");
+  expect(new Headers(jsonRequest.headers).get("x-tenant")).toBe("acme");
+  expect(new Headers(jsonRequest.headers).get("x-region")).toBe("request-region");
+  expect(new Headers(jsonRequest.headers).get("authorization")).toBe("Bearer provider-key");
+  expect(jsonRequest.resolveProviderHeaderNames?.(new Headers(jsonRequest.headers))).toEqual([
+    "x-tenant",
+  ]);
+  const errorOptions = (http.assertOkOrThrowHttpError.mock.calls[0] as unknown[])[2] as {
+    requestHeaders?: HeadersInit;
+  };
+  expect(new Headers(errorOptions.requestHeaders).get("x-tenant")).toBe("acme");
+  const readOptions = http.readProviderJsonResponse.mock.calls[0]![2];
+  expect(new Headers(readOptions?.requestHeaders).get("x-tenant")).toBe("acme");
   expect(result).toEqual({
     model: "custom-image",
     images: [
@@ -201,10 +227,19 @@ it("rejects image JSON beyond the generated image download ceiling", async () =>
     release,
   });
   await expect(
-    generate(createProvider(), {
-      prompt: "too large",
-      inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png" }],
-    }),
+    generate(
+      createProvider({
+        resolveBaseUrl: ({ providerConfig: config }) =>
+          (config?.baseUrl ?? "").replace(/\/+$/u, ""),
+      }),
+      {
+        prompt: "too large",
+        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png" }],
+        cfg: configuredProviders({
+          sample: providerConfig({ baseUrl: "/", headers: { "x-tenant": "relay-secret" } }),
+        }),
+      },
+    ),
   ).rejects.toThrow("sample.image-generation: JSON response exceeds");
   expect(fixture.wasCanceled()).toBe(true);
   expect(fixture.getReadCount()).toBeLessThan(90);
@@ -213,6 +248,8 @@ it("rejects image JSON beyond the generated image download ceiling", async () =>
   expect(request.url).toBe("https://sample.example/v1/images/edits");
   expect(request.body).toBeInstanceOf(FormData);
   expect(new Headers(request.headers).has("Content-Type")).toBe(false);
+  expect(new Headers(request.headers).get("x-tenant")).toBeNull();
+  expect(new Headers(request.headers).get("authorization")).toBe("Bearer provider-key");
 });
 
 it.each([
