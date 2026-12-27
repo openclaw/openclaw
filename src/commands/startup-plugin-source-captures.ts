@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { resolveStateDir } from "../config/state-dir.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
-  resolvePluginSourceCaptureFallbackPrefix,
+  resolvePluginSourceCaptureFallbackPrefixes,
   resolvePluginSourceCapturesDirectory,
 } from "../plugins/plugin-source-capture-path.js";
 import { isArtifactPreservingStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -12,10 +12,10 @@ async function hasCaptureDirectories(stateDir: string, directory: string): Promi
   if (await fs.access(directory).then(() => true, ignoreMissingPath)) {
     return true;
   }
-  const prefix = resolvePluginSourceCaptureFallbackPrefix(stateDir);
+  const prefixes = resolvePluginSourceCaptureFallbackPrefixes(stateDir);
   try {
     for await (const entry of await fs.opendir(tmpdir())) {
-      if (entry.isDirectory() && entry.name.startsWith(prefix)) {
+      if (entry.isDirectory() && prefixes.some((prefix) => entry.name.startsWith(prefix))) {
         return true;
       }
     }

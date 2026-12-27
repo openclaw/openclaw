@@ -31,6 +31,7 @@ import {
   interceptPluginCaptureReclamation,
   sweepPluginSourceCapturesForTest,
 } from "./plugin-source-capture-directory.test-support.js";
+import * as capturePaths from "./plugin-source-capture-path.js";
 import { pluginProcessRuntimeEntrypoints } from "./process-runtime.test-support.js";
 
 const temp = createTempDirTracker();
@@ -102,6 +103,87 @@ function captureFixture() {
   fs.writeFileSync(payload, capturedSource);
   return { instance, capture, root, payload };
 }
+
+it("selects the physical Windows root with the most room for the same package tree", () => {
+  const prefix = String.raw`C:\Users\fixture\Temp\ocpc-0123456789abcdef0123456789abcdef-`;
+  const equal = prefix + "abcdef";
+  expect(capturePaths.prefersTemporaryPluginPreparationRoot(equal, prefix)).toBe(false);
+  expect(capturePaths.prefersTemporaryPluginPreparationRoot(equal + "x", prefix)).toBe(true);
+  expect(capturePaths.prefersTemporaryPluginPreparationRoot("C:\\s\\instance", prefix)).toBe(false);
+  expect(
+    capturePaths.prefersTemporaryPluginPreparationRoot(path.win32.toNamespacedPath(equal), prefix),
+  ).toBe(false);
+});
+
+it.each(["generation-first", "native-first"] as const)(
+  "keeps durable native custody independent of generation placement (%s)",
+  async (order) => {
+    const state = path.join(stateDir, "long-state-prefix-".repeat(4));
+    fs.mkdirSync(state);
+    await using nativeOwner = new AsyncDisposableStack();
+    await using sourceOwner = new AsyncDisposableStack();
+    const native = () => {
+      const result = createPluginNativeCaptureRoot(state);
+      nativeOwner.defer(() => result.disposeAsync());
+      return result;
+    };
+    const first = order === "native-first" ? native() : undefined;
+    const source = createPluginSourceCaptureRoot(
+      state,
+      "plugin-preparation-",
+      "state",
+      "generation",
+    );
+    sourceOwner.defer(() => source.release());
+    const admission = first ?? native();
+    const managed = fs.realpathSync(capturePaths.resolvePluginSourceCapturesDirectory(state));
+    expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
+    const instance = path.dirname(path.dirname(source.directory));
+    if (process.platform === "win32") {
+      const [, compact] = capturePaths.resolvePluginSourceCaptureFallbackPrefixes(state);
+      expect(path.basename(instance).startsWith(compact!)).toBe(true);
+      expect(path.dirname(instance)).toBe(fs.realpathSync(process.env.TEMP!));
+      expect(path.basename(source.directory)).toMatch(/^p-.{6}$/u);
+      expect(source.managedRoot).toBe(instance);
+    } else {
+      expect(source.managedRoot).toBe(managed);
+      expect(path.basename(source.directory)).toMatch(/^plugin-preparation-.{6}$/u);
+    }
+    expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
+    await sourceOwner.disposeAsync();
+    expect(fs.statSync(admission.directory).isDirectory()).toBe(true);
+  },
+);
+
+it("recovers both Windows capture names only for the selected state with a released token", async () => {
+  const resolve = capturePaths.resolvePluginSourceCaptureFallbackPrefixes;
+  vi.spyOn(capturePaths, "resolvePluginSourceCaptureFallbackPrefixes").mockImplementation((state) =>
+    resolve(state, "win32"),
+  );
+  const [original, compact] = resolve(stateDir, "win32");
+  const other = resolve(temp.make("other-plugin-state-"), "win32")[1]!;
+  const create = (prefix: string) => fs.mkdtempSync(path.join(process.env.TEMP!, prefix));
+  const roots = [original, compact!, other].map((prefix) => {
+    const root = create(prefix);
+    fs.mkdirSync(path.join(root, "captures"));
+    acquireSqliteStagingToken(root, "create", { exclusiveCreate: true })(true);
+    return root;
+  });
+  const tokenless = create(compact!);
+  const live = create(compact!);
+  const release = acquireSqliteStagingToken(live, "create", { exclusiveCreate: true });
+  try {
+    const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
+      startup: true,
+    });
+    expect(result.warnings).toEqual([]);
+    expect(roots.map((root) => fs.existsSync(root))).toEqual([false, false, true]);
+    expect(fs.existsSync(tokenless)).toBe(true);
+    expect(fs.existsSync(live)).toBe(true);
+  } finally {
+    release(true);
+  }
+});
 
 it("keeps a capture claimed while its last owner retires", async () => {
   let onRollback = () => {};

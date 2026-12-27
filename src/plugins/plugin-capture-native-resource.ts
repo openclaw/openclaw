@@ -137,6 +137,7 @@ export function createNativeWorkerResource(
         command.storage.stateDir,
         command.prefix,
         command.storage.placement,
+        command.purpose,
       );
       owned.sources.set(command.captureId, source);
       return {

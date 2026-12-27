@@ -17,16 +17,39 @@ export function resolvePluginSourceCapturesDirectory(stateDir: string): string {
   return path.join(stateDir, "tmp", "plugin-captures");
 }
 
-export function resolvePluginSourceCaptureFallbackPrefix(stateDir: string): string {
-  const identity = resolveIdentityPathViaExistingAncestorSync(stateDir);
-  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
+function fallbackPrefixes(identity: string, platform: NodeJS.Platform): [string, ...string[]] {
+  const stateKey = sha256HexPrefixCore(identity, 32);
+  const standard = `openclaw-plugin-captures-${stateKey}-`;
+  return platform === "win32" ? [standard, `ocpc-${stateKey}-`] : [standard];
 }
 
-export async function resolvePluginSourceCaptureFallbackPrefixAsync(
+export function resolvePluginSourceCaptureFallbackPrefixes(
   stateDir: string,
-): Promise<string> {
-  const identity = await resolveIdentityPathViaExistingAncestor(stateDir);
-  return `openclaw-plugin-captures-${sha256HexPrefixCore(identity, 32)}-`;
+  platform = process.platform,
+): [string, ...string[]] {
+  return fallbackPrefixes(resolveIdentityPathViaExistingAncestorSync(stateDir), platform);
+}
+
+export function resolvePluginSourceCaptureFallbackPrefix(stateDir: string): string {
+  return resolvePluginSourceCaptureFallbackPrefixes(stateDir)[0];
+}
+
+export async function resolvePluginSourceCaptureFallbackPrefixesAsync(
+  stateDir: string,
+): Promise<[string, ...string[]]> {
+  return fallbackPrefixes(await resolveIdentityPathViaExistingAncestor(stateDir), process.platform);
+}
+
+// Both placements receive the same package tree. Win32 tools may apply MAX_PATH to an
+// ordinary image path; select the root giving every entry the most room. mkdtemp appends six.
+export function prefersTemporaryPluginPreparationRoot(
+  managedInstance: string,
+  temporaryPrefix: string,
+): boolean {
+  return (
+    normalizeWindowsPathPreservingCase(temporaryPrefix).length + 6 <
+    normalizeWindowsPathPreservingCase(managedInstance).length
+  );
 }
 
 export function isLegacyPluginSourceCaptureName(name: string): boolean {

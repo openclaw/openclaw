@@ -126,6 +126,23 @@ test("warns when the system drive lacks AppContainer ACEs", () => {
   expectWarning(/prepare-system-drive/u);
 });
 
+test("explains a Windows image-path launch failure while accepting a working long path", () => {
+  const binary = path.win32.join(
+    "C:\\",
+    "package".repeat(28),
+    "capture".repeat(11),
+    "wxc-exec.exe",
+  );
+  mocks.resolveBinary.mockReturnValue(binary);
+  const refused = createApi();
+  mockHost(Object.assign(new Error("spawn failed"), { code: "ENOENT" }), undefined, binary);
+  expect(refused.register).toThrow(/259 characters.*shorter private TEMP.*mxcBinaryPath/u);
+  expect(readBackend()).toEqual(refused.original);
+
+  mockHost({ tier: "base-container" }, undefined, binary);
+  expect(createApi().register().factory).toEqual(expect.any(Function));
+});
+
 test.each([
   ["unsupported host", "darwin", "full"],
   ["discovery", "win32", "discovery"],
