@@ -4,6 +4,7 @@ import {
 } from "@openclaw/ai/internal/shared";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { buildHistoryContext, type HistoryEntry } from "../auto-reply/reply/history.js";
+import { projectRecordedModelPrompt } from "../sessions/user-turn-transcript.message.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 
@@ -78,7 +79,8 @@ export function resolveContinuedUserMessage(
   const current = entries.at(-1)?.entry.body;
   let cursor = history.length;
   for (let i = entries.length - 2; i >= 0; i--) {
-    const previous = history[--cursor];
+    const stored = history[--cursor];
+    const previous = stored && projectRecordedModelPrompt(stored);
     const supplied = entries[i]!;
     const role = supplied.role === "tool" ? "user" : supplied.role;
     if (

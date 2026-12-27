@@ -95,8 +95,14 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
-  it.each(["replayed", "edited", "remapped", "forked", "large"])("%s chat", async (kind) => {
+  const chats = ["replayed", "edited", "remapped", "projected", "forked", "engine", "large"];
+  it.each(chats)("%s chat", async (kind) => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    if (kind === "engine") {
+      input.activeContextEngine = createContextEngine({
+        info: { id: "recent", name: "Recent history", ownsCompaction: true },
+      });
+    }
     if (kind === "forked") {
       input.preparedStreamRuntime.history.explicitChatFork = true;
     }
@@ -105,7 +111,14 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     input.attempt.contextTokenBudget = 32_768;
     const original = kind === "large" ? "Batch of apples. ".repeat(3_000).trim() : "Which file?";
     runtime.agentSession.activeSession.agent.state.messages = [
-      { role: "user", content: original, timestamp: 1 },
+      {
+        role: "user",
+        content: original,
+        timestamp: 1,
+        ...(kind === "projected"
+          ? { __openclaw: { modelPromptProjection: { version: 1, text: "Review inventory." } } }
+          : {}),
+      },
       createAssistant(testModel, "SKILL.md"),
     ];
     const question = "Read /host/demo/SKILL.md";

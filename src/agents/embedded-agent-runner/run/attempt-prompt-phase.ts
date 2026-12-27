@@ -1,5 +1,6 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -151,11 +152,13 @@ export async function runEmbeddedAttemptPromptPhase(
     const shouldBoundForkHistory =
       preparedStreamRuntime.history.explicitChatFork || attempt.sessionForkRequest?.recentHistory;
     const contextWindowTokens = attempt.contextTokenBudget ?? attempt.model.contextWindow;
+    let clientHistoryTokens = 0;
     const recorder = attempt.userTurnTranscriptRecorder;
     if (
       attempt.clientConversation &&
       contextWindowTokens !== undefined &&
       !shouldBoundForkHistory &&
+      !activeContextEngine?.info.ownsCompaction &&
       preparedUserTurnMessage?.content === attempt.prompt &&
       recorder?.replaceTextBeforePersistence &&
       !recorder.hasPersisted() &&
@@ -184,6 +187,9 @@ export async function runEmbeddedAttemptPromptPhase(
             reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
           });
       if (current !== undefined && !needsHistoryForCompaction) {
+        clientHistoryTokens = estimateStringTokenPressure(
+          attempt.prompt.slice(0, attempt.prompt.length - current.length),
+        );
         recorder.replaceTextBeforePersistence(current);
         preparedUserTurnMessage.content = current;
         attempt.transcriptPrompt = current;
@@ -573,6 +579,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   : undefined,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
+                clientHistoryTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
