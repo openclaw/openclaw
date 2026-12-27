@@ -197,21 +197,30 @@ it.each(["", "/.openclaw/tmp/", "!/.openclaw/tmp/"])(
   },
 );
 
-it.each(["sparse checkout", "differently cased folder"])(
-  "publishes commits when only agent temporary files are untracked (%s)",
-  async (kind) => {
+it("publishes commits from a sparse checkout that holds only agent temporary files", async () => {
+  const f = await fixture();
+  f.git("sparse-checkout", "set", "--no-cone", "/absent/");
+  const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
+  await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
+  const tree = f.git("rev-parse", "HEAD^{tree}");
+  await expect(local(f)).resolves.toMatchObject({ workspaceTree: tree });
+  await expect(remoteSnapshot(f)).resolves.toMatchObject({ workspaceTree: tree });
+});
+
+it.each([
+  { ignoreCase: "true", published: [] },
+  { ignoreCase: "false", published: [".openclaw/TMP/fixture.json"] },
+])(
+  "matches the temporary folder's letter case like the checkout (core.ignorecase $ignoreCase)",
+  async ({ ignoreCase, published }) => {
     const f = await fixture();
-    if (kind === "sparse checkout") {
-      f.git("sparse-checkout", "set", "--no-cone", "/absent/");
-    } else {
-      await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
-      await f.write(".openclaw/TMP/compile-cache", "temporary\n");
-    }
-    const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
-    await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
-    const tree = f.git("rev-parse", "HEAD^{tree}");
-    await expect(local(f)).resolves.toMatchObject({ workspaceTree: tree });
-    await expect(remoteSnapshot(f)).resolves.toMatchObject({ workspaceTree: tree });
+    f.git("config", "core.ignorecase", ignoreCase);
+    await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
+    await f.write(".openclaw/TMP/fixture.json", "{}\n");
+    const captured = await local(f);
+    const remote = await remoteSnapshot(f);
+    expect(remote.entries.map((entry) => entry.path)).toEqual(published);
+    expect(captured.workspaceTree).toBe(remote.workspaceTree);
   },
 );
 

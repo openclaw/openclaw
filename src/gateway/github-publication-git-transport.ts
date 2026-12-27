@@ -494,11 +494,13 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     }
     try {
       params.markPhase?.("operation.snapshotStage");
+      const ignoreCase = ["config", "--bool", "--default=false", "--get", "core.ignorecase"];
+      const stagingEnv = { ...env, GIT_ICASE_PATHSPECS: await git(ignoreCase, env) };
       const run = async (subcommand: "add" | "ls-files", ...rest: string[]) => {
         const args = ["-c", `core.attributesFile=${os.devNull}`, subcommand, ...rest];
         const options = {
           cwd: params.cwd,
-          env,
+          env: stagingEnv,
           timeoutMs: 600_000,
           noOutputTimeoutMs: 180_000,
           discardOutput: { stdout: subcommand === "add" },
