@@ -51,26 +51,30 @@ type ConnectionParams = {
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
 
 function resolveConnection(params: ConnectionParams, resolved?: SharedConnection) {
+  const resolve = (serverEnabled?: boolean) =>
+    resolveOperatorMcpOAuthConnection({
+      config: params.cfg,
+      metadata: params.metadata,
+      serverName: params.serverName,
+      serverEnabled,
+    });
+  let turnedOffInChat: boolean;
   try {
-    const connection =
-      resolved ??
-      resolveOperatorMcpOAuthConnection({
-        config: params.cfg,
-        metadata: params.metadata,
-        serverName: params.serverName,
-        serverEnabled: params.serverEnabled,
-      });
+    const connection = resolved ?? resolve(params.serverEnabled);
     if (connection) {
       return {
         config: connection.config,
         identity: operatorMcpOAuthIdentity(params.serverName, connection.config.url, params.cfg),
       };
     }
+    turnedOffInChat = params.serverEnabled === false && resolve(true) !== undefined;
   } catch {
     throw new Error("MCP connection settings could not be read. Review the server settings.");
   }
   throw new Error(
-    "This MCP server has no shared OAuth sign-in. Check its name and OAuth settings; per-requester servers connect through the channel.",
+    turnedOffInChat
+      ? "This MCP server is turned off in this chat. Turn it on here, then ask to connect again."
+      : "This MCP server has no shared OAuth sign-in. Check its name and OAuth settings; per-requester servers connect through the channel.",
   );
 }
 
