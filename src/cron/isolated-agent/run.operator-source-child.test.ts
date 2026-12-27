@@ -75,9 +75,17 @@ function requesterActor() {
 const accessor = await installOperatorRunFixture(requesterActor);
 const DEVICE = createControlUiDevice();
 
-it.each([false, true])(
-  "recovers a recurring Telegram job through its creator's tools (retained Gateway source=%s)",
-  async (retained) => {
+it.each([
+  { timing: "recurring", retained: false },
+  { timing: "recurring", retained: true },
+  { timing: "one-time", retained: false },
+  { timing: "rescheduled one-time", retained: false },
+  { timing: "one-time", retained: true },
+] as const)(
+  "recovers a $timing Telegram job through its creator's tools (retained Gateway source=$retained)",
+  async ({ timing, retained }) => {
+    const timed = timing !== "recurring";
+    const reschedule = timing === "rescheduled one-time";
     const config = await prepareAuthorityConfig({
       channels: { telegram: { accounts: { work: {} } } },
       commands: { ownerAllowFrom: ["telegram:123"] },
@@ -98,11 +106,13 @@ it.each([false, true])(
     });
     const toolsAllow = ["read", "exec", "skills_read", "message"];
     const everyMs = 3 * 60 * 60_000;
+    const at = (time: number) => ({ kind: "at" as const, at: new Date(time).toISOString() });
     const definition: CronJobCreate = {
       name: "Report",
       sessionKey,
       enabled: true,
-      schedule: { kind: "every", everyMs },
+      schedule: timed ? at(Date.now() + everyMs) : { kind: "every", everyMs },
+      deleteAfterRun: false,
       sessionTarget: "isolated",
       wakeMode: "next-heartbeat",
       payload: { kind: "agentTurn", message: "Read the report", toolsAllow },
@@ -157,8 +167,13 @@ it.each([false, true])(
       const blocked = expectDefined((await read())[0], "blocked automation");
       expect(blocked.state.lastError).toContain("no recorded creator channel");
       expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
-      expect(blocked.enabled).toBe(true);
-      expect(blocked.state.nextRunAtMs).toBe(due + everyMs);
+      expect(blocked.enabled).toBe(!timed);
+      expect(blocked.state.nextRunAtMs).toBe(timed ? undefined : due + everyMs);
+      const retryAt = due + 60_000;
+      if (timed) {
+        expect(blocked.state.oneShotEnded).toBe(true);
+        clock.setTime(retryAt);
+      }
 
       expect(notifyOwner).toHaveBeenCalledWith(
         expect.stringContaining(
@@ -227,6 +242,13 @@ it.each([false, true])(
           await expect(renewal).resolves.toMatchObject({
             details: { id: saved.id, reauthorizationRequired: false },
           });
+          if (timed) {
+            await tool.execute("enable", {
+              action: "update",
+              jobId: saved.id,
+              job: { enabled: true, ...(reschedule ? { schedule: at(due + everyMs) } : {}) },
+            });
+          }
           return;
         }
         await expect(renewal).rejects.toThrow(/original Gateway authorization/);
@@ -245,7 +267,7 @@ it.each([false, true])(
         await tool.execute("replace", {
           action: "add",
           toolsAllowMode: "exact",
-          job: definition,
+          job: timed ? { ...definition, schedule: at(due + everyMs) } : definition,
         });
       };
       await inRun(
@@ -298,7 +320,7 @@ it.each([false, true])(
       }
       getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
       const next = expectDefined(active.state.nextRunAtMs, "renewed occurrence");
-      expect(next).toBe(due + everyMs);
+      expect(next).toBe(timed && !retained && !reschedule ? retryAt : due + everyMs);
       clock.setTime(next);
       await onTimer(state);
       await cron.waitForIdle();
@@ -309,12 +331,17 @@ it.each([false, true])(
       expect(renewed.state.lastRunStatus, renewed.state.lastError).toBe("ok");
       expect(renewed).toMatchObject({
         id: active.id,
-        enabled: true,
+        enabled: !timed,
         owner,
-        state: { consecutiveErrors: 0, nextRunAtMs: due + 2 * everyMs },
+        state: { consecutiveErrors: 0, lastRunAtMs: next },
       });
+      expect(renewed.state.nextRunAtMs).toBe(timed ? undefined : due + 2 * everyMs);
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
       expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);
+      const guidance = expectDefined(notifyOwner.mock.calls[0]?.[0], "renewal guidance");
+      expect(guidance.includes("choose a future time")).toBe(timed);
+      expect(guidance.includes("one fresh attempt")).toBe(timed && !retained);
+      expect(guidance.includes("Leave the original disabled")).toBe(timed && retained);
     } finally {
       getChannelPluginMock.mockReset();
       cron.stop();

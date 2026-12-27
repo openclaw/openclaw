@@ -297,8 +297,6 @@ export async function enqueueCronNotification(
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
-  // An explicit alert destination can differ from the conversation that can renew the job.
-  // Keep a rejected renewal notice private to its recorded owner, even for a named session.
   const session =
     failureRoute && !owner.conversationKey
       ? resolveCronFailureAlertSessionRoute(job, agentId, failureRoute)

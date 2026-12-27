@@ -623,7 +623,9 @@ describe("CronService failure repair", () => {
             expect.objectContaining({ sessionKey: ownerSessionKey, plainOnly: true }),
           );
           const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
-          expect(text?.includes("enable this one-time automation again")).toBe(timed);
+          expect(
+            text?.includes("enable this one-time automation again for one fresh attempt"),
+          ).toBe(timed);
           if (timed) {
             expectDisabled(await f.cron.readJob(job.id), 1);
             await f.cron.run(job.id, "due");

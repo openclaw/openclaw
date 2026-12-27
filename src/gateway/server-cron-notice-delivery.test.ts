@@ -342,9 +342,7 @@ it.each([
       if (route === "webhook") {
         expect(webhook).toHaveBeenCalledOnce();
         expect(send.mock.calls[0]?.[0].payload.text).toContain("Last error: ");
-        expect(send.mock.calls[0]?.[0].payload.text).not.toContain(
-          "enable this one-time automation again",
-        );
+        expect(send.mock.calls[0]?.[0].payload.text).not.toContain("choose a future time");
       }
       await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
@@ -352,7 +350,7 @@ it.each([
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
       expect(text).toContain('toolsAllowMode to "exact"');
-      expect(text).toContain("enable this one-time automation again");
+      expect(text).toContain("enable this one-time automation again for one fresh attempt");
       expect(peekSystemEvents(SESSION)).toEqual(failedPost ? [text] : []);
       expect(peekSystemEvents(dashboard)).toEqual([]);
       expect(await readProjectedMessages(dashboard)).toEqual([]);

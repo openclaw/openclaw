@@ -215,7 +215,9 @@ it.each<AccountCase>([
           if (options.privateTopic === "at") {
             expect(persisted?.enabled).toBe(false);
             expect(persisted?.state.nextRunAtMs).toBeUndefined();
-            expect(alerts[0]).toContain("enable this one-time automation again");
+            expect(alerts[0]).toContain(
+              "enable this one-time automation again for one fresh attempt",
+            );
           } else {
             expect(persisted?.enabled).toBe(true);
             expect(alerts[0]).not.toContain("one-time");

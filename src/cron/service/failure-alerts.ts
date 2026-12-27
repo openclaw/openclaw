@@ -618,7 +618,7 @@ function buildFailureAlertPayload(params: {
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
-  oneTimeNotice?: string;
+  endedOneTime: boolean;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
@@ -645,6 +645,18 @@ function buildFailureAlertPayload(params: {
         ? "conversation"
         : undefined;
   const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
+  let oneTimeNotice: string | undefined;
+  if (params.endedOneTime && params.route.mode !== "webhook") {
+    if (refusal === "automation-channel-and-gateway") {
+      oneTimeNotice =
+        "Leave the original disabled and choose a future time for the replacement one-time automation.";
+    } else if (!refusal && signInFailure) {
+      oneTimeNotice = ONE_TIME_RUN_ENDED;
+    } else if (!refusal && params.failureNotificationDetail?.kind === "missing-creator-channel") {
+      oneTimeNotice =
+        "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
+    }
+  }
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const nextRunAtMs = params.job.state.nextRunAtMs;
@@ -691,9 +703,7 @@ function buildFailureAlertPayload(params: {
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
-    ...(params.oneTimeNotice && !refusal && params.route.mode !== "webhook"
-      ? [params.oneTimeNotice]
-      : []),
+    ...(oneTimeNotice ? [oneTimeNotice] : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" &&
     params.route.mode !== "webhook" &&
@@ -991,15 +1001,7 @@ function maybeEmitFailureAlert(
   }
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  let oneTimeNotice: string | undefined;
-  if (terminal && params.job.schedule.kind === "at") {
-    if (isSignInFailure(params.errorReason)) {
-      oneTimeNotice = ONE_TIME_RUN_ENDED;
-    } else if (params.failureNotificationDetail?.kind === "missing-creator-channel") {
-      oneTimeNotice =
-        "After saving, enable this one-time automation again if you still want it to run.";
-    }
-  }
+  const endedOneTime = terminal && params.job.schedule.kind === "at";
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -1036,7 +1038,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines("auth_permanent"),
-              ...(oneTimeNotice ? [oneTimeNotice] : []),
+              ...(endedOneTime ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
           : [
@@ -1108,7 +1110,7 @@ function maybeEmitFailureAlert(
       delivery: params.delivery,
       route,
       status: params.status,
-      oneTimeNotice,
+      endedOneTime,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     });
