@@ -133,20 +133,29 @@ export function copyWithClearedEffort(
   });
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
   return new Proxy(scalar, {
-    get(_object, key) {
+    get(_object, key, receiver) {
       // A switch can change an accessor's backing value and add a serializer.
       // Apply the final scalar to the real instance before a lazy serializer
       // can capture that value. Never send a validation write to its setter.
       if (key === "toJSON" && phase === "request" && hasPayloadSerializer(target)) {
         const field = Object.getOwnPropertyDescriptor(scalar, effort);
-        if (field && target[effort] !== field.value && !Reflect.set(target, effort, field.value)) {
-          Object.defineProperty(target, effort, field);
+        if (field && target[effort] !== field.value) {
+          Reflect.set(target, effort, field.value);
+          // An accessor can ignore a clear even when its setter succeeds.
+          if (target[effort] !== field.value) {
+            Object.defineProperty(target, effort, field);
+          }
         }
       }
       const value: unknown = Reflect.get(owner(key), key);
-      // A switch setter can install a serializer after the hook returned.
-      // JSON calls it on the proxy, which cannot access the instance's private fields.
-      return key === "toJSON" && typeof value === "function" ? value.bind(target) : value;
+      if (key !== "toJSON" || typeof value !== "function") {
+        return value;
+      }
+      // Only the proxy needs the original instance for private fields. A
+      // transport can copy this method onto a new payload after dropping tools.
+      return function (this: unknown, ...args: unknown[]): unknown {
+        return Reflect.apply(value, this === receiver ? target : this, args);
+      };
     },
     set(_object, key, value: unknown) {
       return Reflect.set(owner(key), key, value);

@@ -452,7 +452,7 @@ function captureConfiguredClear(
   id: string,
   level: "off" | "high" = "high",
   thinking: Record<string, unknown> = { type: "enabled" },
-  compat?: typeof highOnly,
+  compat?: Model<"openai-completions">["compat"],
 ) {
   const routed = providerId === "openrouter";
   const model = makeProviderModelFixture<"openai-completions">({
@@ -695,6 +695,7 @@ it.each([
   ["off", "linked"],
   ["high", "lazy"],
   ["off", "lazy"],
+  ["high", "ignored clear"],
 ] as const)("keeps the receiver and %s decision for a late %s serializer", async (level, style) => {
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", level, {});
   class Replacement {
@@ -707,7 +708,9 @@ it.each([
         enumerable: true,
         get: () => this.#effort,
         set: (value) => {
-          this.#effort = value;
+          if (style !== "ignored clear" || value !== null) {
+            this.#effort = value;
+          }
         },
       });
     }
@@ -716,7 +719,7 @@ it.each([
         this.#effort = "max";
       }
       Object.assign(this, { mode: value });
-      if (style === "lazy") {
+      if (style === "lazy" || style === "ignored clear") {
         Object.defineProperty(this, "toJSON", {
           configurable: true,
           get: () => {
@@ -749,6 +752,56 @@ it.each([
     expect(sent).toHaveProperty("reasoning_effort", null);
   }
 });
+
+it.each([true, false])(
+  "serializes the final request when supportsTools is %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    const tools = {
+      tools: [{ type: "function", function: { name: "lookup" } }],
+      tool_choice: "auto",
+    };
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      let selected: unknown = null;
+      return {
+        ...input,
+        ...tools,
+        get reasoning_effort() {
+          return selected;
+        },
+        set reasoning_effort(value: unknown) {
+          selected = value;
+        },
+        set thinking(value: unknown) {
+          Object.assign(this, {
+            mode: value,
+            toJSON(this: Record<string, unknown>) {
+              return { ...this, serialized: true };
+            },
+          });
+        },
+      };
+    });
+    expect(sent).toMatchObject({
+      serialized: true,
+      reasoning_effort: null,
+      mode: { type: "enabled" },
+    });
+    if (supportsTools) {
+      expect(sent).toMatchObject(tools);
+    } else {
+      expect(sent).not.toHaveProperty("tools");
+      expect(sent).not.toHaveProperty("tool_choice");
+    }
+  },
+);
 
 it("keeps a copied clear with inherited non-callable toJSON data", async () => {
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
