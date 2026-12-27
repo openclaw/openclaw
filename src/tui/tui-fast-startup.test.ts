@@ -142,7 +142,7 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
   };
 }
 
-async function startTui(session: string) {
+async function startTui(session?: string) {
   const ctrl = createControlledBackend();
   const runPromise = runTui({ backend: ctrl.backend, config: {}, session });
   await vi.waitFor(() => {
@@ -244,6 +244,43 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
   });
+
+  it.for([
+    { entry: "is damaged", previewFails: false, remembered: undefined },
+    { entry: "names a chat that is gone", previewFails: true, remembered: "agent:main:gone" },
+  ])(
+    "sends a prompt queued for Home once when the remembered entry $entry",
+    async ({ previewFails, remembered }) => {
+      const read = vi.spyOn(tuiLastSession, "readTuiLastSessionKey").mockResolvedValue(remembered);
+      if (previewFails) {
+        read.mockRejectedValueOnce(new Error("preview read failed"));
+      }
+      const { ctrl, runPromise, term } = await startTui();
+
+      term.emitInput("typed for Home");
+      term.emitInput("\r");
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("queued — will send once connected");
+      });
+
+      ctrl.backend.onConnected?.();
+      ctrl.resolveAgents();
+      ctrl.resolveMainHistory();
+
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("local ready");
+      });
+      await vi.waitFor(() => {
+        expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionKey: "agent:main:main", message: "typed for Home" }),
+        );
+      });
+      expect(ctrl.backend.describeSession).toHaveBeenCalledTimes(remembered ? 1 : 0);
+
+      term.emitInput("\u0004");
+      await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    },
+  );
 
   it("cancels a queued startup prompt on Escape and restores it to the editor without sending", async () => {
     const { ctrl, runPromise, term } = await startTui("agent:main:main");
