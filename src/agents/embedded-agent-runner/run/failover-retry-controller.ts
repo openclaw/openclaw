@@ -142,7 +142,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
     ? monotonicNow() - (Date.now() - runInput.startedAtMs)
     : 0;
   const { provider, modelId } = preparedRuntime;
-  const advanceAttemptAuthProfile = preparedRuntime.advanceAttemptAuthProfile;
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
   const retries = input.retryState ?? createProviderRetryState();
   const modelWorkState = params.modelWorkState ?? retries;
@@ -249,6 +248,25 @@ export function createEmbeddedRunFailoverRetryController(input: {
     });
   };
 
+  const advanceAttemptAuthProfile = async (rateLimit = false) => {
+    const track = rateLimit || retries.rateLimitRotation !== undefined;
+    const previousProfileId = track ? preparedRuntime.snapshot().lastProfileId : undefined;
+    const rotated = await preparedRuntime.advanceAttemptAuthProfile();
+    if (rotated && track) {
+      const { lastProfileId, activePreparedAuthPlan } = preparedRuntime.snapshot();
+      retries.rateLimitRotation = {
+        provider,
+        modelId,
+        previousProfileId,
+        profileId: lastProfileId,
+        source: activePreparedAuthPlan?.credentialSource,
+      };
+      if (rateLimit) {
+        retries.rateLimitProfileRotations += 1;
+      }
+    }
+    return rotated;
+  };
   const rateLimitProfileRotationExhausted = () =>
     fallbackConfigured && retries.rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS;
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
@@ -276,20 +294,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         },
       );
     }
-    const previousProfileId = preparedRuntime.snapshot().lastProfileId;
-    const rotated = await preparedRuntime.advanceAttemptAuthProfile();
-    if (rotated) {
-      retries.rateLimitProfileRotations += 1;
-      const { lastProfileId, activePreparedAuthPlan } = preparedRuntime.snapshot();
-      retries.rateLimitRotation = {
-        provider,
-        modelId,
-        previousProfileId,
-        profileId: lastProfileId,
-        source: activePreparedAuthPlan?.credentialSource,
-      };
-    }
-    return rotated;
+    return advanceAttemptAuthProfile(true);
   };
 
   const waitableProviderUrl = () => {
@@ -427,7 +432,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const profileFailureReason = resolveProfileFailureReason(failoverReason);
       const userPinnedProfile =
         params.authProfileIdSource === "user" && failedProfileId === params.authProfileId;
-      const rotated = userPinnedProfile ? false : await preparedRuntime.advanceAttemptAuthProfile();
+      const rotated = userPinnedProfile ? false : await advanceAttemptAuthProfile();
       try {
         await maybeMarkAuthProfileFailure({
           profileId: failedProfileId,

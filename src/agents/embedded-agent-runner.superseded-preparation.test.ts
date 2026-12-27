@@ -80,6 +80,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "account-limit"
     | "direct-limit"
     | "direct-limit-superseded"
+    | "direct-limit-cooldown"
     | "steered-limit"
     | "both-limited"
     | "fallback";
@@ -95,7 +96,9 @@ async function runWithPublicationDuringPreparation(params: {
     const fallback = params.publishDuringInPlaceRetry === "fallback";
     const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
     const steered = params.publishDuringInPlaceRetry === "steered-limit";
-    const supersedeDirect = params.publishDuringInPlaceRetry === "direct-limit-superseded";
+    const cooldown = params.publishDuringInPlaceRetry === "direct-limit-cooldown";
+    const supersedeDirect =
+      cooldown || params.publishDuringInPlaceRetry === "direct-limit-superseded";
     const direct = supersedeDirect || params.publishDuringInPlaceRetry === "direct-limit";
     const usageLimit =
       fallback ||
@@ -234,7 +237,7 @@ async function runWithPublicationDuringPreparation(params: {
             status: 429,
             headers: {
               "content-type": "application/json",
-              ...(bothLimited || fallback ? { "retry-after": "30" } : {}),
+              ...(bothLimited || fallback || cooldown ? { "retry-after": "30" } : {}),
             },
           });
         }
@@ -471,6 +474,7 @@ it.each([
   { scenario: "account-limit", models: [model, model, model] },
   { scenario: "direct-limit", models: [model, model, model] },
   { scenario: "direct-limit-superseded", models: [model, model, model] },
+  { scenario: "direct-limit-cooldown", models: [model, model, model] },
   { scenario: "steered-limit", models: [model, model, model] },
   { scenario: "fallback", models: [model, model, backupModel] },
   { scenario: "both-limited", models: [model, model, model, backupModel] },

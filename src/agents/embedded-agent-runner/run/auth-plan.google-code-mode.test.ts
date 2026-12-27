@@ -322,9 +322,18 @@ it("keeps Code Mode and orders Google subscriptions across catalog changes", asy
     await prepareTurn(3, profileId);
     const previous = { provider, modelId, previousProfileId: profileId };
     await prepareTurn(4, profileId, { ...previous, profileId: "google:second" });
-    await prepareTurn(5, profileId, {
-      ...previous,
-      source: { kind: "direct", authorization: "declared", evidence: "provider-config" },
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [profileId]: subscription },
     });
+    await expect(
+      prepareTurn(5, profileId, { ...previous, profileId: "google:second" }),
+    ).rejects.toMatchObject({ reason: "rate_limit", provider, model: modelId });
+    await expect(
+      prepareTurn(6, profileId, {
+        ...previous,
+        source: { kind: "direct", authorization: "declared", evidence: "provider-config" },
+      }),
+    ).rejects.toMatchObject({ reason: "rate_limit", provider, model: modelId });
   });
 });

@@ -6,6 +6,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
+import { FailoverError } from "../../failover-error.js";
 import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
@@ -193,6 +194,18 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
   });
+  const rotation =
+    params.rateLimitRotation?.provider === params.provider &&
+    params.rateLimitRotation.modelId === params.modelId &&
+    runParams.allowAuthProfileFallback !== false
+      ? params.rateLimitRotation
+      : undefined;
+  const resumeDirect = Boolean(
+    rotation?.previousProfileId &&
+    !rotation.profileId &&
+    rotation.source?.kind === "direct" &&
+    rotation.source.authorization === "declared",
+  );
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const shared =
@@ -243,7 +256,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       harnessRuntime: harness.id,
       harnessAuthBootstrap: harness.authBootstrap,
       allowHarnessAuthProfileForwarding: true,
-      allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true,
+      allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true || resumeDirect,
       resolveProviderPreferredProfileId: (context) =>
         resolveProviderAuthProfileId({
           provider: params.provider,
@@ -316,13 +329,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
 
   const prepareSelection = () => {
     const prepared = createAuthPreparation();
-    const rotation = params.rateLimitRotation;
-    if (
-      !rotation ||
-      rotation.provider !== params.provider ||
-      rotation.modelId !== params.modelId ||
-      runParams.allowAuthProfileFallback === false
-    ) {
+    if (!rotation) {
       return { ...prepared, priorProfileAttempted: false };
     }
     const index = prepared.attempts.findIndex((attempt) => {
@@ -331,11 +338,11 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       }
       const source = attempt.plan.credentialSource;
       return (
+        resumeDirect &&
         attempt.kind === "direct" &&
         rotation.source?.kind === "direct" &&
         source?.kind === "direct" &&
         source.authorization === "declared" &&
-        source.authorization === rotation.source.authorization &&
         source.evidence === rotation.source.evidence
       );
     });
@@ -346,8 +353,15 @@ export async function prepareEmbeddedRunAuthPlan(params: {
         (attempt, i) => i < index && attempt.profileId === rotation.previousProfileId,
       ),
     );
-    if (!selected || index === 0 || (selected.kind === "direct" && !priorProfileAttempted)) {
-      return { ...prepared, priorProfileAttempted: false };
+    if (!selected || (selected.requiresPriorProfileAttempt && !priorProfileAttempted)) {
+      throw new FailoverError(
+        "The account selected for rate-limit recovery is no longer available.",
+        {
+          reason: "rate_limit",
+          provider: params.provider,
+          model: params.modelId,
+        },
+      );
     }
     return { plan: selected.plan, attempts: prepared.attempts.slice(index), priorProfileAttempted };
   };
@@ -378,6 +392,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     materializeAuthPlan,
     materializeAuthPlanUncached,
     preparedAuthAttempts: resolvedAuthPreparation.attempts,
+    resumedRotation: rotation !== undefined,
     priorProfileAttempted: resolvedAuthPreparation.priorProfileAttempted,
     activePreparedAuthPlan: resolvedAuthPreparation.plan,
   };

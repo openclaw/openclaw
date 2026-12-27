@@ -309,7 +309,7 @@ export async function prepareEmbeddedRunTransport(input: {
           ? undefined
           : (params.requestedThinkLevel ?? params.thinkLevel),
       admittedLevel: params.thinkLevel,
-      rotated,
+      rotated: rotated || preparedAuthPlan.resumedRotation,
       modelSelectionChangedByHook,
       config: params.config,
       agentId: params.agentId,
