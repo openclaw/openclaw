@@ -624,6 +624,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
+        supportsOgg:
+          attempt.model.api === "openai-responses" && attempt.model.mediaInput?.audio?.ogg === true,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,

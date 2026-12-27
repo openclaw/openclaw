@@ -108,6 +108,24 @@ describe("runCapability video", () => {
     expect(result.decision.attachmentDispositions).toEqual({ 0: { kind } });
   });
 
+  it("prefers the configured video input over automatic video descriptions", async () => {
+    const describeVideo = vi.fn(async () => ({ text: "description", model: "other" }));
+    const result = await runVideo(
+      { id: "moonshot", capabilities: ["video"], describeVideo },
+      {
+        models: {
+          providers: {
+            ...nativeVideoConfig().models?.providers,
+            ...videoConfig().models?.providers,
+          },
+        },
+      },
+      nativeModel,
+    );
+    expect(result.decision.attachmentDispositions).toEqual({ 0: { kind: handoff } });
+    expect(describeVideo).not.toHaveBeenCalled();
+  });
+
   it("hands off every local video despite the default understanding attachment limit", async () => {
     await withVideoFixture("openclaw-video-first", async (first) => {
       await withVideoFixture("openclaw-video-second", async (second) => {
