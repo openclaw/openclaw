@@ -26,6 +26,38 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["sh", "ipv4", "curl --ipv4 --max-time 30 example.test", true],
+    ["sh", "transport", "curl -4 --http2 --tlsv1.2 --connect-timeout 3 example.test", true],
+    ["sh", "operand-flag", "curl --data-binary '--timeout=35' example.test", false],
+    ["sh", "logger", "logger 'timeout 30'", false],
+    ["sh", "bare", "timeout 15 curl example.test", true],
+    ["sh", "literal", "tool '--max-time 60'", false],
+    [
+      "rs",
+      "tracing",
+      "let opts = RequestOptions {timeout: 30}; tracing::debug!(?opts); client.send(opts);",
+      true,
+    ],
+    [
+      "rs",
+      "debug",
+      'let opts = RequestOptions {timeout: 30}; println!("{:?}", opts); client.send(&opts);',
+      true,
+    ],
+    [
+      "rs",
+      "report",
+      "let report = Report { timeout: 30 }; serde_json::to_string(&report)?;",
+      false,
+    ],
+    ["rs", "serial", "serde_json::to_value(Report { timeout: 30 });", false],
+    [
+      "rs",
+      "borrow-serial",
+      "let opts = RequestOptions {timeout: 30}; serde_json::to_string(&opts);client.send(opts);",
+      true,
+    ],
+    ["rs", "unproven", "let report = Report {timeout: 30}; log_report(&report);", false],
     ["ts", "axios-data", "axios.post(url, {timeoutMs: 5000}, {timeout: cfg.timeoutMs})", false],
     ["ts", "axios-init", "axios.post(url, data, {timeout: 5000})", true],
     [

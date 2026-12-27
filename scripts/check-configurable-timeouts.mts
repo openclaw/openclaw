@@ -48,6 +48,8 @@ function rustCallArguments(text: string) {
     nameAt?: number;
   };
   let initializer: number | undefined;
+  const consumesOptions =
+    /(?:^|_)(?:send|request|fetch|execute|connect|listen|read|write|get|post|put|patch|delete|call|run|wait|spawn|open|dispatch|invoke|download|upload|timeout|client|transport)(?:_|::|\s*\()/iu;
   const startsArgument = (before: string) => before.endsWith("(") || before === ",";
   const endsArgument = (after: string) => after === ")" || after === ",";
   const groups: Group[] = [{ kind: "other", locals: new Map() }];
@@ -78,7 +80,7 @@ function rustCallArguments(text: string) {
     }
     if (token.endsWith("(") || token === "[") {
       groups.push({
-        kind: !group.pattern && token !== "(" && token.endsWith("(") ? "call" : "other",
+        kind: !group.pattern && consumesOptions.test(token) ? "call" : "other",
         locals,
         pattern: group.pattern,
       });
@@ -170,7 +172,7 @@ function rustCallArguments(text: string) {
             consumed.add(field);
           }
         }
-        if (group.pattern || (borrowed && next !== ".") || (!direct && !tail && next !== ".")) {
+        if (group.pattern || (borrowed && next !== ".")) {
           locals.delete(token);
         }
       }
@@ -237,6 +239,41 @@ function nativeCallArguments(text: string, python: boolean) {
   return offsets;
 }
 
+const curlValueOptions = new Set(
+  `abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout
+connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii data-binary
+data-raw data-urlencode delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url
+dump-header ech egd-file engine etag-compare etag-save expect100-timeout form form-string ftp-account
+ftp-alternative-to-user ftp-method ftp-port ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip
+header help hostpubmd5 hostpubsha256 hsts interface ip-tos ipfs-gateway json keepalive-cnt keepalive-time
+key key-type knownhosts krb libcurl limit-rate local-port login-options mail-auth mail-from mail-rcpt
+max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer output output-dir parallel-max
+parallel-max-host pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert
+proxy-capath proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile proxy-header proxy-key proxy-key-type
+proxy-pass proxy-pinnedpubkey proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword
+proxy-tlsuser proxy-user proxy1.0 pubkey quote random-file range rate referer request request-target
+resolve retry retry-delay retry-max-time sasl-authzid service-name sigalgs socks4 socks4a socks5
+socks5-gssapi-service socks5-hostname speed-limit speed-time ssl-sessions stderr telnet-option
+tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii
+trace-config unix-socket upload-file upload-flags url url-query user user-agent variable vlan-priority write-out`.split(
+    /\s+/u,
+  ),
+);
+
+function optionTakesValue(word: string, curl: boolean) {
+  if (!/^--?[a-z\d][^=]*$/iu.test(word)) {
+    return false;
+  }
+  if (curl) {
+    return word.startsWith("--")
+      ? curlValueOptions.has(word.slice(2))
+      : /^-[012346aBfgGiIjJkLlMnNOpq#:RsSvVZ]*[AbcCdeDEFhHKmoPQrtTuUwxXyYz]$/u.test(word);
+  }
+  return !/^(?:-[fsSLkqvNIOi]+|--(?:quiet|verbose|silent|show-error|fail|fail-with-body|location|insecure|compressed|head|no-check-certificate))$/u.test(
+    word,
+  );
+}
+
 async function shellScanner(resources: DisposableStack) {
   const { Language, Parser } = await import("web-tree-sitter");
   await Parser.init();
@@ -264,6 +301,7 @@ async function shellScanner(resources: DisposableStack) {
         });
         let wrapper = true;
         let shell = false;
+        let curl = false;
         let script = false;
         let operand = false;
         for (const { value, start } of words) {
@@ -281,6 +319,7 @@ async function shellScanner(resources: DisposableStack) {
             if (executable === "timeout") {
               argumentsAt.add(start + value.length - executable.length);
             }
+            curl = executable === "curl";
             shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
             wrapper = false;
           } else if (script) {
@@ -295,12 +334,10 @@ async function shellScanner(resources: DisposableStack) {
           } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
             script = true;
           } else {
-            argumentsAt.add(start);
-            operand =
-              /^--?[a-zA-Z][^=]*$/u.test(value) &&
-              !/^(?:-[fsSLkqvNIOi]+|--(?:quiet|verbose|silent|show-error|fail|fail-with-body|location|insecure|compressed|head|no-check-certificate))$/u.test(
-                value,
-              );
+            if (value.startsWith("--") && !/\s/u.test(value)) {
+              argumentsAt.add(start);
+            }
+            operand = optionTakesValue(value, curl);
           }
         }
       }
