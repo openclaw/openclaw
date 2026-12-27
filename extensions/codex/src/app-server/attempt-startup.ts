@@ -147,6 +147,7 @@ export async function startCodexAttemptThread(params: {
   let releaseSharedClientLease: (() => void) | undefined;
   let observedStartupClient: CodexAppServerClient | undefined;
   let startupClientForAbandonedRequestCleanup: CodexAppServerClient | undefined;
+  let pendingClientRetirement: Promise<unknown> | undefined;
   let releaseStartupResourcesOnTimeout: (() => Promise<void>) | undefined;
   const startupStartedAt = performance.now();
   let stage = "configuration";
@@ -217,8 +218,6 @@ export async function startCodexAttemptThread(params: {
           startupAttemptNumber += 1;
           let startupClientLease: (() => void) | undefined;
           let startupClient: CodexAppServerClient | undefined;
-          let startupAttemptError: unknown;
-          let startupAttemptSucceeded = false;
           try {
             const attemptParams = params.buildAttemptParams();
             startupIdentity = { runId: attemptParams.runId, sessionId: attemptParams.sessionId };
@@ -558,7 +557,6 @@ export async function startCodexAttemptThread(params: {
                   tools: computerUseTools,
                 });
               }
-              startupAttemptSucceeded = true;
               return {
                 client: activeStartupClient,
                 turnRouter,
@@ -585,47 +583,43 @@ export async function startCodexAttemptThread(params: {
               }
             }
           } catch (error) {
-            startupAttemptError = error;
-          } finally {
-            if (!startupAttemptSucceeded) {
-              if (releaseSharedClientLease === startupClientLease) {
-                releaseSharedClientLease = undefined;
-              }
-              startupClientLease?.();
-              if (!startupAbandonedBeforeThreadWrite) {
-                const retire = await shouldRetireCodexStartupClient(
+            if (releaseSharedClientLease === startupClientLease) {
+              releaseSharedClientLease = undefined;
+            }
+            startupClientLease?.();
+            const replacedClient =
+              error instanceof CodexThreadClientReplacementError ? startupClient : undefined;
+            const retire =
+              replacedClient !== undefined ||
+              (!startupAbandonedBeforeThreadWrite &&
+                (await shouldRetireCodexStartupClient(
                   startupClient,
-                  startupAttemptError,
+                  error,
                   params.spawnedBy,
                   startupAbandonController.signal,
-                );
-                // Cancellation must join the replacement's physical close below before settling.
-                if (
-                  !(startupAttemptError instanceof CodexThreadClientReplacementError) &&
-                  startupClientForAbandonedRequestCleanup === startupClient
-                ) {
-                  startupClientForAbandonedRequestCleanup = undefined;
-                }
-                if (retire) {
-                  enterStartupStage("client-retirement");
-                  await closeCodexStartupClientBestEffort(startupClient);
-                }
+                )));
+            if (startupClientForAbandonedRequestCleanup === startupClient) {
+              startupClientForAbandonedRequestCleanup = undefined;
+            }
+            if (retire) {
+              enterStartupStage("client-retirement");
+              const retirement = replacedClient
+                ? replacedClient.closeAndWait()
+                : closeCodexStartupClientBestEffort(startupClient);
+              pendingClientRetirement = retirement;
+              const closed = await retirement;
+              pendingClientRetirement = undefined;
+              if (closed && !closed.exited) {
+                const message =
+                  "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+                throw new AgentHarnessPreflightError(message, {
+                  userMessage: message,
+                  summaryAsTitle: true,
+                });
               }
             }
+            throw error;
           }
-          if (startupAttemptError instanceof CodexThreadClientReplacementError && startupClient) {
-            enterStartupStage("client-retirement");
-            const closed = await startupClient.closeAndWait();
-            if (!closed.exited) {
-              const message =
-                "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
-              throw new AgentHarnessPreflightError(message, {
-                userMessage: message,
-                summaryAsTitle: true,
-              });
-            }
-          }
-          throw startupAttemptError;
         };
 
         try {
@@ -662,7 +656,8 @@ export async function startCodexAttemptThread(params: {
       releaseSharedClientLease?.();
       releaseSharedClientLease = undefined;
       if (!startupAbandonedBeforeThreadWrite) {
-        await closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup);
+        await (pendingClientRetirement ??
+          closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup));
       }
       startupClientForAbandonedRequestCleanup = undefined;
     }
