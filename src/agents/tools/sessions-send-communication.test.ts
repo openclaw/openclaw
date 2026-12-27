@@ -696,6 +696,38 @@ describe("sessions_send communication boundary", () => {
     },
   );
   it.each(["send", "receive"] as const)(
+    "follows the creator's %s setting over the Gateway default in a created session",
+    async (direction) => {
+      state.config = { session: { communication: { [direction]: "never" } } };
+      const creator = endpoint("creator", { communication: { [direction]: "always" } });
+      const created = (entry: Partial<SessionEntry> = {}) => {
+        const session = endpoint("created", {
+          createdIndependently: true,
+          $creatorSession: {
+            sessionKey: creator.sessionKey,
+            sessionId: creator.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+          },
+          ...entry,
+        });
+        const input = direction === "send" ? operation(session) : operation(undefined, session);
+        input.callGateway.mockClear();
+        return input;
+      };
+      await delivered(created());
+      expect(state.approve).not.toHaveBeenCalled();
+      await denied(created({ communication: { [direction]: "never" } }), "is disabled for");
+      endpoint("creator", { communication: { [direction]: "ask" } });
+      await delivered(created());
+      expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+        { direction, endpoint: expect.objectContaining({ sessionKey: creator.sessionKey }) },
+      ]);
+      endpoint("creator");
+      await denied(created(), "is disabled for");
+    },
+  );
+  it.each(["send", "receive"] as const)(
     "asks the creator's approver to %s for every session created from it",
     async (direction) => {
       let creator = endpoint("creator", { communication: { [direction]: "ask" } });

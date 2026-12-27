@@ -127,6 +127,9 @@ export async function readSessionCommunicationLineage(
     if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {
       policyChild.policyDefaults = explicitOnlyDefaults;
     }
+    if (child.entry?.$creatorSession && !child.entry.spawnedBy) {
+      child.policyDefaults = explicitOnlyDefaults;
+    }
     if (automationPolicy) {
       parent.policyDefaults = currentDefaults;
     }
