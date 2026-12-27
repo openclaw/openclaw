@@ -630,7 +630,7 @@ struct CommandSessionsScreen: View {
     // MARK: Data
 
     private var sourceSessions: [OpenClawChatSessionEntry] {
-        self.statusScope == .archived ? self.archived : self.sidebarModel.sessions
+        self.statusScope == .archived ? self.archived : self.sidebarModel.listedSessions
     }
 
     private func visibleSessions(mainSessionKey: String) -> [OpenClawChatSessionEntry] {

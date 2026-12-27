@@ -324,6 +324,9 @@ struct RootTabs: View {
                     guard !self.appModel.isBackgrounded else { return }
                     await self.sidebarModel.observeSessionEvents(appModel: self.appModel)
                 }
+                .task(id: self.appModel.chatViewModelIdentityID) {
+                    await self.sidebarModel.observePendingChats(appModel: self.appModel)
+                }
                 .background {
                     self.sessionObserverVisibilityTask
                         // Observation-only content must not cover native accessibility hit targets.

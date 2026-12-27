@@ -4020,7 +4020,10 @@ extension NodeAppModel {
     }
 
     var canStartNewChat: Bool {
-        self.isOperatorGatewayConnected && self.gatewayAgentRoster != nil && self.activeAgentID != nil
+        if self.isOperatorGatewayConnected {
+            return self.gatewayAgentRoster != nil && self.activeAgentID != nil
+        }
+        return self.hasVerifiedChatOfflineRoutingIdentity && self.activeAgentID != nil
     }
 
     func isSelectableChatDraft(sessionKey: String) -> Bool {
@@ -4038,9 +4041,14 @@ extension NodeAppModel {
         onRefused: (String) -> Void = { _ in },
         onAccepted: () -> Void = {}) -> Bool
     {
-        guard let target = agentID ?? self.activeAgentID,
-              self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
-        else { return false }
+        guard let target = agentID ?? self.activeAgentID else { return false }
+        if let agents = self.selectableGatewayAgents {
+            guard agents.contains(where: { $0.id == target }) else { return false }
+        } else {
+            guard !self.isOperatorGatewayConnected, self.canStartNewChat, target == self.activeAgentID else {
+                return false
+            }
+        }
         guard viewModel.startNewChatDraft(
             agentID: agentID,
             fallbackAgentID: target,

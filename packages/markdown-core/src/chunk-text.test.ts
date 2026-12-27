@@ -17,7 +17,11 @@ it("keeps grapheme boundaries and progress for fractional and NaN limits in each
         : [
             { text: "\u0600 \u0301abcd", limit: 4, expected: ["\u0600 \u0301a", "bcd"] },
             ...(mode === "preferred"
-              ? [{ text: "ab \u0301cd", limit: 4, expected: ["ab", " \u0301cd"] }]
+              ? [
+                  { text: "ab \u0301cd", limit: 4, expected: ["ab", " \u0301cd"] },
+                  { text: "日本語😀a bcd", limit: 4, expected: ["日本語", "😀a ", "bcd"] },
+                  { text: "a\n\nb\nc d", limit: 7, expected: ["a\n\n", "b\nc d"] },
+                ]
               : [
                   { text: "ab \u0301cd", limit: 2, expected: ["ab", " \u0301", "cd"] },
                   { text: "ab  \u0301cd", limit: 2, expected: ["ab", " \u0301", "cd"] },
