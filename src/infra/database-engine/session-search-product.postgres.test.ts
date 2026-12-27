@@ -355,6 +355,24 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("会议 missing -")).toEqual([]);
   });
 
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await append(
+      "spread-quiet",
+      "spread-quiet-hit",
+      "please review ticket 4417 before 明天开会 sync",
+    );
+    for (let index = 0; index < 30; index++) {
+      await append("spread-busy", `spread-busy-${index}`, `ticket 4417 明天开会 ${index}`);
+    }
+    const sessionKeys = [scope("spread-quiet").sessionKey, scope("spread-busy").sessionKey];
+    for (const query of ["4417", "开会"]) {
+      const result = await search(query, { limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.map((hit) => hit.messageId)).toContain("spread-quiet-hit");
+    }
+  });
+
   it("finds punctuation-joined phrases and keeps their source punctuation in snippets", async () => {
     await append(
       "filename",

@@ -32,6 +32,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   dispatchChatSlashCommand,
+  localSlashCommandKeepsDraftInput,
   requireChatSessionAction,
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
@@ -166,12 +167,17 @@ async function submitChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
+  let rawParsedCommand = intent ? null : parseSlashCommand(rawMessage);
   const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
   const attachmentsToSend =
     !intent && !widgetPrompt && isChatStopCommand(rawMessage)
       ? []
       : snapshotChatAttachments(draftAttachments ?? []);
-  const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
+  const keepsDraftInput =
+    !widgetPrompt &&
+    rawParsedCommand != null &&
+    localSlashCommandKeepsDraftInput(rawParsedCommand.command.key);
+  const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
@@ -206,7 +212,7 @@ async function submitChat(
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          retainAttachments,
+          keepsDraftInput ? "draft" : retainAttachments,
           sentReplyTarget,
         )
       : {};
@@ -236,7 +242,9 @@ async function submitChat(
   const editIsCurrent = () =>
     !inlineEdit ||
     (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
-  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  if (userMessage !== rawMessage) {
+    rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  }
   if (submitted.mentions?.length && rawParsedCommand) {
     setChatError(host, t("chat.mentions.unsupported"));
     return undefined;

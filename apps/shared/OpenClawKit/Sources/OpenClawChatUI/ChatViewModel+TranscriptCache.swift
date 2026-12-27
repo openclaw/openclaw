@@ -291,7 +291,16 @@ extension OpenClawChatViewModel {
                 else {
                     return
                 }
-                let durableSessions = cached.map(Self.durableSessionCacheProjection)
+                var durableSessions = cached.map(Self.durableSessionCacheProjection)
+                #if os(iOS)
+                if self.hasAppliedLiveHistory, let live = self.retainedActiveSession,
+                   let index = durableSessions.firstIndex(where: { $0.key == live.key }),
+                   (live.updatedAt ?? 0) >= (durableSessions[index].updatedAt ?? 0)
+                {
+                    durableSessions[index].model = live.model
+                    durableSessions[index].modelProvider = live.modelProvider
+                }
+                #endif
                 let organized = OpenClawChatSessionListOrganizer.organize(durableSessions)
                 let agentScoped = organized.filter {
                     ChatSessionSidebarModel.isSessionInActiveAgentScope(
@@ -308,6 +317,9 @@ extension OpenClawChatViewModel {
                 } else {
                     self.sessions = self.applyingLocalUnreadOverrides(to: scoped)
                 }
+                #if os(iOS)
+                self.restoreSavedModelName()
+                #endif
             }
         }
         guard !transcriptAlreadyRead, self.canPaintCachedTranscript else { return }
