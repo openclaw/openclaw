@@ -1,6 +1,7 @@
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
 import { ToolAuthorizationError } from "./common.js";
 import {
   getGatewayToolCallerIdentity,
@@ -26,7 +27,8 @@ export async function withOrchestratorOwner<T>(
     !source.sessionId ||
     caller.agentId !== source.agentId ||
     !gateway.isSessionOrchestrator?.(source.agentId) ||
-    caller.operatorAuthority
+    caller.operatorAuthority ||
+    isDeliverableMessageChannel(caller.requesterOrigin?.messageProvider ?? "")
   ) {
     return await run();
   }

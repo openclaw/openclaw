@@ -1135,6 +1135,10 @@ final class NodeAppModel {
             self.chatSessionRoutingContract != nil
     }
 
+    var canStartNewChat: Bool {
+        self.isOperatorGatewayConnected || self.hasVerifiedChatOfflineRoutingIdentity
+    }
+
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
         guard let gatewayKey = GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) else { return nil }
         return ChatSessionRoutingRestoreOwner(
