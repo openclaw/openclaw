@@ -68,43 +68,34 @@ export function requiredNumber(row: Row, key: string): number {
   return value;
 }
 
-export function idempotencyPredicate(
+export function readCardAutomation(row: Row): WorkboardMetadata["automation"] {
+  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
+  return parseJson(row.automation_json) as WorkboardMetadata["automation"];
+}
+
+export function idempotencyCandidatePredicate(
   db: WorkboardSqlConnection,
   scope: Extract<WorkboardCardReadScope, { kind: "idempotency" }>,
 ) {
   const eb = expressionBuilder<WorkboardCardDatabase, "workboard_cards">();
   const raw = eb.ref("automation_json");
   const escaped = eb(raw, "!=", eb.fn("replace", [raw, eb.val("\\u"), eb.val("")]));
-  const exceptional = getNodeSqliteKysely<WorkboardCardDatabase>(db)
-    .selectFrom("workboard_cards")
-    .select("automation_json")
-    .distinct()
-    .where("board_id", "=", scope.boardId)
-    .where(escaped);
-  const matches: string[] = [];
-  for (const row of iterateSqliteQuerySync(db, exceptional)) {
-    const value = requiredString(row, "automation_json");
-    const automation = parseJson(value) as WorkboardMetadata["automation"];
-    if (automation?.idempotencyKey === scope.key && automation.tenant === scope.tenant) {
-      matches.push(value);
-    }
-  }
-  const alternatives = matches.length ? [eb(raw, "in", sqliteStringSet(matches))] : [];
   if (
-    [scope.key, scope.tenant ?? ""].every((value) => value.isWellFormed() && !value.includes("\0"))
+    [scope.key, scope.tenant ?? ""].some((value) => !value.isWellFormed() || value.includes("\0"))
   ) {
-    const native = eb.case().when(escaped).then(null).else(raw).end();
-    const field = (path: string) => jsonPathValue(db, native, eb.val(path));
-    alternatives.push(
-      eb.and([
-        eb(field("$.idempotencyKey"), "=", scope.key),
-        scope.tenant === undefined
-          ? eb(field("$.tenant"), "is", null)
-          : eb(field("$.tenant"), "=", scope.tenant),
-      ]),
-    );
+    return escaped;
   }
-  return eb.or(alternatives);
+  const native = eb.case().when(escaped).then(null).else(raw).end();
+  const field = (path: string) => jsonPathValue(db, native, eb.val(path));
+  return eb.or([
+    escaped,
+    eb.and([
+      eb(field("$.idempotencyKey"), "=", scope.key),
+      scope.tenant === undefined
+        ? eb(field("$.tenant"), "is", null)
+        : eb(field("$.tenant"), "=", scope.tenant),
+    ]),
+  ]);
 }
 
 export function findCardIdsByPrefix(db: WorkboardSqlConnection, prefix: string): string[] {
@@ -408,8 +399,7 @@ function readMetadata(
     runId: stringValue(child, "run_id"),
   }));
   const protocol = workerProtocolRow(db, cardId, preloaded);
-  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
-  const automation = parseJson(row.automation_json) as WorkboardMetadata["automation"] | undefined;
+  const automation = readCardAutomation(row);
   // SAFETY: insertCard serializes WorkboardMetadata.claim unchanged.
   const claim = parseJson(row.claim_json) as WorkboardMetadata["claim"] | undefined;
   // SAFETY: insertCard serializes WorkboardMetadata.stale unchanged.

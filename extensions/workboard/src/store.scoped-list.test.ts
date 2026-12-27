@@ -87,7 +87,11 @@ function fixtureCard(id: string, overrides: Partial<WorkboardCard> = {}): Workbo
 async function captureWrite<T>(write: () => Promise<T>) {
   const cardIds = new Set<unknown>();
   const childCardIds = new Set<unknown>();
+  let cardSelects = 0;
   const { value } = await captureRead(write, (sql, rows) => {
+    if (/^select\b.*\bfrom "?workboard_cards"?\b/isu.test(sql)) {
+      cardSelects++;
+    }
     for (const row of rows) {
       if ("card_id" in row) {
         childCardIds.add(row.card_id);
@@ -96,7 +100,7 @@ async function captureWrite<T>(write: () => Promise<T>) {
       }
     }
   });
-  return { value, cardIds, childCardIds };
+  return { value, cardIds, childCardIds, cardSelects };
 }
 
 describe("Workboard scoped write reads", () => {
@@ -117,6 +121,20 @@ describe("Workboard scoped write reads", () => {
     expect(reused.value).toEqual(expected);
     expect(reused.cardIds).toEqual(new Set([expected.id]));
     expect(reused.childCardIds).toEqual(new Set([expected.id]));
+  });
+
+  test("checks escaped candidates in one replay query without loading their children", async () => {
+    const { store } = setup();
+    const input = { title: "Replay", boardId: "ops", tenant: "ours", idempotencyKey: "same" };
+    const otherTenant = await store.create({ ...input, tenant: "other\0tenant" });
+    const otherKey = await store.create({ ...input, idempotencyKey: "other\0key" });
+    const original = await store.create(input);
+    expect(new Set([original.id, otherTenant.id, otherKey.id]).size).toBe(3);
+    const expected = await store.addComment(original.id, { body: "Keep on replay" });
+    const replay = await captureWrite(() => store.create(input));
+    expect(replay.value).toEqual(expected);
+    expect(replay.childCardIds).toEqual(new Set([original.id]));
+    expect(replay.cardSelects).toBe(1);
   });
 
   test("deletes incoming links across boards without reading unrelated cards or children", async () => {

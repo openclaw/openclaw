@@ -41,13 +41,14 @@ import {
 import {
   blobToBase64,
   findCardIdsByPrefix,
-  idempotencyPredicate,
+  idempotencyCandidatePredicate,
   jsonValue,
   loadCardChildRows,
   numberValue,
   parseJson,
   readAttachment,
   readCard,
+  readCardAutomation,
   requiredNumber,
   requiredString,
   stringValue,
@@ -316,7 +317,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     } else if (scope?.kind === "idempotency") {
       query = query
         .where("board_id", "=", scope.boardId)
-        .where(idempotencyPredicate(this.db, scope));
+        .where(idempotencyCandidatePredicate(this.db, scope));
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
@@ -355,7 +356,16 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       }
       query = query.where("id", "in", sqliteStringSet(ids));
     }
-    const rows = Array.from(iterateSqliteQuerySync(this.db, query));
+    const rows: Row[] = [];
+    for (const row of iterateSqliteQuerySync(this.db, query)) {
+      if (scope?.kind === "idempotency") {
+        const automation = readCardAutomation(row);
+        if (automation?.idempotencyKey !== scope.key || automation.tenant !== scope.tenant) {
+          continue;
+        }
+      }
+      rows.push(row);
+    }
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
