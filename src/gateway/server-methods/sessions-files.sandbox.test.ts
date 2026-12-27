@@ -161,6 +161,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       try {
         const hostFile = path.join(state.workspaceDir, "host-only.txt");
         await fs.writeFile(hostFile, "host private bytes");
+        const recovery = `Sandbox recovery for ${"long-directory/".repeat(20)} requires the original engine.`;
+        vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
+        await expect(request("list", {}, admin)).rejects.toMatchObject({
+          code: "sandbox_provisioning",
+          message: expect.stringContaining(recovery),
+        });
+        vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
+        await expect(request("list")).rejects.toThrow(
+          "Ask a Gateway administrator to open Files for recovery details.",
+        );
         const cold = await ok("list");
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();

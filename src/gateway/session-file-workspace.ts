@@ -4,6 +4,7 @@ import {
   resolveSandboxConfigForAgent,
 } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
@@ -215,7 +216,7 @@ export async function prepareSessionFileWorkspace(
             }
             assertCurrent();
             if (administrative) {
-              throw error;
+              throw toSandboxProvisioningError(error, selected.sandbox.backend);
             }
           }
           throw new Error(
