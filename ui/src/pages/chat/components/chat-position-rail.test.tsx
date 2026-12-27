@@ -27,7 +27,7 @@ import {
 const fixtureCleanups: Array<() => void> = [];
 const ownFixture = (cleanup: () => void) => fixtureCleanups.push(cleanup);
 
-function threadFixture(props: ReturnType<typeof threadProps>) {
+async function threadFixture(props: ReturnType<typeof threadProps>) {
   const transcript = createTestTranscript();
   const container = document.body.appendChild(document.createElement("div"));
   const view = mountThread(container, transcript);
@@ -35,8 +35,15 @@ function threadFixture(props: ReturnType<typeof threadProps>) {
     view.unmount();
     transcript.dispose();
   });
+  const rerender = () => {
+    view.render(props);
+    transcript.update();
+  };
+  rerender();
+  transcript.start();
+  await waitForSolid(() => expect(part(container, "marks")).not.toBeNull());
   return {
-    transcript,
+    rerender,
     container,
     view,
     query: (selector: string) => container.querySelector<HTMLElement>(selector),
@@ -44,10 +51,6 @@ function threadFixture(props: ReturnType<typeof threadProps>) {
       ...container.querySelectorAll<HTMLButtonElement>(".chat-position-rail__marker"),
     ],
     preview: () => part(container, "preview-copy")?.textContent,
-    rerender: () => {
-      view.render(props);
-      transcript.update();
-    },
   };
 }
 
@@ -523,9 +526,7 @@ describe("conversation position rail", () => {
     const props = threadProps("rail-interaction", "agent:main:first", messages);
     const historyIntent = vi.fn();
     props.onHistoryIntent = historyIntent;
-    const { transcript, container, view, rerender, markers, preview, query } = threadFixture(props);
-    rerender();
-    transcript.start();
+    const { container, view, rerender, markers, preview, query } = await threadFixture(props);
     const marks = part(container, "marks")!;
     measure(marks, { clientHeight: 600 });
     emitTranscriptResize(marks, 44, 600);
@@ -625,9 +626,7 @@ describe("conversation position rail", () => {
       if (role === "assistant") {
         props.assistantAvatar = "🦞";
       }
-      const { transcript, container, rerender, markers, query } = threadFixture(props);
-      rerender();
-      transcript.start();
+      const { container, rerender, markers, query } = await threadFixture(props);
       markers()[0]!.focus();
       await waitForSolid(() => expect(part(container, "preview-label")?.textContent).toBe(label));
       const preview = part(container, "preview-copy")!;
@@ -667,10 +666,8 @@ describe("conversation position rail", () => {
       stream: "<thinking>Private planning</thinking>",
       streamStartedAt: 2_000,
     });
-    const { transcript, container, rerender, markers, query, preview } = threadFixture(props);
+    const { container, rerender, markers, query, preview } = await threadFixture(props);
     const marker = () => markerAt(container, "run:stream-run");
-    rerender();
-    transcript.start();
     expect(markers()).toHaveLength(1);
     props.stream = "Draft response";
     rerender();

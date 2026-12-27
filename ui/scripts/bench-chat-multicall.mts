@@ -6,7 +6,7 @@ import { createServer } from "vite";
 import type { ChatItem } from "../src/lib/chat/chat-types.ts";
 import type { groupChatDisplayItems } from "../src/pages/chat/chat-thread-display.ts";
 
-const props = { showToolCalls: true, stream: null, streamStartedAt: null };
+const props = { messages: [], showToolCalls: true, stream: null, streamStartedAt: null };
 const modes = ["fresh", "cached", "live", "liveFresh"] as const;
 const root = fileURLToPath(new URL("../", import.meta.url));
 const server = await createServer({

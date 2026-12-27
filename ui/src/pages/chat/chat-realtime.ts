@@ -5,11 +5,13 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings, type UiSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
+  carryTalkPlacements,
   createRealtimeTalkConversationState,
   continueRealtimeTalkConversation,
   type RealtimeTalkConversationState,
@@ -26,6 +28,7 @@ export type ChatRealtimeState = {
   settings: UiSettings;
   sessionKey: string;
   chatMessages: unknown[];
+  chatQueue?: ChatQueueItem[];
   lastError?: string | null;
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;
@@ -54,6 +57,7 @@ export type ChatRealtimeView = {
 };
 
 type ChatRealtimeSnapshot = {
+  realtimeTalkConsultRunId: string | null;
   realtimeTalkUseSystemDefault: (() => Promise<void>) | null;
   realtimeTalkSession: RealtimeTalkSession | null;
   realtimeTalkVoiceController: RealtimeTalkVoiceSelection | null;
@@ -64,6 +68,7 @@ type ChatRealtimeSnapshot = {
 function idleTalkState() {
   return {
     realtimeTalkActive: false,
+    realtimeTalkConsultRunId: null,
     realtimeTalkStatus: "idle" as const,
     realtimeTalkDetail: null,
     realtimeTalkInputNotice: null,
@@ -119,6 +124,7 @@ export function stopChatRealtimeTalk(
   state: ChatRealtimeState,
   options: RealtimeVoiceCloseOptions & {
     preserveConversation?: boolean;
+    preservePlacements?: boolean;
     userStopped?: boolean;
   } = {},
 ) {
@@ -126,33 +132,53 @@ export function stopChatRealtimeTalk(
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
   state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
   state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
-  state.realtimeTalk.update({
-    ...idleTalkState(),
-    realtimeTalkConversationState: options.preserveConversation
-      ? continueRealtimeTalkConversation(state.realtimeTalk.snapshot.realtimeTalkConversationState)
-      : createRealtimeTalkConversationState(),
-  });
+  const retire = (conversation: RealtimeTalkConversationState) => {
+    state.realtimeTalk.update({ ...idleTalkState(), realtimeTalkConversationState: conversation });
+  };
+  // Navigation detaches callbacks immediately. End Talk and handoffs need
+  // the final transcript IDs WebRTC assigns synchronously during stop.
+  const captureIds = options.preserveConversation || options.userStopped;
+  if (!captureIds) {
+    // Discard a failed call's captions without losing writes from prior calls.
+    const empty = createRealtimeTalkConversationState();
+    retire(
+      options.preservePlacements
+        ? carryTalkPlacements(state.realtimeTalk.snapshot.realtimeTalkConversationState, empty)
+        : empty,
+    );
+  }
+  const closed = session?.stop(
+    { disposition: options.disposition ?? "detach" },
+    options.userStopped === true,
+  );
+  if (captureIds) {
+    const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
+    retire(
+      options.preserveConversation
+        ? continueRealtimeTalkConversation(conversation)
+        : createRealtimeTalkConversationState(conversation.entries, state.sessionKey),
+    );
+  }
   playback?.stop();
-  const retired = state.realtimeTalk.snapshot;
+  const retired = state.realtimeTalk.snapshot.realtimeTalkConversationState.identity;
   const sessionKey = state.sessionKey;
   const client = state.client;
-  void session
-    ?.stop({ disposition: options.disposition ?? "detach" }, options.userStopped === true)
-    .catch((error: unknown) => {
-      // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
-      // End Talk action can present its error; a replacement call or navigation owns its own status.
-      if (
-        options.userStopped &&
-        state.realtimeTalk.snapshot === retired &&
-        state.client === client &&
-        state.sessionKey === sessionKey
-      ) {
-        state.realtimeTalk.update({
-          realtimeTalkStatus: "error",
-          realtimeTalkDetail: formatUiError(error),
-        });
-      }
-    });
+  void closed?.catch((error: unknown) => {
+    // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
+    // End Talk action can present its error; a replacement call or navigation owns its own status.
+    if (
+      options.userStopped &&
+      state.realtimeTalk.snapshot.realtimeTalkConversationState.identity === retired &&
+      state.connected &&
+      state.client === client &&
+      state.sessionKey === sessionKey
+    ) {
+      state.realtimeTalk.update({
+        realtimeTalkStatus: "error",
+        realtimeTalkDetail: formatUiError(error),
+      });
+    }
+  });
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {
@@ -161,6 +187,7 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   }
   stopChatRealtimeTalk(state, {
     preserveConversation: !state.realtimeTalk.snapshot.realtimeTalkSession,
+    preservePlacements: true,
   });
 }
 
@@ -205,7 +232,7 @@ export function attachChatRealtimePageActions(
     const playback = preparedPlayback ?? new GatewaySpeechPlayback();
     const onSuperseded = () => {
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-        stopChatRealtimeTalk(state);
+        stopChatRealtimeTalk(state, { preservePlacements: true });
       }
     };
     const replacementTransport = voiceChange
@@ -217,11 +244,9 @@ export function attachChatRealtimePageActions(
     let closed: Promise<void> | undefined;
     if (voiceChange) {
       const previous = state.realtimeTalk.snapshot.realtimeTalkSession;
-      state.realtimeTalk.update({
-        realtimeTalkSession: null,
-      });
       closed = previous?.stop();
       state.realtimeTalk.update({
+        realtimeTalkSession: null,
         realtimeTalkVideoStream: null,
         realtimeTalkCameraDevices: [],
         realtimeTalkConversationState: continueRealtimeTalkConversation(
@@ -263,7 +288,12 @@ export function attachChatRealtimePageActions(
     });
     state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
     if (!voiceChange) {
-      state.resetRealtimeTalkConversation();
+      state.realtimeTalk.update({
+        realtimeTalkConversationState: createRealtimeTalkConversationState(
+          state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
+          sessionKey,
+        ),
+      });
     }
     let split: SplitTalkOptions | undefined;
     try {
@@ -282,8 +312,8 @@ export function attachChatRealtimePageActions(
         !canStart()
       ) {
         playback.stop();
-        if (!voiceChange && state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-          stopChatRealtimeTalk(state);
+        if (!voiceChange) {
+          onSuperseded();
         }
         return undefined;
       }
@@ -295,7 +325,7 @@ export function attachChatRealtimePageActions(
         throw error;
       }
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-        stopChatRealtimeTalk(state);
+        stopChatRealtimeTalk(state, { preservePlacements: true });
         state.realtimeTalk.update({
           realtimeTalkStatus: "error",
           realtimeTalkDetail: formatUiError(error),

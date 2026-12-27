@@ -33,10 +33,15 @@ function update(id: string, source = sourceKey) {
     __openclaw: { id, runId: "run-" + id, turnBoundary: true },
   };
 }
-function chain(messages: unknown[], searchActive = false) {
+function chain(
+  messages: unknown[],
+  searchActive = false,
+  breakAfterMessageIds?: readonly string[],
+) {
   return projectTranscriptChain(
     buildChatItems({
       paneId: "activity-test",
+      breakAfterMessageIds,
       sessionKey,
       messages,
       toolMessages: [],
@@ -169,6 +174,11 @@ describe("session activity", () => {
     }
     view.render(group, { showReasoning: false });
     expect(container.querySelector(".chat-session-activity")).toBeNull();
+  });
+
+  it("keeps forwarded updates apart across a pending voice question", () => {
+    const projection = chain([update("first"), update("second")], false, ["first"]);
+    expect(projection.transcriptItems).toHaveLength(2);
   });
 
   it("folds adjacent same-source inputs without changing message order or reply identities", () => {

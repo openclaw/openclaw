@@ -94,7 +94,12 @@ function placeConfirmedActionPopover(trigger: HTMLElement, popover: HTMLElement)
   popover.dataset.placement = placeBelow ? "below" : "above";
 }
 
-export function RewindButton(props: { onRewind: () => void }) {
+export type HistoryCutPreview = { kept: string[]; excluded: string[] };
+
+export function RewindButton(props: {
+  onRewind: () => void;
+  readPreview?: () => HistoryCutPreview | undefined;
+}) {
   const label = () => t("chat.messages.rewind");
   const rewind = () => props.onRewind();
   return (
@@ -103,16 +108,25 @@ export function RewindButton(props: { onRewind: () => void }) {
         class="chat-group-rewind"
         label={label()}
         icon="refresh"
-        onClick={(event) => openChatRewindConfirmation(event.currentTarget, rewind)}
+        onClick={(event) =>
+          openChatRewindConfirmation(event.currentTarget, rewind, props.readPreview?.())
+        }
       />
     </span>
   );
 }
 
-export function openChatRewindConfirmation(btn: HTMLElement, action: () => void): void {
-  const confirmLabel = t("chat.messages.rewind");
-  const confirmText = t("chat.messages.rewindConfirm");
-  if (shouldSkipRewindConfirm()) {
+export function openChatRewindConfirmation(
+  btn: HTMLElement,
+  action: () => void,
+  preview?: HistoryCutPreview,
+  kind: "rewind" | "fork" = "rewind",
+): void {
+  const confirmLabel =
+    kind === "fork" ? t("chat.messages.forkFromHere") : t("chat.messages.rewind");
+  const confirmText =
+    kind === "fork" ? t("chat.messages.forkConfirm") : t("chat.messages.rewindConfirm");
+  if (!preview && shouldSkipRewindConfirm()) {
     action();
     return;
   }
@@ -129,7 +143,8 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   let popover!: HTMLDivElement;
   let cancel!: HTMLButtonElement;
   let yes!: HTMLButtonElement;
-  let check!: HTMLInputElement;
+  let summary: HTMLDivElement | undefined;
+  let check: HTMLInputElement | undefined;
   const disposePopover = render(
     () => (
       <Portal mount={owner.ownerDocument.body}>
@@ -143,10 +158,26 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
           onKeyDown={containKeyboardFocus}
         >
           <p class="chat-confirm-popover__text">{confirmText}</p>
-          <label class="chat-confirm-popover__remember">
-            <Checkbox ref={(element) => (check = element)} />
-            <span>{t("chat.messages.dontAskAgain")}</span>
-          </label>
+          {preview ? (
+            <div
+              class="chat-confirm-popover__preview"
+              ref={(element) => (summary = element)}
+              role="region"
+              aria-label={t("chat.messages.savedOrder")}
+              tabindex={0}
+            >
+              <div>{t("chat.messages.savedOrder")}</div>
+              <strong>{t("chat.messages.keptTurns")}</strong>
+              <div>{preview.kept.join("\n") || t("chat.messages.noEarlierMessages")}</div>
+              <strong>{t("chat.messages.excludedTurns")}</strong>
+              <div>{preview.excluded.join("\n")}</div>
+            </div>
+          ) : (
+            <label class="chat-confirm-popover__remember">
+              <Checkbox ref={(element) => (check = element)} />
+              <span>{t("chat.messages.dontAskAgain")}</span>
+            </label>
+          )}
           <div class="chat-confirm-popover__actions">
             <button
               ref={(element) => (cancel = element)}
@@ -165,7 +196,7 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                if (check.checked) {
+                if (check?.checked) {
                   try {
                     getSafeLocalStorage()?.setItem(SKIP_REWIND_CONFIRM_PREFERENCE, "1");
                   } catch {}
@@ -227,8 +258,9 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
     if (evt.key !== "Tab") {
       return;
     }
-    const from = evt.shiftKey ? check : yes;
-    const to = evt.shiftKey ? yes : check;
+    const first = check ?? summary ?? cancel;
+    const from = evt.shiftKey ? first : yes;
+    const to = evt.shiftKey ? yes : first;
     if (document.activeElement === from) {
       evt.preventDefault();
       to.focus();

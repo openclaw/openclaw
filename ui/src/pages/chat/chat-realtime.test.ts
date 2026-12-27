@@ -16,6 +16,7 @@ import {
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
+import { endedTalkPlacements } from "./talk/conversation-state.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 
@@ -161,7 +162,12 @@ it.each([false, true])(
     }
     const oldSession = read().realtimeTalkSession!;
     const old = inspectSession();
-    transcript(old.callbacks, "Old speech");
+    old.callbacks.onTranscript?.({ role: "user", text: "Old speech", final: true, itemId: "same" });
+    stopSpy.mockImplementationOnce(async () => {
+      old.callbacks.onTranscriptOrder?.([
+        { itemId: "same", order: 1, transcriptId: "voice:voice-1:1" },
+      ]);
+    });
     old.callbacks.onTranscript?.({ role: "assistant", text: "Still speaking", final: false });
     state.realtimeTalk.update({ realtimeTalkVideoStream: {} as MediaStream });
     state.realtimeTalk.update({
@@ -195,6 +201,12 @@ it.each([false, true])(
     transcript(replacement.callbacks, "New speech");
     replacement.callbacks.onTranscriptOrder?.([{ itemId: "same", order: 0 }]);
     transcript(old.callbacks, "Late old speech");
+    old.callbacks.onTranscriptOrder?.([{ itemId: "same", order: 2, transcriptId: "stale" }]);
+    expect(entries().map(({ transcriptId }) => transcriptId)).toEqual([
+      "voice:voice-1:1",
+      undefined,
+      undefined,
+    ]);
     expect(entries().map(({ text }) => text)).toEqual([
       "Old speech",
       "Still speaking",
@@ -218,6 +230,32 @@ it.each([false, true])(
     await state.toggleRealtimeTalk();
     expect(entries()).toEqual([]);
     expect(listeners.size).toBe(0);
+  },
+);
+
+it.each(["retained", "end", "navigation"])(
+  "scopes close-time transcript IDs to %s",
+  async (mode) => {
+    const { callbacks } = await start();
+    callbacks.onTranscript?.({ role: "assistant", text: "Answer", final: true, itemId: "answer" });
+    stopSpy.mockImplementationOnce(async () => {
+      callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 1, transcriptId: "voice:call:1" }]);
+    });
+    if (mode === "end") {
+      await state.toggleRealtimeTalk();
+    } else {
+      stopChatRealtimeTalk(state, { preserveConversation: mode === "retained" });
+    }
+    callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 2, transcriptId: "stale" }]);
+    expect(read().realtimeTalkSession).toBeNull();
+    expect(entries().map(({ transcriptId }) => transcriptId)).toEqual(
+      mode === "retained" ? ["voice:call:1"] : [],
+    );
+    expect(endedTalkPlacements(entries(), state.sessionKey)).toEqual(
+      mode === "end"
+        ? [expect.objectContaining({ transcriptId: "voice:call:1", afterMessageId: null })]
+        : undefined,
+    );
   },
 );
 
@@ -347,6 +385,49 @@ it.each(
     } else {
       expect(read()).toBe(previous);
     }
+  },
+);
+
+it.each(["microphone", "preparation"] as const)(
+  "keeps an earlier question's placement after a failed Talk restart (%s)",
+  async (failure) => {
+    configure({ realtimeTalkInputDeviceId: "usb-mic" });
+    state.chatMessages = [
+      { role: "assistant", content: "Headlines.", __openclaw: { id: "reply" } },
+    ];
+    const { callbacks } = await start();
+    callbacks.onTranscript?.({
+      role: "user",
+      text: "Which story?",
+      final: true,
+      itemId: "question",
+      transcriptId: "voice:call:1",
+    });
+    state.chatMessages = [
+      ...state.chatMessages,
+      { role: "user", content: "Summarize it.", __openclaw: { id: "typed" } },
+    ];
+    await state.toggleRealtimeTalk();
+    if (failure === "microphone") {
+      startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());
+    } else {
+      prepareSpy.mockImplementationOnce(() => {
+        throw new Error("Playback unavailable");
+      });
+    }
+    await state.toggleRealtimeTalk();
+    expect(read().realtimeTalkStatus).toBe("error");
+    expect(entries()).toEqual([]);
+    if (failure === "microphone") {
+      await read().realtimeTalkUseSystemDefault!();
+      expect(inspectSession().localOptions.inputDeviceId).toBeUndefined();
+      inspectSession().callbacks.onStatus?.("error", "Disconnected.");
+      dismissRealtimeTalkError(state);
+      expect(read().realtimeTalkSession).toBeNull();
+    }
+    expect(endedTalkPlacements(entries(), state.sessionKey)).toEqual([
+      expect.objectContaining({ transcriptId: "voice:call:1", afterMessageId: "reply" }),
+    ]);
   },
 );
 
@@ -699,6 +780,22 @@ it("propagates normalized microphone levels and resets them on error", async () 
   callbacks.onStatus?.("error", "capture failed");
   expect(read().realtimeTalkInputLevel.value).toBe(0);
 });
+
+it.each(["active", "ended", "replaced"])(
+  "adopts accepted work in Chat while only the active call owns its placement (%s)",
+  async (call) => {
+    const { callbacks } = await start();
+    if (call !== "active") {
+      await state.toggleRealtimeTalk();
+    }
+    if (call === "replaced") {
+      await start();
+    }
+    callbacks.onConsultRun?.({ runId: "consult-1", sessionKey: state.sessionKey });
+    expect(state.chatRunId).toBe("consult-1");
+    expect(read().realtimeTalkConsultRunId).toBe(call === "active" ? "consult-1" : null);
+  },
+);
 
 it.each([
   { kind: "rewrite", partial: "Can you tack", final: "Can you check?" },

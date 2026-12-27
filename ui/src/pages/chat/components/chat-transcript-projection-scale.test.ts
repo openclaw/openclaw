@@ -19,11 +19,15 @@ import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
 } from "../chat-view.test-helpers.ts";
-import { createRealtimeTalkConversationState } from "../talk/conversation-state.ts";
+import {
+  createRealtimeTalkConversationState,
+  type RealtimeTalkConversationEntry,
+} from "../talk/conversation-state.ts";
 import { updateRealtimeTalkConversation } from "../talk/conversation.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
+import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
@@ -353,6 +357,57 @@ describe("transcript projection", () => {
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
     expect(voice()).toBeNull();
+  });
+
+  it("does not publish caption presence to a hidden transcript", () => {
+    const [visible, setVisible] = createSignal(true);
+    const [captions, setCaptions] = createSignal<RealtimeTalkConversationEntry[]>([]);
+    let projection!: ReturnType<typeof projectRealtimeTalkConversation>;
+    const view = mountSolid(() => {
+      projection = projectRealtimeTalkConversation({
+        assistantName: "Assistant",
+        userName: null,
+        messages: [untimedMessage("user", "Saved question.", { id: "voice:question" })],
+        readRealtimeTalkConversation: captions,
+        get transcriptVisible() {
+          return visible();
+        },
+      });
+      return null;
+    });
+    onTestFinished(view.unmount);
+    expect(projection.hasEntries()).toBe(false);
+    setVisible(false);
+    flush();
+    setCaptions([
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Saved question.",
+        isStreaming: false,
+        transcriptId: "voice:question",
+      },
+      { id: "rt-2", role: "assistant", text: "Live answer.", isStreaming: true },
+    ]);
+    flush();
+    expect(projection.presented()).toBe(false);
+    expect(projection.replacedCaptionIds().size).toBe(0);
+
+    setVisible(true);
+    flush();
+    expect(projection.presented()).toBe(true);
+    expect(projection.hasEntries()).toBe(true);
+    const shownIds = projection.replacedCaptionIds();
+    expect([...shownIds]).toEqual(["voice:question"]);
+    setVisible(false);
+    flush();
+    expect(projection.presented()).toBe(false);
+    setCaptions([]);
+    flush();
+    expect(projection.replacedCaptionIds()).toBe(shownIds);
+    setVisible(true);
+    flush();
+    expect(projection.replacedCaptionIds().size).toBe(0);
   });
 
   it.each(["answer", "reasoning"] as const)(
@@ -698,6 +753,42 @@ describe("voice reconciliation", () => {
       expect(membershipScans(map.mock.calls)).toEqual([]);
     },
   );
+
+  it("keeps the visible caption anchor when search hides a saved turn", async () => {
+    const plan = savedMessage("Flight plan", "plan");
+    const update = untimedMessage("assistant", "Flight update", { id: "update" });
+    const props = threadProps("voice-search", undefined, [plan, update]);
+    props.readRealtimeTalkConversation = () => [
+      { ...caption("rt-1", "Sounds good", "voice:saved"), afterMessageId: "plan" },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Checking now",
+        isStreaming: true,
+        afterMessageId: "plan",
+      },
+    ];
+    const { search } = getTranscriptState(props.paneId);
+    search.toggle();
+    search.setQuery(compileTranscriptSearch("flight"));
+    const view = drawThread(props);
+    const order = () =>
+      renderedText(view.container, ".chat-text, .agent-chat__voice-turn-text").map((text) =>
+        text?.trim(),
+      );
+    view.draw();
+    await waitForSolid(() =>
+      expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]),
+    );
+    props.messages = [plan, savedMessage("Sounds good", "voice:saved"), update];
+    view.draw();
+    expect(order()).toEqual(["Flight plan", "Checking now", "Flight update"]);
+    search.close();
+    view.draw();
+    await waitForSolid(() =>
+      expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]),
+    );
+  });
 
   it("uses one raw-history scan, preserving pending captions and refreshing replaced history", async () => {
     const messages = [

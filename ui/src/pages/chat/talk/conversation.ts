@@ -1,22 +1,49 @@
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  carryTalkPlacements,
+  endedTalkPlacements,
+  MAX_CONVERSATION_ENTRIES,
+} from "./conversation-state.ts";
 import type {
   RealtimeTalkConversationEntry,
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
-import type { RealtimeTalkTranscript } from "./shared.ts";
+import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
+  pendingCall?: symbol;
   afterMessageId?: string | null;
 };
 
-const MAX_CONVERSATION_ENTRIES = 60;
 const MAX_CONVERSATION_ENTRY_CHARS = 8_000;
 const CONVERSATION_ENTRY_PREFIX_CHARS = 256;
 const CONVERSATION_ENTRY_TRUNCATION_MARKER = "\n…\n";
 const USER_FINAL_REWRITE_GRACE_MS = 1_500;
+
+// A Duplex final can arrive after another call has reused its item ID.
+export function bindEndedTalkPlacement(
+  state: RealtimeTalkConversationState,
+  sessionKey: string,
+  pendingCall: symbol,
+  itemId: string,
+  transcriptId: string,
+) {
+  const ended = endedTalkPlacements(state.entries, sessionKey);
+  if (!ended) {
+    return undefined;
+  }
+  const index = ended.findIndex(
+    (row) => row.pendingCall === pendingCall && row.id === `item-${itemId}`,
+  );
+  if (index === -1) {
+    return undefined;
+  }
+  const rows = ended.with(index, { ...ended[index]!, pendingCall: undefined, transcriptId });
+  return carryTalkPlacements(state, { ...state, entries: state.entries.slice() }, rows);
+}
 
 export function updateRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
@@ -62,7 +89,9 @@ function applyRealtimeTalkTranscript(
   if (update.final ? text.trim() === "" : text === "") {
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;
-      const entries = state.entries.filter((entry) => entry.id !== id || !entry.isStreaming);
+      const entries = state.entries.filter(
+        (entry) => entry.id !== id || (!entry.isStreaming && !entry.pendingCall),
+      );
       if (entries.length !== state.entries.length) {
         return { ...state, entries };
       }
@@ -80,6 +109,7 @@ function applyRealtimeTalkTranscript(
         update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
       ),
       isStreaming: !update.final,
+      pendingCall: update.final ? undefined : update.pendingCall,
       afterMessageId: previous?.afterMessageId,
     };
     return orderRealtimeTalkConversation({
@@ -133,13 +163,16 @@ function applyRealtimeTalkTranscript(
 
 export function orderRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
-  orders: ReadonlyArray<{ itemId: string; order: number }> = [],
+  orders: ReadonlyArray<RealtimeTalkTranscriptOrder> = [],
 ): RealtimeTalkConversationState {
-  const byId = new Map(orders.map(({ itemId, order }) => [`item-${itemId}`, order]));
+  const byId = new Map(orders.map(({ itemId, ...update }) => [`item-${itemId}`, update]));
   return {
     ...state,
     entries: state.entries
-      .map((entry) => (byId.has(entry.id) ? { ...entry, order: byId.get(entry.id) } : entry))
+      .map((entry) => {
+        const update = byId.get(entry.id);
+        return update ? { ...entry, ...update } : entry;
+      })
       .toSorted((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))
       .slice(-MAX_CONVERSATION_ENTRIES),
   };

@@ -3,7 +3,9 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
+import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
+import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -13,6 +15,7 @@ registerEnglishCatalog(registerChatComposerEnglish);
 export function RealtimeTalkConversation(props: {
   assistantName: string;
   userName?: string | null;
+  avatar?: { assistant: ChatAvatarProps["assistant"]; mediaReadAllowed?: boolean; show: boolean };
   entries: readonly RealtimeTalkConversationEntry[];
 }) {
   const documentVisible = createDocumentVisibility();
@@ -26,28 +29,49 @@ export function RealtimeTalkConversation(props: {
       >
         <For each={entries()} keyed={(entry) => entry.id}>
           {(entry) => (
+            // Shares the saved message's group and bubble classes so the caption
+            // looks the same as the message that replaces it.
             <div
               class={[
+                "chat-group",
+                entry().role,
+                "chat-group--with-footer",
                 "agent-chat__voice-turn",
-                {
-                  "agent-chat__voice-turn--user": entry().role === "user",
-                  "agent-chat__voice-turn--assistant": entry().role === "assistant",
-                },
+                `agent-chat__voice-turn--${entry().role}`,
               ]}
+              style={entry().role === "user" ? (participantPalette.read()?.style(null) ?? "") : ""}
               data-role={entry().role}
             >
-              <span class="agent-chat__voice-turn-speaker">
-                {entry().role === "user"
-                  ? props.userName?.trim() || t("chat.reactions.you")
-                  : props.assistantName}
-              </span>{" "}
-              <span class="agent-chat__voice-turn-text">{entry().text}</span>
-              {entry().isStreaming ? (
-                <span
-                  class="agent-chat__voice-turn-stream"
-                  aria-label={t("chat.composer.stillListening")}
+              <Show
+                when={entry().role === "assistant" && props.avatar?.show}
+                fallback={<span class="agent-chat__voice-turn-avatar" aria-hidden="true" />}
+              >
+                <ChatAvatar
+                  elementRef={(element) => element.setAttribute("aria-hidden", "true")}
+                  role="assistant"
+                  mediaReadAllowed={props.avatar?.mediaReadAllowed}
+                  assistant={props.avatar?.assistant}
                 />
-              ) : undefined}
+              </Show>
+              <div class="chat-group-messages">
+                <div class="chat-bubble chat-bubble--first">
+                  <span class="sr-only agent-chat__voice-turn-speaker">
+                    {entry().role === "user"
+                      ? props.userName?.trim() || t("chat.reactions.you")
+                      : props.assistantName}
+                  </span>{" "}
+                  <span class="agent-chat__voice-turn-text">
+                    {entry().text.trim()}
+                    {entry().isStreaming ? (
+                      <span
+                        class="agent-chat__voice-turn-stream"
+                        aria-label={t("chat.composer.stillListening")}
+                      />
+                    ) : undefined}
+                  </span>
+                </div>
+              </div>
+              <div class="chat-group-footer" aria-hidden="true" />
             </div>
           )}
         </For>

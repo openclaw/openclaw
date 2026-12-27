@@ -154,6 +154,7 @@ const CHAT_ITEM_FIELDS = {
   notice: [
     "text",
     "label",
+    "entryId",
     "handoffDetail",
     "handoffMetric",
     "description",
@@ -161,6 +162,7 @@ const CHAT_ITEM_FIELDS = {
     "files",
     "handoffBoundary",
     "activityBoundary",
+    "captionBoundary",
     "startsTurn",
     "boundaryId",
     "timestamp",
@@ -171,6 +173,7 @@ const CHAT_ITEM_FIELDS = {
   compaction: [
     "phase",
     "compactionId",
+    "entryId",
     "label",
     "tokensBefore",
     "tokensAfter",
@@ -178,7 +181,7 @@ const CHAT_ITEM_FIELDS = {
     "timestamp",
     "runId",
   ],
-  divider: ["label", "metric", "description", "timestamp", "systemEvent"],
+  divider: ["entryId", "label", "metric", "description", "timestamp", "systemEvent"],
   question: ["questionId", "startedAt"],
   senderSession: ["sessionKey", "agentId", "label"],
 } as const;
@@ -472,7 +475,11 @@ export function buildCachedChatItems(
   const facts: ChatItemsFacts = {
     firsts: new Map(),
     indexedDividers: [],
-    history: previous?.messages === input.messages ? cached.facts?.history : undefined,
+    history:
+      previous?.messages === input.messages &&
+      previous.messagesInDisplayOrder === input.messagesInDisplayOrder
+        ? cached.facts?.history
+        : undefined,
   };
   const items = prepended
     ? [

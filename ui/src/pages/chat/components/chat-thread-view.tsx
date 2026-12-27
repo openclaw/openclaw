@@ -65,8 +65,7 @@ import {
   ChatHistoryBoundary,
 } from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
-import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
-import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
+import { ChatErrorBoundary, ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
   getTranscriptState,
@@ -87,6 +86,10 @@ import "../../../styles/chat/selection-annotations.css";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
+
+const ChatPositionRail = lazy(() => import("./chat-position-rail-solid.tsx"), {
+  export: "ChatPositionRail",
+});
 
 const TemplateReferenceView = lazy(
   () => import("../../../components/template-reference-view.tsx"),
@@ -336,8 +339,7 @@ function ChatThreadContent(
     if (!messages) {
       return input.props;
     }
-    const thread = merge(input.props, { messages });
-    return thread;
+    return merge(input.props, { messages, messagesWithContext: input.props.messages });
   });
   const current = createMemo(() => {
     const searchState = search().read();
@@ -640,14 +642,18 @@ function ChatThreadContent(
             {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
           </For>
         </span>
-        <ChatPositionRail
-          positions={current().projection.positionIndex}
-          transcript={current().session}
-          assistant={{
-            ...resolveAssistantDisplayAvatar(input.props),
-            name: input.props.assistantName,
-          }}
-        />
+        <Show when={current().projection.positionIndex.markers.length > 0}>
+          <ChatLazyBoundary>
+            <ChatPositionRail
+              positions={current().projection.positionIndex}
+              transcript={current().session}
+              assistant={{
+                ...resolveAssistantDisplayAvatar(input.props),
+                name: input.props.assistantName,
+              }}
+            />
+          </ChatLazyBoundary>
+        </Show>
         <div class="chat-thread-content">
           <Show when={noSearchMatches()}>
             <div class="chat-thread-inner agent-chat__empty" role="status">

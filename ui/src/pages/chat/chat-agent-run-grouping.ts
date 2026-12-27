@@ -158,6 +158,7 @@ export function coalesceAgentRunFrames(
     messages?: readonly unknown[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
+    consultRunId?: string;
     session?: Pick<GatewaySessionRow, "lastRunId" | "abortedLastRun">;
   } = {},
 ): Array<AgentRunFrameInput | AgentRunFrameRenderItem> {
@@ -305,6 +306,18 @@ export function coalesceAgentRunFrames(
         continue;
       }
       boundaryId = nextBoundaryId;
+    }
+    // Keep the consult indicator's stream key when tool activity changes the
+    // preceding frame. The transcript can still attach it to an earlier reply.
+    if (
+      opts.consultRunId &&
+      item.kind === "stream-run" &&
+      item.runId === opts.consultRunId &&
+      item.parts.every((part) => part.kind === "reading-indicator")
+    ) {
+      flush();
+      result.push(item);
+      continue;
     }
     const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);

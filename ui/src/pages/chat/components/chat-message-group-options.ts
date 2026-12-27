@@ -5,6 +5,7 @@ import type { ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import type { PendingSteer } from "../chat-pending-inputs.ts";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
+import type { HistoryCutPreview } from "./chat-message-confirmation-view.tsx";
 import type { MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { MessageReactionOptions } from "./chat-message-reaction-model.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
@@ -39,6 +40,7 @@ export type RenderMessageGroupOptions = Omit<
     onReply?: (target: MessageReplyTarget) => void;
     resolveReplyPreview?: ReplyPreviewLookup;
     onRewind?: () => void;
+    readRewindPreview?: () => HistoryCutPreview | undefined;
     rewindDisabled?: boolean;
     activeContinuation?: { parts: StreamGroupPart[]; options: StreamGroupOptions };
     activityRunId?: string | null;

@@ -514,7 +514,13 @@ export function createPositionRail(props: PositionRailParams) {
       observationPending = true;
       resizeObserver = new ResizeObserver(observeLayout);
       resizeObserver.observe(scrollElement);
-      onSettled(syncVisibilityTargets);
+      onSettled(() => {
+        syncVisibilityTargets();
+        // Cached rows can finish their initial measurement while the rail module loads.
+        if (transcriptElement?.hasAttribute("data-restoring")) {
+          session?.messageElements.prepareInitialLayout()?.();
+        }
+      });
       scheduleLayout();
     }
   };

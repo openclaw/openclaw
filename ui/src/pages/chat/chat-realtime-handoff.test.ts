@@ -12,6 +12,8 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
+import { placeTalkCaptions } from "./components/chat-realtime-controls.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./talk/input.test-support.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkTransport, RealtimeTalkTransportContext } from "./talk/shared.ts";
@@ -19,6 +21,7 @@ import type { RealtimeTalkTransport, RealtimeTalkTransportContext } from "./talk
 const transports = vi.hoisted(() => ({
   contexts: [] as RealtimeTalkTransportContext[],
   stop: vi.fn(),
+  drainsOnStop: false,
   onActivated: undefined as (() => void) | undefined,
 }));
 
@@ -33,6 +36,7 @@ vi.mock(import("./talk/transport.runtime.ts"), async (importOriginal) => ({
       start: async () => "ready",
       activate: () => transports.onActivated?.(),
       stop: transports.stop,
+      drainsTranscriptsOnStop: transports.drainsOnStop,
     };
   },
 }));
@@ -172,6 +176,7 @@ describe("browser voice handoff history", () => {
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
     transports.contexts.length = 0;
     transports.stop.mockReset();
+    transports.drainsOnStop = false;
     f = fixture();
   });
   afterEach(async () => {
@@ -208,6 +213,194 @@ describe("browser voice handoff history", () => {
       }
     },
   );
+
+  it.each(["switch", "retained", "reset", "end", "withdrawn"] as const)(
+    "reconciles a Duplex final while the previous transport drains (%s)",
+    async (mode) => {
+      transports.drainsOnStop = true;
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "old", final: false });
+      const entries = () => f.current().realtimeTalkConversationState.entries;
+      expect(entries()[0]?.text).toBe("old");
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      if (mode === "end") {
+        await f.state.toggleRealtimeTalk();
+      } else if (mode === "retained") {
+        stopChatRealtimeTalk(f.state, { preserveConversation: true });
+      } else {
+        f.changeVoice();
+        if (mode === "reset") {
+          f.state.resetRealtimeTalkConversation();
+        }
+      }
+      const text = mode === "withdrawn" ? "" : "correct";
+      callbacks.onTranscript?.({ ...item, text, final: true });
+      drain.resolve();
+      f.transcript.resolve();
+      f.close.resolve();
+      await call.stop();
+      if (mode !== "end" && mode !== "retained") {
+        await f.replacementActive.promise;
+      }
+      expect(
+        f.request.mock.calls.filter(([method]) => method === "talk.client.transcript"),
+      ).toHaveLength(text ? 1 : 0);
+      if (mode === "switch" || mode === "retained") {
+        expect(entries()).toMatchObject([
+          { text: "correct", isStreaming: false, transcriptId: "voice:voice-1:1" },
+        ]);
+      } else {
+        expect(entries()).toEqual([]);
+      }
+    },
+  );
+
+  it.each(["end", "restart", "reset", "other session"] as const)(
+    "retains only the original Duplex caption position while the writer drains (%s)",
+    async (mode) => {
+      transports.drainsOnStop = true;
+      const prompt = { role: "assistant", content: "Headlines.", __openclaw: { id: "reply" } };
+      const typed = { role: "user", content: "Summarize it.", __openclaw: { id: "typed" } };
+      const voice = {
+        role: "user",
+        content: "Which story?",
+        __openclaw: { id: "voice:voice-1:1" },
+      };
+      const pane = getTranscriptState("shutdown-" + mode);
+      const readRealtimeTalkConversation = () => f.current().realtimeTalkConversationState.entries;
+      const render = () =>
+        placeTalkCaptions(
+          {
+            sessionKey: f.state.sessionKey,
+            messages: f.state.chatMessages,
+            readRealtimeTalkConversation,
+          },
+          pane,
+        ).messages;
+      f.state.chatMessages = [prompt];
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "Which", final: false });
+      f.state.chatMessages = [prompt, typed];
+      expect(readRealtimeTalkConversation()[0]?.afterMessageId).toBe("reply");
+      render();
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      await f.state.toggleRealtimeTalk();
+      expect(readRealtimeTalkConversation()).toEqual([]);
+      render();
+      if (mode === "reset") {
+        f.state.resetRealtimeTalkConversation();
+      } else if (mode === "other session") {
+        f.state.sessionKey = "different";
+      } else if (mode === "restart") {
+        await f.start();
+        const next = expectDefined(transports.contexts[1], "replacement transport").callbacks;
+        next.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+        next.onTranscript?.({ ...item, text: "New question", final: false });
+      }
+      callbacks.onTranscript?.({ ...item, text: voice.content, final: true });
+      drain.resolve();
+      f.transcript.resolve();
+      f.close.resolve();
+      await call.stop();
+      expect(f.request).toHaveBeenCalledWith(
+        "talk.client.transcript",
+        expect.objectContaining({ text: voice.content }),
+        expect.anything(),
+      );
+      expect(readRealtimeTalkConversation().map((entry) => entry.text)).toEqual(
+        mode === "restart" ? ["New question"] : [],
+      );
+      if (mode === "restart") {
+        transports.contexts[1]!.callbacks.onTranscript?.({ ...item, text: "", final: true });
+      }
+      f.state.chatMessages = [prompt, typed, voice];
+      expect(render()).toEqual(
+        mode === "end" || mode === "restart" ? [prompt, voice, typed] : [prompt, typed, voice],
+      );
+    },
+  );
+
+  it.each(["same", "navigation", "reset", "replacement", "replacement ended"] as const)(
+    "reports a shutdown failure after a late Duplex correction only for the stopped call (%s)",
+    async (owner) => {
+      transports.drainsOnStop = true;
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "Which", final: false });
+      const stopped = createDeferred();
+      transports.stop.mockImplementationOnce(() => stopped.promise);
+      await f.state.toggleRealtimeTalk();
+      callbacks.onTranscript?.({ ...item, text: "Which story?", final: true });
+      if (owner === "navigation") {
+        f.state.sessionKey = "other";
+      } else if (owner === "reset") {
+        f.state.resetRealtimeTalkConversation();
+      } else if (owner !== "same") {
+        await f.start();
+        if (owner === "replacement ended") {
+          await f.state.toggleRealtimeTalk();
+        }
+      }
+      const detail = "Gemini Live Duplex could not confirm shutdown";
+      const before = f.current();
+      stopped.reject(new Error(detail));
+      f.transcript.resolve();
+      f.close.resolve();
+      f.calls.delete(call);
+      await expect(call.stop()).rejects.toThrow(detail);
+      expect(f.request).toHaveBeenCalledWith(
+        "talk.client.transcript",
+        expect.objectContaining({ text: "Which story?" }),
+        expect.anything(),
+      );
+      if (owner === "same") {
+        expect(f.current()).toMatchObject({
+          realtimeTalkStatus: "error",
+          realtimeTalkDetail: detail,
+          realtimeTalkActive: false,
+        });
+      } else {
+        expect(f.current()).toBe(before);
+      }
+    },
+  );
+
+  it("ignores late Duplex speech when another retained call reuses the item ID", async () => {
+    transports.drainsOnStop = true;
+    const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+    const begin = async (text: string) => {
+      await f.start();
+      const { callbacks } = expectDefined(transports.contexts.at(-1), "Duplex transport");
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text, final: false });
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      stopChatRealtimeTalk(f.state, { preserveConversation: true });
+      return () => {
+        callbacks.onTranscript?.({ ...item, text: text + " final", final: true });
+        drain.resolve();
+      };
+    };
+    const finishOld = await begin("old");
+    const finishNew = await begin("new");
+    finishOld();
+    const interim = f.current().realtimeTalkConversationState.entries[0]?.text;
+    finishNew();
+    expect(interim).toBe("new");
+    expect(f.current().realtimeTalkConversationState.entries).toMatchObject([
+      { text: "new final", transcriptId: "voice:voice-2:1" },
+    ]);
+  });
 
   it("Read aloud cancels a realtime voice replacement while provider close drains", async () => {
     f.transcript.resolve();

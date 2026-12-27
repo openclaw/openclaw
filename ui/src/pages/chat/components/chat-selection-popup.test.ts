@@ -111,6 +111,34 @@ describe("chat selection popup", () => {
     expect(popup()).toBeNull();
   });
 
+  it("allows quotes from previews and live captions but reserves pins for saved messages", async () => {
+    const thread = selection("Pending speech", 7);
+    const bubble = thread.querySelector<HTMLElement>(".chat-bubble")!;
+    delete bubble.dataset.messageId;
+    delete bubble.dataset.entryId;
+    const onAddToChat = vi.fn();
+    const actions = { onAddToChat, onAddToHomeAgent: vi.fn() };
+    await pointerUp(thread, actions);
+    expect(window.getSelection()?.toString()).toBe("Pending");
+    const buttons = [...popup()!.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Add to Home agent",
+      "Ask in side chat",
+      "New session",
+    ]);
+    buttons[2]!.click();
+    expect(onAskNewSessionSpy).toHaveBeenCalledWith({ text: "Pending", start: 0, end: 7 });
+
+    bubble.dataset.entryId = "saved-entry";
+    selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 7);
+    await pointerUp(thread, actions);
+    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+    expect(onAddToChat).toHaveBeenCalledWith(
+      { text: "Pending", start: 0, end: 7, entryId: "saved-entry" },
+      expect.anything(),
+    );
+  });
+
   it("keeps only the latest pending selection popup", async () => {
     const thread = selection("replacement selection", 11);
     const firstAskSideChat = vi.fn();

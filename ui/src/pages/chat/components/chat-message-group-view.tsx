@@ -365,7 +365,7 @@ function UserFooterActions(props: { frame: MessageGroupFrame }) {
           />
         </Show>
         <Show when={options().onRewind && !options().rewindDisabled}>
-          <RewindButton onRewind={options().onRewind!} />
+          <RewindButton onRewind={options().onRewind!} readPreview={options().readRewindPreview} />
         </Show>
         <MessageActions
           details={frame().footerActionDetails}

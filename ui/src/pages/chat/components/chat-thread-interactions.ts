@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
@@ -30,6 +31,8 @@ import type {
   MessageGroup,
   ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
@@ -78,6 +81,17 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
+  talkHistory?: {
+    saved: readonly unknown[];
+    displayed: readonly unknown[];
+    groups: readonly MessageGroup[];
+  };
+  talkCaptionAnchors?: Map<string, string | null>;
+  talkStatusPlacement?: {
+    sessionKey: string;
+    runId: string;
+    attachedTo?: string;
+  };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
@@ -166,6 +180,7 @@ export type ChatThreadProps = Omit<
     routeLoadingSkeleton?: boolean;
     historyPagination?: ChatHistoryBoundaryProps;
     messages: unknown[];
+    messagesWithContext?: readonly unknown[];
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
@@ -233,6 +248,7 @@ export type ChatThreadProps = Omit<
     loadFullAssistantMessage?: SidebarFullMessageLoader | null;
     mediaPolicyEpoch?: number;
     autoExpandToolCalls?: boolean;
+    realtimeTalkConsultRunId?: string | null;
     readRealtimeTalkConversation?: () => readonly RealtimeTalkConversationEntry[];
     typingActors?: readonly ChatTypingActorView[];
     typingOverflow?: ChatTypingOverflow;
@@ -339,6 +355,9 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
   if (state) {
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
+    state.talkStatusPlacement = undefined;
+    state.talkCaptionAnchors = undefined;
+    state.talkHistory = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }
@@ -542,6 +561,57 @@ function selectionIntersectsElement(
   return false;
 }
 
+// A cut is a prefix of the stored branch. A late caption can cross the
+// selected message in either direction without changing that branch.
+function savedCutPreview(paneId: string, entryId: string) {
+  const history = getTranscriptState(paneId).talkHistory;
+  if (!history) {
+    return undefined;
+  }
+  // Grouping can render a text reply as an assistant turn even when the
+  // same message also carries a tool call. Use the role Chat actually shows.
+  const visible = new Set<string>();
+  for (const group of history.groups) {
+    for (const { message } of group.messages) {
+      const id = persistedMessageEntryId(message);
+      if (id && (group.role === "assistant" || isRealUserInput(message))) {
+        visible.add(id);
+      }
+    }
+  }
+  const visibleTurn = (row: unknown) => {
+    const id = persistedMessageEntryId(row);
+    return id && visible.has(id);
+  };
+  const saved = history.saved.filter(visibleTurn);
+  const cut = saved.findIndex((row) => persistedMessageEntryId(row) === entryId);
+  const position = history.displayed.indexOf(saved[cut]);
+  if (cut < 0 || position < 0) {
+    return undefined;
+  }
+  const above = new Set(history.displayed.slice(0, position).filter(visibleTurn));
+  const kept = saved.slice(0, cut);
+  const omitted = saved.slice(cut).filter((row) => above.has(row));
+  if (!omitted.length && above.size === cut) {
+    return undefined;
+  }
+  const summary = (row: unknown) => {
+    const text = extractTextCached(row)?.trim();
+    return text
+      ? text.length > 100
+        ? truncateUtf16Safe(text, 99) + "…"
+        : text
+      : t("chat.messages.message");
+  };
+  // Show the retained tail and every visible turn on the unexpected side.
+  const tail = kept.at(-1);
+  const retained = kept.filter((row) => row === tail || !above.has(row));
+  return {
+    kept: retained.map(summary),
+    excluded: [saved[cut], ...omitted].map(summary),
+  };
+}
+
 function rewindTranscriptMessage(
   props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer">,
   entryId: string,
@@ -555,7 +625,10 @@ function rewindTranscriptMessage(
 
 export function transcriptRewindOptions(
   group: MessageGroup,
-  props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer" | "runActive" | "runWorking">,
+  props: Pick<
+    ChatThreadProps,
+    "paneId" | "onRewindMessage" | "onFocusComposer" | "runActive" | "runWorking"
+  >,
 ) {
   const entryId =
     group.role.toLowerCase() === "user"
@@ -564,6 +637,7 @@ export function transcriptRewindOptions(
   return {
     onRewind:
       entryId && props.onRewindMessage ? () => rewindTranscriptMessage(props, entryId) : undefined,
+    readRewindPreview: entryId ? () => savedCutPreview(props.paneId, entryId) : undefined,
     rewindDisabled: Boolean(props.runActive || props.runWorking),
   };
 }
@@ -700,11 +774,17 @@ export function handleTranscriptContextMenu(
       tooltip: working ? t("chat.messages.rewindUnavailable") : t("chat.messages.rewindToHere"),
       className: "chat-confirm-wrap chat-rewind-wrap",
       onClick: (rewindEvent) => {
-        // SAFETY: Menu actions bind directly to their native button.
-        openChatRewindConfirmation(rewindEvent.currentTarget as HTMLButtonElement, () => {
-          removeReplyContextMenu();
-          rewindTranscriptMessage(props, entryId);
-        });
+        if (!(rewindEvent.currentTarget instanceof HTMLElement)) {
+          return;
+        }
+        openChatRewindConfirmation(
+          rewindEvent.currentTarget,
+          () => {
+            removeReplyContextMenu();
+            rewindTranscriptMessage(props, entryId);
+          },
+          savedCutPreview(props.paneId, entryId),
+        );
       },
     });
   }
@@ -736,9 +816,18 @@ export function handleTranscriptContextMenu(
       label: t("chat.messages.forkFromHere"),
       disabled: working,
       tooltip: working ? t("chat.messages.forkUnavailable") : t("chat.messages.forkFromHere"),
-      onClick: () => {
-        removeReplyContextMenu();
-        void props.onForkMessage?.(entryId);
+      className: "chat-confirm-wrap",
+      onClick: (forkEvent) => {
+        const fork = () => {
+          removeReplyContextMenu();
+          void props.onForkMessage?.(entryId);
+        };
+        const preview = savedCutPreview(props.paneId, entryId);
+        if (preview && forkEvent.currentTarget instanceof HTMLElement) {
+          openChatRewindConfirmation(forkEvent.currentTarget, fork, preview, "fork");
+        } else {
+          fork();
+        }
       },
     });
   }
