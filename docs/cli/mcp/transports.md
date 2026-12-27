@@ -195,9 +195,12 @@ client ID and exact issuer to the server's `oauth` settings. For a confidential 
 use a [SecretRef](/gateway/secrets) for the secret:
 
 The issuer must use HTTPS, except that a loopback issuer may use HTTP.
-If the issuer is on a different origin from the MCP server, the server must publish
-protected-resource metadata that lists that issuer. Without it, sign-in stops before
-using any credentials. Ask the provider to publish it, or connect through a bridge.
+Copy it exactly as the provider publishes it; a trailing slash counts.
+Unless the issuer is the root of the MCP server's own origin, such as
+`https://mcp.example.com`, the server must publish protected-resource metadata that lists
+that issuer. This includes an issuer with a path on the same origin. Without the metadata,
+sign-in stops before using any credentials. Ask the provider to publish it, or connect
+through a bridge.
 With a client secret, sign-in and refresh always verify the certificates of the issuer and
 token endpoint, even with `sslVerify: false`. For a private CA, set
 [`NODE_EXTRA_CA_CERTS`](/help/environment) to its PEM file before OpenClaw starts.

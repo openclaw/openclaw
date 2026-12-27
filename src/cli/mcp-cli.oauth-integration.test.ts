@@ -1608,15 +1608,18 @@ it.each([
 );
 
 it.each([
-  { published: false, sameOrigin: false },
-  { published: true, sameOrigin: false },
-  { published: false, sameOrigin: true },
+  { published: false, at: "another origin" },
+  { published: true, at: "another origin" },
+  { published: false, at: "a path on the server's origin", path: "/tenant" },
+  { published: false, at: "the server's origin with an extra slash", path: "/" },
+  { published: false, at: "the server's origin", path: "" },
 ])(
-  "explains which issuer a server names before using credentials: metadata $published, same origin $sameOrigin",
-  async ({ published, sameOrigin }) => {
+  "explains which issuer a server names before using credentials: metadata $published, issuer at $at",
+  async ({ published, path }) => {
     await withTempHome("openclaw-mcp-issuer-", async () => {
       const fixture = await startOAuthFixture({ registered: true, resourceMetadata: published });
-      const issuer = sameOrigin ? fixture.issuer : "https://login.example.test";
+      const found = path === "";
+      const issuer = path === undefined ? "https://login.example.test" : `${fixture.issuer}${path}`;
       vi.stubEnv(secretRef.id, clientSecret);
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
       const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1632,7 +1635,7 @@ it.each([
         );
         log.mockClear();
         const start = run("login", "fixture");
-        if (sameOrigin) {
+        if (found) {
           await start;
           expect(log).toHaveBeenCalledWith(expect.stringContaining(`${issuer}/authorize?`));
           expect(error).not.toHaveBeenCalled();
