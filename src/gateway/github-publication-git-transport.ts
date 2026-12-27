@@ -484,6 +484,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       GIT_CONFIG_GLOBAL: gitNullConfigPath(),
       GIT_CONFIG_SYSTEM: gitNullConfigPath(),
       GIT_INDEX_FILE: path.join(tempDir, "index"),
+      GIT_ICASE_PATHSPECS: "0",
       GIT_LITERAL_PATHSPECS: "0",
     };
     const indexStat = await step(() => fs.stat(index, { bigint: true }));

@@ -20,6 +20,7 @@ const env = {
   ...process.env,
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_ATTR_NOSYSTEM: "1",
+  GIT_ICASE_PATHSPECS: "0",
   GIT_LITERAL_PATHSPECS: "0",
   GIT_CONFIG_GLOBAL: gitNullPath,
   GIT_CONFIG_SYSTEM: gitNullPath,

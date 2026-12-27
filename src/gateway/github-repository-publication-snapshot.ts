@@ -41,7 +41,7 @@ const maxEntries = ${MAX_RECONCILIATION_ENTRIES};
 const objectPattern = /^[a-f0-9]{40}$/;
 const gitNullPath = process.platform === "win32" ? "NUL" : "/dev/null";
 const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_ATTR_NOSYSTEM: "1",
-  GIT_LITERAL_PATHSPECS: "0", GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
+  GIT_ICASE_PATHSPECS: "0", GIT_LITERAL_PATHSPECS: "0", GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
   ${JSON.stringify(gitMaintenanceEnvironment()).slice(1, -1)} };
 function git(args, options = {}) {
   const result = spawnSync("git", ["-c", "core.hooksPath=" + gitNullPath, "-c",

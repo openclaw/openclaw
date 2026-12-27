@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentExecScratch } from "../agents/exec-scratch.js";
 import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.js";
@@ -218,6 +218,8 @@ it.each([
   "matches the temporary folder's letter case like the checkout (core.ignorecase $ignoreCase)",
   async ({ ignoreCase, published }) => {
     const f = await fixture();
+    vi.stubEnv("GIT_ICASE_PATHSPECS", "1");
+    f.env.GIT_ICASE_PATHSPECS = "1";
     f.git("config", "core.ignorecase", ignoreCase);
     await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
     await f.write(".openclaw/TMP/fixture.json", "{}\n");
