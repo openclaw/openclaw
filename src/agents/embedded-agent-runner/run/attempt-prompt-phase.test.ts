@@ -7,11 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import {
+  buildAgentMessageFromConversationEntries,
+  type ConversationEntry,
+} from "../../../gateway/agent-prompt.js";
 import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -90,6 +95,42 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it.each(["replayed", "edited", "remapped"])("prepares a %s client conversation", async (kind) => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    const runtime = input.prepared.sessionRuntime;
+    runtime.agentSession.activeSession.agent.state.messages = [
+      { role: "user", content: "Which file?", timestamp: 1 },
+      createAssistant(testModel, "SKILL.md"),
+    ];
+    const question = "Read /host/demo/SKILL.md";
+    const first = kind === "edited" ? "Where?" : "Which file?";
+    const entries = [
+      { role: "user", entry: { sender: "User", body: first } },
+      { role: "assistant", entry: { sender: "Assistant", body: "SKILL.md" } },
+      { role: "user", entry: { sender: "User", body: question } },
+    ] satisfies ConversationEntry[];
+    const full = buildAgentMessageFromConversationEntries(entries);
+    const prompt = kind === "remapped" ? full.replace("/host/", "/workspace/") : full;
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: full },
+      target: () => undefined,
+    });
+    input.attempt.clientConversation = entries;
+    input.attempt.prompt = prompt;
+    input.attempt.transcriptPrompt = full;
+    input.attempt.userTurnTranscriptRecorder = recorder;
+    runtime.preparedUserTurnMessage = await recorder.resolveMessage();
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    const saved = kind === "replayed" ? question : full;
+    expect(runtime.preparedUserTurnMessage?.content).toBe(saved);
+    expect((await recorder.resolveMessage())?.content).toBe(saved);
+    expect(mocks.preparePromptAssembly.mock.calls[0]?.[0].attempt.prompt).toBe(
+      kind === "replayed" ? question : prompt,
+    );
+  });
+
   it("installs automatic request-boundary compaction on an enabled user turn", async () => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     input.prepared.sessionRuntime.agentSession.compactionEnabled = true;

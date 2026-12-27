@@ -81,12 +81,6 @@ export function buildCommonCommandRunParams(
     bashElevated: params.opts.bashElevated,
     cleanupBundleMcpOnRunEnd: params.opts.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.opts.oneShotCliRun,
-    clientConversation:
-      !params.isFallbackRetry &&
-      params.body === params.opts.message &&
-      params.transcriptBody !== params.body
-        ? params.opts.clientConversation
-        : undefined,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
     modelWorkState: params.modelWorkState,

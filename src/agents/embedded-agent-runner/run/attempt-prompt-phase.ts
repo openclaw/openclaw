@@ -144,6 +144,26 @@ export async function runEmbeddedAttemptPromptPhase(
       input.sessionLock.ownedTranscriptWriteContext.assertCommitAllowed?.();
       return { promptStartedAt, transcriptLeafId };
     }
+    const recorder = attempt.userTurnTranscriptRecorder;
+    if (
+      attempt.clientConversation &&
+      preparedUserTurnMessage?.content === attempt.prompt &&
+      recorder?.replaceTextBeforePersistence &&
+      !recorder.hasPersisted() &&
+      !recorder.getPendingInputMessage?.()
+    ) {
+      const { resolveContinuedUserMessage } = await import("../../../gateway/agent-prompt.js");
+      const current = resolveContinuedUserMessage(
+        attempt.clientConversation,
+        activeSession.messages,
+      );
+      if (current !== undefined) {
+        recorder.replaceTextBeforePersistence(current);
+        preparedUserTurnMessage.content = current;
+        attempt.transcriptPrompt = current;
+        attempt.prompt = current;
+      }
+    }
     const promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
       attempt,
       activeSession,

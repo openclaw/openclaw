@@ -6,7 +6,6 @@ import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { ImageContent } from "../../llm/types.js";
 import type { MediaFact } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
@@ -107,7 +106,6 @@ type AgentRunInputContext = Pick<
   config?: OpenClawConfig;
   prompt: string;
   transcriptPrompt?: string;
-  clientConversation?: ConversationEntry[];
   currentInboundEventKind?: InboundEventKind;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];

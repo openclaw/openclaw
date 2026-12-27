@@ -1,12 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import {
-  buildAgentMessageFromConversationEntries,
-  type ConversationEntry,
-} from "../../gateway/agent-prompt.js";
 import {
   agentCommand,
   compactionTestRuntime,
@@ -15,8 +10,6 @@ import {
   registerAgentCommandCompactionTestHooks,
   requireCompactionStorePath,
 } from "../agent-command.compaction.test-support.js";
-import { SessionManager } from "../sessions/session-manager.js";
-import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 const { appendTranscriptMessage, loadSessionEntry, loadTranscriptEvents, replaceSessionEntry } =
   compactionTestRuntime;
 registerAgentCommandCompactionTestHooks();
@@ -125,42 +118,4 @@ it("resumes an explicitly requested expired session without a reset boundary", a
       (event) => isRecord(event) && event.type === "reset",
     ),
   ).toEqual([]);
-});
-
-it.each([
-  ["Name a fruit.", "Name another."],
-  ["Name a tropical fruit.", expect.stringContaining("Name a tropical fruit.")],
-])("checks the earlier question before omitting client history: %s", async (question, expected) => {
-  const target = {
-    agentId: "main",
-    sessionKey: "agent:main:openai-user:fruit",
-    sessionId: "fruit",
-    storePath: requireCompactionStorePath(),
-  };
-  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
-  const session = await SessionManager.openAsync(target);
-  for (const message of [
-    makeUserMessage("Name a fruit.", Date.now()),
-    makeAgentAssistantMessage({
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "lookup", name: "read", arguments: { path: "fruit.txt" } }],
-    }),
-    makeTextToolResult("lookup", "read", "Mango, Apple", false, Date.now()),
-    makeAgentAssistantMessage({ content: [{ type: "text", text: "Mango." }] }),
-  ]) {
-    await session.appendMessageAsync(message);
-  }
-
-  const clientConversation = [
-    { role: "user", entry: { sender: "User", body: question } },
-    { role: "assistant", entry: { sender: "Assistant", body: "Mango." } },
-    { role: "user", entry: { sender: "User", body: "Name another." } },
-  ] satisfies ConversationEntry[];
-  const message = buildAgentMessageFromConversationEntries(clientConversation);
-  await agentCommand({ sessionKey: target.sessionKey, message, clientConversation });
-
-  expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
-    body: message,
-    transcriptBody: expected,
-  });
 });
