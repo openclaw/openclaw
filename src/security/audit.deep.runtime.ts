@@ -158,18 +158,20 @@ function pluginRemovalAdvice(id: string, recorded: boolean, conflicts: Set<strin
     return "Use `openclaw plugins registry --json` to identify install records sharing this path. Resolve the conflicting install records before attempting removal.";
   }
   if (!/^[a-zA-Z0-9@_][a-zA-Z0-9@_./+-]*$/.test(id)) {
-    return "Find the exact package ID with `openclaw plugins list --verbose`. Run `openclaw plugins uninstall --dry-run --` followed by the ID as one shell-quoted argument. Review the preview before removing it.";
+    return "Find the exact package ID in the install records with `openclaw plugins registry --json`. Run `openclaw plugins uninstall --dry-run --` followed by the ID as one shell-quoted argument. Review the preview before removing it.";
   }
   return `If untrusted, run \`openclaw plugins uninstall ${id} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`;
 }
 
 export async function collectPluginsCodeSafetyFindings(params: {
   cfg?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
   const { roots, pluginInstalls } = await listInstalledPluginDirs({
+    env: params.env,
     stateDir: params.stateDir,
     onReadError: (err) => {
       findings.push({
@@ -184,16 +186,23 @@ export async function collectPluginsCodeSafetyFindings(params: {
   });
 
   const ownership = [...roots.values()].some((entry) => entry.recorded)
-    ? createInstalledPluginOwnershipResolver({
-        ...loadPluginRegistrySnapshot({
-          config: params.cfg,
-          stateDir: params.stateDir,
-          workspaceDir: params.workspaceDir,
-        }),
-        installRecords: pluginInstalls,
-      })
+    ? createInstalledPluginOwnershipResolver(
+        {
+          ...loadPluginRegistrySnapshot({
+            env: params.env,
+            config: params.cfg,
+            stateDir: params.stateDir,
+            workspaceDir: params.workspaceDir,
+          }),
+          installRecords: pluginInstalls,
+        },
+        params.env,
+      )
     : undefined;
-  const conflicts = collectDuplicateInstallRecordOwners({ installRecords: pluginInstalls });
+  const conflicts = collectDuplicateInstallRecordOwners(
+    { installRecords: pluginInstalls },
+    params.env,
+  );
   for (const [pluginPath, { id, recorded }] of roots) {
     const pluginName = recorded && conflicts.has(id) ? pluginPath : id;
     const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;

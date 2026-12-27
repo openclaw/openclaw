@@ -195,6 +195,33 @@ describe("security audit install metadata findings", () => {
     },
   );
 
+  it("separates copied warnings from external roots in the selected home", async () => {
+    const stateDir = await makeTmpDir("selected-state");
+    const home = await makeTmpDir("selected-home");
+    const env = {
+      HOME: home,
+      OPENCLAW_HOME: home,
+      USERPROFILE: home,
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const extensions = path.join(stateDir, "extensions");
+    const linked = path.join(home, "plugins", "selected-demo");
+    await fs.mkdir(path.join(extensions, "copied"), { recursive: true });
+    await fs.mkdir(linked, { recursive: true });
+    await fs.writeFile(path.join(linked, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "selected-demo": { source: "path", sourcePath: "~/plugins/selected-demo" },
+    });
+    const params = { cfg: {}, stateDir, env, workspaceDir: path.join(home, "workspace") };
+    const warnings = (await collectPluginsTrustFindings(params)).filter(
+      (item) => item.checkId === "plugins.extensions_no_allowlist",
+    );
+    expect(warnings).toHaveLength(2);
+    expect(warnings.filter((item) => item.detail.includes(`under ${extensions}`))).toHaveLength(1);
+    const deep = await collectPluginsCodeSafetyFindings(params);
+    expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain("selected-demo");
+  });
+
   it("checks allowed runtime entries but scans the package once by install owner", async () => {
     const stateDir = await makeTmpDir("package");
     const root = await makeTmpDir("external-pack");
@@ -369,7 +396,7 @@ describe("security audit install metadata findings", () => {
         expect(advice).toContain("plugins uninstall --dry-run --");
       }
       expect(advice).toContain(
-        id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins list",
+        id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins registry --json",
       );
     },
   );

@@ -19,6 +19,7 @@ function shouldIgnoreInstalledPluginDirName(name: string): boolean {
 }
 
 export async function listInstalledPluginDirs(params: {
+  env?: NodeJS.ProcessEnv;
   stateDir: string;
   onReadError?: (error: unknown) => void;
 }) {
@@ -32,6 +33,7 @@ export async function listInstalledPluginDirs(params: {
   });
   const pluginInstalls = await loadInstalledPluginIndexInstallRecords({
     stateDir: params.stateDir,
+    env: params.env,
   });
   const roots = new Map<string, { id: string; recorded: boolean }>();
   for (const [id, record] of Object.entries(pluginInstalls)) {
@@ -40,7 +42,7 @@ export async function listInstalledPluginDirs(params: {
       continue;
     }
     try {
-      const root = await fs.realpath(resolveUserPath(location));
+      const root = await fs.realpath(resolveUserPath(location, params.env));
       if ((await fs.stat(root)).isDirectory()) {
         roots.set(root, { id, recorded: true });
       }
@@ -55,14 +57,16 @@ export async function listInstalledPluginDirs(params: {
     roots.size && entries.length
       ? await fs.realpath(extensionsDir).catch(() => extensionsDir)
       : extensionsDir;
+  let extensionCount = 0;
   for (const entry of entries) {
     if (!entry.isDirectory() || shouldIgnoreInstalledPluginDirName(entry.name)) {
       continue;
     }
+    extensionCount++;
     const root = path.join(base, entry.name);
     if (!roots.has(root)) {
       roots.set(root, { id: entry.name, recorded: false });
     }
   }
-  return { roots, pluginInstalls };
+  return { roots, pluginInstalls, extensionsDir, extensionCount };
 }
