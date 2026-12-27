@@ -127,7 +127,14 @@ it("keeps a still copy of the preview in place until the live chat reports its t
   const root = document.body.appendChild(document.createElement("div"));
   root.style.cssText = "position: absolute; left: 10px; top: 20px; width: 300px; height: 400px";
   root.innerHTML =
-    '<div class="chat saved-chat-preview" data-saved-chat-preview=""><div class="chat-thread" role="log">Remembered transcript</div></div><textarea id="openclaw-boot-composer"></textarea>';
+    '<div class="chat saved-chat-preview" data-saved-chat-preview=""><div class="chat-thread" role="log" style="height: 100px; overflow: auto"><div style="height: 500px">Remembered transcript</div></div></div><textarea id="openclaw-boot-composer" placeholder="Message..."></textarea>';
+  const thread = root.querySelector(".chat-thread");
+  const field = root.querySelector("textarea");
+  if (!thread || !field) {
+    throw new Error("preview fixture incomplete");
+  }
+  thread.scrollTop = 400;
+  field.value = "A reply to the saved chat";
   holdUntilChatDrawn(root);
   root.remove();
   const copy = [...document.body.children].find((element) =>
@@ -146,6 +153,11 @@ it("keeps a still copy of the preview in place until the live chat reports its t
   expect(held.inert).toBe(true);
   expect(held.getAttribute("aria-hidden")).toBe("true");
   expect(document.getElementById("openclaw-boot-composer")).toBeNull();
+  expect(held.querySelector(".chat-thread")?.scrollTop).toBe(400);
+  expect(held.querySelector("textarea")).toMatchObject({
+    value: "A reply to the saved chat",
+    placeholder: "Message...",
+  });
   expect(document.querySelector("[data-saved-chat-preview], [role=log]")).toBeNull();
   document.dispatchEvent(new Event(ROUTE_TRANSCRIPT_DRAWN_EVENT));
   expect(held.isConnected).toBe(false);

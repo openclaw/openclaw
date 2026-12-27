@@ -27,9 +27,19 @@ export function holdUntilChatDrawn(root: HTMLElement) {
   if (!(copy instanceof HTMLElement)) {
     return;
   }
-  for (const field of Array.from(copy.getElementsByTagName("textarea"))) {
-    field.remove();
-  }
+  const originals = root.querySelectorAll("*");
+  const copies = copy.querySelectorAll("*");
+  const scrolled: Array<[Element, Element]> = [];
+  originals.forEach((original, index) => {
+    const twin = copies[index];
+    if (original.scrollTop || original.scrollLeft) {
+      scrolled.push([original, twin]);
+    }
+    if (original instanceof HTMLTextAreaElement && twin instanceof HTMLTextAreaElement) {
+      twin.removeAttribute("id");
+      twin.value = original.value;
+    }
+  });
   for (const log of copy.getElementsByClassName("chat-thread")) {
     log.removeAttribute("role");
   }
@@ -50,6 +60,10 @@ export function holdUntilChatDrawn(root: HTMLElement) {
     background: getComputedStyle(document.body).backgroundColor,
   });
   document.body.append(copy);
+  for (const [original, twin] of scrolled) {
+    twin.scrollTop = original.scrollTop;
+    twin.scrollLeft = original.scrollLeft;
+  }
   const release = () => {
     stopDrawn();
     clearTimeout(limit);
