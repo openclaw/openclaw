@@ -245,16 +245,16 @@ class ChatControllerStreamReplayTest {
         fun refresh(
           saved: String,
           tail: String,
-          source: Int? = 1,
+          source: Int? = 2,
         ) {
           gateway.respondWith(
             "chat.history",
             """{"sessionId":"session-concurrent","olderCursor":"older","inFlightRun":{"runId":"first","textFromMessage":$source,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
               {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
-              {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":${saved == preview}},"content":[
+              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002},
+              {"role":"assistant","runId":"first","timestamp":1003,"__openclaw":{"truncated":${saved == preview}},"content":[
                 {"type":"text","text":${JsonPrimitive(saved)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
-              ]},
-              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+              ]}
             ]}""",
           )
           controller.refresh()
@@ -266,16 +266,27 @@ class ChatControllerStreamReplayTest {
             .notes
             .getValue("edit-1")
             .message.id
-        controller.onDisconnected("link lost")
-        gateway.respondWith(
-          "chat.history",
-          """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"first","text":${JsonPrimitive("$full\n\nHalfway.")}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
-            {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
-            {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
-          ]}""",
-        )
-        controller.onGatewayConnected()
-        runCurrent()
+
+        fun reconnect(
+          id: String,
+          text: String,
+        ) {
+          controller.onDisconnected("link lost")
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"$id","text":${JsonPrimitive(text)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+              {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+            ]}""",
+          )
+          controller.onGatewayConnected()
+          runCurrent()
+        }
+        reconnect("followup", "Other run.")
+        assertEquals(listOf("first", full, "followup", "Other run."), visible())
+        assistant("$full\n\nHalfway.")
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        reconnect("first", "$full\n\nHalfway.")
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
         assertEquals(
           noteId,
