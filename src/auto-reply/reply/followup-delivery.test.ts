@@ -474,6 +474,97 @@ describe("resolveFollowupDeliveryDecision", () => {
   );
 
   it.each([
+    {
+      name: "a silent yield in full mode",
+      mode: "full" as const,
+      meta: { durationMs: 0, yielded: true as const },
+      payloads: [] as ReplyPayload[],
+      expectSilent: true,
+    },
+    {
+      name: "a silent continuation in tokens mode",
+      mode: "tokens" as const,
+      meta: { durationMs: 0, continuationPending: true as const },
+      payloads: [] as ReplyPayload[],
+      expectSilent: true,
+    },
+    {
+      name: "a yielded turn with an explicit acknowledgment",
+      mode: "tokens" as const,
+      meta: { durationMs: 0, yielded: true as const, yieldAcknowledgment: "Still checking." },
+      payloads: [] as ReplyPayload[],
+      expectSilent: false,
+      expectedPayloads: [{ text: "Still checking.\nUsage: 1.2k in / 40 out" }],
+    },
+    {
+      name: "a media-only queued reply",
+      mode: "tokens" as const,
+      meta: { durationMs: 0 },
+      payloads: [{ mediaUrl: "https://example.invalid/chart.png" }],
+      expectSilent: false,
+      expectedPayloads: [
+        { mediaUrl: "https://example.invalid/chart.png" },
+        { text: "Usage: 1.2k in / 40 out", isStatusNotice: true },
+      ],
+    },
+    {
+      name: "a completed automatic reply deduplicated against a message-tool send",
+      mode: "tokens" as const,
+      meta: { durationMs: 0 },
+      finalText: "Done",
+      dedupedMessageToolText: "Done",
+      payloads: [{ text: "Done" }] as ReplyPayload[],
+      expectSilent: false,
+      expectedPayloads: [{ text: "Usage: 1.2k in / 40 out", isStatusNotice: true }],
+    },
+  ])(
+    "skips queued usage footers only on empty pending turns: $name",
+    async ({
+      mode,
+      meta,
+      finalText,
+      dedupedMessageToolText,
+      payloads,
+      expectSilent,
+      expectedPayloads,
+    }) => {
+      const turn = createTurn({ config: { messages: { responseUsage: mode } } });
+      turn.queued.run.terminalReplyExpectation = "required";
+      const execution = createSettledExecution(finalText);
+      execution.outcome.result.meta = { ...execution.outcome.result.meta, ...meta };
+      if (meta.continuationPending) {
+        execution.outcome.result.messagingToolSentTargets = [progressTarget];
+      }
+      if (dedupedMessageToolText) {
+        execution.outcome.result.messagingToolSentTexts = [dedupedMessageToolText];
+        execution.outcome.result.messagingToolSentTargets = [
+          { ...sourceReplyTarget, text: dedupedMessageToolText, sourceReplyFinal: false },
+        ];
+      }
+      const usage = { input: 1200, output: 40, total: 1240 };
+      const preparePricing = vi.fn(async () => ({
+        resolve: () => undefined,
+        fingerprint: () => "unpriced-followup-fixture",
+      }));
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(payloads, {
+          usage,
+          preparePricing,
+          replyUsageState: { provider: "anthropic", model: "claude", usage },
+        }),
+      );
+      if (expectSilent) {
+        expect(decision).toEqual(silent);
+        expect(preparePricing).not.toHaveBeenCalled();
+      } else {
+        expect(decision).toMatchObject({ kind: "deliver", payloads: expectedPayloads });
+      }
+    },
+  );
+
+  it.each([
     { expectation: "required", providerStarted: true },
     { expectation: "result-required", providerStarted: true },
     { expectation: "result-required", providerStarted: false },
