@@ -6,6 +6,7 @@ import type {
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
+import type { AgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -141,6 +142,7 @@ export type AgentTurnParams = ReplyAgentTurnContext & {
   activeSessionStore?: Record<string, SessionEntry>;
   replyMediaContext?: ReplyMediaContext;
   onCompactionNoticePayload?: (payload: ReplyPayload) => Promise<void> | void;
+  onExecutionOutcome?: (outcome: AgentRunTerminalOutcome) => void;
 };
 
 export type EmbeddedAgentRunResult = Awaited<ReturnType<typeof runEmbeddedAgent>>;

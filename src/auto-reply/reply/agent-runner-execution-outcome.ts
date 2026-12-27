@@ -36,26 +36,44 @@ import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
 
+async function reportSettledVisibleWorkSessions(
+  params: AgentTurnParams,
+  result: AgentTurnExecutionResult,
+): Promise<void> {
+  if (result.outcome.kind !== "settled" || !params.opts?.onVisibleWorkSessions) {
+    return;
+  }
+  const sessions = new Map<string, VisibleWorkSession>();
+  for (const spawn of result.outcome.result.acceptedSessionSpawns ?? []) {
+    if (spawn.sessionUrl && !sessions.has(spawn.childSessionKey)) {
+      sessions.set(spawn.childSessionKey, {
+        sessionKey: spawn.childSessionKey,
+        url: spawn.sessionUrl,
+        ...(spawn.publicRead === true ? { publicRead: true } : {}),
+        ...(spawn.label ? { label: spawn.label } : {}),
+      });
+    }
+  }
+  if (sessions.size > 0) {
+    await params.opts.onVisibleWorkSessions([...sessions.values()]);
+  }
+}
+
+function toAgentRunTerminalOutcome(
+  executionStatus: ReturnType<typeof resolveAgentTurnExecutionStatus>,
+): "completed" | "aborted" | "failed" {
+  return executionStatus === "ok"
+    ? "completed"
+    : executionStatus === "cancelled"
+      ? "aborted"
+      : "failed";
+}
+
 async function recordAgentTurnExecutionOutcome(
   params: AgentTurnParams,
   result: AgentTurnExecutionResult | undefined,
+  options?: { threw?: boolean },
 ): Promise<void> {
-  if (result?.outcome.kind === "settled" && params.opts?.onVisibleWorkSessions) {
-    const sessions = new Map<string, VisibleWorkSession>();
-    for (const spawn of result.outcome.result.acceptedSessionSpawns ?? []) {
-      if (spawn.sessionUrl && !sessions.has(spawn.childSessionKey)) {
-        sessions.set(spawn.childSessionKey, {
-          sessionKey: spawn.childSessionKey,
-          url: spawn.sessionUrl,
-          ...(spawn.publicRead === true ? { publicRead: true } : {}),
-          ...(spawn.label ? { label: spawn.label } : {}),
-        });
-      }
-    }
-    if (sessions.size > 0) {
-      await params.opts.onVisibleWorkSessions([...sessions.values()]);
-    }
-  }
   const executionStatus = resolveAgentTurnExecutionStatus(result?.outcome);
   if (
     !(
@@ -63,12 +81,9 @@ async function recordAgentTurnExecutionOutcome(
       resolveReplyOperationRunState(params.opts)?.replyCompletion?.outcome === "pending"
     )
   ) {
+    const reportedOutcome = toAgentRunTerminalOutcome(executionStatus);
     params.opts?.onAgentRunTerminalOutcome?.(
-      executionStatus === "ok"
-        ? "completed"
-        : executionStatus === "cancelled"
-          ? "aborted"
-          : "failed",
+      options?.threw && reportedOutcome === "completed" ? "failed" : reportedOutcome,
     );
   }
   const sourceReplyDeliveryMode =
@@ -263,7 +278,9 @@ export async function runAgentTurnWithOutcome(
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
   let completeLateExec: (() => Promise<void>) | undefined;
-  let terminalRecorded = false;
+  let executionResult: AgentTurnExecutionResult | undefined;
+  let outcomeRecorded = false;
+  let eventTerminalRecorded = false;
   try {
     if (eventExecution) {
       eventExecution.assertCurrent?.();
@@ -337,6 +354,10 @@ export async function runAgentTurnWithOutcome(
           },
           run,
         );
+        executionResult = turnResult;
+        params.onExecutionOutcome?.(
+          toAgentRunTerminalOutcome(resolveAgentTurnExecutionStatus(turnResult.outcome)),
+        );
         const owners = captureCurrentExecRequestOwners();
         if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
           setExecRequestOwnersUnansweredUserReply(owners, false);
@@ -368,14 +389,20 @@ export async function runAgentTurnWithOutcome(
       }
     }
     await sourceContinuation?.settle(result);
+    await reportSettledVisibleWorkSessions(params, result);
+    outcomeRecorded = true;
     await recordAgentTurnExecutionOutcome(params, result);
-    terminalRecorded = true;
+    eventTerminalRecorded = true;
     await recordSessionEventTerminalOutcome(eventExecution, runId, result, params.replyOperation);
     return result;
   } catch (error) {
     eventExecution?.onFailed?.(error);
-    if (!terminalRecorded) {
-      await recordAgentTurnExecutionOutcome(params, undefined);
+    if (!outcomeRecorded) {
+      outcomeRecorded = true;
+      await recordAgentTurnExecutionOutcome(params, executionResult, { threw: true });
+    }
+    if (!eventTerminalRecorded) {
+      eventTerminalRecorded = true;
       await recordSessionEventTerminalOutcome(
         eventExecution,
         runId,

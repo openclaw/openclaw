@@ -37,6 +37,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import type { TemplateContext } from "../templating.js";
+import { runAgentTurnWithOutcome } from "./agent-runner-execution-outcome.js";
 import type * as AgentRunnerExecution from "./agent-runner-execution.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
@@ -126,6 +127,7 @@ async function createStalledRun(
     sourceReplyDeliveryMode?: FollowupRun["run"]["sourceReplyDeliveryMode"];
     onObservedReplyDelivery?: () => Promise<void>;
     onAgentRunTerminalOutcome?: (outcome: string) => void;
+    onVisibleWorkSessions?: () => Promise<void>;
     resolveReplyDelivery?: () => Promise<"delivered" | "missing" | "pending">;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
   } = {},
@@ -183,6 +185,7 @@ async function createStalledRun(
         [REPLY_OPERATION_RUN_STATE]: runState,
         onObservedReplyDelivery: options.onObservedReplyDelivery,
         onAgentRunTerminalOutcome: options.onAgentRunTerminalOutcome,
+        onVisibleWorkSessions: options.onVisibleWorkSessions,
         resolveReplyDelivery: options.resolveReplyDelivery,
       },
       sessionCtx: {
@@ -256,15 +259,22 @@ function createSettledTurnResult(
   runId: string,
   result: {
     payloads: Array<{ text: string }>;
-    meta: Record<string, never>;
+    meta: { durationMs: number };
+    acceptedSessionSpawns?: Array<{
+      runId: string;
+      childSessionKey: string;
+      sessionUrl?: string;
+      label?: string;
+    }>;
     sourceReplyDeliveryState?: "delivered";
-  } = { payloads: [], meta: {} },
+  } = { payloads: [], meta: { durationMs: 0 } },
+  status: "ok" | "failed" = "ok",
 ) {
   return {
     runId,
     outcome: {
       kind: "settled" as const,
-      status: "ok" as const,
+      status,
       result,
       resolved: { provider: "anthropic", model: "claude" },
       fallback: { exhausted: false, attempts: [] },
@@ -312,11 +322,15 @@ describe("runReplyAgent stalled turn continuation", () => {
       const cleanup = createDeferred();
       const firstCleanup = createDeferred();
       const finalizationReached = createDeferred();
-      const onObservedReplyDelivery = vi.fn(() =>
-        steered && onObservedReplyDelivery.mock.calls.length === 1
-          ? firstCleanup.promise
-          : cleanup.promise,
-      );
+      const events: string[] = [];
+      const onObservedReplyDelivery = vi.fn(async () => {
+        if (steered && onObservedReplyDelivery.mock.calls.length === 1) {
+          await firstCleanup.promise;
+          return;
+        }
+        await cleanup.promise;
+        events.push("observer-settled");
+      });
       executeAgentTurnMock.mockImplementationOnce(
         async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
           replyOperation?.markSourceReplyDelivered();
@@ -337,17 +351,31 @@ describe("runReplyAgent stalled turn continuation", () => {
         },
       });
       try {
-        await finalizationReached.promise;
+        await awaitGateBeforeSettlement(
+          finalizationReached.promise,
+          run,
+          "run settled before finalization reached delivery observation",
+        );
         expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
         let settled = false;
-        void run.then(() => {
-          settled = true;
-        });
-        await nextEventLoopTurn();
+        const runDone = run.then(
+          (value) => {
+            settled = true;
+            events.push("run-settled");
+            return value;
+          },
+          (error: unknown) => {
+            settled = true;
+            events.push("run-rejected");
+            throw error;
+          },
+        );
         await nextEventLoopTurn();
         expect(settled).toBe(false);
+        expect(events).toEqual([]);
         cleanup.resolve();
-        await expect(run).resolves.toBeUndefined();
+        await expect(runDone).resolves.toBeUndefined();
+        expect(events).toEqual(["observer-settled", "run-settled"]);
         expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
       } finally {
         firstCleanup.resolve();
@@ -380,7 +408,7 @@ describe("runReplyAgent stalled turn continuation", () => {
             opts?.onAgentRunTerminalOutcome?.("completed");
             return createSettledTurnResult("delivered-run", {
               payloads: [],
-              meta: {},
+              meta: { durationMs: 0 },
               sourceReplyDeliveryState: "delivered",
             });
           }
@@ -487,6 +515,7 @@ describe("runReplyAgent stalled turn continuation", () => {
       expect(onObservedReplyDelivery).toHaveBeenCalledTimes(2);
     } finally {
       operation.complete();
+      await operation.ownerSettlement;
     }
   });
 
@@ -507,7 +536,7 @@ describe("runReplyAgent stalled turn continuation", () => {
       .mockImplementationOnce(async () =>
         createSettledTurnResult("queued-followup-run", {
           payloads: [{ text: "Follow-up answer" }],
-          meta: {},
+          meta: { durationMs: 0 },
         }),
       );
     const stalled = await createStalledRun({
@@ -528,6 +557,98 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(mocks.routeReply).toHaveBeenCalledOnce();
     expect(onObservedReplyDelivery).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { label: "a completed turn with visible child work", mode: "settled-ok", expectNotice: false },
+    {
+      label: "a settled failed turn with visible child work",
+      mode: "settled-failed",
+      expectNotice: true,
+    },
+    { label: "a turn that throws before settling", mode: "throws", expectNotice: true },
+  ] as const)(
+    "preserves the settled run outcome when onVisibleWorkSessions rejects for $label",
+    async ({ mode, expectNotice }) => {
+      const bookkeepingError = new Error("visible work session persistence failed");
+      const runError = new Error("provider crashed");
+      const onVisibleWorkSessions = vi.fn().mockRejectedValue(bookkeepingError);
+      const onObservedReplyDelivery = vi.fn().mockResolvedValue(undefined);
+      const onAgentRunTerminalOutcome = vi.fn();
+      const internalEventExecution = {
+        onStarted: vi.fn(),
+        onFailed: vi.fn(),
+        onTerminal: vi.fn(),
+      };
+      executeAgentTurnMock.mockImplementationOnce(
+        async (params: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          const eventParams = {
+            ...params,
+            followupRun: {
+              ...params.followupRun,
+              run: { ...params.followupRun.run, internalEventExecution },
+            },
+          };
+          return await runAgentTurnWithOutcome(eventParams, "delivered-run", async () => {
+            params.replyOperation?.markSourceReplyDelivered();
+            if (mode === "throws") {
+              throw runError;
+            }
+            return createSettledTurnResult(
+              "delivered-run",
+              {
+                payloads: [],
+                meta: { durationMs: 0 },
+                acceptedSessionSpawns: [
+                  {
+                    runId: "child-run",
+                    childSessionKey: "agent:main:subagent:child",
+                    sessionUrl: "https://example.test/chat/child",
+                    label: "Review",
+                  },
+                ],
+                sourceReplyDeliveryState: "delivered",
+              },
+              mode === "settled-failed" ? "failed" : "ok",
+            );
+          });
+        },
+      );
+      const { operation, run } = await createStalledRun({
+        onVisibleWorkSessions,
+        onObservedReplyDelivery,
+        onAgentRunTerminalOutcome,
+      });
+      try {
+        if (expectNotice) {
+          await expect(run).resolves.toMatchObject({
+            isError: true,
+            text: expect.stringContaining("OpenClaw couldn’t finish this reply."),
+          });
+          expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+        } else {
+          await expect(run).resolves.toBeUndefined();
+          expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+        }
+        const expectedError = mode === "throws" ? runError : bookkeepingError;
+        expect(onVisibleWorkSessions).toHaveBeenCalledTimes(mode === "throws" ? 0 : 1);
+        expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
+        expect(internalEventExecution.onFailed).toHaveBeenCalledExactlyOnceWith(expectedError);
+        expect(internalEventExecution.onTerminal).toHaveBeenCalledExactlyOnceWith(
+          "delivered-run",
+          "failed",
+          undefined,
+        );
+        expect(operation.result).toMatchObject({
+          kind: "failed",
+          code: "run_failed",
+          cause: expectedError,
+        });
+      } finally {
+        operation.complete();
+        await operation.ownerSettlement;
+      }
+    },
+  );
 
   it.each([
     ["settlement failed", "OpenClaw couldn’t finish this reply."],

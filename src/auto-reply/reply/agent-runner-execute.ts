@@ -144,6 +144,7 @@ export async function executePreparedReplyAgentRun(
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
+  let executionOutcome: AgentRunTerminalOutcome | undefined;
   const executionOpts = {
     ...context.opts,
     ...(context.observeReplyDelivery
@@ -170,9 +171,12 @@ export async function executePreparedReplyAgentRun(
     return await executePreparedReplyAgentRunWithCompletion(
       { ...context, activitySummaryCompletion },
       executionOpts,
+      (outcome) => {
+        executionOutcome = outcome;
+      },
     );
   } catch (error) {
-    if (terminalOutcome === "failed") {
+    if ((executionOutcome ?? terminalOutcome) === "failed") {
       context.replyOperation.fail("run_failed", error);
     } else if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
@@ -189,6 +193,7 @@ export async function executePreparedReplyAgentRun(
 async function executePreparedReplyAgentRunWithCompletion(
   context: ExecutePreparedReplyAgentRunInput,
   executionOpts: ExecutePreparedReplyAgentRunInput["opts"],
+  onExecutionOutcome: (outcome: AgentRunTerminalOutcome) => void,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const {
     activeSessionStore,
@@ -287,6 +292,7 @@ async function executePreparedReplyAgentRunWithCompletion(
           executeAgentTurn({
             ...context,
             opts: executionOpts,
+            onExecutionOutcome,
             resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
             replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
           }),
