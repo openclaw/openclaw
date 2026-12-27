@@ -114,8 +114,7 @@ Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the
 </ParamField>
 
 <ParamField path="secretProxy" type="boolean" default="true">
-Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy). Offered only
-on the Gateway host while the proxy is on and `secrets.egressProxy.allowedHosts` is not set.
+Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 </ParamField>
 
 ## Behavior
