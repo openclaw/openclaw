@@ -23,6 +23,7 @@ import type {
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 import { requestCloudWorkerStop } from "./cloud-worker-stop.runtime.ts";
+import { isSameCloudWorkerStopTarget } from "./cloud-worker-stop.ts";
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
 import {
@@ -538,6 +539,14 @@ export async function stopCloudWorker(
     return;
   }
   if (!requireSessionMutationAccess(deps, scope, stopAction)) {
+    return;
+  }
+  const current = scope.sessions.state.result?.sessions.find((row) => row.key === session.key);
+  if (stopAction.discardsUnsaved && !isSameCloudWorkerStopTarget(stopAction, current?.placement)) {
+    deps.sessionData.publishSessionMutationError(
+      scope,
+      t("sessionsView.stopCloudWorkerStale", { session: session.label }),
+    );
     return;
   }
   try {

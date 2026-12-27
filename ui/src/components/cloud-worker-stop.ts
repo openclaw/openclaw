@@ -13,6 +13,7 @@ export type CloudWorkerStopAction = {
   blocksActiveRun: boolean;
   copyKey: ReturnType<typeof sessionStopCopyKey>;
   discardsUnsaved?: boolean;
+  target?: string;
 };
 
 export function resolveCloudWorkerStopAction(
@@ -31,5 +32,13 @@ export function resolveCloudWorkerStopAction(
     blocksActiveRun: placement.state === "active",
     copyKey: sessionStopCopyKey(placement),
     discardsUnsaved: placement.state === "active" && placement.runner?.kind === "device",
+    target: `${placement.generation}:${"environmentId" in placement ? placement.environmentId : ""}`,
   };
+}
+
+export function isSameCloudWorkerStopTarget(
+  confirmed: CloudWorkerStopAction,
+  current: GatewaySessionRow["placement"],
+): boolean {
+  return resolveCloudWorkerStopAction(current)?.target === confirmed.target;
 }

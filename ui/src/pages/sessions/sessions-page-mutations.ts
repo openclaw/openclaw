@@ -2,7 +2,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
-import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
+import {
+  isSameCloudWorkerStopTarget,
+  resolveCloudWorkerStopAction,
+} from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
   confirmWithBoundAutomations,
@@ -382,6 +385,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       mutationAccessError(scope, stopAction)
     ) {
       return;
+    }
+    const current = state.result?.sessions.find((entry) => entry.key === row.key);
+    if (
+      stopAction.discardsUnsaved &&
+      !isSameCloudWorkerStopTarget(stopAction, current?.placement)
+    ) {
+      return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
     }
     return sessionMutations.run(scope, async () => {
       const agentId = resolveUiSessionRowAgentId(row, sessionPathAgentId(row.key, scope.context));
