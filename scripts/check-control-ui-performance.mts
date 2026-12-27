@@ -53,9 +53,11 @@ const controlUiPerformanceBudgets = {
   // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
   // Side chat pane opens while its fork is created: +839 B gzip, measured on the PR head over base ddedaaa8.
   // Separate start-up records for shared-token tabs (#232991): +177 B gzip, measured on the PR head over main 514b6a24, which had no overage.
-  // Read-only saved-chat preview for short chat links before the Gateway names the chat: +912 B gzip, measured on the PR head over main 7889f2bd (1,364,096 B); main itself was already 338 B over its own 1,363,758 B limit, so the limit is main's measured size plus this PR's share.
-  chatBootJsGzipBytes: 1_365_008,
-  newBootJsGzipBytes: 831_030,
+  // New Notifications since the last visit: +1,290 B gzip, measured on the PR head over main 017fc930 (head 1,364,713 B), including 172 B for the list of kinds a visit marks seen; the badge must be right on first paint, and the seen-state module loads after boot.
+  // Read-only saved-chat preview for short chat links before the Gateway names the chat: SHARE_PLACEHOLDER
+  chatBootJsGzipBytes: 1_363_758 + 1_290 + 912,
+  // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
+  newBootJsGzipBytes: 831_030 + 1_017,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
   startupCssGzipBytes: 50 * KIB,
@@ -63,7 +65,8 @@ const controlUiPerformanceBudgets = {
   largestCssGzipBytes: 58_315,
   // Vyctor approved the Activity home and person profile (2026-12-11): on main
   // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
-  totalCssGzipBytes: 355_646,
+  // New Notifications row dots: +78 B gzip on the PR head over main 044e0190 (head 356,229 B), which left 8 B below the ceiling; raised by the 70 B over.
+  totalCssGzipBytes: 355_717,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;

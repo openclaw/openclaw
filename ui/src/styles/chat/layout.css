@@ -620,7 +620,7 @@ openclaw-pending-session-create {
 
 @property --chat-follow-offset {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
   initial-value: 0px;
 }
 

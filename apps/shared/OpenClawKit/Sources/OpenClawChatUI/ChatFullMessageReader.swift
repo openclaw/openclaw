@@ -65,6 +65,9 @@ struct ChatFullMessageReader: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
+                            #if os(iOS)
+                            .modifier(ChatBlockReaderPresenter())
+                            #endif
                     }
                 case let .failed(message):
                     ContentUnavailableView(
