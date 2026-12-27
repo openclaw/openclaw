@@ -30,7 +30,8 @@ the upgrade. OpenClaw creates the directory if needed. Any files already there r
 The old files stay on the computer running OpenClaw. To restore them, copy the shared files
 you need into `shared-a4d26868`. Leave the `workspace-*` directories in place.
 They hold private workspaces. Update scripts that use the old path. Older chat links may
-need to be opened from **Files** after you restore their files.
+stop working. With `workspaceAccess: "none"`, open restored files from **Files**. With `ro`,
+**Files** continues to show the agent workspace.
 
 The Gateway checks the configured Docker and Podman engines and the engines recorded for
 existing sandboxes. It waits for active work in previous shared sandboxes, then stops those
