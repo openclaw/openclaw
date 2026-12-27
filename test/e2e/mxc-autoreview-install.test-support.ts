@@ -18,7 +18,39 @@ import { loadPluginManifest, PLUGIN_MANIFEST_FILENAME } from "../../src/plugins/
 const run = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
-export async function installMxcCandidate(stateDir: string, scratch: string): Promise<void> {
+async function runInstallStage(
+  stage: "pack" | "install",
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) {
+  const start = performance.now();
+  console.info(`[mxc-autoreview] ${stage} started`);
+  try {
+    await run(process.execPath, args, {
+      cwd: repoRoot,
+      env,
+      signal,
+      maxBuffer: stage === "pack" ? 2 * 1024 * 1024 : 128_000,
+    });
+  } catch (error) {
+    const outcome = error as { code?: string | number | null; signal?: string | null };
+    const status = signal.aborted ? "reached the setup deadline" : "failed";
+    console.info(
+      `[mxc-autoreview] ${stage} ${status} after ${Math.round(performance.now() - start)} ms, code ${outcome.code ?? "none"}, signal ${outcome.signal ?? "none"}`,
+    );
+    throw error;
+  }
+  console.info(
+    `[mxc-autoreview] ${stage} exited 0 after ${Math.round(performance.now() - start)} ms`,
+  );
+}
+
+export async function installMxcCandidate(
+  stateDir: string,
+  scratch: string,
+  signal: AbortSignal,
+): Promise<void> {
   const sourceDir = path.join(repoRoot, "extensions", "mxc");
   const stagedDir = path.join(scratch, "mxc");
   const outputDir = path.join(scratch, "pack");
@@ -30,8 +62,8 @@ export async function installMxcCandidate(stateDir: string, scratch: string): Pr
     },
   });
   await fs.mkdir(outputDir);
-  await run(
-    process.execPath,
+  await runInstallStage(
+    "pack",
     [
       "--import",
       "./scripts/tsx.mjs",
@@ -39,12 +71,8 @@ export async function installMxcCandidate(stateDir: string, scratch: string): Pr
       stagedDir,
       outputDir,
     ],
-    {
-      cwd: repoRoot,
-      env: { ...process.env, OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES: "1" },
-      timeout: 150_000,
-      maxBuffer: 2 * 1024 * 1024,
-    },
+    { ...process.env, OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES: "1" },
+    signal,
   );
   const tarballName = `openclaw-mxc-sandbox-${mxcPackage.version}.tgz`;
   assert.deepEqual(await fs.readdir(outputDir), [tarballName]);
@@ -74,8 +102,8 @@ export async function installMxcCandidate(stateDir: string, scratch: string): Pr
     digest.update(chunk);
   }
   const integrity = `sha512-${digest.digest("base64")}`;
-  await run(
-    process.execPath,
+  await runInstallStage(
+    "install",
     [
       "openclaw.mjs",
       "plugins",
@@ -85,16 +113,13 @@ export async function installMxcCandidate(stateDir: string, scratch: string): Pr
       `npm-pack:${archive}`,
     ],
     {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-      },
-      timeout: 90_000,
-      maxBuffer: 128_000,
+      ...process.env,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
     },
+    signal,
   );
+  const readbackStart = performance.now();
   const record = (await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir }))?.mxc;
   assert.ok(record?.installPath, "Missing managed MXC installation");
   assert.equal(record.source, "npm");
@@ -124,4 +149,8 @@ export async function installMxcCandidate(stateDir: string, scratch: string): Pr
   };
   assert.equal(sdk.name, "@microsoft/mxc-sdk");
   assert.equal(sdk.version, mxcPackage.dependencies["@microsoft/mxc-sdk"]);
+  signal.throwIfAborted();
+  console.info(
+    `[mxc-autoreview] managed install receipt, archive integrity, capability consent and installed SDK verified in ${Math.round(performance.now() - readbackStart)} ms`,
+  );
 }

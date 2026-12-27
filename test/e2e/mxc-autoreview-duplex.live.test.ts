@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
@@ -32,18 +32,79 @@ const state = useSandboxRegistryState("mxc-autoreview-duplex-");
 const api = "openai-completions";
 const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
-it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true)(
+const enabled = parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true;
+const installBudgetMs = 420_000;
+let prepared: {
+  external: string;
+  workspace: string;
+  provider: ReturnType<typeof buildFakeProvider>;
+  server: ReturnType<typeof createServer>;
+};
+
+beforeEach(async () => {
+  if (!enabled) {
+    return;
+  }
+  expect(process.platform).toBe("win32");
+  if (!externalSkill || !path.isAbsolute(externalSkill)) {
+    throw new Error(
+      "Set OPENCLAW_E2E_AUTOREVIEW_SKILL to the absolute exported Windows skill directory.",
+    );
+  }
+  const signal = AbortSignal.timeout(installBudgetMs);
+  const external = await fs.realpath(externalSkill);
+  const workspace = path.join(state.root, "agent");
+  const unexpectedRequest = vi.fn((_request: IncomingMessage, response: ServerResponse) => {
+    response.writeHead(503).end("Reviewer is not admitted during installation.");
+  });
+  const server = createServer(unexpectedRequest);
+  const origin = await listenLoopback(server);
+  try {
+    const provider = buildFakeProvider(api, origin);
+    const initialConfig = createConfig(sandboxConfig(state.root), {
+      agents: {
+        defaults: {
+          workspace,
+          skipBootstrap: true,
+          model: { primary: provider.modelRef },
+          models: {
+            [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
+            [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
+          },
+        },
+      },
+      update: { checkOnStart: false },
+      skills: { load: { watch: false } },
+      models: { providers: { [provider.providerId]: provider.config } },
+      plugins: {
+        allow: ["autoreview", "mxc"],
+        entries: {
+          autoreview: { enabled: true },
+          mxc: { enabled: true, config: { network: "none" } },
+        },
+      },
+      tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
+    });
+    const configFile = path.join(state.root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
+    await fs.writeFile(configFile, JSON.stringify(initialConfig));
+    await installMxcCandidate(state.root, state.make("mxc-release-archive-"), signal);
+    expect(unexpectedRequest).not.toHaveBeenCalled();
+    server.off("request", unexpectedRequest);
+    prepared = { external, workspace, server, provider };
+  } catch (error) {
+    await closeHttpServer(server);
+    throw error;
+  }
+  return () => closeHttpServer(server);
+}, installBudgetMs + 10_000);
+
+it.runIf(enabled)(
   "runs the installed Rust guest through Windows MXC with caller model and cancellation policy",
   async () => {
-    expect(process.platform).toBe("win32");
-    if (!externalSkill || !path.isAbsolute(externalSkill)) {
-      throw new Error(
-        "Set OPENCLAW_E2E_AUTOREVIEW_SKILL to the absolute exported Windows skill directory.",
-      );
-    }
     await using resources = new AsyncDisposableStack();
-    const workspace = path.join(state.root, "agent");
-    const external = await fs.realpath(externalSkill);
+    const { external, workspace, server, provider } = prepared;
+    const model = provider.config.models[0]!.id;
     const installed = path.join(state.root, "skills", "autoreview");
     await fs.mkdir(path.dirname(installed));
     await fs.cp(external, installed, { recursive: true, errorOnExist: true, force: false });
@@ -127,41 +188,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
         res.end("Reviewer fixture rejected this request.");
       }
     }
-    const server = createServer((req, res) => {
+    server.on("request", (req, res) => {
       void serveReview(req, res);
     });
-    const origin = await listenLoopback(server);
-    resources.defer(() => closeHttpServer(server));
-    const provider = buildFakeProvider(api, origin);
-    const model = provider.config.models[0]!.id;
-    const initialConfig = createConfig(sandboxConfig(state.root), {
-      agents: {
-        defaults: {
-          workspace,
-          skipBootstrap: true,
-          model: { primary: provider.modelRef },
-          models: {
-            [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
-            [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
-          },
-        },
-      },
-      update: { checkOnStart: false },
-      skills: { load: { watch: false } },
-      models: { providers: { [provider.providerId]: provider.config } },
-      plugins: {
-        allow: ["autoreview", "mxc"],
-        entries: {
-          autoreview: { enabled: true },
-          mxc: { enabled: true, config: { network: "none" } },
-        },
-      },
-      tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
-    });
-    const configFile = path.join(state.root, "openclaw.json");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
-    await fs.writeFile(configFile, JSON.stringify(initialConfig));
-    await installMxcCandidate(state.root, state.make("mxc-release-archive-"));
     expect(await setupMxcWorkspace(resources, state.root)).toBe(workspace);
     const snapshotConfig = await readConfigFileSnapshot();
     expect(snapshotConfig.valid).toBe(true);
