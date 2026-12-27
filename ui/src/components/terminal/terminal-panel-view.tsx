@@ -1,7 +1,8 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
@@ -103,6 +104,84 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
         )}
       </Show>
     </>
+  );
+}
+
+// oxlint-disable-next-line no-control-regex -- Ghostty paste controls from GHSA-4jxv-xgrp-5m3r.
+const UNSAFE_PASTE_CONTROLS = /[\x00\x03-\x05\x08\x0f\x11-\x13\x15-\x17\x1a-\x1c\x7f]/u;
+
+function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
+  const [readingClipboard, setReadingClipboard] = createSignal(false);
+
+  function press(key: "ArrowLeft" | "ArrowUp" | "ArrowDown" | "ArrowRight" | "Enter") {
+    props.state
+      .inputTerminal()
+      ?.element?.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, cancelable: true }));
+  }
+
+  async function paste() {
+    const terminal = props.state.inputTerminal();
+    if (!terminal) {
+      return;
+    }
+    setReadingClipboard(true);
+    const text = await navigator.clipboard?.readText?.().catch(() => undefined);
+    setReadingClipboard(false);
+    if (terminal !== props.state.inputTerminal()) {
+      return;
+    }
+    if (text === undefined) {
+      showToast({
+        severity: "warning",
+        message: window.isSecureContext
+          ? t("terminal.pasteFailed")
+          : t("terminal.pasteRequiresHttps"),
+      });
+    } else if (UNSAFE_PASTE_CONTROLS.test(text)) {
+      showToast({ severity: "warning", message: t("terminal.pasteUnsafe") });
+    } else if (text) {
+      terminal.paste(text);
+    }
+  }
+
+  return (
+    <div class="tp-touch-controls" onMouseDown={(event) => event.preventDefault()}>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorLeft")}
+        onClick={() => press("ArrowLeft")}
+      >
+        <Icon name="arrowLeft" />
+      </button>
+      <button type="button" aria-label={t("terminal.cursorUp")} onClick={() => press("ArrowUp")}>
+        <Icon name="arrowUp" />
+      </button>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorDown")}
+        onClick={() => press("ArrowDown")}
+      >
+        <Icon name="arrowDown" />
+      </button>
+      <button
+        type="button"
+        aria-label={t("terminal.cursorRight")}
+        onClick={() => press("ArrowRight")}
+      >
+        <Icon name="arrowRight" />
+      </button>
+      <button type="button" disabled={readingClipboard()} onClick={() => void paste()}>
+        {t("terminal.paste")}
+      </button>
+      <button
+        type="button"
+        aria-label={t("terminal.returnKey")}
+        disabled={readingClipboard()}
+        onClick={() => press("Enter")}
+      >
+        <Icon name="cornerDownLeft" />
+      </button>
+    </div>
   );
 }
 
@@ -363,6 +442,9 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             </Show>
           </div>
           <UploadLayer state={props.view()} />
+          <Show when={props.view().mode === "fullscreen" && props.view().inputTerminal()}>
+            <TerminalTouchControls state={props.view()} />
+          </Show>
           <Show when={props.view().embedded && !props.view().picker.open()}>
             <TerminalComposer state={props.view()} />
           </Show>

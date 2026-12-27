@@ -20,6 +20,49 @@ openclaw-terminal-panel {
   }
   .tp--fullscreen {
     inset: 0;
+    max-height: var(--shell-viewport-height, 100%);
+  }
+  .tp-touch-controls {
+    display: none;
+  }
+  @media (pointer: coarse) {
+    .tp-touch-controls {
+      display: flex;
+      flex: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 4px max(8px, var(--safe-area-right)) max(4px, var(--shell-safe-area-bottom))
+        max(8px, var(--safe-area-left));
+      border-top: 1px solid var(--border);
+    }
+    .tp-touch-controls button {
+      display: grid;
+      place-items: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 8px;
+      border: none;
+      border-radius: var(--radius-md);
+      color: var(--text);
+      background: var(--bg-hover);
+      font: inherit;
+      font-weight: 500;
+      touch-action: manipulation;
+    }
+    .tp-touch-controls button:disabled {
+      opacity: 0.5;
+    }
+    .tp-touch-controls button:active {
+      background: var(--bg-elevated);
+    }
+    .tp-touch-controls button:last-child {
+      margin-inline-start: auto;
+    }
+    .tp-touch-controls svg {
+      width: 20px;
+      height: 20px;
+    }
   }
   .tp--embedded {
     position: relative;
