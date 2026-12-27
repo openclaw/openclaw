@@ -19,18 +19,22 @@ import {
 } from "../agents/subagents/requester-final-attachment.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
+import { resolveReplyOperationRunState } from "../auto-reply/reply/reply-operation-run-state.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   captureSessionControllerSettlement,
   getCurrentSessionControllerOwner,
 } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { controlTalkAgentRun } from "../talk/agent-run-control.js";
 import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "../talk/provider-contexts.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -39,6 +43,14 @@ import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-su
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
+import { createIdleRelayProvider, makeRelayTransport } from "./talk/relay/index.test-support.js";
+import {
+  flushTalkRealtimeRelayVoiceWrites,
+  stopTalkRealtimeRelaySession,
+} from "./talk/relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { relaySessions } from "./talk/relay/state.js";
+import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
   createGatewaySuiteHarness,
@@ -577,6 +589,135 @@ it.each([
       await first;
       expect(runner.runPrompt.claimAppend()).toBe(true);
       runAuthority.release();
+    }
+  },
+);
+
+it.each(["spoken", "refused", "failed"] as const)(
+  "settles a steered follow-up only once the running task's answer reaches the voice (%s)",
+  async (mode) => {
+    await prepare({});
+    const started = createDeferredCore<string>();
+    const finish = createDeferredCore();
+    runCliAgent.mockImplementation(async (params) => {
+      started.resolve(params.runId);
+      await finish.promise;
+      if (mode === "failed") {
+        throw new Error("storage check crashed");
+      }
+      return answer("Storage check done.", "claude-cli");
+    });
+    const bridge = makeRelayTransport({
+      supportsToolResultContinuation: true,
+      supportsToolResultSuppression: false,
+      submitToolResult: vi.fn(
+        (_callId: string, _result: unknown, options?: { willContinue?: boolean }) => {
+          if (mode === "refused" && options?.willContinue) {
+            throw new Error("provider refused the update");
+          }
+        },
+      ),
+    });
+    let request: RealtimeVoiceBridgeCreateRequest | undefined;
+    const target = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
+    const { relaySessionId } = createTalkRealtimeRelaySession({
+      context,
+      connId: connectionId,
+      provider: createIdleRelayProvider((params) => {
+        request = params;
+        return bridge;
+      }),
+      providerConfig: {},
+      controlSource: "transcript",
+      forceAgentConsultOnFinalTranscript: true,
+      sessionTarget: target,
+      instructions: "Test relay",
+      tools: [],
+    });
+    const relay = { relaySessionId, connId: connectionId };
+    rememberUnifiedTalkSession(relaySessionId, {
+      kind: "realtime-relay",
+      ...relay,
+      sessionTarget: target,
+    });
+    const ask = async (callId: string, question: string) => {
+      request?.onTranscript?.("user", question, true);
+      request?.onToolCall?.({
+        itemId: callId,
+        callId,
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question },
+      });
+      await flushTalkRealtimeRelayVoiceWrites(relay);
+      return await rpc("talk.client.toolCall", {
+        sessionKey,
+        relaySessionId,
+        voiceSessionId: relaySessionId,
+        callId,
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question },
+      });
+    };
+    const submit = (callId: string, result: string) =>
+      rpc("talk.session.submitToolResult", {
+        sessionId: relaySessionId,
+        callId,
+        result: { result },
+      });
+    const sent = () =>
+      bridge.submitToolResult.mock.calls
+        .map(([callId, result, options]) => ({
+          callId,
+          text: asOptionalRecord(result)?.result ?? asOptionalRecord(result)?.status,
+          continues: options?.willContinue === true,
+        }))
+        .filter(({ text }) => text !== "working");
+    try {
+      await ask("storage", "Run the storage check");
+      const runId = await started.promise;
+      gatewayReplyMock.mockImplementationOnce(async (_ctx, options) => {
+        expectDefined(resolveReplyOperationRunState(options), "steered run state").admission = {
+          status: "accepted",
+          mode: "steer",
+        };
+        return undefined;
+      });
+      await ask("wifi", "What is the guest network called?");
+      await vi.waitFor(() =>
+        expect(
+          relaySessions.get(relaySessionId)?.activeAgentToolCalls.get("wifi")
+            ?.awaitingSteeredAnswer,
+        ).toBe(true),
+      );
+      await submit("wifi", "OpenClaw finished with no text.");
+      expect(sent()).toEqual([]);
+      if (mode !== "failed") {
+        emitAgentEvent({
+          runId,
+          stream: "item",
+          data: {
+            kind: "preamble",
+            phase: "end",
+            itemId: "answer",
+            progressText: "The guest network is Blue Pelican.",
+          },
+        });
+        await vi.waitFor(() => expect(sent()).toHaveLength(mode === "spoken" ? 2 : 1));
+      }
+      const wifi = () => sent().filter(({ callId }) => callId === "wifi");
+      expect(wifi()).toEqual(
+        mode === "spoken" ? [{ callId: "wifi", text: "already_delivered", continues: false }] : [],
+      );
+      finish.resolve();
+      await vi.waitFor(() => expect(wifi()).toHaveLength(1));
+      expect(wifi()[0]?.text).toBe(
+        mode === "failed"
+          ? "OpenClaw stopped without an answer. Details are in the chat."
+          : "already_delivered",
+      );
+    } finally {
+      finish.resolve();
+      await stopTalkRealtimeRelaySession(relay);
     }
   },
 );
