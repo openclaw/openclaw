@@ -118,7 +118,7 @@ Run with llmman 0.1.801 on 4 to 45 second English clips.
 | `llmman is not reachable`            | Start `llmman serve` or fix `baseUrl`. Behind a proxy, leave private access on. |
 | `cannot use the baseUrl`             | Rewrite it in the [address format](#address-format).                            |
 | `HTTP 404: model ... not found`      | `llmman pull` the model on that server.                                         |
-| `sent no llmman error message`       | A proxy answered. Point `baseUrl` at llmman's `/v1`.                            |
+| `sent no llmman error message`       | Check the model, and that `baseUrl` is llmman's `/v1`, not a proxy.             |
 | `HTTP 401`                           | Set `apiKey` to one of the daemon's `LLMMAN_API_KEYS`.                          |
 | `will not send audio`                | Set `apiKey` or `LLMMAN_API_KEY`, or use a loopback address.                    |
 | `Blocked ... special-use IP address` | Remove `allowPrivateNetwork: false` to use a local or LAN server.               |
