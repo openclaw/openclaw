@@ -700,7 +700,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
       break;
     }
     const outcome = removedInterval(snapshot, interval, witnesses, marker);
-    if (outcome.protection && (!interval.applied || interval.applied > released)) {
+    if (outcome.protection) {
       return outcome;
     }
     released = Math.max(released, outcome.released ?? 0);

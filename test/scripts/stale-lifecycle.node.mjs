@@ -1196,6 +1196,15 @@ describe("Barnacle maintainer handoffs", () => {
       actor: human,
     });
     assert.equal((await inspect(due)).eligibleAt, new Date(NOW + 7 * DAY).toISOString());
+    const readyRemoval = held.state.timeline.at(-1);
+    const proofRemoval = held.state.timeline.at(-2);
+    for (const cleanup of [new Date(NOW + DAY).toISOString(), RECENT]) {
+      proofRemoval.created_at = cleanup;
+      readyRemoval.actor = statusEvent(READY, RECENT).actor;
+      assert.equal((await inspect(due)).reason, "unknown-maintainer-handoff");
+      readyRemoval.actor = human;
+      assert.equal((await inspect(due)).eligibleAt, new Date(NOW + 7 * DAY).toISOString());
+    }
     current.body = proof;
     const writer = h.state.reviews.pop();
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
