@@ -13,7 +13,7 @@ import { cronScriptFailureOutcome } from "../script-failure.js";
 import { withCronStore } from "../store.worker.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
 import { createCronScriptRuntime } from "../trigger-script.js";
-import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
+import { applyJobPatch, createJob } from "./jobs.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
 import { applyJobResult, applyTriggerNoFireResult } from "./timer-outcomes.js";
@@ -83,24 +83,34 @@ describe("resolveTransientCronRetryDecision", () => {
         const runtime = createCronScriptRuntime({
           config: { agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } } },
         });
-        const job = makeJob("every");
         const ownerSessionKey = "agent:main:telegram:work:direct:123";
-        job.agentId = "main";
-        job.owner = { agentId: "main", sessionKey: ownerSessionKey, accountId: "work" };
-        job.scheduledToolPolicy = {
-          version: 1,
-          mode: "account",
-          ownerSessionKey,
-          ownerAccountId: "work",
-        };
-        job.payload = {
-          kind: "script",
-          script: 'return { notify: "done" };',
-          toolsAllow: ["read"],
-        };
-        job.delivery = { mode: "none" };
-        job.failureAlert = { after: 1 };
-        job.trigger = { script: "return { fire: false };" };
+        const job = createJob(
+          { deps: { nowMs: () => startedAt } },
+          {
+            name: "Scheduled report",
+            enabled: true,
+            agentId: "main",
+            owner: { agentId: "main", sessionKey: ownerSessionKey, accountId: "work" },
+            schedule: { kind: "every", everyMs: 60_000 },
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload:
+              source === "trigger"
+                ? { kind: "agentTurn", message: "Collect the report", toolsAllow: ["read"] }
+                : { kind: "script", script: 'return { notify: "done" };', toolsAllow: ["read"] },
+            trigger: source === "trigger" ? { script: "return { fire: false };" } : undefined,
+            delivery: { mode: "none" },
+            failureAlert: { after: 1 },
+          },
+          {
+            scheduledToolPolicy: {
+              version: 1,
+              mode: "account",
+              ownerSessionKey,
+              ownerAccountId: "work",
+            },
+          },
+        );
         const run = vi.fn<NonNullable<CronServiceDeps["runScriptJob"]>>(async (params) => {
           const result = await runtime.executePayload(params);
           if (result.kind !== "error") {
@@ -110,10 +120,7 @@ describe("resolveTransientCronRetryDecision", () => {
         });
         const notices = await executeAndApply(job, {
           admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
-          evaluateCronTrigger:
-            source === "trigger"
-              ? runtime.evaluateTrigger
-              : async () => ({ kind: "evaluated", fire: true }),
+          evaluateCronTrigger: runtime.evaluateTrigger,
           runScriptJob: run,
         });
         expect(run).toHaveBeenCalledTimes(source === "payload" ? 1 : 0);
@@ -128,18 +135,25 @@ describe("resolveTransientCronRetryDecision", () => {
         ]);
         expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
         expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
-        reconcileToolsAllowAuthority({
+        expect(job.state.failureAlertIncident?.scope).toBe(
+          source === "trigger" ? "trigger" : "run",
+        );
+        applyJobPatch(
           job,
-          previouslyUsedToolRuntime: true,
-          explicitlyMutatesToolsAllow: true,
-          scheduledToolPolicy: job.scheduledToolPolicy,
-          toolsAllowProvenance: {
-            version: 1,
-            source: "final-executable-surface",
-            callerOrigin: { kind: "external", channel: "telegram" },
+          { payload: job.payload },
+          {
+            scheduledToolPolicy: job.scheduledToolPolicy,
+            toolsAllowProvenance: {
+              version: 1,
+              source: "final-executable-surface",
+              callerOrigin: { kind: "external", channel: "telegram" },
+            },
           },
-        });
+        );
         expect(cronJobNeedsCreatorReauthorization({ job })).toBe(false);
+        if (source === "payload") {
+          return;
+        }
         const quiet = await executeAndApply(
           job,
           {
@@ -148,12 +162,8 @@ describe("resolveTransientCronRetryDecision", () => {
           startedAt + 60_000,
         );
         expect(quiet).toEqual([]);
-        expect
-          .soft(job.state.failureAlertIncident?.scope)
-          .toBe(source === "trigger" ? undefined : "run");
-        expect
-          .soft(job.state.lastFailureAlertAtMs)
-          .toBe(source === "trigger" ? undefined : endedAt);
+        expect(job.state.failureAlertIncident).toBeUndefined();
+        expect(job.state.lastFailureAlertAtMs).toBeUndefined();
         const later = await executeAndApply(
           job,
           {
@@ -165,12 +175,46 @@ describe("resolveTransientCronRetryDecision", () => {
           },
           startedAt + 120_000,
         );
-        expect(later.map((notice) => notice.kind)).toEqual(
-          source === "trigger" ? ["failure-repair"] : [],
-        );
+        expect(later.map((notice) => notice.kind)).toEqual(["failure-repair"]);
       });
     },
   );
+
+  it("keeps a failed agent run open across a quiet condition check", async () => {
+    const job = createJob(
+      { deps: { nowMs: () => startedAt } },
+      {
+        name: "Conditional report",
+        enabled: true,
+        owner: { sessionKey: "agent:main:owner" },
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        trigger: { script: "return { fire: true };" },
+        payload: { kind: "agentTurn", message: "Collect the report" },
+        delivery: { mode: "none" },
+        failureAlert: { after: 1 },
+      },
+    );
+    const run = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(async () => ({
+      status: "error",
+      error: "report failed",
+    }));
+    const check = (fire: boolean, at: number) =>
+      executeAndApply(
+        job,
+        {
+          evaluateCronTrigger: async () => ({ kind: "evaluated", fire }),
+          runIsolatedAgentJob: run,
+        },
+        at,
+      );
+    expect(await check(true, startedAt)).toMatchObject([{ kind: "failure-repair" }]);
+    expect(await check(false, startedAt + 60_000)).toEqual([]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(job.state.failureAlertIncident?.scope).toBe("run");
+    expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
+  });
 
   it.each(["at", "every"] as const)(
     "keeps the overload cause and emits a plain warning after possible writes for %s jobs",
