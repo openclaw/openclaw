@@ -35,7 +35,7 @@ const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
 const RAW_PATH_RE = /((?:config (?:change|hot|reload:)|changedPaths=).{0,9999}?)(channels[.[].*)/su;
 const CHANNEL_CONFIG_PATH_RE = new RegExp(
   String.raw`\b(channels(?:\.[\w-]+|\["(?:[^"\\\n]|\\.)+"\]))` +
-    String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:accounts|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
+    String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:${PRIVATE_MAP_SUPPORT_FIELD_RE.source.slice(1, -1)}|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
     String.raw`(?:(\.[A-Za-z][A-Za-z-]*)(?=\.[^\n]|\[)|(?=\[|\.\S|(?<=modelByChannel)\.\s))` +
     String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|Legacy|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
   "gu",

@@ -566,6 +566,10 @@ describe("diagnostic support redaction", () => {
       "channels.slack.channels.<redacted>: Legacy channel-local ACP bindings were removed; use top-level bindings[] entries.",
     ],
     [
+      "channels.slack.users.lobby.bindings.acp: Legacy channel-local ACP bindings were removed",
+      "channels.slack.users.<redacted>: Legacy channel-local ACP bindings were removed",
+    ],
+    [
       "reload refused, channels.line.groups.lobby is not allowed",
       "reload refused, channels.line.groups.<redacted>",
     ],
@@ -710,8 +714,8 @@ describe("diagnostic support redaction", () => {
     const stateDir = "/srv/privco/channels.slack.dev";
     const text = `Invalid config at ${stateDir}/openclaw.json: channels.irc.groups.lobby: invalid`;
 
-    expect(sanitizeSupportSnapshotValue({ detail: text }, { env: {}, stateDir })).toEqual({
-      detail:
+    expect(sanitizeSupportSnapshotValue({ reason: text }, { env: {}, stateDir })).toEqual({
+      reason:
         "Invalid config at $OPENCLAW_STATE_DIR/openclaw.json: channels.irc.groups.<redacted>: invalid",
     });
   });
