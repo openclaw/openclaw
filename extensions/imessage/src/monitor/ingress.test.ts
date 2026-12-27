@@ -95,7 +95,11 @@ describe("iMessage durable ingress", () => {
         abortSignal.addEventListener("abort", () => release.resolve(), { once: true });
         waiting.resolve(abortSignal);
         await release.promise;
-        await lifecycle.onCancelled?.();
+        // The failure cleanup also opens this gate. Cancelling a live claim
+        // would requeue it forever and hide the original stop timeout.
+        if (abortSignal.aborted) {
+          await lifecycle.onCancelled?.();
+        }
       },
     });
     ingress.start();
