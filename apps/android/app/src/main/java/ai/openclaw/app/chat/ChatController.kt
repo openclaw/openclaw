@@ -690,7 +690,11 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       // Keep rejected device metadata out of raw entries/cache; all native title consumers
       // share a local fallback bound to this gateway and exact session key.
+      val provisional = provisionalToolHistory() && currentSelectedSession()?.sessionId == null
       _sessions.value = entries
+      if (provisional && currentSelectedSession()?.sessionId != null) {
+        refreshCurrentHistoryBestEffort(purpose = HistoryRefreshPurpose.Transcript)
+      }
       val binding = currentCacheScope()?.let { desiredMainSessions[it.gatewayId] }
       val presented = projectLocalSessionTitles(entries, binding)
       val changed = presented != presentedSessions.value
@@ -7542,7 +7546,9 @@ class ChatController internal constructor(
 
   private fun ChatSessionEntry?.advertisesRun(runId: String): Boolean = this != null && hasActiveRun != false && runId in activeRunIds.orEmpty()
 
-  private fun awaitingToolHistory(): Boolean = historyWindow == null && _historyLoading.value
+  private fun provisionalToolHistory(): Boolean = historyWindow?.let { it.history.sessionId == null && it.history.messages.isEmpty() && it.owner == currentHistoryOwner() } == true
+
+  private fun awaitingToolHistory(): Boolean = if (historyWindow == null) _historyLoading.value else provisionalToolHistory()
 
   private fun matchesToolWindow(
     owner: ChatComposerOwner,
@@ -7640,7 +7646,7 @@ class ChatController internal constructor(
         val toolCallId = activity.toolCallId ?: activity.itemId
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveToolOwner(runId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val existing = turnToolCallsById[owner to toolCallId]
           if (existing?.isComplete == true && activity.phase != "end") return
@@ -7658,7 +7664,7 @@ class ChatController internal constructor(
 
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveToolOwner(runId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val remote = runId != null && !isLocallyOwnedRun(runId)
           if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
@@ -7835,6 +7841,8 @@ class ChatController internal constructor(
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
     }
   }
+
+  private fun liveToolOwner(runId: String?): ChatRunOwner? = if (runId == null && selectedActiveRunPresentationState.value.count > 1) null else liveRunOwner(runId)
 
   private fun liveRunOwner(runId: String?): ChatRunOwner? {
     // Older events may omit a run id. A sole pending run is attributable; a

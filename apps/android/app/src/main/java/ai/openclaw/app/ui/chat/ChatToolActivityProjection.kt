@@ -69,7 +69,7 @@ internal fun PreparedChatHistory.projectToolActivity(
   val claimCounts = if (!parallelToolRuns && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.historyScope()
-    val uniqueClaim = !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val uniqueClaim = scope == toolScope && !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
     val qualifiedKey = call.runId?.let { "$it:${call.toolCallId}" }
     val matches =
       durable.filter { it.toolScope == scope }.flatMap { group ->

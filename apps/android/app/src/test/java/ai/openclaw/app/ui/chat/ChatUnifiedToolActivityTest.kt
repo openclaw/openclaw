@@ -270,20 +270,25 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun retiringAParallelRunDoesNotRevealAnOwnerForItsResult() = assertParallelResult("other", retire = true)
 
+  @Test fun laterPromptDoesNotGiveAnOlderParallelCallAnOwner() = assertParallelResult("other", retire = false, laterPrompt = true)
+
   private fun assertParallelResult(
     run: String?,
     retire: Boolean,
+    laterPrompt: Boolean = false,
   ) {
     val invocation = ChatToolActivity("exec", "exec", "command: printf one", null, false)
     val command = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = invocation)), 1)
     val live = second.copy(runId = run, presentationId = "${run.orEmpty()}:exec", result = "two", isComplete = true, isError = true)
     val bridge = LiveToolActivityBridge()
-    val history = prepareChatHistory(listOf(user, command), "main", "main")
+    val messages = listOf(user.copy(runId = run), command)
 
     fun frame(
       runs: Int,
       calls: List<ChatPendingToolCall>,
+      transcript: List<ChatMessage> = messages,
     ): ChatTimelineItem.ToolActivity {
+      val history = prepareChatHistory(transcript, "main", "main")
       val tools = bridge.update(history.toolScope, calls, runs)
       return history
         .buildTimeline(runs, tools, null, parallelToolRuns = bridge.hadParallelRuns)
@@ -293,7 +298,12 @@ class ChatUnifiedToolActivityTest {
     }
 
     val parallel = frame(2, listOf(live))
-    val group = if (retire) frame(1, emptyList()) else parallel
+    val group =
+      when {
+        laterPrompt -> frame(1, listOf(live), messages + user.copy(id = "next", timestampMs = 4, runId = "next-run"))
+        retire -> frame(1, emptyList())
+        else -> parallel
+      }
     assertEquals(listOf("printf one" to null, null to "two"), group.tools.map { completedCommandText(it.activity) to it.activity.result })
     assertEquals(listOf(false, true), group.tools.map { it.activity.isError })
     assertEquals(listOf(null, live), group.tools.map { group.liveTools[it.identity] })
