@@ -197,11 +197,15 @@ it("previews five ordered pull requests only in desktop Details", async () => {
   flush();
   expect(links()).toEqual(all);
   expect(more.textContent).toBe("Show less");
+  more.focus();
   more.click();
   flush();
   expect(links()).toEqual(preview);
   await updateDetails(element, { pullRequests: pullRequests.slice(1) });
   expect(element.querySelector(".chat-details__more")).toBeNull();
+  expect(document.activeElement).toBe(
+    element.querySelector('[data-details-group="pull-requests"] > summary'),
+  );
 });
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
   const element = await mount();
