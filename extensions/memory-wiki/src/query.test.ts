@@ -343,6 +343,24 @@ describe("searchMemoryWiki", () => {
     expect(await top()).toEqual(["entities/jobs.md"]);
   });
 
+  it("does not stop at a spaced alias when the body contains the literal mixed query", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "cron定时任务没发消息";
+    await writeNote("entities/alias.md", "Schedule", "Notes", {
+      aliases: ["cron 定时任务没发消息"],
+    });
+    await writeNote("entities/jobs.md", "Cron", query);
+    await compileMemoryWikiVault(config);
+    expect(await searchPaths(query, { maxResults: 1 })).toEqual(["entities/jobs.md"]);
+  });
+
+  it("keeps a chapter number together instead of matching a date in another chapter", async () => {
+    const { writeNote, searchPaths } = await createQueryVault();
+    await writeNote("entities/other.md", "第21章", "2025-12-01");
+    await writeNote("entities/chapter.md", "目录", "第12章");
+    expect(await searchPaths("第12章")).toEqual(["entities/chapter.md"]);
+  });
+
   it("backfills a stale compiled alias before accepting a partial match", async () => {
     const { config, writeNote, searchPaths } = await createQueryVault();
     const query = "定时任务没发消息为什么";

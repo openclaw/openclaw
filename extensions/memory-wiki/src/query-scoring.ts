@@ -249,14 +249,13 @@ function buildQueryTokens(queryLower: string): string[] {
   ];
 }
 
-function buildSearchTokens(queryLower: string, mode: WikiSearchMode): string[] {
-  const tokens = buildQueryTokens(queryLower);
+function buildSearchTokens(tokens: string[], mode: WikiSearchMode): string[] {
   if (mode !== "auto") {
     return tokens;
   }
   return tokens.flatMap((token) =>
     token
-      .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u)
+      .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]{4,})/u)
       .filter(Boolean),
   );
 }
@@ -419,7 +418,8 @@ export function buildDigestCandidatePaths(params: {
   mode: WikiSearchMode;
 }): string[] {
   const queryLower = normalizeWikiSearchText(params.query);
-  const queryTokens = buildSearchTokens(queryLower, params.mode);
+  const wholeTokens = buildQueryTokens(queryLower);
+  const queryTokens = buildSearchTokens(wholeTokens, params.mode);
   const claimsByPage = new Map<string, MemoryWikiCompiledClaim[]>();
   for (const claim of params.snapshot.claims) {
     const current = claimsByPage.get(claim.pagePath) ?? [];
@@ -427,7 +427,7 @@ export function buildDigestCandidatePaths(params: {
     claimsByPage.set(claim.pagePath, current);
   }
 
-  return params.snapshot.digest.pages
+  const candidates = params.snapshot.digest.pages
     .map((page) => {
       const claims = claimsByPage.get(page.path) ?? [];
       const metadataLower = normalizeWikiSearchText(buildDigestPageSearchText(page, claims));
@@ -451,7 +451,10 @@ export function buildDigestCandidatePaths(params: {
         queryTokens,
         mode: params.mode,
       });
-      return { path: page.path, score };
+      const expandedOnly =
+        queryTokens.length !== wholeTokens.length &&
+        !lineMatchesQuery(metadataLower, queryLower, wholeTokens);
+      return { path: page.path, score, expandedOnly };
     })
     .filter((candidate) => candidate.score > 0)
     .toSorted((left, right) => {
@@ -460,8 +463,11 @@ export function buildDigestCandidatePaths(params: {
       }
       return left.path.localeCompare(right.path);
     })
-    .slice(0, Math.max(params.maxResults * 4, 20))
-    .map((candidate) => candidate.path);
+    .slice(0, Math.max(params.maxResults * 4, 20));
+  if (candidates.some((candidate) => candidate.expandedOnly)) {
+    return [];
+  }
+  return candidates.map((candidate) => candidate.path);
 }
 
 function getMatchingClaims<Claim extends Pick<WikiClaim, "id" | "text">>(
@@ -644,7 +650,7 @@ export function toWikiSearchResult(
   mode: WikiSearchMode,
 ): WikiSearchResult {
   const queryLower = normalizeWikiSearchText(query);
-  const queryTokens = buildSearchTokens(queryLower, mode);
+  const queryTokens = buildSearchTokens(buildQueryTokens(queryLower), mode);
   const matchingClaims = getMatchingClaims(page.claims, queryLower, queryTokens, (claim) =>
     scoreClaimMatch({
       ...claim,
