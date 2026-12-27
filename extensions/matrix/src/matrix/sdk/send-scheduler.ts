@@ -1,5 +1,6 @@
 import type { ISendEventResponse } from "matrix-js-sdk/lib/@types/requests.js";
 import { ConnectionError, HTTPError } from "matrix-js-sdk/lib/http-api/index.js";
+import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
 import { withoutMatrixSendCurrentness } from "./send-currentness.js";
@@ -32,9 +33,10 @@ export class MatrixSendScheduler extends MatrixScheduler {
           result: await withoutMatrixSendCurrentness(() => processEvent(event)),
         };
       } catch (error) {
-        // SDK 45 prepares events inside the queue. A local failure must settle
-        // only that event because the SDK clears the whole queue on rejection.
+        // SDK 45 prepares events inside the queue. A key request can fail with
+        // the same error as a send, but must not clear other rooms’ messages.
         if (
+          event.status !== EventStatus.ENCRYPTING &&
           !this.wasCurrentnessRejected(event) &&
           (error instanceof HTTPError || error instanceof ConnectionError)
         ) {

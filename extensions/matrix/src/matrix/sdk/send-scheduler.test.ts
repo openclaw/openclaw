@@ -1,6 +1,7 @@
 import { ConnectionError } from "matrix-js-sdk/lib/http-api/index.js";
-import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
-import { expect, it } from "vitest";
+import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
+import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
+import { expect, it, vi } from "vitest";
 import { MatrixSendScheduler } from "./send-scheduler.js";
 
 function message() {
@@ -58,4 +59,55 @@ it("keeps a reaction in order across rooms when preparing the first message fail
 
   const topic = new MatrixEvent({ type: "m.room.topic", state_key: "", content: { topic: "hi" } });
   expect(scheduler.queueEvent(topic)).toBeNull();
+});
+
+it("sends the next room's message when sharing encryption keys fails", async () => {
+  const userId = "@bot:example.org";
+  const sent: string[] = [];
+  const client = createClient({
+    baseUrl: "https://matrix.example.org",
+    userId,
+    deviceId: "DEVICE",
+    accessToken: "test-token",
+    scheduler: new MatrixSendScheduler(() => false),
+    fetchFn: async (url) => {
+      const href = url instanceof Request ? url.url : url;
+      const path = decodeURIComponent(new URL(href).pathname);
+      if (path.includes("/send/")) {
+        sent.push(path);
+      }
+      return Response.json({ event_id: "$second" });
+    },
+  });
+
+  try {
+    await client.initRustCrypto({ useIndexedDB: false });
+    const crypto = client.getCrypto();
+    expect.assert(crypto instanceof RustCrypto);
+    const room = new Room("!first:example.org", client, userId);
+    room.currentState.setStateEvents([
+      new MatrixEvent({
+        room_id: room.roomId,
+        type: "m.room.encryption",
+        state_key: "",
+        content: { algorithm: "m.megolm.v1.aes-sha2" },
+      }),
+    ]);
+    client.store.storeRoom(room);
+    const failure = new ConnectionError("key sharing failed");
+    vi.spyOn(crypto, "encryptEvent").mockRejectedValue(failure);
+
+    const results = await Promise.allSettled([
+      client.sendTextMessage(room.roomId, "first"),
+      client.sendTextMessage("!second:example.org", "second"),
+    ]);
+    expect(results).toEqual([
+      { status: "rejected", reason: failure },
+      { status: "fulfilled", value: { event_id: "$second" } },
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
+  } finally {
+    client.stopClient();
+  }
 });
