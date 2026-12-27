@@ -233,8 +233,8 @@ function matchesRetryInput(original: AgentMessage, imported: AgentMessage, entry
   if (key) {
     return key === Reflect.get(original, "idempotencyKey");
   }
-  const recorded = entryId && transcriptEntryId(imported);
-  if (recorded) {
+  const recorded = transcriptEntryId(imported);
+  if (recorded && entryId) {
     return recorded === entryId;
   }
   const source = extractTextFromChatContent(original.content);
@@ -244,6 +244,9 @@ function matchesRetryInput(original: AgentMessage, imported: AgentMessage, entry
   }
   const hasImage =
     Array.isArray(original.content) && original.content.some((part) => part.type === "image");
+  if (hasImage && recorded && text === source) {
+    return isDeepStrictEqual(original.content, imported.content);
+  }
   return text === source || (hasImage && text.startsWith(`${source} `));
 }
 
@@ -268,14 +271,24 @@ export function resolveAssembledRetryTurn(
         (admission.entryId && transcriptEntryId(message) === admission.entryId)),
   );
   const keyed = anchor < 0 ? messages.length : anchor;
-  const last = messages.at(-1);
-  if (!activeTurn || last?.role !== "toolResult") {
+  if (!activeTurn) {
     return { start: keyed };
   }
-  const args = callArguments(messages.at(-2));
-  const matchesLast = (message: AgentMessage, index: number) =>
-    matchesRecordedToolResult(message, last) &&
-    isDeepStrictEqual(callArguments(activeTurn[index - 1]), args);
+  let end = messages.length - 1;
+  let pending = activeTurn.length - 1;
+  while (end >= 0 && pending >= 0 && matchesRetryInput(activeTurn[pending]!, messages[end]!)) {
+    end--;
+    pending--;
+  }
+  const matchesExchange = (index: number, imported: number) => {
+    const result = messages[imported];
+    return (
+      result?.role === "toolResult" &&
+      matchesRecordedToolResult(activeTurn[index], result) &&
+      isDeepStrictEqual(callArguments(activeTurn[index - 1]), callArguments(messages[imported - 1]))
+    );
+  };
+  const matchesLast = (_message: AgentMessage, index: number) => matchesExchange(index, end);
   const tail = activeTurn.findLastIndex(matchesLast);
   if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
     return { start: keyed };
@@ -293,11 +306,11 @@ export function resolveAssembledRetryTurn(
       }
     }
   };
-  for (let i = messages.length - 1; i >= 0 && cursor > 0; i--) {
+  for (let i = end; i >= 0 && cursor > 0; i--) {
     const message = messages[i]!;
     let index = cursor - 1;
     if (message.role === "toolResult") {
-      while (index >= 0 && !matchesRecordedToolResult(activeTurn[index], message)) {
+      while (index >= 0 && !matchesExchange(index, i)) {
         index--;
       }
       if (index < 0) {
@@ -308,10 +321,7 @@ export function resolveAssembledRetryTurn(
       }
       const call = activeTurn[index - 1];
       const gap = index === tail || index + 1 !== cursor;
-      if (
-        (gap && activeTurn[index + 1]?.role === "toolResult") ||
-        !isDeepStrictEqual(callArguments(call), callArguments(messages[i - 1]))
-      ) {
+      if (gap && activeTurn[index + 1]?.role === "toolResult") {
         return { start: keyed };
       }
       restoreInputs(index + 1);

@@ -531,8 +531,11 @@ export async function prepareEmbeddedAttemptHistory(
   }
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
+  const ownsCompaction = activeContextEngine?.info.ownsCompaction;
+  const projected =
+    ownsCompaction && activeContextEngine.info.activeTurnProjection === "tool-results";
   const compactedRetry =
-    attempt.preserveActiveTurn === "compacted" && activeContextEngine?.info.ownsCompaction
+    activeTurn && ownsCompaction && !projected && attempt.preserveActiveTurn === "compacted"
       ? {
           estimateMessage: requestImagePressure(attempt.model).message,
           tools: activeSession.agent.state.tools,
@@ -557,12 +560,8 @@ export async function prepareEmbeddedAttemptHistory(
       systemPrompt: systemPromptText,
       compactedRetry,
       inputTokens:
-        activeTurn &&
-        !(
-          activeContextEngine?.info.ownsCompaction &&
-          activeContextEngine.info.activeTurnProjection === "tool-results"
-        )
-          ? estimateVariableRequestTokens(activeTurn, "", compactedRetry?.estimateMessage)
+        activeTurn && !projected && !compactedRetry
+          ? estimateVariableRequestTokens(activeTurn, "")
           : undefined,
       prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
     },

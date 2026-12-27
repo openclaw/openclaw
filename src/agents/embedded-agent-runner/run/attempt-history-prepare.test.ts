@@ -1241,7 +1241,7 @@ it.each([true, false])(
     const task = { ...user, content, idempotencyKey: "turn" };
     const summary = { ...user, content: "The first log had no errors." };
     const latest = completedRead("call_2", "One failure");
-    const first = completedRead("first", "log ".repeat(4_000));
+    const first = completedRead("first", "log ".repeat(20_000));
     const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
     const caption = { type: "text" as const, text: "Include warnings too." };
     const steer = { ...user, content: [caption, image], timestamp: 3 };
@@ -1256,7 +1256,11 @@ it.each([true, false])(
       messages.push(...repaired);
     }
     const prior = { ...steer, content: "Compare the logs. The first log passed. Return a table." };
-    const imported = { ...steer, content: "Include warnings too. [file]" };
+    const imported = {
+      ...steer,
+      content: "Include warnings too. [file]",
+      [Symbol.for("lossless-claw.transcriptEntryMeta")]: { entryId: "steer" },
+    };
     const earlier = { ...steer, content: "old ".repeat(1_000) };
     Object.assign(agent.state, {
       tools: [{ name: "read", description: "Read a log. ".repeat(200), parameters: {} }],

@@ -227,7 +227,7 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
     return undefined;
   }
   const assembled = await runWithHarnessSourceFence(params, async () => {
-    const { tokenBudget } = resolveAssemblyHistoryTokenBudget(params);
+    const tokenBudget = resolveAssemblyHistoryTokenBudget(params);
     const assembly = await assembleHarnessContextEngineWithinSourceScope(
       params,
       contextEngine,
@@ -260,7 +260,7 @@ function resolveAssemblyHistoryTokenBudget(
         ? params.tokenBudget
         : Math.min(params.tokenBudget, explicitBudget);
   if (!params.promptBudget) {
-    return { tokenBudget };
+    return tokenBudget;
   }
   const {
     contextTokens,
@@ -270,22 +270,13 @@ function resolveAssemblyHistoryTokenBudget(
     prompt,
   } = params.promptBudget;
   const budget = Math.max(1, Math.floor(contextTokens ?? DEFAULT_CONTEXT_TOKENS));
-  const available = Math.max(
+  const historyBudget = Math.max(
     1,
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
+      Math.max(0, Math.floor(inputTokens)) -
       estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt, fixedTokenPressure }),
   );
-  const compactedRetry =
-    params.transcriptReadFence && inputTokens >= available
-      ? params.promptBudget.compactedRetry
-      : undefined;
-  const historyBudget = compactedRetry
-    ? available
-    : Math.max(1, available - Math.max(0, Math.floor(inputTokens)));
-  return {
-    tokenBudget: tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget),
-    compactedRetry,
-  };
+  return tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget);
 }
 
 async function assembleHarnessContextEngineWithinSourceScope(
@@ -383,7 +374,7 @@ export async function prepareHarnessContextEnginePrompt(
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
-    const { tokenBudget, compactedRetry } = resolveAssemblyHistoryTokenBudget(
+    const tokenBudget = resolveAssemblyHistoryTokenBudget(
       params,
       initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
     );
@@ -391,31 +382,36 @@ export async function prepareHarnessContextEnginePrompt(
     const activeTurn = params.activeTurn && repair(params.activeTurn);
     const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
     const prepareAssembly = (assembled: AssembleResult) => {
-      const { start, compacted } = resolveAssembledRetryTurn(
-        assembled.messages,
-        params.transcriptReadFence,
-        compactedRetry ? activeTurn : undefined,
-      );
-      const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
-      const turn = compacted ? repair(compacted) : activeTurn;
-      let cut = 0;
-      if (compactedRetry && turn && history.length) {
-        const { systemPrompt, prompt, contextTokens } = params.promptBudget;
-        const { estimateMessage, tools } = compactedRetry;
-        const estimate = createFreshLlmBoundaryTokenEstimator({
-          estimateMessage,
+      const { compactedRetry, systemPrompt, prompt, contextTokens } = params.promptBudget;
+      const estimate =
+        compactedRetry &&
+        createFreshLlmBoundaryTokenEstimator({
+          ...compactedRetry,
           systemPrompt: prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt,
             systemPromptAddition: assembled.systemPromptAddition,
           }),
-          tools,
           retainCompletionUsage: true,
           safetyMargin: 1,
         });
-        const remaining =
-          (contextTokens ?? DEFAULT_CONTEXT_TOKENS) - estimate({ messages: turn, prompt });
+      const limit = contextTokens ?? DEFAULT_CONTEXT_TOKENS;
+      const full = estimate && activeTurn ? estimate({ messages: activeTurn, prompt }) : 0;
+      const { start, compacted } = resolveAssembledRetryTurn(
+        assembled.messages,
+        params.transcriptReadFence,
+        full > limit ? activeTurn : undefined,
+      );
+      const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
+      const turn = compacted ? repair(compacted) : activeTurn;
+      let cut = 0;
+      if (estimate && turn && history.length) {
+        const remaining = limit - (compacted ? estimate({ messages: turn, prompt }) : full);
         cut = selectBoundedContextStart(history, undefined, remaining, (index) => {
-          const fact = collectMessageTokenPressureFact(history[index]!, true, estimateMessage);
+          const fact = collectMessageTokenPressureFact(
+            history[index]!,
+            true,
+            compactedRetry?.estimateMessage,
+          );
           return { bytes: 0, tokens: Math.max(fact.tokens, fact.completionTokens ?? 0) };
         });
       }
