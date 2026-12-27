@@ -211,45 +211,60 @@ describe("basic browser routes", () => {
   });
 
   it.each([
-    ["reachable", true],
-    ["closed", false],
-  ])(
-    "deep doctor reports the attach it just tested when Chrome is %s",
-    async (_name, reachable) => {
-      const state = existingState({ ready: false });
-      let helperRunning = false;
-      const report = await callRoute({
-        state,
-        forProfile: () => ({
-          ...state.forProfile(),
-          isTransportAvailable: async (
-            _timeoutMs: number,
-            _signal: AbortSignal,
-            probe?: { onResult: (tabCount: number | null) => void },
-          ) => {
-            probe?.onResult(helperRunning && reachable ? 1 : null);
-            return helperRunning;
-          },
-          ensureTabAvailable: async () => {
-            helperRunning = true;
-            if (!reachable) {
-              throw new Error("Could not connect to Chrome");
-            }
-            return { targetId: "7", url: "https://example.com" };
-          },
-        }),
-        route: "/doctor",
-        query: { profile: "chrome-live", deep: "true" },
-      });
-      expect(report.ok).toBe(reachable);
-      expect(report.checks).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: "attach-target", status: reachable ? "pass" : "info" }),
-          expect.objectContaining({ id: "live-snapshot", status: reachable ? "pass" : "fail" }),
-        ]),
-      );
-    },
-  );
+    ["open", true, true],
+    ["closed", false, false],
+    ["closed while its helper runs", true, false],
+  ])("deep doctor reports the attach it tested with Chrome %s", async (_name, running, open) => {
+    let attached = false;
+    const state = existingState({ ready: running, isReachable: async () => attached });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => {
+          if (!open) {
+            throw new Error("Could not connect to Chrome");
+          }
+          attached = true;
+          return { targetId: "7", url: "https://example.com" };
+        },
+      }),
+      route: "/doctor",
+      query: { profile: "chrome-live", deep: "true" },
+    });
+    const status = open ? "pass" : "fail";
+    const advice = open ? {} : { fixHint: expect.stringContaining("chrome://inspect") };
+    expect(report).toMatchObject({
+      ok: open,
+      status: { running, pageReady: open },
+      checks: expect.arrayContaining([
+        expect.objectContaining({ id: "attach-target", status, ...advice }),
+        expect.objectContaining({ id: "live-snapshot", status }),
+      ]),
+    });
+  });
+
+  it.each([
+    ["not started", false],
+    ["started, with only its helper running", true],
+  ])("plain doctor does not contact an existing session that is %s", async (_name, running) => {
+    const ensureTabAvailable = vi.fn();
+    const state = existingState({ ready: running, isReachable: async () => false });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({ ...state.forProfile(), ensureTabAvailable }),
+      route: "/doctor",
+      query: { profile: "chrome-live" },
+    });
+    expect(ensureTabAvailable).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      ok: false,
+      status: { running, pageReady: false },
+      checks: expect.arrayContaining([
+        expect.objectContaining({ id: "attach-target", status: "fail", summary: "Not attached" }),
+      ]),
+    });
+  });
 
   it("discovers registered engines and reports the selected lightpanda contract", async () => {
     const response = await callRoute({

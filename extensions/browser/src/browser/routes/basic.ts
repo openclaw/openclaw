@@ -246,9 +246,7 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
       label: "Live snapshot",
       status: "fail" as const,
       summary: String(err),
-      fixHint: capabilities.usesChromeMcp
-        ? "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt."
-        : "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
     };
   }
 }
@@ -318,6 +316,7 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
                 : relay?.bridge.identity;
             const report = buildBrowserDoctorReport({
               status,
+              live,
               extensionVersion:
                 status.transport === "extension" ? identity?.extensionVersion : undefined,
             });

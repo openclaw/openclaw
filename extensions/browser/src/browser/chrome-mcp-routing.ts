@@ -323,6 +323,7 @@ export function registerChromeMcpTargets(
     }
   }
   routing.targetIdByPageId = targetIdByPageId;
+  routing.pagesListed = true;
   return targets;
 }
 

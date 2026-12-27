@@ -224,23 +224,19 @@ describe("chrome MCP page parsing", () => {
     expect(replacement?.targetId).not.toBe(oldTarget);
   });
 
-  it("has no tab count until Chrome has listed its pages", async () => {
-    let open = false;
-    setChromeMcpSessionFactoryForTest(() =>
-      createPageSession({
-        onTool: {
-          list_pages: () =>
-            open ? undefined : textResult("Could not connect to Chrome: ECONNREFUSED", true),
-        },
-      }),
-    );
+  it("counts pages only after Chrome has listed them", async () => {
+    const pages: SessionPage[] = [];
+    setChromeMcpSessionFactoryForTest(() => createPageSession({ pages }));
 
-    await expect(listChromeMcpTabs("chrome-live")).rejects.toThrow("Could not connect to Chrome");
+    await ensureChromeMcpAvailable("chrome-live");
     expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: null });
 
-    open = true;
     await listChromeMcpTabs("chrome-live");
-    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 1 });
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 0 });
+
+    pages.push({ id: 1, url: "https://a.example" }, { id: 2, url: "https://b.example" });
+    await listChromeMcpTabs("chrome-live");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 2 });
   });
 
   it("names the configured endpoint when endpoint attach fails", async () => {

@@ -1,6 +1,7 @@
 import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserStatus, ProfileStatus } from "../browser/client.js";
+import { buildBrowserDoctorReport } from "../browser/doctor.js";
 import {
   createBrowserManageProgram,
   getBrowserManageGatewayMock,
@@ -317,87 +318,131 @@ describe("browser manage output", () => {
     expectHumanOutput(0);
   });
 
-  it("reports an unattached existing-session browser as untested", async () => {
-    mockDoctor({ checks: [], status: makeStatus({ running: false }) });
+  const query = { profile: "chrome-live" };
+  const passive = ["/doctor", query];
+  const deep = ["/doctor", { ...query, deep: "true" }];
+  const profiles = ["/profiles", undefined];
+  const tabs = ["/tabs", query];
+  const snapshot = ["/snapshot", { ...query, format: "aria", limit: "25" }];
+  const timedOut = () => Promise.reject(new Error("browser request timed out"));
+  const unfinished = {
+    name: "browser",
+    detail: expect.stringMatching(/^Not attached; The live check did not finish\. Answer/),
+  };
+  // "helper" is Chrome MCP's own process running before Chrome has listed its pages.
+  const doctorReport = (
+    state: "cold" | "helper" | "attached",
+    live?: { status: string; summary?: string },
+  ) => {
+    const status = makeStatus({
+      running: state !== "cold",
+      pageReady: state === "attached",
+    }) as BrowserStatus;
+    const { checks } = buildBrowserDoctorReport({ status, live: Boolean(live) });
+    return { status, checks: live ? [...checks, { id: "live-snapshot", ...live }] : checks };
+  };
 
-    await run(["--browser-profile", "chrome-live", "doctor"]);
+  it.each(["cold", "helper"] as const)(
+    "reports a %s existing session as not attached without contacting it",
+    async (state) => {
+      mockDoctor(doctorReport(state));
 
-    const output = lastRuntimeLog();
-    expect(output).toContain("INFO browser: not attached");
-    expect(output).toContain("--browser-profile chrome-live doctor --deep");
-    expect(output).not.toContain("browser start");
-    expect(gateway.mock.calls.map((call) => call[2]?.path)).not.toContain("/tabs");
-    expectHumanOutput(0);
-  });
+      await run(["--browser-profile", "chrome-live", "doctor"]);
+
+      expect(lastRuntimeLog()).toContain(
+        "FAIL browser: Not attached; This check does not contact the browser. Run openclaw browser --browser-profile chrome-live doctor --deep to test the connection.",
+      );
+      expect(gateway.mock.calls.map((call) => [call[2].path, call[2].query])).toEqual([
+        passive,
+        profiles,
+      ]);
+      expectHumanOutput(1);
+    },
+  );
 
   it.each([
-    ["reachable", undefined, "OK live-snapshot: 1 nodes/lines", 0],
-    ["closed", new Error("Could not connect to Chrome"), "FAIL live-snapshot: Error: Could", 1],
-  ] as const)("deep doctor tests an unattached %s browser", async (_name, failure, line, code) => {
-    const responses: Record<string, Record<string, unknown>> = {
-      "/doctor": { checks: [], status: makeStatus({ running: false }) },
-      "/profiles": { profiles: [] },
-      "/tabs": { running: true, tabs: [] },
-      "/snapshot": { ok: true, format: "aria", nodes: [{}] },
-    };
-    gateway.mockImplementation(async (_method, _opts, req) => {
-      if (failure && (req.path === "/tabs" || req.path === "/snapshot")) {
-        throw failure;
-      }
-      return responses[req.path ?? ""] ?? {};
-    });
+    {
+      chrome: "open",
+      before: doctorReport("cold"),
+      live: () => doctorReport("attached", { status: "pass" }),
+      running: true,
+      requests: [passive, deep, profiles, tabs],
+      failures: [],
+    },
+    {
+      chrome: "closed",
+      before: doctorReport("cold"),
+      live: () =>
+        doctorReport("helper", { status: "fail", summary: "Could not connect to Chrome" }),
+      running: true,
+      requests: [passive, deep, profiles],
+      failures: [
+        { name: "browser", detail: expect.stringContaining("chrome://inspect") },
+        { name: "live-snapshot", detail: "Could not connect to Chrome" },
+      ],
+    },
+    {
+      chrome: "open with its last tab gone",
+      before: doctorReport("cold"),
+      live: () => doctorReport("attached", { status: "fail", summary: "tab not found" }),
+      running: true,
+      requests: [passive, deep, profiles, tabs],
+      failures: [{ name: "live-snapshot", detail: "tab not found" }],
+    },
+    {
+      chrome: "open behind a Gateway that reports no live check",
+      before: doctorReport("cold"),
+      live: () => doctorReport("attached"),
+      running: true,
+      requests: [passive, deep, profiles, tabs],
+      failures: [{ name: "live-snapshot" }],
+    },
+    {
+      chrome: "not answering",
+      before: doctorReport("cold"),
+      live: timedOut,
+      running: false,
+      requests: [passive, deep, profiles],
+      failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
+    },
+    {
+      chrome: "not answering a second time",
+      before: doctorReport("helper"),
+      live: timedOut,
+      running: true,
+      requests: [passive, deep, profiles],
+      failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
+    },
+    {
+      chrome: "already attached, as before",
+      before: doctorReport("attached"),
+      live: timedOut,
+      running: true,
+      requests: [passive, profiles, tabs, snapshot],
+      failures: [],
+    },
+  ])(
+    "deep doctor attaches an existing session at most once with Chrome $chrome",
+    async ({ before, live, running, requests, failures }) => {
+      gateway.mockImplementation(async (_method, _opts, req) =>
+        req.path === "/doctor"
+          ? req.query?.deep
+            ? live()
+            : before
+          : { profiles: [], tabs: [], ok: true, format: "aria", nodes: [{}] },
+      );
 
-    await run(["--browser-profile", "chrome-live", "doctor", "--deep"]);
+      await run(["--browser-profile", "chrome-live", "--json", "doctor", "--deep"]);
 
-    expect(lastRuntimeLog()).toContain(line);
-    expectHumanOutput(code);
-  });
-
-  it.each([
-    ["open", true],
-    ["closed", false],
-  ])("deep doctor JSON says running only when Chrome is %s", async (_name, open) => {
-    let helperRunning = false;
-    gateway.mockImplementation(async (_method, _opts, req) => {
-      helperRunning ||= req.path === "/tabs";
-      if (!open && (req.path === "/tabs" || req.path === "/snapshot")) {
-        throw new Error("Could not connect to Chrome");
-      }
-      const responses: Record<string, Record<string, unknown>> = {
-        "/": makeStatus({ running: helperRunning, pageReady: open }),
-        "/doctor": { checks: [], status: makeStatus({ running: false }) },
-        "/profiles": { profiles: [] },
-        "/tabs": { running: true, tabs: [] },
-        "/snapshot": { ok: true, format: "aria", nodes: [{}] },
-      };
-      return responses[req.path ?? ""] ?? {};
-    });
-
-    await run(["--browser-profile", "chrome-live", "--json", "doctor", "--deep"]);
-
-    expect(JSON.parse(capture.runtimeLogs[0] ?? "")).toMatchObject({
-      ok: open,
-      status: { running: open },
-    });
-  });
-
-  it("does not call Chrome running when only its helper is", async () => {
-    mockDoctor({ checks: [], status: makeStatus({ running: true, pageReady: false }) });
-
-    await run(["--browser-profile", "chrome-live", "doctor"]);
-
-    expect(lastRuntimeLog()).toContain("INFO browser: not attached");
-    expect(gateway.mock.calls.map((call) => call[2]?.path)).not.toContain("/tabs");
-  });
-
-  it("leaves info out of a browser check that ran", async () => {
-    mockDoctor({ checks: [], status: makeStatus({ running: true }) });
-
-    await run(["--json", "doctor"]);
-
-    const { checks } = JSON.parse(capture.runtimeLogs[0] ?? "") as { checks: { name: string }[] };
-    expect(checks.find((check) => check.name === "browser")).not.toHaveProperty("info");
-  });
+      const result = JSON.parse(capture.runtimeLogs[0] ?? "");
+      const ok = failures.length === 0;
+      expect(gateway.mock.calls.map((call) => [call[2].path, call[2].query])).toEqual(requests);
+      expect(result).toMatchObject({ ok, status: { running } });
+      expect(result.checks.filter((check: { ok: boolean }) => !check.ok)).toMatchObject(failures);
+      expect(result.checks.at(-1).name).toBe("live-snapshot");
+      expect(process.exitCode).toBe(ok ? 0 : 1);
+    },
+  );
 
   it("prints one complete JSON browser doctor failure before setting exit status", async () => {
     mockDoctor(
@@ -422,6 +467,7 @@ describe("browser manage output", () => {
       checks: expect.arrayContaining([
         expect.objectContaining({ name: "gateway", ok: true }),
         expect.objectContaining({ name: "plugin", ok: false }),
+        expect.objectContaining({ name: "browser", ok: false }),
       ]),
     });
     expect(capture.runtimeErrors).toEqual([]);

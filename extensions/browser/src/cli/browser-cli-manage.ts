@@ -165,6 +165,26 @@ async function runBrowserDoctor(
     return { ok: false, checks };
   }
 
+  // A cold existing-session profile gets one attach attempt: the Gateway's live report.
+  let liveSnapshot: BrowserDoctorCheck | undefined;
+  let liveReported = false;
+  if (deep && findAttachFailure(report)) {
+    try {
+      report = await fetchBrowserManagement<BrowserDoctorReport>(
+        command,
+        parent,
+        "/doctor",
+        resolveProfileQuery(profile, { deep: true }),
+      );
+      liveReported = true;
+      const live = report.checks.find((check) => check.id === "live-snapshot");
+      liveSnapshot = { name: "live-snapshot", ok: live?.status === "pass", detail: live?.summary };
+    } catch (error) {
+      getAsyncWorkSignal()?.throwIfAborted();
+      liveSnapshot = { name: "live-snapshot", ok: false, detail: String(error) };
+    }
+  }
+
   const status = report.status;
   checks.push({
     name: "plugin",
@@ -185,16 +205,17 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
-  const unattached =
-    usesChromeMcpTransport(status) && !(status.running && status.pageReady !== false);
+  const attachFailure = findAttachFailure(report);
+  const attached = status.running && !attachFailure;
+  const attachHint =
+    liveSnapshot && !liveReported
+      ? "The live check did not finish. Answer the browser's remote debugging prompt if it is showing, then run this again."
+      : attachFailure?.fixHint;
   checks.push({
     name: "browser",
-    ok: status.running || unattached,
-    ...(unattached ? { info: true } : {}),
-    detail: unattached
-      ? deep
-        ? "was not attached; testing the connection"
-        : `not attached; run \`openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep\` to test the connection`
+    ok: attached,
+    detail: attachFailure
+      ? `${attachFailure.summary}${attachHint ? `; ${attachHint}` : ""}`
       : status.running
         ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
         : executableFailure
@@ -232,21 +253,7 @@ async function runBrowserDoctor(
     };
   });
 
-  const canProbe = unattached ? deep : status.running;
-  const readStatusAfterProbe = async () => {
-    try {
-      return await fetchBrowserManagement<BrowserStatus>(
-        command,
-        parent,
-        "/",
-        resolveProfileQuery(profile),
-      );
-    } catch {
-      getAsyncWorkSignal()?.throwIfAborted();
-      return status;
-    }
-  };
-  if (canProbe) {
+  if (attached) {
     await probe("tabs", async () => {
       const result = await fetchBrowserManagement<{ running: boolean; tabs: BrowserTab[] }>(
         command,
@@ -262,7 +269,9 @@ async function runBrowserDoctor(
     });
   }
 
-  if (deep && canProbe) {
+  if (liveSnapshot) {
+    checks.push(liveSnapshot);
+  } else if (deep && status.running) {
     await probe("live-snapshot", async () => {
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }
@@ -291,13 +300,11 @@ async function runBrowserDoctor(
     });
   }
 
-  const attachedByProbe =
-    unattached && checks.some((check) => check.name === "live-snapshot" && check.ok);
-  return {
-    ok: checks.every((check) => check.ok),
-    checks,
-    status: attachedByProbe ? await readStatusAfterProbe() : status,
-  };
+  return { ok: checks.every((check) => check.ok), checks, status };
+}
+
+function findAttachFailure(report: BrowserDoctorReport) {
+  return report.checks.find((check) => check.id === "attach-target" && check.status === "fail");
 }
 
 function usesChromeMcpTransport(params: Pick<BrowserStatus, "transport" | "driver">): boolean {

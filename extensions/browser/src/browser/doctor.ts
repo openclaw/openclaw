@@ -36,6 +36,7 @@ function isChromeExtensionVersion(value: unknown): value is string {
 
 export function buildBrowserDoctorReport(params: {
   status: BrowserStatus;
+  live?: boolean;
   extensionVersion?: string;
 }): BrowserDoctorReport {
   const status = params.status;
@@ -62,14 +63,18 @@ export function buildBrowserDoctorReport(params: {
     checks.push({
       id: "attach-target",
       label: "Existing browser attach",
-      status: attached ? "pass" : "info",
+      status: attached ? "pass" : "fail",
       summary: attached
         ? "Chrome MCP target is reachable"
-        : "Not attached; this check does not contact the browser",
+        : params.live
+          ? "Chrome MCP target is not reachable"
+          : "Not attached",
       ...(attached
         ? {}
         : {
-            fixHint: `Run openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep to test the connection.`,
+            fixHint: params.live
+              ? "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt."
+              : `This check does not contact the browser. Run openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep to test the connection.`,
           }),
     });
   } else if (transport === "extension") {
