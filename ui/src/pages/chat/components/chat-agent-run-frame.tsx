@@ -1,5 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { insert, type JSX } from "@solidjs/web";
 import {
   createMemo,
@@ -12,8 +10,6 @@ import {
   Match,
   merge,
   onSettled,
-  refresh,
-  Repeat,
   runWithOwner,
   Show,
   Switch,
@@ -21,18 +17,9 @@ import {
   type Accessor,
 } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
-import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
-import { parseGitHubLinkTarget } from "../../../components/github-link-target.ts";
-import { normalizeMarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
-import { parseLocalMarkdownSessionUrl } from "../../../components/markdown-session-links.ts";
-import { normalizeMarkdownInput, parseMarkdownTokens } from "../../../components/markdown.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { extractTextCached } from "../../../lib/chat/message-extract.ts";
-import type { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
-import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { collectChatSources, type ChatSourcePreview } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
-import { createTimeout } from "../../../lib/reactive/timers.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
@@ -295,14 +282,14 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
   const sourcePreviews = actionOwner
-    ? prepareSources({
+    ? collectChatSources({
         groups: replyGroups,
         answer: actionOwner.message,
         runId: frame.runId,
         basePath: opts.basePath,
         sessionPublicOrigin: opts.sessionPublicOrigin,
       })
-    : null;
+    : [];
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
@@ -355,82 +342,26 @@ export function AgentRunFrame(props: FrameProps) {
   );
 }
 
-function sourceKey(url: unknown) {
-  return typeof url === "string" ? URL.parse(url)?.href.split("#")[0] : undefined;
-}
-
-function prepareSources(input: Parameters<typeof extractChatSourcePreviews>[0]) {
-  const { answer, groups, runId, basePath, sessionPublicOrigin: publicOrigin } = input;
-  const text = extractTextCached(answer) ?? "";
-  if (text.length > 30_000 || !/https?:|www\.|\][(:]/iu.test(text)) {
-    return null;
-  }
-  const results = groups
-    .flatMap((group) => (group.runId === runId ? group.messages : []))
-    .flatMap(({ message }) => (message ? extractToolCardsCached(message) : []))
-    .filter(({ name }) => name === "web_search" || name === "web_fetch")
-    .filter((card) => card.runId === runId && resolveToolCardOutcome(card, false) === "succeeded");
-  const count = () => {
-    const recorded = new Map<string, string>();
-    for (const { name, details, outputText } of results) {
-      const source =
-        details === undefined && outputText && outputText.length <= 100_000
-          ? safeParseJsonRecord(outputText)
-          : asNullableRecord(details);
-      const search = source?.kind === "answer" ? source.citations : source?.results;
-      const rows = name === "web_fetch" ? [source] : search;
-      for (const row of Array.isArray(rows) ? rows.slice(0, 20) : []) {
-        const url = sourceKey(asNullableRecord(row)?.url);
-        const final = name === "web_fetch" ? sourceKey(source?.finalUrl) : url;
-        if (url && final && (url !== final || !recorded.has(url))) {
-          recorded.set(url, final).set(final, final);
-        }
-      }
-    }
-    const links = new Set<string>();
-    const scope = { basePath, publicOrigin };
-    const options = normalizeMarkdownRenderOptions();
-    const tokens = parseMarkdownTokens(normalizeMarkdownInput(text), options);
-    for (const child of tokens.flatMap((token) => token.children ?? [])) {
-      const key = child.type === "link_open" && sourceKey(child.attrGet("href"));
-      const url = key && recorded.get(key);
-      if (url && !parseGitHubLinkTarget(url) && !parseLocalMarkdownSessionUrl(url, scope)) {
-        links.add(url);
-      }
-    }
-    return Math.min(links.size, 8);
-  };
-  return results.length ? { ...input, count } : null;
-}
-
-async function loadSourceMatcher() {
-  try {
-    const { extractChatSourcePreviews } = await import("../../../lib/chat/source-previews.ts");
-    return extractChatSourcePreviews;
-  } catch (error) {
-    ignoreOptionalImportFailure(error);
-    return null;
-  }
-}
-
-function SourcePreviewSpace(props: { count: () => number }) {
-  const count = createMemo(() => props.count());
+function SourcePreviewSpace(props: { sources: readonly ChatSourcePreview[] }) {
   return (
-    <Show when={count() > 0}>
-      <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
-        <div class="chat-source-strip__label">&nbsp;</div>
-        <div class="chat-source-strip__cards">
-          <Repeat count={count()}>
-            {() => (
-              <div class="chat-source-strip__item chat-source-reservation__card">
-                <span class="chat-source-card__title">&nbsp;</span>
-                <span class="chat-source-card__domain">&nbsp;</span>
+    <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
+      <div class="chat-source-strip__label">&nbsp;</div>
+      <div class="chat-source-strip__cards">
+        <For each={props.sources} keyed={(source) => source.url}>
+          {(source) => (
+            <div class="chat-source-strip__item">
+              <div class="chat-source-reservation__card">
+                <span class="chat-source-card__title">{source().title}</span>
+                <span class="chat-source-card__domain">
+                  <span class="chat-source-card__icon" />
+                  {source().domain}
+                </span>
               </div>
-            )}
-          </Repeat>
-        </div>
-      </openclaw-chat-sources>
-    </Show>
+            </div>
+          )}
+        </For>
+      </div>
+    </openclaw-chat-sources>
   );
 }
 
@@ -570,24 +501,13 @@ function RunFrame(props: FrameProps) {
     <Show when={props.frame.outcome.kind !== "active" && !completedFragment()}>
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
-    <Show when={state().sourcePreviews}>
-      {(input) => {
-        const match = createMemo(loadSourceMatcher);
-        const retry = () => void refresh(match);
-        createTimeout(retry, () => (match() ? undefined : 1_000));
-        onSettled(() => listen(window, "online", retry));
-        const sources = createMemo(() => match()?.(input()) ?? []);
-        return (
-          <ChatLazyBoundary fallback={<SourcePreviewSpace count={input().count} />}>
-            <Show when={sources().length > 0}>
-              <ChatSourcePreviews
-                sources={sources()}
-                fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-              />
-            </Show>
-          </ChatLazyBoundary>
-        );
-      }}
+    <Show when={state().sourcePreviews.length > 0}>
+      <ChatLazyBoundary fallback={<SourcePreviewSpace sources={state().sourcePreviews} />}>
+        <ChatSourcePreviews
+          sources={state().sourcePreviews}
+          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+        />
+      </ChatLazyBoundary>
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">

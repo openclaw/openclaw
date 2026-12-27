@@ -1,7 +1,11 @@
-import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import {
+  describeChatSources,
+  type ChatSourceCard,
+} from "../../../lib/chat/source-preview-excerpts.ts";
 import type { ChatSourcePreview } from "../../../lib/chat/source-previews.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createLinkFaviconReader, type LinkFaviconFetcher } from "../link-favicon-cache.ts";
@@ -13,7 +17,7 @@ type SourcePreviewsProps = {
   fetchFavicon?: LinkFaviconFetcher;
 };
 
-function SourceCard(props: { source: ChatSourcePreview; fetchFavicon?: LinkFaviconFetcher }) {
+function SourceCard(props: { source: ChatSourceCard; fetchFavicon?: LinkFaviconFetcher }) {
   const id = `chat-source-${createUniqueId()}`;
   const [ready, setReady] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
@@ -118,6 +122,7 @@ function SourceCard(props: { source: ChatSourcePreview; fetchFavicon?: LinkFavic
 }
 
 export function ChatSourcePreviews(props: SourcePreviewsProps) {
+  const cards = createMemo(() => describeChatSources(props.sources));
   return (
     <Show when={props.sources.length > 0}>
       <openclaw-chat-sources>
@@ -128,7 +133,7 @@ export function ChatSourcePreviews(props: SourcePreviewsProps) {
         >
           <div class="chat-source-strip__label">{t("chat.messages.sourcePreviews.label")}</div>
           <div class="chat-source-strip__cards">
-            <For each={props.sources} keyed={(source) => source.url}>
+            <For each={cards()} keyed={(source) => source.url}>
               {(source) => <SourceCard source={source()} fetchFavicon={props.fetchFavicon} />}
             </For>
           </div>

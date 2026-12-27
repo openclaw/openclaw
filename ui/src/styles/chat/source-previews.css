@@ -8,10 +8,6 @@ openclaw-chat-sources {
   margin-top: 16px;
 }
 
-.chat-source-reservation {
-  visibility: hidden;
-}
-
 .chat-source-strip__label,
 .chat-source-card__domain,
 .chat-source-popover__kind,
@@ -33,6 +29,10 @@ openclaw-chat-sources {
   min-width: 0;
   max-width: 240px;
   flex: 0 1 220px;
+}
+
+.chat-source-reservation {
+  visibility: hidden;
 }
 
 .chat-source-card,

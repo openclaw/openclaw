@@ -25,16 +25,15 @@ export type ChatSourcePreview = {
   url: string;
   title: string;
   domain: string;
-  excerpt?: string;
-  excerptKind?: "search" | "page";
+  pageText?: string;
+  searchText?: string;
 };
 
 type WebToolName = "web_search" | "web_fetch";
 const MAX_SOURCES = 8;
 const MAX_TEXT_CHARS = 30_000;
 const MAX_SOURCE_FIELD_CHARS = 100_000;
-const MAX_EXCERPT_CHARS = 280;
-const parser = createMarkdownParser();
+let parser: ReturnType<typeof createMarkdownParser> | undefined;
 type SourceCandidate = {
   url: URL;
   name: WebToolName;
@@ -68,11 +67,11 @@ function sourceKey(url: URL): string {
   return key.href;
 }
 
-function mathText(token: Token): string {
+export function mathText(token: Token): string {
   return token.content.replace(/\s+/gu, " ").trim();
 }
 
-function inlineText(tokens: readonly Token[]): string {
+export function inlineText(tokens: readonly Token[]): string {
   return tokens
     .map((token) => {
       if (token.type === "text" || token.type === "code_inline" || token.type === "math_inline") {
@@ -85,8 +84,8 @@ function inlineText(tokens: readonly Token[]): string {
     .trim();
 }
 
-function markdownTokens(text: string): Token[] {
-  return parser.parse(normalizeMarkdownLineBreaks(text), {});
+export function markdownTokens(text: string): Token[] {
+  return (parser ??= createMarkdownParser()).parse(normalizeMarkdownLineBreaks(text), {});
 }
 
 const SOURCE_FRAME =
@@ -121,31 +120,6 @@ function sourceTitle(value: unknown, name: WebToolName): string | undefined {
     .join(" ")
     .trim();
   return text ? truncateUtf16Safe(text, 180) : undefined;
-}
-
-function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
-  const prose = sourceProse(value, name);
-  if (!prose) {
-    return undefined;
-  }
-  const tokens = markdownTokens(prose);
-  for (const [index, token] of tokens.entries()) {
-    const paragraph = token.type === "inline" && tokens[index - 1]?.type === "paragraph_open";
-    const block = paragraph ? tokens[index - 1] : token;
-    if (
-      (!paragraph && token.type !== "math_block") ||
-      (name === "web_fetch" && block?.level !== 0)
-    ) {
-      continue;
-    }
-    const text = paragraph ? inlineText(token.children ?? []) : mathText(token);
-    if (text.length >= (name === "web_fetch" ? 60 : 1)) {
-      return text.length > MAX_EXCERPT_CHARS
-        ? `${truncateUtf16Safe(text, MAX_EXCERPT_CHARS - 1).trimEnd()}…`
-        : text;
-    }
-  }
-  return undefined;
 }
 
 function readSourceCandidates(
@@ -223,7 +197,7 @@ function readSourceCandidates(
     : [];
 }
 
-export function extractChatSourcePreviews(params: {
+export function collectChatSources(params: {
   groups: readonly MessageGroup[];
   answer: unknown;
   runId: string;
@@ -382,16 +356,12 @@ export function extractChatSourcePreviews(params: {
     const source = sources.get(canonicalKey);
     if (source && !previews.has(canonicalKey) && !hasDedicatedCard(canonicalKey)) {
       const previewSource = source.source;
-      const pageExcerpt = source.page && sourceExcerpt(source.page.excerpt, "web_fetch");
-      const excerpt =
-        pageExcerpt || (source.search && sourceExcerpt(source.search.excerpt, "web_search"));
       previews.set(canonicalKey, {
         url: previewSource.url.href,
         title: sourceTitle(previewSource.title, previewSource.name) ?? previewSource.url.hostname,
         domain: previewSource.url.hostname,
-        ...(excerpt
-          ? { excerpt, excerptKind: pageExcerpt ? ("page" as const) : ("search" as const) }
-          : {}),
+        pageText: source.page && sourceProse(source.page.excerpt, "web_fetch"),
+        searchText: source.search && sourceProse(source.search.excerpt, "web_search"),
       });
     }
     if (previews.size >= MAX_SOURCES) {

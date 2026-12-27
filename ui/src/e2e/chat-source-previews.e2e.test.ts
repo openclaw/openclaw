@@ -9,7 +9,10 @@ import {
   twoFrames,
 } from "./chat-presentation.test-support.ts";
 import { sourcePreviewFixture, sourcePreviewHistory } from "./chat-source-previews.test-support.ts";
-import * as chunks from "./control-ui-built-module.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
   holdModuleResponse,
@@ -25,11 +28,8 @@ const modes = [
   { name: "mobile", width: 390, height: 844, colorScheme: "light" as const, favicons: false },
 ];
 
-const asset = chunks.controlUiE2eBuiltModuleRequest;
-const matcherModule = () => asset("ui/src/lib/chat/source-previews.ts");
-const cardModule = () => asset("ui/src/pages/chat/components/chat-source-previews.tsx");
+const excerpts = () => controlUiE2eBuiltModuleRequest("ui/src/lib/chat/source-preview-excerpts.ts");
 const chatUrl = () => controlUiSessionUrl(suite.server.baseUrl, sourcePreviewFixture.sessionKey);
-
 const sourceSpace = (page: Page) =>
   page.locator('.chat-bubble[data-entry-id="source-preview-6"]').evaluate(async (answer) => {
     await document.fonts.ready;
@@ -70,16 +70,12 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
     automaticallyFetchFavicons: favicons,
     historyMessages: sourcePreviewHistory(sessionUrl),
   });
-  const matcher = await holdModuleResponse(page, matcherModule());
-  const viewer = await holdModuleResponse(page, cardModule());
+  const renderer = await holdModuleResponse(page, excerpts());
   await page.goto(chatUrl(), { waitUntil: "commit" });
-  await matcher.request;
+  await renderer.request;
   const reserved = await sourceSpace(page);
   expect(reserved).toBeGreaterThan(0);
-  matcher.release();
-  await viewer.request;
-  expect(await sourceSpace(page)).toBe(reserved);
-  viewer.release();
+  renderer.release();
   const cards = page.locator(".chat-source-card");
   await polledCount(cards).toBe(2);
   expect(await sourceSpace(page)).toBe(reserved);
@@ -164,24 +160,17 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
 }
 
 suite.define(() => {
-  it.each([false, true])("recovers sources without reload (online: %s)", async (online) => {
+  it("skips excerpt code for an unrelated link after a web search", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
-      const matcher = matcherModule();
-      const failure = await chunks.failControlUiModuleForDocuments(page, matcher);
-      await installMockGateway(page, { historyMessages: sourcePreviewHistory(chatUrl()) });
-      const probe = page.waitForResponse(
-        (response) => response.request().headers()["x-openclaw-reachability-probe"] === "1",
-      );
+      const history = sourcePreviewHistory(chatUrl());
+      history.at(-1)!.content[0]!.text = "See [another route](https://routes.example.org/).";
+      const blocked = await failControlUiModuleForDocuments(page, excerpts());
+      await installMockGateway(page, { historyMessages: history });
       await page.goto(chatUrl());
-      await (await probe).finished();
+      await page.getByRole("link", { name: "another route" }).waitFor();
       await twoFrames(page);
-      await page.getByText("Pack a repair kit", { exact: false }).first().waitFor();
-      expect(failure.documentCount()).toBe(1);
-      const stale = page.locator(".lazy-view-error, .chat-source-reservation, .chat-source-card");
-      expect(await stale.count()).toBe(0);
-      await page.unroute(matcher);
-      await page.evaluate((send) => send && window.dispatchEvent(new Event("online")), online);
-      await polledCount(page.locator(".chat-source-card")).toBe(2);
+      expect(blocked.documentCount()).toBe(0);
+      expect(await page.locator(".lazy-view-error, .chat-source-strip").count()).toBe(0);
     });
   });
 

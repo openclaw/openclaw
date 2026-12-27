@@ -2,7 +2,11 @@ import MarkdownIt from "markdown-it";
 import { afterEach, expect, it, vi } from "vitest";
 import { wrapWebContent } from "../../../../src/security/external-content.js";
 import type { MessageGroup } from "./chat-types.ts";
-import { extractChatSourcePreviews } from "./source-previews.ts";
+import { describeChatSources } from "./source-preview-excerpts.ts";
+import { collectChatSources } from "./source-previews.ts";
+
+const extractChatSourcePreviews = (params: Parameters<typeof collectChatSources>[0]) =>
+  describeChatSources(collectChatSources(params));
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -4,13 +4,13 @@ export const sourcePreviewFixture = {
   sessionKey: "agent:main:dashboard:source-previews",
   runId: "source-preview-research",
   checklistUrl: "https://cycling.example.com/weekend-checklist",
-  forecastUrl: "https://weather.example.org/weekend_(local)",
+  forecastUrl: "https://weather.example.org/weekend",
   checklistTitle: "Weekend packing checklist",
-  forecastTitle: "Weekend cycling forecast",
+  forecastTitle:
+    "Weekend cycling forecast and safety advice for the riverside route through the valley",
   answer:
     "Pack a repair kit, lights, and a waterproof layer from the [weekend checklist](https://cycling.example.com/weekend-checklist). " +
-    "Check the [wind and rain forecast](https://weather.example.org/weekend_(local)) before leaving. Related [original checklist](https://cycling.example.com/start), [search note](https://notes.example.org/search) and [page note](https://notes.example.org/page)." +
-    "\n\n~~~\nhttps://rentals.example.com/\nhttps://notes.example.org/other\n~~~",
+    "Check the [wind and rain forecast](https://weather.example.org/weekend) before leaving.",
 };
 
 export function sourcePreviewHistory(sessionUrl: string) {
@@ -40,9 +40,9 @@ export function sourcePreviewHistory(sessionUrl: string) {
       { title: wrapWebContent(fixture.checklistTitle, "web_search"), url: fixture.checklistUrl },
       {
         title: wrapWebContent(fixture.forecastTitle, "web_search"),
-        url: fixture.forecastUrl.replace("weather", "WEATHER"),
+        url: fixture.forecastUrl,
         snippet: wrapWebContent(
-          "A light headwind on Saturday, with rain arriving on Sunday afternoon. Visit https://notes.example.org/search for details.",
+          "A light headwind on Saturday, with rain arriving on Sunday afternoon.",
           "web_search",
         ),
       },
@@ -50,7 +50,6 @@ export function sourcePreviewHistory(sessionUrl: string) {
         title: wrapWebContent("City bike rentals", "web_search"),
         url: "https://rentals.example.com/",
       },
-      { url: "https://notes.example.org/other" },
       { title: wrapWebContent("Trip planning session", "web_search"), url: sessionUrl },
       {
         title: wrapWebContent("Route planner issue", "web_search"),
@@ -60,11 +59,11 @@ export function sourcePreviewHistory(sessionUrl: string) {
     externalContent: { untrusted: true, source: "web_search", wrapped: true },
   };
   const page = {
-    url: "https://cycling.example.com/start",
+    url: fixture.checklistUrl,
     finalUrl: fixture.checklistUrl,
     title: wrapWebContent(fixture.checklistTitle, "web_fetch"),
     text: wrapWebContent(
-      "Bring a spare tube, tire levers, a pump, front and rear lights, and a waterproof layer. See https://notes.example.org/page for details.",
+      "Bring a spare tube, tire levers, a pump, front and rear lights, and a waterproof layer. Carry enough water for the route.",
       "web_fetch",
     ),
     status: 200,
@@ -73,7 +72,7 @@ export function sourcePreviewHistory(sessionUrl: string) {
   return [
     message(1, "user", "Help me pack for a weekend bike trip."),
     ...toolExchange(2, "source-search", "web_search", { query: search.query }, search),
-    ...toolExchange(4, "source-fetch", "web_fetch", { url: page.url }, page),
+    ...toolExchange(4, "source-fetch", "web_fetch", { url: fixture.checklistUrl }, page),
     message(
       6,
       "assistant",
