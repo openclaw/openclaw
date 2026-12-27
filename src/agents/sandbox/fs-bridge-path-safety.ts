@@ -74,6 +74,20 @@ type RunCommand = (
   },
 ) => Promise<{ stdout: Buffer }>;
 
+// Host metadata narrows the search; only the live guest can confirm a match.
+// A detached bind may have lost its host name, so keep it eligible.
+async function directoryBackingKey(directory: string): Promise<string | undefined> {
+  try {
+    const stat = await fs.promises.stat(directory, { bigint: true });
+    return stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw new Error("Cannot verify directory identity", { cause: error });
+  }
+}
+
 export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
@@ -242,7 +256,17 @@ export class SandboxFsPathGuard {
     }
     const resolved = this.mapCanonicalEndpoint(normalizeContainerPathCore(physical), true);
     if (!resolved.canonicalHostPath) {
-      throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+      const refusal = new Error(
+        "Sandbox path escapes allowed mounts; cannot authorize directory reads",
+      );
+      if (
+        this.containerOnlyMounts.some((root) =>
+          isPathInsideContainerRoot(root, resolved.containerPath),
+        )
+      ) {
+        throw Object.assign(refusal, { code: "SANDBOX_CONTAINER_ONLY" });
+      }
+      throw refusal;
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
     const identity = normalizeSandboxHostPath(
@@ -283,9 +307,22 @@ export class SandboxFsPathGuard {
     signal?: AbortSignal,
   ) {
     const projections = new Set<string>([physical, ...paths]);
+    const roots = await Promise.all(
+      this.mountsByContainer.map(async (mount) => ({
+        mount,
+        key: await directoryBackingKey(mount.canonicalHostRoot),
+      })),
+    );
+    const detached = (await directoryBackingKey(identity)) === undefined;
     for (let cursor = identity; ; cursor = path.dirname(cursor)) {
       const relative = path.relative(cursor, identity).split(path.sep);
-      for (const mount of this.mountsByContainer) {
+      const ancestor =
+        detached || cursor === identity ? undefined : await directoryBackingKey(cursor);
+      for (const { mount, key } of roots) {
+        // Probe direct roots, but do not descend into an unrelated mount.
+        if (ancestor && key && ancestor !== key) {
+          continue;
+        }
         const candidate = path.posix.join(mount.containerRoot, ...relative);
         if (this.mapCanonicalEndpoint(candidate, true).mount === mount) {
           projections.add(candidate);

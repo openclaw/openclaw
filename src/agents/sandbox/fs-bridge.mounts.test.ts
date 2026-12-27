@@ -249,6 +249,52 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "does not descend into unrelated inaccessible binds",
+    async () => {
+      await withTempDir("directory-unrelated-", async (root) => {
+        const base = await fs.realpath(root);
+        const workspace = path.join(base, "workspace");
+        const unrelated = path.join(base, "locked");
+        const reports = path.join(workspace, "reports");
+        await fs.mkdir(reports, { recursive: true });
+        await fs.mkdir(unrelated, { mode: 0o000 });
+        const probes: string[] = [];
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: workspace, containerRoot: workspace, source: "workspace", writable: true },
+            { hostRoot: unrelated, containerRoot: unrelated, source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (script.includes(" -ef ")) {
+              probes.push(...(options?.args ?? []));
+            }
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...(options?.args ?? [])],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
+        });
+        try {
+          await expect(
+            guard.resolveDirectoryReadPolicyPath({
+              containerPath: reports,
+              hostPath: reports,
+              relativePath: "reports",
+              writable: true,
+            }),
+          ).resolves.toBe(reports);
+          expect(probes).toContain(reports);
+          expect(probes.some((name) => name.startsWith(unrelated + "/"))).toBe(false);
+        } finally {
+          await fs.chmod(unrelated, 0o700);
+        }
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");
@@ -333,6 +379,8 @@ describe("sandbox effective filesystem mounts", () => {
           policyPath: "/workspace/real",
           pinnedPath: "/workspace/host-alias",
         });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
+        await expect(resolve()).rejects.toMatchObject({ code: "SANDBOX_CONTAINER_ONLY" });
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
         await expect(resolve()).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,

@@ -142,6 +142,9 @@ async function authorizeDirectoryReadPath(
       signal,
     });
   } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "SANDBOX_CONTAINER_ONLY") {
+      throw directoryFailure("Sandbox path is container-only:", filePath);
+    }
     throw directoryFailure(error instanceof Error ? error.message : "", filePath);
   }
   if (target === null) {

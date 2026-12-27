@@ -446,6 +446,22 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).toHaveBeenCalledTimes(1);
   });
 
+  it("reports container-only canonical endpoints using only the requested path", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw Object.assign(
+          new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads"),
+          { code: "SANDBOX_CONTAINER_ONLY" },
+        );
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
+      message:
+        "Sandbox path is container-only: /workspace/public. Use exec to access this mount; file tools require a host-backed bind mount.",
+    });
+  });
+
   it("keeps container-only advice without exposing a guest path", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {
