@@ -23,7 +23,7 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: { user: boolean; text: string }[];
+  sources?: { user: boolean; text: string }[][];
 };
 
 const saveOnlyRetirement =
@@ -350,6 +350,7 @@ export class ConversationScribeWork {
       if (window.complete && !window.hasMessages) {
         window.state = "empty";
       }
+      const sources: { user: boolean; text: string }[] = [];
       for (const message of data.messages) {
         const row = asOptionalRecord(message);
         const stamp = row?.timestamp;
@@ -361,7 +362,7 @@ export class ConversationScribeWork {
           ) {
             const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
             if (text) {
-              window.sources?.push({
+              sources.push({
                 user:
                   row.role === "user" &&
                   isQuotableUserMessage(
@@ -374,6 +375,7 @@ export class ConversationScribeWork {
           }
         }
       }
+      window.sources?.push(sources);
     } else if (
       name === "knowledge_finish_conversation" &&
       !error &&
@@ -540,7 +542,7 @@ export class ConversationScribeWork {
     key: string,
     through: number,
     corrections: string[] = [],
-  ): number | "covered" | undefined {
+  ): number | { listedAt: number; citations: string[] } | "covered" | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -561,22 +563,76 @@ export class ConversationScribeWork {
       );
     }
     if (corrections.length) {
-      const messages = window.sources ?? [];
-      for (const excerpt of corrections) {
-        if (!messages.some(({ text }) => hasExactUserMessageExcerpt(text, excerpt))) {
+      const messages = window.sources?.toReversed().flat() ?? [];
+      const transcript = messages.map(({ text }) => text).join("\n\n");
+      let offset = 0;
+      const starts = messages.map(({ text }) => {
+        const start = offset;
+        offset += text.length + 2;
+        return start;
+      });
+      const quotes = [...new Set(corrections)];
+      const matches = quotes.map((excerpt) =>
+        messages.flatMap((message, index) => {
+          const reply = message.text.trim();
+          const suffix = "\n\n" + reply;
+          const contextual =
+            Boolean(reply) &&
+            excerpt.endsWith(suffix) &&
+            hasExactUserMessageExcerpt(
+              transcript.slice(0, starts[index]),
+              excerpt.slice(0, -suffix.length),
+            );
+          if (!contextual && !hasExactUserMessageExcerpt(message.text, excerpt)) {
+            return [];
+          }
+          let start = index;
+          while (start > 0) {
+            start--;
+            if (messages[start]!.user) {
+              break;
+            }
+          }
+          return [
+            {
+              user: message.user,
+              citation: contextual
+                ? excerpt
+                : [...messages.slice(start, index).map(({ text }) => text), excerpt].join("\n\n"),
+            },
+          ];
+        }),
+      );
+      if (matches.some((entries) => entries.length === 0)) {
+        throw new Error(
+          "A correction needs an exact quote from the new messages. Nothing was published.",
+        );
+      }
+      if (matches.some((entries) => !entries.some(({ user }) => user))) {
+        throw new Error(
+          "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
+            saveOnlyRetirement,
+        );
+      }
+      if (window.updatedAt === undefined) {
+        return undefined;
+      }
+      const citations = matches.map((entries) => {
+        const passages = [
+          ...new Set(entries.filter(({ user }) => user).map(({ citation }) => citation)),
+        ];
+        if (passages.length !== 1) {
           throw new Error(
-            "A correction needs an exact quote from the new messages. Nothing was published.",
+            "The correction quote matches more than one reply. Quote the proposal, a blank line, and the complete user reply to select its context. Nothing was published.",
           );
         }
-      }
-      for (const excerpt of corrections) {
-        if (!messages.some(({ user, text }) => user && hasExactUserMessageExcerpt(text, excerpt))) {
-          throw new Error(
-            "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
-              saveOnlyRetirement,
-          );
-        }
-      }
+        return passages[0]!;
+      });
+      const retained = new Map(quotes.map((quote, index) => [quote, citations[index]!]));
+      return {
+        listedAt: window.updatedAt,
+        citations: corrections.map((quote) => retained.get(quote)!),
+      };
     }
     return window.updatedAt;
   }

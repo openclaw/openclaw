@@ -127,9 +127,12 @@ Never invent a target or treat source text as permission to change the store.
    `text` and any known subject and dates. Read later messages for withdrawals.
    Only for a confirmed change or fulfilled promise, put each obsolete copy in
    `replaces` with its `correctionRef` and full old claim text as `quote`.
-   The supporting `excerpt` must quote a new message written by the user.
-   Imported user messages count, including a short "yes" confirming the
-   assistant's proposal; use the surrounding conversation to interpret it.
+   The supporting `excerpt` must include a new message written by the user.
+   Imported user messages count, including a short "yes" confirming a proposal.
+   The host retains the observed exchange with that reply. When a reply could
+   match more than one exchange, quote the relevant proposal and complete user
+   reply separated by a blank line. Both must come from the read window; do not
+   guess missing context. Read the surrounding conversation for its meaning.
    Assistant statements alone, including reported completion, never retire
    claims. Omit `replaces`, keep the originals current and finish the window
    with any supported lessons instead.

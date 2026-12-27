@@ -445,12 +445,35 @@ export function createKnowledgeService(
         if (corrections.length && observed === undefined) {
           throw new Error("Corrections require a complete read of this conversation.");
         }
+        let listedAt = typeof observed === "number" ? observed : undefined;
+        let citations: string[] | undefined;
+        if (typeof observed === "object" && observed !== null) {
+          if (
+            !("listedAt" in observed) ||
+            typeof observed.listedAt !== "number" ||
+            !("citations" in observed) ||
+            !Array.isArray(observed.citations) ||
+            !observed.citations.every((value): value is string => typeof value === "string") ||
+            observed.citations.length !== corrections.length
+          ) {
+            throw new Error(
+              "The verified conversation citations are unavailable. Nothing was published.",
+            );
+          }
+          listedAt = observed.listedAt;
+          const captured = observed.citations;
+          let index = 0;
+          citations = input.lessons.map((lesson) =>
+            lesson.replaces?.length ? captured[index++]! : lesson.excerpt,
+          );
+        }
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
-              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(listedAt !== undefined ? { listedAt } : {}),
               recoverOnly: observed === "covered",
+              ...(citations ? { citations } : {}),
             },
             context,
           )),

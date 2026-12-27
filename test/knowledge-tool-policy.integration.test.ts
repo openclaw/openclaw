@@ -1972,7 +1972,11 @@ async function conversationHarness() {
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
     .mockImplementation(async ({ method, params }) => {
-      const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
+      const {
+        offset = 0,
+        limit = 2,
+        maxChars,
+      } = (params ?? {}) as { offset?: number; limit?: number; maxChars?: number };
       const start = Math.max(0, messages.length - offset - limit);
       return method === "sessions.list"
         ? {
@@ -1984,6 +1988,7 @@ async function conversationHarness() {
           : {
               messages: sanitizeChatHistoryMessages(
                 messages.slice(start, messages.length - offset),
+                maxChars,
               ),
               offset,
               nextOffset: messages.length - start,
@@ -2231,3 +2236,113 @@ it.each([0, 1])(
     await expect(refreshed.finish([])).rejects.toThrow("No complete read");
   },
 );
+
+it("retains the proposal with a short confirmation in a new successor", async () => {
+  const s = await conversationHarness();
+  const proposal = "Shall we move delivery from May 15 to May 22?";
+  s.messages.splice(
+    0,
+    s.messages.length,
+    { role: "assistant", timestamp: 1001, content: proposal },
+    { role: "user", timestamp: 1003, content: "yes", provenance: { kind: "external_user" } },
+  );
+  const run = await s.open("short-confirmation");
+  await run.plan();
+  await run.history({ offset: 0, limit: 1 });
+  await run.history({ offset: 1, limit: 1 });
+  const receipt = (await run.finish([{ ...s.lesson(), excerpt: "yes" }])) as {
+    items: { key: string; id: string }[];
+  };
+  const successor = receipt.items.find((item) => item.key === "lesson0")!;
+  for (const copy of s.copies) {
+    expect(await s.detail(copy.id)).toMatchObject({
+      lifecycle: "superseded",
+      metadata: { superseded_by: successor.id },
+    });
+  }
+  s.messages.splice(0);
+  const saved = await s.tool("knowledge_record", { id: successor.id, includeEvidence: true });
+  expect(saved.record.text).toBe("Delivery on May 22.");
+  expect(saved.evidence[0].excerpt).toContain(proposal);
+  expect(saved.evidence[0].excerpt).toContain("yes");
+
+  const reference = (await s.hits("May 22"))[0]!;
+  const replaces = [{ correctionRef: reference.correctionRef, quote: "Delivery on May 22." }];
+  const next = "Shall we move delivery to June 3?";
+  s.source.key = "agent:main:assistant-confirmation";
+  s.messages.push(
+    { role: "assistant", timestamp: 1001, content: next },
+    { role: "assistant", timestamp: 1003, content: "yes" },
+  );
+  const unconfirmed = await s.open("assistant-confirmation");
+  await unconfirmed.plan();
+  await unconfirmed.history();
+  await expect(
+    unconfirmed.finish([
+      { kind: "decision", text: "Delivery on June 3.", excerpt: next + "\n\nyes", replaces },
+    ]),
+  ).rejects.toThrow(/new user-written message/);
+  expect((await s.detail(successor.id)).lifecycle).toBe("active");
+
+  s.source.key = "agent:main:ambiguous-confirmation";
+  s.messages.splice(
+    0,
+    s.messages.length,
+    { role: "assistant", timestamp: 1000, content: "Shall we use June 1 instead?" },
+    { role: "user", timestamp: 1001, content: "yes" },
+    { role: "assistant", timestamp: 1002, content: next },
+    { role: "user", timestamp: 1003, content: "yes" },
+  );
+  const selected = await s.open("ambiguous-confirmation");
+  await selected.plan();
+  await selected.history();
+  const correction = { kind: "decision", text: "Delivery on June 3.", excerpt: "yes", replaces };
+  await expect(selected.finish([correction])).rejects.toThrow(/more than one reply/);
+  expect((await s.detail(successor.id)).lifecycle).toBe("active");
+  const completed = (await selected.finish([{ ...correction, excerpt: next + "\n\nyes" }])) as {
+    items: { key: string; id: string }[];
+  };
+  s.messages.splice(0);
+  const final = await s.tool("knowledge_record", {
+    id: completed.items.find((item) => item.key === "lesson0")!.id,
+    includeEvidence: true,
+  });
+  expect(final.record.text).toBe("Delivery on June 3.");
+  expect(final.evidence[0].excerpt).toBe(next + "\n\nyes");
+
+  const current = (await s.hits("June 3"))[0]!;
+  const question = "Shall we move delivery to July 8?";
+  s.source.key = "agent:main:long-confirmation";
+  s.messages.push(
+    { role: "assistant", timestamp: 1001, content: question + "\n" + "Details ".repeat(7000) },
+    { role: "user", timestamp: 1003, content: "yes" },
+  );
+  const long = await s.open("long-confirmation");
+  await long.plan();
+  await long.history({ offset: 0, limit: 1, maxChars: 64000 });
+  await long.history({ offset: 1, limit: 1, maxChars: 64000 });
+  const written = (await long.finish([
+    {
+      kind: "decision",
+      text: "Delivery on July 8.",
+      excerpt: "yes",
+      replaces: [{ correctionRef: current.correctionRef, quote: "Delivery on June 3." }],
+    },
+  ])) as { items: { key: string; id: string }[] };
+  const id = written.items.find((item) => item.key === "lesson0")!.id;
+  s.messages.splice(0);
+  const citation = (await s.detail(id)).metadata.evidence[0];
+  const source = { id, path: citation.path, sha256: citation.sha256 };
+  expect(
+    (await s.tool("knowledge_evidence_read", { ...source, startLine: 1, endLine: 1 })).text,
+  ).toContain(question);
+  expect(
+    (
+      await s.tool("knowledge_evidence_read", {
+        ...source,
+        startLine: citation.end_line,
+        endLine: citation.end_line,
+      })
+    ).text,
+  ).toBe("yes");
+});

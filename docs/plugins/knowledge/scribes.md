@@ -59,7 +59,9 @@ original title. If setup stopped before scheduling, choose **Turn on** next to
   4 AM. See **Recent runs** for remaining chats. Later runs skip unchanged chats
   and retry incomplete reads. Corrections confirmed in a user-written message,
   including an imported message or a short reply to a proposal, move outdated
-  claims to history. Assistant statements alone do not retire saved claims.
+  claims to history. A short confirmation keeps the proposal with its saved
+  citation, so you can still read what was accepted after the chat is gone.
+  Assistant statements alone do not retire saved claims.
   If the agent cannot read existing claims or lacks
   `knowledge_supersede` permission, it saves new lessons and reports that
   corrections were skipped.
