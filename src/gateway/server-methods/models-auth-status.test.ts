@@ -73,7 +73,8 @@ const mocks = vi.hoisted(() => ({
   })),
   loadProviderUsageSummary: vi.fn(async (): Promise<UsageSummary> => emptyUsageSummary()),
   listProviderUsagePluginDescriptors: vi.fn(() => [
-    { provider: "anthropic", displayName: "Claude" },
+    { provider: "anthropic", displayName: "Claude", profileTypes: ["oauth"] },
+    { provider: "legacy", displayName: "Legacy" },
     { provider: "deepseek", displayName: "DeepSeek", profileTypes: ["api_key"] },
     { provider: "openai", displayName: "OpenAI" },
   ]),
@@ -557,6 +558,7 @@ describe("models.authStatus", () => {
         admin: { type: "api_key", provider: "anthropic", key: "fixture" },
         credits: { type: "api_key", provider: "deepseek", key: "fixture" },
         unsupported: oauthCredential("no-usage"),
+        providerOnly: oauthCredential("legacy"),
       },
     });
     const options = createOptions({ agentId: "main" });

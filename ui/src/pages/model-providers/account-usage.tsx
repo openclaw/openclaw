@@ -23,6 +23,7 @@ export type AccountUsageScope = {
   agentId: string;
   method: "codex.accountUsage" | "usage.account";
   revision: number;
+  credentialRevision?: number;
 };
 
 function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: boolean }) {
@@ -82,14 +83,15 @@ type Reading = {
 export function createAccountUsage(scope: () => AccountUsageScope, profileId: () => string) {
   const account = createMemo(
     () => {
-      const { client, agentId, method } = scope();
-      return { client, agentId, method, profileId: profileId() };
+      const { client, agentId, method, credentialRevision } = scope();
+      return { client, agentId, method, credentialRevision, profileId: profileId() };
     },
     {
       equals: (a, b) =>
         a.client === b.client &&
         a.agentId === b.agentId &&
         a.method === b.method &&
+        a.credentialRevision === b.credentialRevision &&
         a.profileId === b.profileId,
     },
   );

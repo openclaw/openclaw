@@ -56,6 +56,7 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
+  const [credentialRevisions, setCredentialRevisions] = createSignal<Record<string, number>>({});
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -494,6 +495,7 @@ export function createModelProviders(
     state.busy = {};
     state.messages = {};
     state.probeResults = {};
+    setCredentialRevisions({});
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
@@ -569,6 +571,8 @@ export function createModelProviders(
     clearProbe: profileActions.clearProbe,
     setProbeResult,
     refresh: () => refresh("replacement"),
+    onKeySaved: (id) =>
+      setCredentialRevisions((revisions) => ({ ...revisions, [id]: (revisions[id] ?? 0) + 1 })),
     setBusy,
     setMessage,
   });
@@ -656,11 +660,22 @@ export function createModelProviders(
     const usageScope = { agentId: state.selectedAgentId, revision: state.accountUsageRevision };
     const props = {
       providerQuery: providerQuery(),
-      accountUsage: (method: AccountUsageScope["method"]): AccountUsageScope | undefined => {
-        if (!usageClient || !isGatewayMethodAdvertised(gatewaySnapshot, method)) {
+      accountUsage: (
+        method: AccountUsageScope["method"],
+        profileId: string,
+      ): AccountUsageScope | undefined => {
+        if (
+          !usageClient ||
+          (method === "codex.accountUsage" && !isGatewayMethodAdvertised(gatewaySnapshot, method))
+        ) {
           return undefined;
         }
-        return { ...usageScope, client: usageClient, method };
+        return {
+          ...usageScope,
+          client: usageClient,
+          method,
+          credentialRevision: credentialRevisions()[profileId],
+        };
       },
       connected: gatewaySnapshot.phase === "connected",
       loading: state.data === null && !rosterError && !noSelectableAgents,

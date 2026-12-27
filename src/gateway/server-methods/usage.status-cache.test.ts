@@ -115,7 +115,7 @@ describe("usage.status provider usage cache", () => {
     vi.clearAllMocks();
     clearModelAuthStatusUsageCache();
     mocks.ensureStore.mockImplementation(() => store);
-    mocks.listDescriptors.mockReturnValue([providerDescriptor]);
+    mocks.listDescriptors.mockReturnValue([{ ...providerDescriptor, profileTypes: ["oauth"] }]);
     mocks.loadSummary.mockImplementation(async () =>
       usageSummary(now, mocks.loadSummary.mock.calls.length * 10),
     );
@@ -146,7 +146,7 @@ describe("usage.status provider usage cache", () => {
         "google:second": { ...plan, accountId: "two", access: "second" },
       },
     });
-    mocks.listDescriptors.mockReturnValue([google]);
+    mocks.listDescriptors.mockReturnValue([{ ...google, profileTypes: ["oauth"] }]);
     mocks.loadSummary.mockImplementation(async ({ requiredAuthProfileId: id }) => ({
       updatedAt: now,
       providers: [
@@ -225,6 +225,13 @@ describe("usage.status provider usage cache", () => {
       );
     },
   );
+
+  it("leaves provider-only OAuth hooks on the existing usage path", async () => {
+    mocks.listDescriptors.mockReturnValue([providerDescriptor]);
+    expect((await accountUsage("openai:default"))[0]).toBe(false);
+    expect(mocks.loadSummary).not.toHaveBeenCalled();
+    expect(await runUsageStatus()).toEqual(usageSummary(now, 10));
+  });
 
   it("refuses missing agents, missing profiles and unsupported credentials before reading usage", async () => {
     publishStore({

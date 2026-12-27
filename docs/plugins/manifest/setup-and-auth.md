@@ -154,9 +154,9 @@ Without an explicit `openclaw.setupEntry`, OpenClaw looks for `setup-api` at the
 Use top-level `providerUsageAuthEnvVars` for a billing or organization credential that should activate `resolveUsageAuth` but never be used for inference. These names are also blocked from workspace dotenv files and stripped from ACP child processes and sandboxes.
 
 For a provider in `contracts.usageProviders`, use `providerUsageProfileTypes` to
-list the saved credential types that can report usage for one account. The
-default is `["oauth"]`. This example enables usage for sign-ins and saved
-API keys.
+list the saved credential types that can report usage for one account. Omit
+this field to keep provider-wide reporting only. This example enables account
+usage for sign-ins and saved API keys.
 
 ```json
 {

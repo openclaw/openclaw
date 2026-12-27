@@ -38,13 +38,13 @@ describe("ModelProvidersPage usage convergence", () => {
   it.each([
     ["google", "google", "oauth"],
     ["github-copilot", "github-copilot", "token"],
+    ["github-copilot", "github-copilot", "oauth"],
     ["minimax", "minimax-portal", "oauth"],
     ["custom", "custom", "api_key"],
   ] as const)(
-    "shows each %s account's own limits without testing the accounts",
+    "shows separate %s limits without testing accounts (profile owner %s, %s)",
     async (provider, owner, type) => {
-      const { context, request, snapshot, setUsageStatus } = createHarness("main");
-      snapshot.hello!.features!.methods!.push("usage.account");
+      const { context, request, setUsageStatus } = createHarness("main");
       const original = request.getMockImplementation()!;
       const usage = (usedPercent: number) => ({
         updatedAt: 1,
@@ -106,6 +106,64 @@ describe("ModelProvidersPage usage convergence", () => {
       }
     },
   );
+
+  it("clears a replaced key's balance while retaining the other saved account", async () => {
+    const { context, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    const provider = "deepseek";
+    const profileId = "deepseek:saved";
+    const profiles = [profileId, "deepseek:other"].map((id) =>
+      profile(id, { type: "api_key", status: "static", accountUsage: true }),
+    );
+    const balance = (amount: number) => ({
+      updatedAt: 1,
+      providers: [
+        {
+          provider,
+          displayName: "DeepSeek",
+          windows: [],
+          billing: [{ type: "balance" as const, amount, unit: "USD" }],
+        },
+      ],
+    });
+    const pending = deferred<ReturnType<typeof balance>>();
+    let saved = false;
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (method === "models.authStatus") {
+        return {
+          ...createAuthStatus([{ provider, displayName: "DeepSeek", profiles }]),
+          providerCapabilities: [{ provider, apiKeySupported: true, quickApiKeySetup: true }],
+        };
+      }
+      if (method === "models.authSetApiKey") {
+        saved = true;
+        return { provider, profileId };
+      }
+      if (method === "usage.account") {
+        if (params?.profileId !== profileId) {
+          return balance(37);
+        }
+        return saved ? pending.promise : balance(12);
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const row = await expandProvider(page, provider);
+    try {
+      await waitForSolid(() => expect(row.textContent).toContain("$12.00"));
+      page.view.props.onOpenKeyEditor(provider);
+      page.view.props.onKeyDraftChange("fixture-replacement");
+      page.view.props.onSaveKey(provider, provider, profileId);
+      await waitForSolid(() => expect(requestCount(request, "usage.account")).toBe(3));
+      expect(row.textContent).not.toContain("$12.00");
+      expect(row.textContent).toContain("$37.00");
+      pending.resolve(balance(48));
+      await waitForSolid(() => expect(row.textContent).toContain("$48.00"));
+    } finally {
+      pending.resolve(balance(48));
+    }
+  });
 
   it.each(["refused", "accepted with a status warning", "missing its reply"])(
     "previews only the renamed usage label while a save is held and then %s",

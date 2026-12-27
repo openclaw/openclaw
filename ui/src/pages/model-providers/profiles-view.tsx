@@ -66,7 +66,10 @@ export function configOrderBusyKey(provider: string): string {
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
-  accountUsage?: (method: AccountUsageScope["method"]) => AccountUsageScope | undefined;
+  accountUsage?: (
+    method: AccountUsageScope["method"],
+    profileId: string,
+  ) => AccountUsageScope | undefined;
   busy: Record<string, boolean>;
   logoutSaving?: Record<string, boolean>;
   canMutate: boolean;
@@ -267,7 +270,7 @@ export function ProviderProfiles(
     () =>
       rows().flatMap(({ profile, group }) => {
         const method = accountUsageMethod(group.provider, profile);
-        const scope = method && props.accountUsage?.(method);
+        const scope = method && props.accountUsage?.(method, profile.profileId);
         return scope ? [{ profile, scope }] : [];
       }),
     (entry) => {

@@ -124,6 +124,37 @@ it.each([true, false])(
   },
 );
 
+it("keeps an unattributed host balance separate from a saved key", async () => {
+  const provider = "deepseek";
+  const usage = (amount: number) => ({
+    provider,
+    displayName: "DeepSeek",
+    windows: [],
+    billing: [{ type: "balance" as const, amount, unit: "USD" }],
+  });
+  const client = createTestGatewayClient(() => ({ providers: [usage(26)] }));
+  const container = mount(
+    props({
+      cards: [
+        card({
+          id: provider,
+          apiKey: { source: "env", shadowedByProfiles: true },
+          profiles: [{ profileId: "saved", type: "api_key", status: "static", accountUsage: true }],
+          usage: usage(87),
+        }),
+      ],
+      accountUsage: () => ({ client, agentId: "main", method: "usage.account", revision: 0 }),
+    }),
+  );
+  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+  await waitForSolid(() =>
+    expect(text(container.querySelector(".model-providers__account-limits"))).toContain("$26.00"),
+  );
+  expect(text(container.querySelector(".provider-row__limits-pane"))).toMatch(
+    /Limits for one account.*\$87.00/u,
+  );
+});
+
 it("uses the scoped quota once for a single login, retaining the collapsed summary", async () => {
   const profiles = [{ profileId: "openai:first", type: "oauth" as const, status: "ok" as const }];
   const usage = {

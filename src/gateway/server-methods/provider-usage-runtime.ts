@@ -138,7 +138,7 @@ export async function getProviderUsageRuntimeSnapshot(params: {
       credentialType: credential.type,
     });
     const descriptor = descriptors.find((item) => item.provider === provider);
-    if (descriptor && (descriptor.profileTypes ?? ["oauth"]).includes(credential.type)) {
+    if (descriptor?.profileTypes?.includes(credential.type)) {
       accountProviders.set(profileId, descriptor.provider);
     }
   }

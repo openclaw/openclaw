@@ -648,7 +648,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
   };
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
-    const { id, profiles, profileProviderIds, usage } = card();
+    const { id, profiles, profileProviderIds, usage, apiKey, configApiKeys } = card();
     return (
       props.canViewProfiles &&
       usage &&
@@ -660,9 +660,10 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
         const method = accountUsageMethod(owner, profile);
         return (
           method &&
-          props.accountUsage?.(method) &&
+          props.accountUsage?.(method, profileId) &&
           canonicalModelAuthProviderId(owner) === id &&
-          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error))
+          (usage.authProfileId === profileId ||
+            (!usage.authProfileId && !usage.error && !apiKey && !configApiKeys.length))
         );
       })
     );

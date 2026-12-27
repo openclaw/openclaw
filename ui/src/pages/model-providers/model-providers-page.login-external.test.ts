@@ -34,7 +34,7 @@ describe("Models provider login", () => {
     const first = profile("google:first", { displayName: "First", accountUsage: true });
     const second = profile("google:second", { displayName: "Second", accountUsage: true });
     const google = { provider: "google", displayName: "Google" };
-    const { context, request, answer, snapshot } = loginHarness({
+    const { context, request, answer } = loginHarness({
       providers: createAuthStatus([{ ...google, profiles: [first] }]).providers,
       capabilities: [
         {
@@ -45,7 +45,6 @@ describe("Models provider login", () => {
         },
       ],
     });
-    snapshot.hello!.features!.methods!.push("usage.account");
     const original = request.getMockImplementation()!;
     let saved = false;
     request.mockImplementation(async (method, params?: { profileId?: string }) => {
