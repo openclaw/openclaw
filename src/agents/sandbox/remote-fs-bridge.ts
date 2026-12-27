@@ -214,6 +214,16 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async readDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
+    return await this.readDirectoryInternal(params);
+  }
+
+  private async readDirectoryInternal(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+    expectedPolicyPath?: string;
+    requireComplete?: boolean;
+  }): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
     let pinned: RemotePinnedTarget;
     if (params.expectedPolicyPath !== undefined) {
@@ -281,7 +291,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async readAdmittedDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readAdmittedDirectory"]>>[0],
   ): Promise<AdmittedDirectoryEntry[]> {
-    const entries = await this.readDirectory({
+    const entries = await this.readDirectoryInternal({
       filePath: params.filePath,
       cwd: params.cwd,
       expectedPolicyPath: params.expectedPolicyPath,

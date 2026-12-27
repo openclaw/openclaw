@@ -402,6 +402,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       mkdirp,
+      runShellCommand: async () => ({
+        stdout: Buffer.from("ffile.txt\0"),
+        stderr: Buffer.alloc(0),
+        code: 0,
+      }),
       resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
@@ -425,6 +430,12 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       filePath: "/workspace/public/backup",
       pinnedPath: "/workspace/public/backup",
     });
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/dir/file.txt",
+        destinationPath: "/workspace/public/backup/file.txt",
+      }),
+    );
   });
 
   it("honors Codex fs sandbox protected metadata carveouts", async () => {

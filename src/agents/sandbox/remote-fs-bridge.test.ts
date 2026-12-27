@@ -124,7 +124,12 @@ describe("remote pinned read sources", () => {
         { name: "status.json", isDirectory: false },
       ]);
       await expect(
-        bridge.readDirectory!({ filePath: "alias", requireComplete: true }),
+        bridge.readAdmittedDirectory!({
+          filePath: "openclaw-id",
+          expectedPolicyPath: await bridge.resolveCopySourcePolicyPath!({
+            filePath: "openclaw-id",
+          }),
+        }),
       ).rejects.toThrow("protected entries are omitted");
       await contents("openclaw-id/gateway-v2.key", "fixture");
     },
@@ -266,34 +271,36 @@ describe("remote sandbox fs bridge", () => {
         fixture.bridge.resolveCopySourcePolicyPath!({ filePath: "aliasdir" }),
       ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
       await expect(
-        fixture.bridge.readDirectory!({
+        fixture.bridge.readAdmittedDirectory!({
           filePath: "real",
           expectedPolicyPath: path.join(fixture.workspaceDir, "other"),
         }),
       ).rejects.toThrow("changed after authorization");
       await expect(
-        fixture.bridge.readDirectory!({
+        fixture.bridge.readAdmittedDirectory!({
           filePath: "real",
           expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
         }),
       ).resolves.toEqual(
-        expect.arrayContaining([expect.objectContaining({ name: "from.txt", isDirectory: false })]),
+        expect.arrayContaining([
+          expect.objectContaining({ name: "from.txt", isDirectory: false, isFile: true }),
+        ]),
       );
       await expect(
-        fixture.bridge.readDirectory!({
+        fixture.bridge.readAdmittedDirectory!({
           filePath: "aliasdir",
           expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
         }),
       ).resolves.toEqual([]);
       await fixture.put("a/b/notes.txt", "normalized");
       await expect(
-        fixture.bridge.readDirectory!({
+        fixture.bridge.readAdmittedDirectory!({
           filePath: `${fixture.workspaceDir}/a\\b`,
           expectedPolicyPath: path.join(fixture.workspaceDir, "a/b"),
         }),
       ).resolves.toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ name: "notes.txt", isDirectory: false }),
+          expect.objectContaining({ name: "notes.txt", isDirectory: false, isFile: true }),
         ]),
       );
     },
@@ -323,7 +330,7 @@ describe("remote sandbox fs bridge", () => {
       };
       const bridge = createWorkspaceBridge(fixture.workspaceDir, runtime);
       await expect(
-        bridge.readDirectory!({
+        bridge.readAdmittedDirectory!({
           filePath: "aliasparent/sub",
           expectedPolicyPath: path.join(fixture.workspaceDir, "realA/sub"),
         }),
