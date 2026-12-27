@@ -2,7 +2,11 @@ export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
 ]);
-const CLAWSWEEPER = 274271284;
+export const CLAWSWEEPER = 274271284;
+export const READY_FOR_MAINTAINER = "status: 👀 ready for maintainer look";
+export const WAITING = "status: ⏳ waiting on maintainer";
+export const DECISION = "status: needs maintainer proof decision";
+export const PR_HANDOFFS = [READY_FOR_MAINTAINER, WAITING, DECISION];
 const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
@@ -14,7 +18,7 @@ const PROTECTED = new Set([
   "bad-barnacle",
   "p0",
   "p1",
-  "status: 👀 ready for maintainer look",
+  READY_FOR_MAINTAINER,
   "security",
   "impact:security",
   "clawsweeper:needs-security-review",
@@ -90,7 +94,12 @@ export function cheapProtection(pr, policy = "response") {
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
-      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+      if (
+        stale &&
+        (label === "maintainer" ||
+          (pr.head && label === READY_FOR_MAINTAINER) ||
+          (pr.head && label === SECURITY_BOUNDARY))
+      ) {
         return false;
       }
       return PROTECTED.has(label);
@@ -132,32 +141,86 @@ export async function freshTarget(github, context, number) {
   return { ...pr, locked: issue.locked, closed_by: issue.closed_by };
 }
 
+async function repositoryPermission(io, login) {
+  try {
+    const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
+      username: login,
+    });
+    return { id: data.user?.id, writer: ROLES.has(data.permission) || ROLES.has(data.role_name) };
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function outstandingChangeRequestAt(io, pr, reviews, timeline) {
+  if (
+    !pr.head ||
+    !(
+      labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)) ||
+      timeline.some(
+        (entry) =>
+          entry.event === "unlabeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
+      )
+    )
+  ) {
+    return 0;
+  }
+  const decisions = new Map();
+  for (const review of reviews) {
+    const { state, author, commit_id } = review;
+    if (
+      commit_id !== pr.head.sha ||
+      author?.__typename !== "User" ||
+      !Number.isSafeInteger(author.id) ||
+      author.id <= 0 ||
+      !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)
+    ) {
+      continue;
+    }
+    const at = time(review.submittedAt);
+    const previous = decisions.get(author.id);
+    if (!previous || at > previous.at || (at === previous.at && state !== "CHANGES_REQUESTED")) {
+      decisions.set(author.id, { at, state, login: author.login });
+    }
+  }
+  let requested = 0;
+  for (const [id, { at, state, login }] of decisions) {
+    if (state !== "CHANGES_REQUESTED" || !login || at <= requested) {
+      continue;
+    }
+    const permission = await repositoryPermission(io, login);
+    if (permission?.writer && permission.id === id) {
+      requested = at;
+    }
+  }
+  return requested;
+}
+
 export async function ownershipProtection(io, item) {
   let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
     }
-    try {
-      const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
-        username: user.login,
-      });
-      if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        maintainer = true;
-      }
-    } catch (error) {
-      if (error.status === 403 || error.status === 404) {
-        return "unknown-ownership";
-      }
-      throw error;
+    const permission = await repositoryPermission(io, user.login);
+    if (!permission) {
+      return "unknown-ownership";
     }
+    maintainer ||= permission.writer;
   }
   return maintainer ? "maintainer-ownership" : null;
 }
 
+export function trustedClawSweeper(comment) {
+  return comment.user?.id === CLAWSWEEPER && comment.performed_via_github_app?.id === 3306130;
+}
+
 export function securityProtection(comments, pr) {
   for (const comment of comments) {
-    if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
+    if (!trustedClawSweeper(comment)) {
       continue;
     }
     for (const marker of comment.body.matchAll(
@@ -402,6 +465,169 @@ async function contentEdits(io, contents) {
   return { edits, activityProtection: protection };
 }
 
+export function sourceMatches(pr, run) {
+  return (
+    Number.isSafeInteger(pr.head.repo?.id) &&
+    pr.head.repo.id > 0 &&
+    typeof pr.head.ref === "string" &&
+    pr.head.ref.length > 0 &&
+    run.head_repository?.id === pr.head.repo.id &&
+    run.head_branch === pr.head.ref
+  );
+}
+
+export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
+  if (!pr.head) {
+    return {};
+  }
+  const required = (run) =>
+    run.status === "action_required" || run.conclusion === "action_required";
+  const candidates = (workflowRuns ?? []).filter(
+    (run) =>
+      run.event === "pull_request" &&
+      run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
+      run.head_sha === pr.head.sha &&
+      (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
+      (!run.head_repository?.id ||
+        !pr.head.repo?.id ||
+        run.head_repository.id === pr.head.repo.id) &&
+      (!run.head_branch || !pr.head.ref || run.head_branch === pr.head.ref) &&
+      (!time(run.created_at) || time(run.created_at) >= time(pr.created_at)),
+  );
+  const unknown = { protection: "unknown-ci-authorization" };
+  if (
+    candidates.some((run) => required(run) && (!sourceMatches(pr, run) || !time(run.created_at)))
+  ) {
+    return unknown;
+  }
+  const matching = candidates
+    .filter((run) => sourceMatches(pr, run))
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
+  const index = matching.findIndex(
+    (run) => run.status !== "completed" || run.conclusion !== "skipped",
+  );
+  if (index < 0) {
+    return {};
+  }
+  const run = matching[index];
+  const replacement = matching[index - 1];
+  if (
+    !time(run.created_at) ||
+    !run.status ||
+    (run.status === "completed" && !run.conclusion) ||
+    (replacement && !time(replacement.created_at))
+  ) {
+    return unknown;
+  }
+  if (
+    !uniqueSource &&
+    (!run.pull_requests?.length || (replacement && !replacement.pull_requests?.length))
+  ) {
+    return { ...unknown, needsSourceCheck: true };
+  }
+  if (required(run)) {
+    const since = time(run.created_at);
+    return replacement
+      ? { released: time(replacement.created_at), approvalSince: since }
+      : { task: "authorize CI", since };
+  }
+  if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
+    return { forkRun: run };
+  }
+  return {};
+}
+
+async function observedCiHandoff(io, pr, workflowRuns) {
+  const ci = ciHandoff({ pr, workflowRuns });
+  if (!ci.needsSourceCheck) {
+    return ci;
+  }
+  const owner = pr.head.repo?.owner?.login;
+  if (!owner) {
+    return ci;
+  }
+  const pulls = await io.pages(io.github.rest.pulls.list, {
+    state: "all",
+    head: `${owner}:${pr.head.ref}`,
+  });
+  const matching = pulls.filter(
+    ({ head }) =>
+      head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref && head.sha === pr.head.sha,
+  );
+  return matching.length === 1 && matching[0].number === pr.number
+    ? ciHandoff({ pr, workflowRuns, uniqueSource: true })
+    : ci;
+}
+
+async function firstExecutionStart(io, run, checkApproval) {
+  const attempts = run.run_attempt ?? 1;
+  if (!Number.isSafeInteger(run.id) || run.id <= 0 || !Number.isSafeInteger(attempts)) {
+    return {};
+  }
+  let approvalSince = 0;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let jobs;
+    try {
+      jobs = await io.pages(
+        io.github.rest.actions.listJobsForWorkflowRunAttempt,
+        { run_id: run.id, attempt_number: attempt },
+        "jobs",
+      );
+    } catch (error) {
+      if (error.status === 404) {
+        return {};
+      }
+      throw error;
+    }
+    if (
+      jobs.some(
+        (job) =>
+          job.run_id !== run.id ||
+          (job.run_attempt !== undefined && job.run_attempt !== attempt) ||
+          job.head_sha !== run.head_sha,
+      )
+    ) {
+      return {};
+    }
+    const starts = jobs
+      .filter(
+        (job) =>
+          time(job.started_at) >= time(run.created_at) &&
+          job.steps?.some(
+            (step) =>
+              step.status === "completed" &&
+              ["success", "failure"].includes(step.conclusion) &&
+              time(step.started_at) >= time(job.started_at),
+          ),
+      )
+      .map((job) => time(job.started_at));
+    if (checkApproval && !approvalSince && (attempt < attempts || starts.length)) {
+      try {
+        const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
+          run_id: run.id,
+          attempt_number: attempt,
+        });
+        if (
+          data.id === run.id &&
+          data.head_sha === run.head_sha &&
+          data.run_attempt === attempt &&
+          (data.status === "action_required" || data.conclusion === "action_required")
+        ) {
+          approvalSince = time(data.created_at);
+        }
+      } catch (error) {
+        if (error.status !== 404 && error.status !== 403) {
+          throw error;
+        }
+      }
+    }
+    if (starts.length) {
+      return { firstStartedAt: Math.min(...starts), approvalSince };
+    }
+  }
+  return {};
+}
+
 export async function snapshotOf(
   github,
   checksGithub,
@@ -471,7 +697,7 @@ export async function snapshotOf(
       }
       cursors.add(after);
       const response = await io.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt lastEditedAt commit{oid} author{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId login} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
         { number, ...(inspectChecks ? { head: pr.head.sha } : {}), after },
       );
       checkRollup =
@@ -520,6 +746,17 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
+  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns) : {};
+  const { firstStartedAt = 0, approvalSince = 0 } = ci.forkRun
+    ? await firstExecutionStart(
+        io,
+        ci.forkRun,
+        labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)),
+      )
+    : {};
+  const changeRequestedAt = inspectChecks
+    ? await outstandingChangeRequestAt(io, pr, reviews, timeline)
+    : 0;
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -531,9 +768,13 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
+    changeRequestedAt,
     timeline,
     runs,
     workflowRuns,
+    ci,
+    firstStartedAt,
+    approvalSince,
     statuses,
     checkRollup,
     ownershipProtection: ownerProtection,

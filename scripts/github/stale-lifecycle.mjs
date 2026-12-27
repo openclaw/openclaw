@@ -3,6 +3,14 @@ import { dirname } from "node:path";
 import { hasVerifiedResponseClosure } from "./barnacle-auto-response.mjs";
 import {
   BARNACLE,
+  CLAWSWEEPER,
+  READY_FOR_MAINTAINER,
+  WAITING,
+  DECISION,
+  PR_HANDOFFS,
+  ciHandoff,
+  sourceMatches,
+  trustedClawSweeper,
   time,
   trustedBarnacle,
   labelsOf,
@@ -82,18 +90,11 @@ const warningWasEdited = (snapshot, comment) =>
 
 function headWitnesses(snapshot) {
   const { pr } = snapshot;
-  const sourceKnown =
-    Number.isSafeInteger(pr.head.repo?.id) &&
-    pr.head.repo.id > 0 &&
-    typeof pr.head.ref === "string" &&
-    pr.head.ref.length > 0;
   const runs = (snapshot.workflowRuns ?? []).filter(
     (run) =>
-      sourceKnown &&
+      sourceMatches(pr, run) &&
       ["pull_request", "pull_request_target"].includes(run.event) &&
       run.head_sha === pr.head.sha &&
-      run.head_repository?.id === pr.head.repo?.id &&
-      run.head_branch === pr.head.ref &&
       time(run.created_at) >= time(pr.created_at),
   );
   const reviews = snapshot.reviews.filter(
@@ -117,9 +118,561 @@ function headWitnesses(snapshot) {
   ];
 }
 
-function activityAt(snapshot, ignoredComment) {
-  let latest = humanActivityAt(snapshot, ignoredComment);
-  const earliest = snapshot.pr.head && headWitnesses(snapshot).toSorted((a, b) => a.at - b.at)[0];
+const AUTHOR_STATUSES = [
+  "status: ⏳ waiting on author",
+  "status: 🛠️ actively grinding",
+  "status: 📣 needs proof",
+  "status: 🔁 re-review loop",
+];
+const ISSUE_HANDOFFS = [
+  "clawsweeper:needs-maintainer-review",
+  "clawsweeper:needs-product-decision",
+];
+const REPORTER_STATUSES = ["clawsweeper:needs-info", "clawsweeper:needs-live-repro"];
+
+function labelTime(snapshot, names, event) {
+  let latest = 0;
+  for (const entry of snapshot.timeline) {
+    if (entry.event === event && names.includes(entry.label?.name?.toLowerCase())) {
+      const at = time(entry.created_at);
+      if (!at) {
+        return Number.NaN;
+      }
+      latest = Math.max(latest, at);
+    }
+  }
+  return latest;
+}
+
+const REVIEW_STATUS = new Map([
+  ["ready_for_maintainer_look", READY_FOR_MAINTAINER],
+  ["waiting_on_maintainer", WAITING],
+  ["needs_maintainer_proof_decision", DECISION],
+]);
+
+function reviewAssignment(line, version, state, decision) {
+  if (!line?.startsWith("<!-- clawsweeper-verdict:")) {
+    return state !== "blocked" ? {} : decision ? { ownership: "legacy" } : null;
+  }
+  const verdict =
+    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
+      line,
+    )?.groups;
+  if (
+    !verdict ||
+    verdict.item !== version.item ||
+    verdict.head !== version.head ||
+    verdict.reviewed !== version.reviewed ||
+    verdict.owner !== version.owner ||
+    verdict.lease !== version.lease ||
+    verdict.source !== version.source
+  ) {
+    return null;
+  }
+  const handback = REVIEW_STATUS.get(verdict.outgoing);
+  const prior = time(verdict.prior);
+  if (verdict.outgoing && (!handback || !prior || prior > time(verdict.reviewed))) {
+    return null;
+  }
+  if (verdict.kind === "pass" || verdict.kind === "needs-changes") {
+    const expected = state === "ready" ? "pass" : "needs-changes";
+    return state !== "blocked" && verdict.kind === expected && !verdict.incoming && !verdict.hold
+      ? { handback, prior }
+      : null;
+  }
+  if (
+    state === "ready" ||
+    !verdict.hold ||
+    (verdict.incoming && (state !== "blocked" || verdict.kind !== "needs-human"))
+  ) {
+    return null;
+  }
+  if (verdict.incoming && !["blocked", "proof", "maintainer_decision"].includes(verdict.hold)) {
+    return null;
+  }
+  if (state === "needs-changes") {
+    return { handback, prior };
+  }
+  const ownership =
+    REVIEW_STATUS.get(verdict.incoming) ??
+    (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
+  return { ownership, handback, prior };
+}
+
+function reviewMarker(snapshot) {
+  const latest = snapshot.comments
+    .filter(
+      (comment) =>
+        trustedClawSweeper(comment) && comment.body.includes("<!-- clawsweeper-review-state:"),
+    )
+    .toSorted((a, b) => time(b.updated_at) - time(a.updated_at) || b.id - a.id)[0];
+  if (
+    !latest ||
+    snapshot.edits?.some(
+      (edit) => edit.commentId === latest.id && edit.editor?.id !== latest.user.id,
+    )
+  ) {
+    return null;
+  }
+  const tail = latest.body
+    .trimEnd()
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .slice(-4);
+  const [stateLine, versionLine, itemLine] = tail.slice(-3);
+  if (itemLine !== `<!-- clawsweeper-review item=${snapshot.pr.number} -->`) {
+    return null;
+  }
+  const state =
+    /^<!-- clawsweeper-review-state:(ready|blocked|needs-changes) item=([1-9]\d*) sha=([0-9a-f]{40}) v=1( hold=maintainer_decision)? -->$/.exec(
+      stateLine,
+    );
+  const version =
+    /^<!-- clawsweeper-review-version item=(?<item>[1-9]\d*) reviewed_at=(?<reviewed>\S+) sha=(?<head>[0-9a-f]{40})(?: source_revision=(?<source>\S+))? lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) v=1 -->$/.exec(
+      versionLine,
+    )?.groups;
+  if (
+    !state ||
+    !version ||
+    Number(state[2]) !== snapshot.pr.number ||
+    state[2] !== version.item ||
+    state[3] !== version.head ||
+    !time(version.reviewed) ||
+    version.owner === "unknown" ||
+    !Number.isSafeInteger(Number(version.lease)) ||
+    (state[4] && state[1] !== "blocked")
+  ) {
+    return null;
+  }
+  const assignment = reviewAssignment(tail.at(-4), version, state[1], state[4]);
+  if (!assignment) {
+    return null;
+  }
+  return {
+    ...assignment,
+    ...reviewHistory(latest.body, version.head, time(version.reviewed)),
+    originalAt: warningWasEdited(snapshot, latest) ? 0 : time(latest.created_at),
+    state: state[1],
+    head: state[3],
+    decision: Boolean(state[4]),
+    at: time(version.reviewed),
+    body: latest.body,
+  };
+}
+
+const ISSUE_ROUTING = new Set([WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES]);
+const UNKNOWN_HANDOFF = { protection: "unknown-maintainer-handoff" };
+
+function issueOwner(labels) {
+  const waiting = labels.get(WAITING);
+  const routes = ISSUE_HANDOFFS.filter((name) => labels.has(name));
+  if (waiting === undefined || !routes.length) {
+    return {};
+  }
+  const since = Math.max(waiting, ...routes.map((name) => labels.get(name)));
+  const reporter = REPORTER_STATUSES.filter((name) => labels.has(name));
+  const requested = Math.max(0, ...reporter.map((name) => labels.get(name)));
+  if (!waiting || !since || (reporter.length && (!requested || requested === since))) {
+    return UNKNOWN_HANDOFF;
+  }
+  if (requested > since) {
+    return {};
+  }
+  return {
+    since,
+    task: labels.has("clawsweeper:needs-product-decision") ? "product decision" : "review",
+  };
+}
+
+function rewindRouting(pr, events, routing = ISSUE_ROUTING) {
+  const labels = new Set(labelsOf(pr));
+  for (const change of events.toReversed()) {
+    const name = change.label?.name?.toLowerCase();
+    if (!routing.has(name)) {
+      continue;
+    }
+    if (change.event === "labeled") {
+      labels.delete(name);
+    } else if (change.event === "unlabeled") {
+      labels.add(name);
+    }
+  }
+  return [...labels];
+}
+
+function issueHandoff(snapshot) {
+  const events = snapshot.timeline
+    .filter(
+      (entry) =>
+        ["labeled", "unlabeled"].includes(entry.event) &&
+        ISSUE_ROUTING.has(entry.label?.name?.toLowerCase()),
+    )
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at));
+  const current = labelsOf(snapshot.pr).filter((name) => ISSUE_ROUTING.has(name));
+  if (!events.length && !current.length) {
+    return {};
+  }
+  const labels = new Map(rewindRouting({ labels: current }, events).map((name) => [name, 0]));
+  let owner = issueOwner(labels);
+  let released = 0;
+  for (const [at, changes] of Map.groupBy(events, (entry) => time(entry.created_at))) {
+    if (!at) {
+      return UNKNOWN_HANDOFF;
+    }
+    for (const event of changes) {
+      const name = event.label.name.toLowerCase();
+      if (event.event === "labeled") {
+        labels.set(name, at);
+      } else {
+        labels.delete(name);
+      }
+    }
+    const next = issueOwner(labels);
+    if (next.task && next.since <= released) {
+      continue;
+    }
+    if ((owner.task || owner.protection) && !next.task && !next.protection) {
+      released = at;
+    }
+    owner = owner.task && next.task ? { ...next, since: owner.since } : next;
+  }
+  if (labels.size !== current.length || current.some((name) => !labels.has(name))) {
+    return UNKNOWN_HANDOFF;
+  }
+  return owner.task || owner.protection ? owner : { released };
+}
+
+function reviewHistory(body, head, reviewedAt) {
+  let before = reviewedAt;
+  const history = body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
+  const entries = history?.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1) ?? [];
+  const reviews = [];
+  for (const line of entries.toReversed()) {
+    const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
+    const at = time(entry?.[1]);
+    if (!entry || !at || at >= before) {
+      break;
+    }
+    if (entry[2] !== head) {
+      return { reviews, previousHeadAt: at };
+    }
+    reviews.push({
+      at,
+      ready: entry[3] === "passed.",
+      blocked: entry[3] === "blocked before merge.",
+      returned: entry[3].startsWith("needs changes"),
+    });
+    before = at;
+  }
+  return { reviews };
+}
+
+function assignedBySweeper(snapshot, status, at) {
+  return snapshot.timeline.some(
+    (entry) =>
+      entry.event === "labeled" &&
+      entry.actor?.id === CLAWSWEEPER &&
+      entry.label?.name?.toLowerCase() === status &&
+      time(entry.created_at) === at,
+  );
+}
+
+function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
+  let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
+  const { reviews } = marker;
+  const outgoing = marker.at > end && typedOutgoing(snapshot, marker, status, since, end);
+  if (outgoing) {
+    first = marker.prior;
+  }
+  if (status !== READY_FOR_MAINTAINER) {
+    if (
+      (outgoing || marker.ownership === status) &&
+      assignedBySweeper(snapshot, status, since) &&
+      (snapshot.changeRequestedAt ?? 0) <= since &&
+      labelTime(snapshot, AUTHOR_STATUSES, "labeled") <= since
+    ) {
+      for (const review of reviews) {
+        if (outgoing && review.at > marker.prior) {
+          continue;
+        }
+        if (!review.blocked) {
+          break;
+        }
+        if (review.at <= since) {
+          if (reviewInInterval(snapshot, status, review.at, since)) {
+            return since;
+          }
+          break;
+        }
+      }
+    }
+    return first ? Math.max(since, first) : end;
+  }
+  for (const review of reviews) {
+    if (review.at > end) {
+      continue;
+    }
+    if (!review.ready || !reviewInInterval(snapshot, status, review.at, since)) {
+      break;
+    }
+    first = review.at;
+  }
+  return first ? Math.max(since, first) : end;
+}
+
+function typedOutgoing(snapshot, marker, status, applied, removed = Infinity) {
+  return (
+    marker.handback === status &&
+    marker.prior >= time(snapshot.pr.created_at) &&
+    marker.prior <= removed &&
+    marker.at >= applied &&
+    reviewInInterval(snapshot, status, marker.prior, applied)
+  );
+}
+
+function reviewInInterval(snapshot, status, reviewed, applied) {
+  if (reviewed >= applied) {
+    return true;
+  }
+  return (
+    assignedBySweeper(snapshot, status, applied) &&
+    !snapshot.timeline.some(
+      (entry) =>
+        entry.event === "unlabeled" &&
+        entry.label?.name?.toLowerCase() === status &&
+        time(entry.created_at) >= reviewed &&
+        time(entry.created_at) <= applied,
+    )
+  );
+}
+
+function contributorReturn(snapshot, marker, applied, removed = Infinity) {
+  const confirming = marker.state === "needs-changes" && marker.at > applied;
+  const history = confirming ? marker.reviews : [];
+  const latestWait = confirming
+    ? marker.prior || history.find((review) => !review.returned)?.at
+    : marker.at;
+  const after = Math.max(applied, latestWait ?? 0);
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
+    (date) => date > after && date <= removed,
+  );
+  if (confirming) {
+    handbacks.push(marker.at);
+    for (const review of history) {
+      if (!review.returned || review.at <= after) {
+        break;
+      }
+      handbacks.push(review.at);
+    }
+  }
+  return Math.min(removed, ...handbacks);
+}
+
+function matchesHandoff(marker, status) {
+  return status === READY_FOR_MAINTAINER
+    ? marker.state === "ready"
+    : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
+}
+
+function newHeadRelease(snapshot, marker, status, applied, witnesses) {
+  const headAt = witnesses[0]?.at;
+  if (marker.head !== snapshot.pr.head.sha) {
+    return matchesHandoff(marker, status) && headAt > Math.max(applied, marker.at)
+      ? { released: headAt }
+      : UNKNOWN_HANDOFF;
+  }
+  if (
+    marker.state !== "needs-changes" ||
+    marker.handback ||
+    !marker.previousHeadAt ||
+    !marker.reviews.every((review) => review.returned)
+  ) {
+    return null;
+  }
+  const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
+  return headAt > Math.max(applied, marker.previousHeadAt) &&
+    headAt <= firstReview &&
+    witnesses[0].source !== "warning-head"
+    ? { released: headAt }
+    : null;
+}
+
+function clearedPrHandoff(snapshot, removed, witnesses) {
+  if (!removed) {
+    return {};
+  }
+  const event = snapshot.timeline.findLast(
+    (entry) =>
+      entry.event === "unlabeled" &&
+      PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()) &&
+      time(entry.created_at) === removed,
+  );
+  const status = event?.label.name.toLowerCase();
+  const applied = labelTime(snapshot, [status], "labeled");
+  const marker = reviewMarker(snapshot);
+  if (!applied || applied >= removed || !marker) {
+    return UNKNOWN_HANDOFF;
+  }
+  const push = newHeadRelease(snapshot, marker, status, applied, witnesses);
+  if (push) {
+    return push;
+  }
+  if (
+    marker.ownership === "unassigned" &&
+    marker.originalAt &&
+    marker.originalAt <= applied &&
+    marker.at <= applied &&
+    !marker.body.includes("<!-- clawsweeper-review-history ")
+  ) {
+    return {};
+  }
+  const verified = matchesHandoff(marker, status) && marker.at <= removed;
+  const history = marker.reviews;
+  const published = history.find((review) => review.at <= applied);
+  const confirmedReturn =
+    typedOutgoing(snapshot, marker, status, applied, removed) ||
+    (status === READY_FOR_MAINTAINER &&
+      marker.state === "needs-changes" &&
+      marker.at >= applied &&
+      marker.at <= removed &&
+      assignedBySweeper(snapshot, status, applied) &&
+      published?.ready);
+  const previouslyReady =
+    status === READY_FOR_MAINTAINER &&
+    history.some((review) => review.ready && review.at >= applied && review.at <= removed);
+  if (verified || confirmedReturn || previouslyReady) {
+    return { released: contributorReturn(snapshot, marker, applied, removed) };
+  }
+  return UNKNOWN_HANDOFF;
+}
+
+function labelHandoff(snapshot, witnesses) {
+  const { pr } = snapshot;
+  if (!pr.head) {
+    return issueHandoff(snapshot);
+  }
+  const labels = labelsOf(pr);
+  const active = PR_HANDOFFS.filter((name) => labels.includes(name));
+  const released = labelTime(snapshot, active.length ? active : PR_HANDOFFS, "unlabeled");
+  const unknown = UNKNOWN_HANDOFF;
+  if (!Number.isFinite(released)) {
+    return unknown;
+  }
+  if (!active.length) {
+    const labeled = labelTime(snapshot, PR_HANDOFFS, "labeled");
+    return labeled <= released ? clearedPrHandoff(snapshot, released, witnesses) : unknown;
+  }
+  const [status] = active;
+  const since = labelTime(snapshot, active, "labeled");
+  if (active.length !== 1 || !since || released > since) {
+    return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker?.at) {
+    return unknown;
+  }
+  if (marker.ownership && marker.ownership !== "legacy" && marker.ownership !== status) {
+    return unknown;
+  }
+  const handoffAt = Math.max(since, marker.at);
+  const push = newHeadRelease(snapshot, marker, status, since, witnesses);
+  if (push) {
+    return push;
+  }
+  if (
+    marker.state === "needs-changes" &&
+    status !== READY_FOR_MAINTAINER &&
+    !typedOutgoing(snapshot, marker, status, since)
+  ) {
+    return unknown;
+  }
+  const returned = AUTHOR_STATUSES.filter((name) => labels.includes(name));
+  if (returned.length) {
+    const at = labelTime(snapshot, returned, "labeled");
+    if (!at || at === handoffAt) {
+      return unknown;
+    }
+    if (at > handoffAt) {
+      return { released: Math.max(released, at) };
+    }
+  }
+  if (marker.state === "needs-changes") {
+    return marker.at > since
+      ? { released: Math.max(released, contributorReturn(snapshot, marker, since)) }
+      : unknown;
+  }
+  if (snapshot.changeRequestedAt > handoffAt) {
+    return { released: Math.max(released, snapshot.changeRequestedAt) };
+  }
+  if (!matchesHandoff(marker, status)) {
+    return unknown;
+  }
+  return {
+    since: currentHeadWait(snapshot, marker, since, status),
+    task:
+      status === DECISION ? "proof decision" : marker.decision ? "maintainer decision" : "review",
+  };
+}
+
+function reminderStart(snapshot, ci, handoff) {
+  if (!ci.task) {
+    const approval = ci.approvalSince ?? snapshot.approvalSince;
+    return approval &&
+      approval < handoff.since &&
+      (ci.released ?? snapshot.firstStartedAt) >= handoff.since
+      ? approval
+      : handoff.since;
+  }
+  if (handoff.task) {
+    return Math.min(ci.since, handoff.since);
+  }
+  if (!handoff.released || handoff.released < ci.since) {
+    return ci.since;
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker || marker.head !== snapshot.pr.head.sha) {
+    return ci.since;
+  }
+  const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= ci.since);
+  const labels = rewindRouting(
+    snapshot.pr,
+    snapshot.timeline.filter((entry) => time(entry.created_at) > ci.since),
+    new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
+  );
+  if (marker.at > ci.since) {
+    const active = PR_HANDOFFS.filter((name) => labels.includes(name));
+    if (active.length !== 1 || labels.some((name) => AUTHOR_STATUSES.includes(name))) {
+      return ci.since;
+    }
+    const applied = timeline.findLast(
+      (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
+    );
+    const since = time(applied?.created_at);
+    if (
+      !since ||
+      applied.actor?.id !== CLAWSWEEPER ||
+      (snapshot.changeRequestedAt > since && snapshot.changeRequestedAt <= ci.since)
+    ) {
+      return ci.since;
+    }
+    return currentHeadWait(snapshot, marker, since, active[0], ci.since);
+  }
+  const prior = labelHandoff(
+    {
+      ...snapshot,
+      timeline,
+      pr: { ...snapshot.pr, labels },
+      changeRequestedAt: snapshot.changeRequestedAt <= ci.since ? snapshot.changeRequestedAt : 0,
+    },
+    [],
+  );
+  return prior.task ? prior.since : ci.since;
+}
+
+function activityAt(snapshot, witnesses, released, ignoredComment) {
+  let latest = Math.max(humanActivityAt(snapshot, ignoredComment), released);
+  const earliest = witnesses[0];
   if (earliest && earliest.source !== "warning-head") {
     latest = Math.max(latest, earliest.at);
   }
@@ -152,6 +705,17 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   if (protectedReason) {
     return result("preserve", protectedReason);
   }
+  const witnesses = head ? headWitnesses(snapshot).toSorted((a, b) => a.at - b.at) : [];
+  const ci = snapshot.ci ?? ciHandoff(snapshot);
+  const handoff = labelHandoff(snapshot, witnesses);
+  const pending = ci.task ? ci : handoff;
+  if (pending.task) {
+    const since = reminderStart(snapshot, ci, handoff);
+    return result("preserve", "maintainer-handoff", { task: pending.task, since });
+  }
+  if (ci.protection || handoff.protection) {
+    return result("preserve", ci.protection || handoff.protection);
+  }
   const latestStatuses = new Map();
   for (const status of snapshot.statuses ?? []) {
     if (!latestStatuses.has(status.context)) {
@@ -178,8 +742,11 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", "executed-ci-proof");
   }
   const warning = latestWarning(snapshot);
-  const witnesses = head ? headWitnesses(snapshot) : [];
-  const activity = activityAt(snapshot, ignoredComment);
+  if (ci.forkRun && !snapshot.firstStartedAt) {
+    return result("preserve", "unknown-ci-authorization");
+  }
+  const released = Math.max(ci.released ?? 0, snapshot.firstStartedAt ?? 0, handoff.released ?? 0);
+  const activity = activityAt(snapshot, witnesses, released, ignoredComment);
   const ownClose =
     warning &&
     comments.findLast(
@@ -204,7 +771,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("warn", warning ? "edited-warning" : "initial-warning");
   }
   const warningAt = time(warning.created_at);
-  if (activity >= warningAt) {
+  if (activity >= warningAt || (released && warningAt < released + policy.inactiveDays * DAY)) {
     return result("warn", "activity-after-warning");
   }
   const closeAt = warningAt + policy.graceDays * DAY;
@@ -253,10 +820,13 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       continue;
     }
     const at = time(event.created_at);
+    const closedIndex = snapshot.timeline.indexOf(event);
+    const labels = rewindRouting(snapshot.pr, snapshot.timeline.slice(closedIndex + 1));
     const past = {
       ...snapshot,
+      pr: { ...snapshot.pr, labels },
       comments: snapshot.comments.filter((comment) => time(comment.created_at) <= at),
-      timeline: snapshot.timeline.filter((entry) => time(entry.created_at) < at),
+      timeline: snapshot.timeline.slice(0, closedIndex),
       edits: snapshot.edits.filter((edit) => time(edit.editedAt) <= at),
     };
     if (hasVerifiedResponseClosure(snapshot, event)) {
@@ -264,13 +834,16 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
     }
     const policy = policyFor(past.pr, past.ownershipProtection);
     const warning = latestWarning(past);
-    const activity = humanActivityAt(past);
+    const handoff = labelHandoff(past, []);
+    const human = humanActivityAt(past);
+    const activity = Math.max(human, handoff.released ?? 0);
     const receipt =
       warning &&
       past.comments.findLast(
         (comment) =>
           trustedBarnacle(comment) &&
-          comment.body === closeBody(item, warning.id, activity) &&
+          (comment.body === closeBody(item, warning.id, activity) ||
+            comment.body === closeBody(item, warning.id, human)) &&
           time(comment.created_at) >= time(warning.created_at) &&
           !warningWasEdited(snapshot, comment),
       );
@@ -278,6 +851,8 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       snapshot.pr.state_reason !== "not_planned" ||
       snapshot.pr.closed_by?.id !== event.actor.id ||
       snapshot.activityProtection ||
+      handoff.protection ||
+      handoff.task ||
       !warning ||
       warningWasEdited(snapshot, warning) ||
       !receipt ||
@@ -456,6 +1031,29 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
   }
 }
 
+function maintainerQueue(decisions, now) {
+  const queue = new Map();
+  for (const { number, kind, task, since } of decisions) {
+    if (!task) {
+      continue;
+    }
+    const weeks = Math.floor((now - since) / (7 * DAY));
+    if (weeks >= 1) {
+      queue.set(number, {
+        number,
+        kind,
+        task,
+        since: new Date(since).toISOString(),
+        due: new Date(since + weeks * 7 * DAY).toISOString(),
+        priority: weeks === 1 ? "remind" : "escalate",
+      });
+    }
+  }
+  return [...queue.values()].toSorted(
+    (a, b) => a.since.localeCompare(b.since) || a.number - b.number,
+  );
+}
+
 export async function runStaleLifecycle({
   github,
   checksGithub,
@@ -551,11 +1149,13 @@ export async function runStaleLifecycle({
   const metadataRequests = io.count() - metadataStart;
   const candidates = exact
     ? items
-    : items.filter(
-        (pr) =>
-          !cheapProtection(pr, "stale") &&
-          now() >= time(pr.created_at) + policyFor(pr).inactiveDays * DAY,
-      );
+    : items.filter((item) => {
+        if (cheapProtection(item, "stale")) {
+          return false;
+        }
+        const canWait = item.kind === "pull-request" || labelsOf(item).includes(WAITING);
+        return now() >= time(item.created_at) + (canWait ? 7 : policyFor(item).inactiveDays) * DAY;
+      });
   const slice = selectScanSlice(candidates, checkpoint, exact ? targets.length : detailLimit);
   const decisions = [];
   let closed = 0;
@@ -640,6 +1240,7 @@ export async function runStaleLifecycle({
     resourceUsage: io.usage(),
     quotas: io.quotas(),
     considered: decisions.length,
+    maintainerQueue: maintainerQueue(decisions, now()),
     closed,
     remainingClosures: Math.max(0, maxClosures - closed),
     checkpoint,
@@ -653,9 +1254,24 @@ export async function runStaleLifecycle({
   core.info(`Stale issue/PR scan ${JSON.stringify(summary)}`);
   try {
     if (core.summary) {
+      const { maintainerQueue: queue, ...scan } = summary;
+      if (queue.length) {
+        core.summary
+          .addHeading("Maintainer handoffs in this scan")
+          .addTable([
+            ["Item", "Next action", "Waiting since", "Weekly reminder", "Priority"],
+            ...queue.map(({ number, kind, task, since, due, priority }) => [
+              `<a href="https://github.com/${context.repo.owner}/${context.repo.repo}/issues/${number}">${kind} #${number}</a>`,
+              task,
+              since.slice(0, 10),
+              due.slice(0, 10),
+              priority,
+            ]),
+          ]);
+      }
       await core.summary
         .addHeading("Barnacle issue/PR lifecycle")
-        .addCodeBlock(JSON.stringify({ ...summary, decisions }, null, 2), "json")
+        .addCodeBlock(JSON.stringify({ ...scan, decisions }, null, 2), "json")
         .write();
     }
   } catch (error) {

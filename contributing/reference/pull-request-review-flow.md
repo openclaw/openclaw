@@ -221,8 +221,11 @@ Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
 OpenClaw also uses a separate [Barnacle inactivity lifecycle](../ci/scheduled-workflows.md#barnacle-inactivity-lifecycle).
-Its human-activity clock, full notice grace and durable holds apply independently
-of advisory review labels. Coordinate with the maintainer working on an active item.
+If your PR is [waiting for a maintainer](../ci/scheduled-workflows.md#waiting-for-a-maintainer)
+for review, a proof decision or CI authorization, you don't need to post a
+keepalive. Barnacle pauses inactivity notices and closure for verified handoffs.
+When the next step returns to you, you get a fresh inactivity window and full
+notice grace. Advisory labels and a reviewer request alone do not pause the clock.
 
 ## Maintainer review artifacts
 
