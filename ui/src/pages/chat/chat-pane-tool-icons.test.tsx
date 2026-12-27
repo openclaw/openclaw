@@ -153,7 +153,13 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
   flush();
 }
 
-it("renders plugin artwork for accepted history absent from the capped session list", async () => {
+function missingInventory(result: string) {
+  return result === "empty"
+    ? Promise.resolve({ groups: [] })
+    : Promise.reject(new Error("Unavailable"));
+}
+
+it.each(["empty", "rejected"])("rechecks artwork outside the roster: %s", async (result) => {
   const history = mountHistory([namedTool]);
   const { view, request, artworkRequested, fixture, openTool } = history;
   await openTool();
@@ -174,7 +180,7 @@ it("renders plugin artwork for accepted history absent from the capped session l
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(2),
   );
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
-  request.mockResolvedValueOnce({ groups: [] });
+  request.mockImplementationOnce(() => missingInventory(result));
   await openTool(2);
   await waitForSolid(() => {
     history.expectReads(3, 2);
@@ -187,11 +193,7 @@ it.each(["rejected", "empty"])(
   async (result) => {
     const { request, openTool, reads, artworkRequested } = mountHistory([namedTool]);
     await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).toBeTruthy());
-    if (result === "empty") {
-      request.mockResolvedValueOnce({ groups: [] });
-    } else {
-      request.mockRejectedValueOnce(new Error("Unavailable"));
-    }
+    request.mockImplementationOnce(() => missingInventory(result));
     await openTool();
     await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
     await openTool(1, 0);

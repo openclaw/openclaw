@@ -29,11 +29,7 @@ import {
   ChatActivityHeadline,
   createActivityHeadlinePresentation,
 } from "./chat-activity-headline.solid.tsx";
-import {
-  descendantCards,
-  isExecutedCommandCard,
-  openOperationArtwork,
-} from "./chat-activity-operations.ts";
+import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
   collectRenderableActivityGroup,
@@ -44,6 +40,7 @@ import {
 import { ChatCompactionActivity } from "./chat-compaction-activity.tsx";
 import {
   ActivityOperation,
+  openOperationArtwork,
   PreparedActivityRow,
   LifecycleOperations,
 } from "./chat-message-activity-operation.tsx";

@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
@@ -12,7 +13,7 @@ import {
   resolveSpawnedSubagent,
   readSubagentCancellation,
 } from "../chat-spawned-subagent.ts";
-import { descendantCards, openOperationArtwork } from "./chat-activity-operations.ts";
+import { descendantCards } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
@@ -29,6 +30,19 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 function operationRunInterrupted(operation: ActivityOperationProps): boolean {
   const runId = operation.contexts.get(operation.group.card)?.runId;
   return Boolean(runId && operation.options.interruptedRunIds?.has(runId));
+}
+
+export function openOperationArtwork(
+  groups: ActivityOperationProps["group"][],
+  { options, contexts }: Pick<ActivityOperationProps, "options" | "contexts">,
+) {
+  const rows = [...groups];
+  for (const { card, children } of rows) {
+    options.pluginToolIcons?.get(unwrapToolCallForDisplay(card).name);
+    if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
+      rows.push(...children);
+    }
+  }
 }
 
 export function ActivityOperation(props: ActivityOperationProps & { hideSummary?: boolean }) {

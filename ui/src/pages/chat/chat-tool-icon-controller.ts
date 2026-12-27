@@ -87,6 +87,11 @@ export function createChatToolIcons(
         pending.clear();
         return;
       }
+      if (owner.generation === undefined && toolKeys()) {
+        const retained = new Map(toolKeys());
+        pending.forEach((name) => retained.delete(name));
+        setToolKeys(retained);
+      }
       for (const name of pending) {
         known.add(name);
       }
@@ -165,6 +170,7 @@ export function createChatToolIcons(
           if (!scheduled) {
             queueMicrotask(refresh);
           }
+          return undefined;
         }
         const currentLoader = loader;
         if (!currentLoader) {
