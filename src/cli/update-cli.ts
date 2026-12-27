@@ -7,6 +7,7 @@ import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { CheckReleaseResult } from "../update/check-release.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { formatCliCommand } from "./command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "./command-options.js";
 import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
@@ -293,7 +294,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
         reason: expired.message,
         surfaces: [],
       };
-      const deadline = setTimeout(() => controller.abort(expired), timeoutMs);
+      const cancelDeadline = scheduleAbsoluteDeadline(
+        performance.now() + timeoutMs,
+        () => controller.abort(expired),
+        () => performance.now(),
+      );
       let result = timeoutResult;
       try {
         const { withSqliteReadOnlyWorkerScope } =
@@ -312,7 +317,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
           throw error;
         }
       } finally {
-        clearTimeout(deadline);
+        cancelDeadline();
         releaseExitGate();
         finished.resolve();
       }

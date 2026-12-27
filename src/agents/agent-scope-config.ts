@@ -97,6 +97,7 @@ export type ResolvedAgentConfig = {
   contextInjection?: AgentEntry["contextInjection"];
   bootstrapMaxChars?: AgentEntry["bootstrapMaxChars"];
   bootstrapTotalMaxChars?: AgentEntry["bootstrapTotalMaxChars"];
+  sharedAgentsDir?: AgentEntry["sharedAgentsDir"];
   sharedUserDir?: AgentEntry["sharedUserDir"];
   experimental?: AgentDefaultsConfig["experimental"];
   skills?: AgentEntry["skills"];
@@ -459,6 +460,7 @@ export function resolveAgentConfig(
     contextInjection: entry.contextInjection,
     bootstrapMaxChars: entry.bootstrapMaxChars,
     bootstrapTotalMaxChars: entry.bootstrapTotalMaxChars,
+    sharedAgentsDir: entry.sharedAgentsDir,
     sharedUserDir: entry.sharedUserDir,
     experimental: entry.experimental
       ? { ...agentDefaults?.experimental, ...entry.experimental }

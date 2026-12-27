@@ -36,6 +36,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatQueueBlockedEnglish } from "../../ui/src/i18n/locales/en-chat-queue-blocked.ts";
 import { registerChatRecallEnglish } from "../../ui/src/i18n/locales/en-chat-recall.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
@@ -107,6 +108,7 @@ import { registerSessionOrganizationEnglish } from "../../ui/src/i18n/locales/en
 import { registerSessionPeopleEnglish } from "../../ui/src/i18n/locales/en-session-people.ts";
 import { registerSessionPlacementEnglish } from "../../ui/src/i18n/locales/en-session-placement.ts";
 import { registerSessionProgressEnglish } from "../../ui/src/i18n/locales/en-session-progress.ts";
+import { registerSessionRecoveryEnglish } from "../../ui/src/i18n/locales/en-session-recovery.ts";
 import { registerSettingsEnglish } from "../../ui/src/i18n/locales/en-settings.ts";
 import { registerSidebarAttentionEnglish } from "../../ui/src/i18n/locales/en-sidebar-attention.ts";
 import { registerSkillLibraryEnglish } from "../../ui/src/i18n/locales/en-skill-library.ts";
@@ -175,6 +177,7 @@ const sourceFiles = [
   "en-chat-commands.ts",
   "en-chat-composer.ts",
   "en-chat-outbox-recovery.ts",
+  "en-chat-queue-blocked.ts",
   "en-chat-recall.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
@@ -238,6 +241,7 @@ const sourceFiles = [
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
   "en-session-deletion.ts",
+  "en-session-recovery.ts",
   "en-session-people.ts",
   "en-session-placement.ts",
   "en-new-session-runtime.ts",
@@ -787,12 +791,14 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       },
     },
     registerChatOutboxRecoveryEnglish.catalog,
+    registerChatQueueBlockedEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,
     registerChatPublicQrEnglish.catalog,
     registerCodeBlocksEnglish.catalog,
     registerConnectionRecoveryEnglish.catalog,
+    registerSessionRecoveryEnglish.catalog,
     registerCronEnglish.catalog,
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,

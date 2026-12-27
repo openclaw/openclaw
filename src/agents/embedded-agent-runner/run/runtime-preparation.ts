@@ -36,6 +36,7 @@ import type { EmbeddedRunThinking } from "./types.js";
 
 type AttemptThinkingDecision = {
   thinking: EmbeddedRunThinking;
+  projectThinkingLevel?: ReturnType<typeof prepareThinkingPolicy>["providerLevel"];
   retryOnLevel?: ThinkLevel;
   canRetryThinkingLevel: (level: ThinkLevel) => boolean;
 };
@@ -319,6 +320,12 @@ export async function prepareEmbeddedRunTransport(input: {
     });
     return {
       thinking: { kind: "resolved", level },
+      projectThinkingLevel:
+        agentHarness.id === "openclaw" &&
+        activeModel.provider === provider &&
+        activeModel.id === modelId
+          ? policy.providerLevel
+          : undefined,
       retryOnLevel: policy.retryOnLevel,
       canRetryThinkingLevel: policy.canRetry,
     };
@@ -612,6 +619,7 @@ export async function prepareEmbeddedRunTransport(input: {
               }
             : activePreparedAuthPlan,
           thinking,
+          projectThinkingLevel: decision.projectThinkingLevel,
           retryOnLevel: decision.retryOnLevel,
           canRetryThinkingLevel: decision.canRetryThinkingLevel,
           thinkLevel: thinking.kind === "native" ? thinking.requestedLevel : thinking.level,

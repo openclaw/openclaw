@@ -80,7 +80,8 @@ export type ChatPageHost = ChatHost &
     userAvatar: string | null;
     embedSandboxMode: EmbedSandboxMode;
     allowExternalEmbedUrls: boolean;
-    automaticallyFetchFavicons: boolean;
+    automaticallyFetchFavicons?: boolean;
+    linkFaviconSlots?: boolean;
     guardianNotices: ChatGuardianNotice[];
     chatComposerFallbackByScope: Record<string, ChatComposerMemoryFallback>;
     chatSendingScopeKey: string | null;

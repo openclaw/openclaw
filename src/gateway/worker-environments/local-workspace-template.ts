@@ -278,6 +278,7 @@ async function retainReadyDependencyTemplate(
     cacheKey: string;
     backend: string;
     contentKey: (commit: string) => string;
+    templates: readonly WorktreeTemplateRecord[];
   },
   gitOptions: NonNullable<Parameters<typeof runGit>[2]>,
 ) {
@@ -298,13 +299,8 @@ async function retainReadyDependencyTemplate(
     (await worktreePathExists(path.join(preferred.path, "node_modules", ".modules.yaml")))
       ? preferred
       : undefined;
-  const generations = (await listTemplatesAsync(env, guard.commitGuard, guard.workerAuthority))
-    .filter(
-      (row) =>
-        row.status === "ready" &&
-        row.backend === backend &&
-        worktreeTemplateMutationKey(row.cacheKey) === cacheKey,
-    )
+  const generations = selection.templates
+    .filter((row) => worktreeTemplateMutationKey(row.cacheKey) === cacheKey)
     .toSorted((left, right) => right.createdAt - left.createdAt);
   const candidates = generations.filter(
     (row) => row.contentKey === contentKey(row.sourceCommit) && row.contentKey !== exactKey,
@@ -533,6 +529,40 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     );
     return undefined;
   }
+  const commonDir = path.resolve(
+    params.source,
+    await requireGit(params.source, ["rev-parse", "--git-common-dir"], gitOptions),
+  );
+  const templateBackend = `sandbox-${backend.id}`;
+  const requestTemplate = (agentId: string, identityKey?: string) =>
+    requestLocalWorkspaceTemplate(
+      JSON.stringify([commonDir, params.templateRoot, params.baseCommit, agentId, identityKey]),
+      {
+        agentId,
+        repoRoot: params.repoRoot,
+        templateRoot: params.templateRoot,
+        baseCommit: params.baseCommit,
+        identityKey,
+      },
+    );
+  const templates =
+    params.requestForAgent === undefined
+      ? []
+      : (await listTemplatesAsync(params.env, guard.commitGuard, guard.workerAuthority)).filter(
+          (row) => row.status === "ready" && row.backend === templateBackend,
+        );
+  if (params.requestForAgent !== undefined) {
+    // The image identity needs the container engine, which can be slow to answer.
+    if (
+      !templates.some(
+        (row) => row.commonDir === commonDir && row.worktreeRoot === params.templateRoot,
+      )
+    ) {
+      requestTemplate(params.requestForAgent);
+      setWorktreePreparationTemplate("unavailable", { reason: "no-ready" });
+      return undefined;
+    }
+  }
   const identity =
     params.identity ??
     (await resolveSandboxDependencyTemplateIdentity(params.sandbox, {
@@ -543,15 +573,10 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     log.debug("sandbox dependency template skipped: local image identity unavailable");
     return undefined;
   }
-  const commonDir = path.resolve(
-    params.source,
-    await requireGit(params.source, ["rev-parse", "--git-common-dir"], gitOptions),
-  );
   const cacheKey = sandboxTemplateCacheKey(commonDir, params.templateRoot, identity.key);
   const lockfileDigest = digest(lockfile.stdout);
   const contentKeyFor = (commit: string) => digest(`${commit}\n${lockfileDigest}\n${identity.key}`);
   const contentKey = contentKeyFor(params.baseCommit);
-  const templateBackend = `sandbox-${backend.id}`;
   const selectedTemplate = async (record: PreparedWorktreeTemplate) => {
     try {
       const selected = {
@@ -572,21 +597,12 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   if (params.requestForAgent !== undefined) {
     const selected = await retainReadyDependencyTemplate(
       params,
-      { cacheKey, backend: templateBackend, contentKey: contentKeyFor },
+      { cacheKey, backend: templateBackend, contentKey: contentKeyFor, templates },
       gitOptions,
     );
     const record = selected?.record;
     if (!record || selected.stale) {
-      requestLocalWorkspaceTemplate(
-        JSON.stringify([cacheKey, contentKey, params.requestForAgent]),
-        {
-          agentId: params.requestForAgent,
-          repoRoot: params.repoRoot,
-          templateRoot: params.templateRoot,
-          baseCommit: params.baseCommit,
-          identityKey: identity.key,
-        },
-      );
+      requestTemplate(params.requestForAgent, identity.key);
     }
     setWorktreePreparationTemplate(record ? "warm" : "unavailable", {
       reason: !record

@@ -1,14 +1,17 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as launchdRuntime from "../../daemon/launchd-runtime.js";
 import {
   ServiceInspectionError,
+  ServiceOwnershipRefusalError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
+import { isSystemdUserServiceAvailable } from "../../daemon/systemd.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import * as wsl from "../../infra/wsl.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
@@ -18,7 +21,8 @@ import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+const { findInstalledSystemdGatewayScope, runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+  findInstalledSystemdGatewayScope: vi.fn(async (): Promise<{ scope: string } | null> => null),
   runGlobalPackageUpdateSteps: vi.fn(),
 }));
 vi.mock("node:fs", async (importOriginal) =>
@@ -30,6 +34,13 @@ vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
   resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
     .selectTestTransport,
+}));
+vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
+  findInstalledSystemdGatewayScope,
+  isSystemdUserServiceAvailable: vi.fn(async () => true),
+  resolveSystemdUserServiceAccount: () => "pi",
+  readSystemdUserLingerStatus: async () => ({ user: "pi", linger: "no" }),
 }));
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
@@ -119,6 +130,77 @@ describe("runDaemonInstall", () => {
     );
   });
 
+  it.each([
+    { name: "a new user service", scope: "user", warns: true },
+    { name: "an already installed user service", scope: "user", loaded: true, warns: true },
+    {
+      name: "a selected node service",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      kind: "node",
+      args: ["operator-wrapper"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["openclaw", "node", "run"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command with a runtime and profile",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["node", "/opt/openclaw.mjs", "--profile", "work", "node", "run"],
+      warns: false,
+    },
+    {
+      name: "a custom Gateway with a node unit name",
+      scope: "user",
+      loaded: true,
+      unit: "openclaw-node.service",
+      args: ["openclaw", "--profile", "node", "gateway", "run"],
+      warns: true,
+    },
+    { name: "a system service", scope: "system", warns: false },
+    { name: "an update", scope: "user", updating: true, warns: false },
+  ])("warns that the Gateway stops at logout for $name: $warns", async (testCase) => {
+    const { scope, loaded, updating, warns, unit, kind, args } = testCase;
+    mockProcessPlatform("linux");
+    vi.mocked(isSystemdUserServiceAvailable).mockClear();
+    findInstalledSystemdGatewayScope.mockResolvedValue({ scope });
+    onTestFinished(() => void findInstalledSystemdGatewayScope.mockReset());
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating ? "1" : undefined);
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", unit);
+    if (loaded) {
+      loadedService({
+        programArguments: args ?? ["openclaw", "gateway", "run"],
+        environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : {},
+      });
+    } else {
+      installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
+        await (params as { onVerified: () => Promise<void> }).onVerified();
+      });
+    }
+
+    await runDaemonInstall({ json: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(actionState.warnings.filter((message) => message.includes("enable-linger"))).toEqual(
+      warns
+        ? [
+            "Systemd lingering is disabled for pi. The Gateway service can stop after the last login session ends. Run: sudo loginctl enable-linger pi",
+          ]
+        : [],
+    );
+    expect(actionState.emitted.at(-1)?.result).toBe(loaded ? "already-installed" : undefined);
+    expect(isSystemdUserServiceAvailable).not.toHaveBeenCalled();
+  });
+
   it("runs pin admission before planning and preserves the service on refusal", async () => {
     pinMigrationMock.mockRejectedValueOnce(
       new Error("Runtime pin migration conflict; run openclaw doctor."),
@@ -192,6 +274,30 @@ describe("runDaemonInstall", () => {
           ? `SERVICE_DEFINITION_UNKNOWN: ${message}`
           : "SERVICE_DEFINITION_UNKNOWN: Service definition cannot be safely inspected.",
       );
+      expectNoCalls(
+        readConfigFileSnapshotMock,
+        replaceConfigFileMock,
+        installDaemonServiceAndEmitMock,
+        service.install,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "refuses the Mac app's login item before any other step (force=%s)",
+    async (force) => {
+      mockProcessPlatform("darwin");
+      service.isLoaded.mockResolvedValue(true);
+      const message = "The OpenClaw app uses this file for Launch at Login";
+      const guard = vi
+        .spyOn(launchdRuntime, "assertNotMacAppLoginItem")
+        .mockRejectedValueOnce(new ServiceOwnershipRefusalError("launchd-system-owned", message));
+
+      await runDaemonInstall({ json: true, force });
+
+      expect(guard).toHaveBeenCalledWith(process.env);
+      expect(actionState.failed[0]?.message).toBe(message);
+      expect(actionState.emitted).toEqual([]);
       expectNoCalls(
         readConfigFileSnapshotMock,
         replaceConfigFileMock,
@@ -674,6 +780,54 @@ describe("runDaemonInstall", () => {
     expect(resolveNodeStartupTlsEnvironmentMock.mock.calls[0]?.[0]).toMatchObject({
       execPath: serviceNode,
     });
+  });
+
+  it("leaves an nvm service with its own CA installed", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/private-ca.pem" },
+    });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
+  });
+
+  it("reinstalls an nvm service that saved a Gateway egress proxy CA", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: {
+        NODE_EXTRA_CA_CERTS: "/state/secret-egress-proxy/gateway-old/trust-bundle.pem",
+      },
+    });
+
+    await expectReinstall();
+  });
+
+  it("leaves a system Node service without a CA installed when the shell has one", async () => {
+    const actual = await vi.importActual<typeof import("../../bootstrap/node-startup-env.js")>(
+      "../../bootstrap/node-startup-env.js",
+    );
+    resolveNodeStartupTlsEnvironmentMock.mockImplementation((params) =>
+      actual.resolveNodeStartupTlsEnvironment({ ...params, platform: "linux" }),
+    );
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", "/opt/shell-ca.pem");
+    vi.stubEnv("NVM_DIR", undefined);
+    loadedService({ programArguments: ["/usr/bin/node", "dist/entry.js"], environment: {} });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
   });
 
   describe("legacy macOS CA bundle drift check", () => {

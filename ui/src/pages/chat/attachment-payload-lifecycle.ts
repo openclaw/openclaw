@@ -5,6 +5,7 @@ export type AttachmentPayload = {
   bytes?: ArrayBuffer;
   dataUrl?: string;
   previewUrl?: string;
+  imageSize?: { width: number; height: number };
   videoPoster?: {
     controller: AbortController;
     promise: Promise<string | null>;

@@ -14,7 +14,7 @@ import {
 } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
-import { configureSqlitePreSchemaPragmas } from "../infra/sqlite-wal.js";
+import { configureSqlitePreSchemaPragmas, guardSqliteWalWriteback } from "../infra/sqlite-wal.js";
 import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-maintenance.js";
 import {
   createStateSchemaAdmission,
@@ -221,6 +221,11 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
     let ownershipAdmitted = false;
     let result: { value: T } | undefined;
     try {
+      // Lease release can reopen the database after the managed handles have closed.
+      const sidecars = guardSqliteWalWriteback(db, {
+        databasePath: pathname,
+        databaseLabel: "openclaw-state",
+      });
       if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
         admitSqliteSchema(db);
       }
@@ -279,6 +284,7 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
       }
       if (result) {
         try {
+          sidecars.check();
           truncateSqliteWal(db, pathname);
         } catch (error) {
           process.emitWarning(`Shared-state clean-close checkpoint failed: ${String(error)}`);

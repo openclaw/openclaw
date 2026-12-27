@@ -500,7 +500,6 @@ function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan
 }
 
 const BACKGROUND_RECLAMATION_PLAN_KINDS = new Set<SqliteArchiveReclamationPlan["kind"]>([
-  "maintenance-pages",
   "history-eviction",
   "maintenance-finalize",
   "lifecycle-projection-plan",
@@ -567,13 +566,7 @@ async function runPreparedSqliteSessionReclamation(
           try {
             assertCommitAllowed(operation);
             publishCommitted = prepareReclamationPublication(plan, identity);
-            if (
-              ![
-                "lifecycle-projection-plan",
-                "archive-publish-prepare",
-                "maintenance-pages",
-              ].includes(plan.kind)
-            ) {
+            if (!["lifecycle-projection-plan", "archive-publish-prepare"].includes(plan.kind)) {
               conversations.begin();
             }
           } catch (error) {

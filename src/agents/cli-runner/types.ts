@@ -115,6 +115,8 @@ export type RunCliAgentParams = Pick<
   cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
+  /** Clear a stored binding only after preparation checked the child's transcript root. */
+  onMissingCliSessionTranscript?: (sessionId: string) => Promise<void>;
   forkCliSessionOnResume?: boolean;
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;
@@ -153,6 +155,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  skillEnv?: import("../../skills/runtime/env-overrides.js").SkillEnv;
   backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,

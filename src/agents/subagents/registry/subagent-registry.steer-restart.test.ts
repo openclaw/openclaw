@@ -738,6 +738,49 @@ describe("subagent registry steer restarts", () => {
       }
     });
 
+    it("resumes every helper of one paused parent when their resumes overlap", async () => {
+      const settleRootWork = observeRootWork();
+      const batchRunIds = ["helper-1", "helper-2", "helper-3"];
+      const keyOf = (runId: string) => `agent:main:subagent:${runId}`;
+      const resumedIds = batchRunIds.map((runId) => `${runId}-resumed`);
+      try {
+        for (const runId of batchRunIds) {
+          await registerCompletionModeRun(runId, keyOf(runId), `${runId} task`);
+        }
+        for (const runId of batchRunIds) {
+          await updateRun(runId, (draft) => {
+            draft.execution.lifecycleGeneration = "previous-gateway";
+            draft.requesterSettleWake = {
+              status: "pending",
+              attemptCount: 0,
+              batchRunIds,
+              rearmGeneration: 1,
+              requesterYieldBatch: true,
+            };
+          });
+        }
+
+        const resumed = await Promise.allSettled(
+          batchRunIds.map((runId) =>
+            mod.adoptRestartRetainedSubagentRun({
+              childSessionKey: keyOf(runId),
+              runId: `${runId}-resumed`,
+            }),
+          ),
+        );
+
+        expect(resumed).toEqual(batchRunIds.map(() => ({ status: "fulfilled", value: true })));
+        const runs = listMainRuns();
+        expect(runs.map((run) => run.runId).toSorted()).toEqual(resumedIds);
+        for (const run of runs) {
+          expect(run.execution.status).toBe("running");
+          expect(run.requesterSettleWake?.batchRunIds).toEqual(resumedIds);
+        }
+      } finally {
+        await settleRootWork();
+      }
+    });
+
     it("settles the kept row once as interrupted when the resume is refused", async () => {
       const settleRootWork = observeRootWork();
       try {

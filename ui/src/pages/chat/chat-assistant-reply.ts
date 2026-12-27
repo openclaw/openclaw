@@ -1,10 +1,12 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isSessionProjectionToolContinuation } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
   extractAssistantTextForPhase,
   resolveAssistantMessagePhase,
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
@@ -98,6 +100,15 @@ export function hasTerminalRunOutcome(message: unknown, runId: string): boolean 
     phase !== "commentary" &&
     metadata?.mirrorOrigin !== "codex-app-server" &&
     (phase === "final_answer" || record?.stopReason === "stop")
+  );
+}
+
+export function isCompletedAssistantReply(message: unknown, runId?: string): boolean {
+  return (
+    !isSessionProjectionToolContinuation(message) &&
+    isVisibleChatHistoryMessage(message) &&
+    assistantMessageCanOwnTurnActions(message, runId === undefined) &&
+    (runId === undefined || hasTerminalRunOutcome(message, runId))
   );
 }
 
