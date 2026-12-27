@@ -5,7 +5,12 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { button, hostFor, linked } from "./people-page.test-support.tsx";
 import { PeoplePage } from "./people-page.tsx";
 
-type Pending = { role: "owner" | "member"; accountId?: string; expiresAtMs: number };
+type Pending = {
+  operationId: string;
+  role: "owner" | "member";
+  accountId?: string;
+  expiresAtMs: number;
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -14,7 +19,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function setup(role: "owner" | "member", first: Pending | null, delay = 0) {
+async function setup(role: "owner" | "member", first: Pending | null, delay = 0, wait = delay) {
   const harness = hostFor([]);
   let pending = first;
   const link = { linked: true, clawId: "claw-1" };
@@ -56,14 +61,14 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0)
       ],
     };
   });
-  const reviewDevice = vi.fn(async () => {});
+  const reviewDevice = vi.fn(async (_operationId: string) => {});
   Object.assign(harness.host, { reviewDevice });
   const { container } = mountSolid(() => <PeoplePage host={harness.host} params={{}} />);
   const settle = async (ms = 0) => {
     await vi.advanceTimersByTimeAsync(ms);
     flush();
   };
-  await settle(delay);
+  await settle(wait);
   return {
     container,
     reviewDevice,
@@ -84,6 +89,7 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0)
 }
 
 const waiting = (role: "owner" | "member", accountId?: string) => ({
+  operationId: `request-${accountId ?? role}`,
   role,
   accountId,
   expiresAtMs: Date.now() + 60_000,
@@ -126,7 +132,11 @@ it("checks for a member's own requests while the page is visible, even over a sl
 });
 
 it("leaves expiry to the Gateway when this device's clock is ahead", async () => {
-  const view = await setup("owner", { role: "owner", expiresAtMs: Date.now() - 60_000 });
+  const view = await setup("owner", {
+    operationId: "request-owner",
+    role: "owner",
+    expiresAtMs: Date.now() - 60_000,
+  });
   expect(view.container.textContent).toContain(title);
 });
 
@@ -135,6 +145,16 @@ it("opens the code check and looks again once it closes", async () => {
   view.set(null);
   button(view.container, "Review request")!.click();
   await view.settle();
-  expect(view.reviewDevice).toHaveBeenCalledOnce();
+  expect(view.reviewDevice).toHaveBeenCalledExactlyOnceWith("request-owner");
   expect(view.container.textContent).not.toContain(title);
+});
+
+it("shows the page before a slow request check answers", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const view = await setup("owner", waiting("owner"), 12_000, 0);
+  expect(view.container.textContent).toContain("River Vale");
+  expect(view.container.textContent).not.toContain(title);
+  await view.settle(12_000);
+  expect(view.container.textContent).toContain(title);
+  visibility.mockRestore();
 });

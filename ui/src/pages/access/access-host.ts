@@ -32,8 +32,8 @@ export type AccessHost = {
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
-  /** Opens the code check for a device waiting for approval, until it closes. */
-  reviewDevice: () => Promise<void>;
+  /** Opens the code check for this waiting device only, until it closes. */
+  reviewDevice: (operationId: string) => Promise<void>;
   sessions: {
     readonly rows: readonly SessionRow[];
     normalizeKey: (sessionKey: string) => string;
@@ -113,11 +113,17 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
           listener(frame.payload);
         }
       }),
-    reviewDevice: async () => {
+    reviewDevice: async (operationId) => {
       const revision = gateway.connectionRevision;
       await openOwnerInboxAction(
         context,
-        { kind: "openClawIdBrowserApproval", enrollment: true, remote: false, label: "" },
+        {
+          kind: "openClawIdBrowserApproval",
+          enrollment: true,
+          operationId,
+          remote: false,
+          label: "",
+        },
         () => !signal.aborted && revision === gateway.connectionRevision,
       );
     },

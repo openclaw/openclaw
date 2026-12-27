@@ -3,7 +3,12 @@ import { formatDateTimeMs } from "../../lib/reactive/format.ts";
 import type { AccessRequest } from "./access-host.ts";
 import { roleText } from "./access-text.ts";
 
-export type PendingDevice = { role: "owner" | "member"; accountId?: string; expiresAtMs: number };
+export type PendingDevice = {
+  operationId: string;
+  role: "owner" | "member";
+  accountId?: string;
+  expiresAtMs: number;
+};
 
 /** The Gateway returns only a request that this person may decide, and none once it has expired. */
 export async function readPendingDevice(request: AccessRequest): Promise<PendingDevice | null> {

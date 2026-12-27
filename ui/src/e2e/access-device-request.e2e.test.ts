@@ -126,11 +126,23 @@ suite.define(() => {
           await dialog.getByRole("button", { name: "Close", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
           await section.waitFor();
+          // Another request took its place: the button must not open that one's code instead.
+          // The refresh after closing has to finish first, or the row already names the new request.
+          await page.waitForTimeout(1_000);
+          pending = { ...device, operationId: "another-operation", code: "WXYZ-6789" };
+          await surface.getByRole("button", { name: "Review request" }).click();
+          await dialog.getByText("That request has changed", { exact: false }).waitFor();
+          expect(await dialog.getByText("WXYZ-6789").count()).toBe(0);
+          await dialog.getByRole("button", { name: "Close", exact: true }).click();
+          await dialog.waitFor({ state: "hidden" });
           pending = null;
           if (!member) {
             await gateway.emitGatewayEvent("openclawId.people.changed", {});
           }
           await section.waitFor({ state: "detached", timeout: 20_000 });
+          expect(await surface.getByText("Chrome on Linux", { exact: true }).isVisible()).toBe(
+            true,
+          );
         },
       );
     },

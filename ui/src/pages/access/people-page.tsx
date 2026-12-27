@@ -85,9 +85,8 @@ const MEMBER_REFRESH_MS = 10_000;
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = () => props.host;
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<
-    (StatusResult & { inventory?: Membership; pendingDevice?: PendingDevice | null }) | null
-  >(null);
+  const [state, setState] = createSignal<(StatusResult & { inventory?: Membership }) | null>(null);
+  const [pendingDevice, setPendingDevice] = createSignal<PendingDevice | null>(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -98,6 +97,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const [readError, setReadError] = createSignal<PeopleError | null>(null);
   let observer: ReturnType<typeof observePeople> | undefined;
   let disposed = false;
+  let pendingLookups = 0;
+  let pendingShown = 0;
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
@@ -116,18 +117,21 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "member" ||
           summary.connection?.kind === "owner")
       ) {
-        const [inventory, pendingDevice] = await Promise.all([
-          readMembership(
-            gateway,
-            summary.link,
-            summary.connection?.kind === "member"
-              ? (summary.connection.accountId ?? "")
-              : undefined,
-          ),
-          readPendingDevice(gateway),
-        ]);
+        // Kept apart from the inventory, so a slow answer here never delays the device list.
+        const lookup = ++pendingLookups;
+        void readPendingDevice(gateway).then((device) => {
+          if (isCurrent() && lookup > pendingShown) {
+            pendingShown = lookup;
+            setPendingDevice(device);
+          }
+        });
+        const inventory = await readMembership(
+          gateway,
+          summary.link,
+          summary.connection?.kind === "member" ? (summary.connection.accountId ?? "") : undefined,
+        );
         if (isCurrent()) {
-          setState({ ...summary, inventory, pendingDevice });
+          setState({ ...summary, inventory });
           setReadError(null);
         }
         return;
@@ -182,6 +186,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   onSettled(() => {
     observer = observePeople(host(), read, () => {
       setState(null);
+      setPendingDevice(null);
       setError(null);
       setNotice(null);
       setReadError(null);
@@ -541,7 +546,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           >
             <MembershipPanel
               inventory={inventory()}
-              pendingDevice={latest(state)?.pendingDevice}
+              pendingDevice={pendingDevice()}
               params={props.params}
               host={host()}
               motion={motion}

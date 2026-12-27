@@ -137,6 +137,7 @@ const enOpenClawIdDialogs = {
 
     enrollmentEmpty:
       "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
+    enrollmentChanged: "That request has changed. Close this to see what’s waiting now.",
     enrollmentScope: "Owner access",
     enrollmentMemberScope: "Member access · {account}",
     enrollmentMemberCompare:

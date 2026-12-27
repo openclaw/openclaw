@@ -27,6 +27,7 @@ type EnrollmentView =
   | PendingDevice
   | "common.loading"
   | "openclawId.enrollmentEmpty"
+  | "openclawId.enrollmentChanged"
   | "openclawId.enrollmentApproved"
   | "openclawId.enrollmentDenied"
   | "openclawId.enrollmentReadError"
@@ -41,8 +42,12 @@ export function EnrollmentReview(props: {
   emptyMessage?: string;
   onRefresh?: () => void;
   onClose?: () => void;
+  /** Shows only this request, never another one that is waiting. */
+  operationId?: string;
 }) {
   let disposed = false;
+  /** The Gateway sent this request as live although this device's clock is past its deadline. */
+  let clockAhead: string | undefined;
   let changed = false;
   const [view, setView] = createSignal<EnrollmentView>("common.loading");
   const [confirmed, setConfirmed] = createSignal(false);
@@ -75,7 +80,7 @@ export function EnrollmentReview(props: {
     if (!previous) {
       expiry.cancel();
     }
-    if (device && device.expiresAtMs <= Date.now()) {
+    if (device && device.operationId !== clockAhead && device.expiresAtMs <= Date.now()) {
       expire();
       return;
     }
@@ -125,7 +130,7 @@ export function EnrollmentReview(props: {
         previous.role === next.role &&
         previous.accountId === next.accountId &&
         previous.expiresAtMs === next.expiresAtMs &&
-        next.expiresAtMs > Date.now()
+        (next.expiresAtMs > Date.now() || next.operationId === clockAhead)
       ) {
         return;
       }
@@ -133,6 +138,8 @@ export function EnrollmentReview(props: {
       setConfirmed(false);
       if (!next) {
         setView("openclawId.enrollmentEmpty");
+      } else if (props.operationId && next.operationId !== props.operationId) {
+        setView("openclawId.enrollmentChanged");
       } else if (
         (next.role !== "owner" && (next.role !== "member" || !next.accountId?.trim())) ||
         !next.code ||
@@ -140,11 +147,13 @@ export function EnrollmentReview(props: {
         !Number.isFinite(next.expiresAtMs)
       ) {
         setView("openclawId.enrollmentReadError");
-      } else if (next.expiresAtMs <= Date.now()) {
-        expire();
       } else {
+        const left = next.expiresAtMs - Date.now();
+        clockAhead = left > 0 ? undefined : next.operationId;
         setView(next);
-        expiry.schedule(next.expiresAtMs - Date.now());
+        if (left > 0) {
+          expiry.schedule(left);
+        }
       }
     } catch (error) {
       if (device && openClawIdErrorCode(error) === "approval_expired") {
@@ -285,10 +294,12 @@ export function showEnrollmentDialog({
   gateway,
   client,
   revision,
+  operationId,
 }: {
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
   revision: number;
+  operationId?: string;
 }) {
   const current = () =>
     gateway.snapshot.phase === "connected" &&
@@ -324,6 +335,7 @@ export function showEnrollmentDialog({
                 gateway={gateway}
                 current={current}
                 onClose={close}
+                operationId={operationId}
               />
             </div>
           </openclaw-modal-dialog>

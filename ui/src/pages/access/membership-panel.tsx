@@ -327,7 +327,9 @@ export function MembershipPanel(props: {
             device={device()}
             inventory={props.inventory}
             disabled={disabled()}
-            onReview={() => void props.host.reviewDevice().then(props.refresh, props.refresh)}
+            onReview={() =>
+              void props.host.reviewDevice(device().operationId).then(props.refresh, props.refresh)
+            }
           />
         )}
       </Show>

@@ -27,10 +27,14 @@ const device = () => ({
   expiresAtMs: Date.now() + 60_000,
   role: "owner",
 });
-function open(pending: ReturnType<typeof device> | null) {
+function prepare(pending: ReturnType<typeof device> | null) {
   const request = createGatewayRequestMock(() => ({ pending }));
   const client = createTestGatewayClient(request);
   const { gateway, update } = createGatewayHarness(client);
+  return { request, client, gateway, update, close: () => click("Close") };
+}
+function open(pending: ReturnType<typeof device> | null) {
+  const { request, client, gateway, update } = prepare(pending);
   const result = showEnrollmentDialog({ gateway, client, revision: gateway.connectionRevision });
   return { request, gateway, update, result };
 }
@@ -161,13 +165,38 @@ it("does not ask to approve again when a different request replaced the expired 
   expect(button("Approve device")?.disabled).toBe(true);
 });
 
-it("does not offer approval for an expired request", async () => {
-  const pending = { ...device(), expiresAtMs: Date.now() - 1 };
-  const { request } = open(pending);
+it("retires a request that expires while it is open", async () => {
+  const pending = { ...device(), expiresAtMs: Date.now() + 50 };
+  open(pending);
   await shows("request expired");
   expect(document.body.textContent).not.toContain(pending.code);
   expect(button("Approve device")).toBeUndefined();
+});
+
+it("can approve a live request when this device's clock is ahead", async () => {
+  const pending = { ...device(), expiresAtMs: Date.now() - 60_000 };
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+});
+
+it("never shows another request in place of the one that was chosen", async () => {
+  const { request, client, gateway, close } = prepare({ ...device(), operationId: "other" });
+  void showEnrollmentDialog({
+    gateway,
+    client,
+    revision: gateway.connectionRevision,
+    operationId: "private-operation",
+  });
+  await shows("That request has changed");
+  expect(document.body.textContent).not.toContain("ABCD-2345");
+  expect(button("Approve device")).toBeUndefined();
   expect(request).toHaveBeenCalledOnce();
+  close();
 });
 
 it("retires the dialog and ignores late proof on a replacement connection", async () => {
