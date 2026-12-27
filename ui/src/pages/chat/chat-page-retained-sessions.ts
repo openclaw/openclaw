@@ -334,7 +334,6 @@ export class ChatPageRetainedSessions {
   }
 
   discardPane(paneId: string): void {
-    this.releaseSwitch();
     for (const pane of chatPanesWithin(this.host)) {
       if (pane.paneId === paneId) {
         pane.discardStagedAttachments?.();
@@ -373,7 +372,6 @@ export class ChatPageRetainedSessions {
     if (context && !preserveDraft) {
       clearPaneSessionHandoff(context, paneId, sessionKey);
     }
-    this.releaseSwitch();
     if (
       this.preview?.paneId === paneId &&
       areUiSessionKeysEquivalent(this.preview.sessionKey, sessionKey)
@@ -610,6 +608,16 @@ export class ChatPageRetainedSessions {
       frame = requestAnimationFrame(check);
     };
     frame = requestAnimationFrame(check);
+    const stopKeys = listen(
+      window,
+      "keydown",
+      (event) => {
+        if (event.key.length === 1 && this.findPane(paneId, sessionKey)?.presented) {
+          this.releaseSwitch();
+        }
+      },
+      true,
+    );
     this.switchHold = {
       paneId,
       sessionKey,
@@ -617,6 +625,7 @@ export class ChatPageRetainedSessions {
       stop: () => {
         cancelAnimationFrame(frame);
         clearTimeout(timeout);
+        stopKeys();
       },
     };
   }

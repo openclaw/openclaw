@@ -1116,4 +1116,34 @@ describe("chat page retained sessions", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("shows the incoming chat as soon as someone types during a switch", async () => {
+    const frames = stubFrames();
+    const { page, paneFor } = await mountRetainedPage("agent:main:a");
+    const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
+    Object.assign(paneA, { hasChatThread: true, switchFrameSettled: true });
+
+    try {
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
+      await showSession(page, "agent:main:b");
+      const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
+      Object.assign(paneB, { hasChatThread: true, switchFrameSettled: false });
+      [...frames.values()].at(-1)?.(16);
+      expect(paneB.hasAttribute("inert")).toBe(true);
+
+      let inertForPane: boolean | undefined;
+      document.addEventListener(
+        "keydown",
+        () => {
+          inertForPane = paneB.hasAttribute("inert");
+        },
+        { capture: true, once: true },
+      );
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+      expect(inertForPane).toBe(false);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
