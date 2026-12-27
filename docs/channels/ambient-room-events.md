@@ -194,7 +194,7 @@ Room events always require `message(action=send)` to post, whatever this setting
 
 `messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits.
 
-Telegram ordinary requests include only messages after the bot's last reply; room events include the full recent window. Run `openclaw doctor --fix` to remove the retired Telegram `includeGroupHistoryContext` key.
+Telegram requests and room events include only messages since the previous turn, including those posted while the bot was answering it. Room events also include the bot's own messages. A session's first request, and every request to an [ACP agent](/tools/acp-agents), instead includes messages after the bot's last one; room events there include the full recent window. Run `openclaw doctor --fix` to remove the retired Telegram `includeGroupHistoryContext` key.
 
 When a busy session's queue is full, room events are dropped before user requests. See [Queue options](/concepts/queue#queue-options).
 

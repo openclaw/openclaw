@@ -29,7 +29,7 @@
 ## Context And Authorization
 
 - Use observed replies (`reply_to_message`), not later lookup. Prioritize current chat over stale ancestry.
-- Always roll group history within `historyLimit`. Select since last reply by self-entry watermark, never destructive clears.
+- Always roll group history within `historyLimit`. Select after the ambient watermark, the newest message the previous turn was given; without one, after the bot's last own message. Never destructive clears.
 - Pair only in DMs. Groups and topics need explicit allowlists. Use numeric sender IDs, not usernames.
 - Group/channel replies stay private unless `messages.groupChat.visibleReplies: "automatic"` or explicit `message.send`.
 

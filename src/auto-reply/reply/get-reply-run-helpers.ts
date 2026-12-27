@@ -98,7 +98,7 @@ export function routeThreadIdsMatch(
   return String(activeThreadId) === String(currentThreadId);
 }
 
-export async function updateRoomEventAmbientTranscriptWatermark(params: {
+export async function advanceAmbientTranscriptWatermark(params: {
   expectedSessionId: string;
   sessionCtx: TemplateContext;
   storePath?: string;
