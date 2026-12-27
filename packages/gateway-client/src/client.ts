@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ClientRequest, IncomingMessage } from "node:http";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
   type GatewayClientMode,
@@ -216,6 +217,7 @@ export class GatewayClient {
   private transportValidated = false;
   private suppressedTransientPreHelloCleanCloses = 0;
   private orderedObservers = false;
+  private orderedObserverRevision?: string;
 
   constructor(opts: GatewayClientOptions) {
     this.deps = resolveHostDeps(opts.hostDeps);
@@ -517,17 +519,13 @@ export class GatewayClient {
             this.protocol.closeSocket(1012, "gateway protocol upgraded");
             return;
           }
+          this.acceptObserverOrdering(helloOk, assembled.params);
           this.recordActivity();
           this.startTickWatch();
         };
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
-      onHello: (hello) => {
-        this.orderedObservers =
-          hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER) ===
-          true;
-        this.opts.onHelloOk?.(hello);
-      },
+      onHello: (hello) => this.opts.onHelloOk?.(hello),
       onConnectFailure: (error, context) => {
         const assembled = context.plan;
         if (assembled.persistenceFailed) {
@@ -608,6 +606,24 @@ export class GatewayClient {
 
   get orderedSessionMessages() {
     return this.connected && this.orderedObservers;
+  }
+
+  private acceptObserverOrdering(hello: HelloOk, { role, caps }: ConnectParams) {
+    const features = hello.features;
+    const revision = features?.catalogRevision;
+    const catalog = GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG;
+    this.orderedObservers =
+      role === "operator" &&
+      (hello.auth?.role ?? role) === "operator" &&
+      (features?.catalogUnchanged
+        ? Boolean(
+            revision &&
+            revision === this.orderedObserverRevision &&
+            caps?.includes(catalog) &&
+            caps.find((cap) => cap.startsWith(`${catalog}:`)) === `${catalog}:${revision}`,
+          )
+        : features?.capabilities?.includes(GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER) === true);
+    this.orderedObserverRevision = this.orderedObservers ? revision : undefined;
   }
 
   getConnectionMetadata(): GatewayClientConnectionMetadata {

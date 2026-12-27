@@ -151,6 +151,7 @@ function connect(
     | "assertConnectionCurrent"
     | "tickWatchMinIntervalMs"
     | "tickWatchTimeoutMs"
+    | "caps"
   > = {},
   reportError?: ((error: Error) => void) | false,
 ) {
@@ -193,6 +194,48 @@ const hello = {
   protocol: PROTOCOL_VERSION,
   auth: { deviceToken: "synthetic-issued-token", role: "operator", scopes: ["operator.read"] },
 };
+
+it.each(["match", "unoffered", "changed", "role", "unsupported", "missing"])(
+  "only reuses advertised observer ordering for a matching compact hello (%s)",
+  async (kind) => {
+    const catalog = "hello-feature-catalog-v1";
+    const caps = [catalog];
+    const revision = "a".repeat(43);
+    const { client, socket, onHelloOk } = connect({}, { caps });
+    socket.respond({
+      type: "hello-ok",
+      features: {
+        catalogRevision: revision,
+        capabilities: kind === "unsupported" ? [] : ["session-message-order-v1"],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.orderedSessionMessages).toBe(kind !== "unsupported");
+    socket.close(1012);
+    expect(client.orderedSessionMessages).toBe(false);
+    const offer = `${catalog}:${revision}`;
+    if (kind !== "unoffered") {
+      caps.push(offer);
+    }
+    const next = await reconnectSocket();
+    expect(client.orderedSessionMessages).toBe(false);
+    if (kind === "unoffered") {
+      caps.push(offer);
+    }
+    next.respond({
+      type: "hello-ok",
+      auth: { role: kind === "role" ? "node" : "operator" },
+      features: {
+        catalogUnchanged: true,
+        catalogRevision:
+          kind === "missing" ? undefined : kind === "changed" ? "b".repeat(43) : revision,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onHelloOk).toHaveBeenCalledTimes(2);
+    expect(client.orderedSessionMessages).toBe(kind === "match");
+  },
+);
 
 describe("GatewayClient host token storage", () => {
   it.each([

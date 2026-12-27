@@ -250,9 +250,10 @@ export class GatewayPendingRequests {
       const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
       let deadline: number | undefined;
       const armTimeout = (start: number, timeoutMs = requestMs) => {
-        if (timeoutMs === undefined) {
+        if (timeoutMs === undefined || (deadline !== undefined && start >= deadline)) {
           return;
         }
+        clearTimeout(timeout);
         deadline = start + timeoutMs;
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
@@ -277,13 +278,19 @@ export class GatewayPendingRequests {
           }
         };
       }
-      if (requestMs !== undefined && (deferUntilHello !== "cursor" || responseWindow === false)) {
+      if (requestMs !== undefined && typeof responseWindow === "object") {
+        armTimeout(
+          pending.startedAtMs,
+          resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 }),
+        );
+      } else if (
+        requestMs !== undefined &&
+        (deferUntilHello !== "cursor" || responseWindow === false)
+      ) {
         let waitMs = requestMs;
         if (responseWindow === "afterHello") {
           const connectMs = this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
           waitMs = addSafeTimeoutDelayGraceMs(connectMs, requestMs);
-        } else if (typeof responseWindow === "object") {
-          waitMs = resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 });
         }
         armTimeout(pending.startedAtMs, waitMs);
       }
@@ -328,7 +335,6 @@ export class GatewayPendingRequests {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
             if (startInitialHistoryWindow) {
-              clearTimeout(timeout);
               armTimeout(this.nowMs());
             }
             inFlight = true;
