@@ -51,8 +51,16 @@ Gateway service.
   Debian 12. RHEL 9 and Rocky Linux 9 cannot run it.
 - **Tray:** GNOME needs an AppIndicator extension.
 - **Global shortcuts:** X11 only. On Wayland, use **Quick Chat** in the tray.
-- **Microphone:** the app asks before a Gateway dashboard can record. Use HTTPS
-  or a loopback Gateway address.
+- **Microphone:** use HTTPS or a loopback Gateway address. The prompt names the
+  Gateway and defaults to **Deny**. Choose **Allow for Now** for temporary access.
+  For a trusted Primary or saved Gateway, **Always Allow** remembers your choice
+  on this computer across restarts. It grants microphone access only.
+  To revoke it, go to **Settings → Gateway → Microphone access** and choose
+  **Forget microphone access**. If the Gateway is offline or lacks that control,
+  open **Microphone access…** from the tray or press `Ctrl+Shift+M` in a dashboard,
+  select the Gateway, and forget its permission. Other Gateways keep theirs.
+  Forgetting leaves active recordings running. Restart the app to clear temporary
+  access in open windows.
 - **[Talk mode](/nodes/talk):** WebRTC needs support in the system WebKitGTK. If
   `RTCPeerConnection` is missing, open the dashboard in a browser.
 - **Window controls:** older Gateways show the system title bar until you update

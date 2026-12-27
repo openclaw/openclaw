@@ -16,6 +16,8 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 const OPEN_ID: &str = "open-dashboard";
 const CONNECTION_SETTINGS_ID: &str = "connection-settings";
+#[cfg(target_os = "linux")]
+const MICROPHONE_ACCESS_ID: &str = "microphone-access";
 const CHROME_EXTENSION_ID: &str = "setup-chrome-extension";
 const QUICKCHAT_ID: &str = "quickchat";
 const CHECK_UPDATES_ID: &str = "check-for-updates";
@@ -240,7 +242,10 @@ pub fn build(
         .separator()
         .text(QUICKCHAT_ID, "Quick Chat")
         .text(OPEN_ID, "Open OpenClaw")
-        .text(CONNECTION_SETTINGS_ID, "Connection Settings")
+        .text(CONNECTION_SETTINGS_ID, "Connection Settings");
+    #[cfg(target_os = "linux")]
+    let menu_builder = menu_builder.text(MICROPHONE_ACCESS_ID, "Microphone access…");
+    let menu_builder = menu_builder
         .text(CHROME_EXTENSION_ID, "Set Up Chrome Extension…")
         .text(CHECK_UPDATES_ID, "Check for Updates")
         .item(&update_action)
@@ -417,6 +422,20 @@ fn handle_menu(
             if let Err(error) = state.show_connection_settings(app) {
                 eprintln!("Could not open Connection Settings: {error}");
             }
+        }
+        #[cfg(target_os = "linux")]
+        MICROPHONE_ACCESS_ID => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                use gtk::prelude::*;
+                let parent = handle
+                    .get_window("main")
+                    .and_then(|window| window.gtk_window().ok());
+                crate::gateway_windows::show_microphone_access(
+                    &handle,
+                    parent.as_ref().map(|w| w.upcast_ref()),
+                );
+            });
         }
         CHECK_UPDATES_ID => {
             show_window(app);

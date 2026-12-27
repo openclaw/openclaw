@@ -8,7 +8,7 @@ export type WebKitHostMessages = {
         type: "select" | "open-window" | "set-primary" | "reconnect";
         id: string;
       }
-    | { type: "open-settings" };
+    | { type: "open-settings" | "forget-microphone" };
   openclawNotifications:
     | { type: "status" | "request-permission" | "send-test" }
     | {

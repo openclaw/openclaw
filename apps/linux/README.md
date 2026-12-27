@@ -233,7 +233,13 @@ stack.
 ## Develop and build
 
 On Linux, microphone requests from the active Gateway dashboard open a native
-consent dialog. The default is **Deny**; **Allow** permits that audio request.
+consent dialog. **Deny** is the default. **Allow for Now** uses WebKit's
+temporary grant. **Always Allow** remembers the Primary or saved Gateway
+in the system credential store. In that Gateway, open **Settings → Gateway**
+and choose **Forget microphone access**. With an older or offline Gateway,
+choose **Microphone access…** in the tray or press `Ctrl+Shift+M` in a dashboard.
+Select the Gateway and choose **Forget microphone access**. Restart the app to
+clear WebKit's temporary permissions.
 Camera and display capture are not granted by this prompt. Navigation or closing
 the dashboard cancels a pending prompt. [Talk](https://docs.openclaw.ai/nodes/talk)
 over the WebRTC transport requires a WebRTC-capable browser runtime. Gateway
