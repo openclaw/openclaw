@@ -1817,6 +1817,7 @@ final class NodeAppModel {
             // through this phase before active; keep microphone gates closed.
             guard self.isBackgrounded else { break }
             self.isEnteringForeground = true
+            self.endBackgroundConnectionGracePeriod(reason: "scene_entering_foreground")
             self.grantBackgroundReconnectLease(seconds: 10, reason: "scene_entering_foreground")
             self.resumeForegroundGatewayIfNeeded()
         case .active:
