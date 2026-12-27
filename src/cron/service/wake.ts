@@ -303,7 +303,7 @@ export async function enqueueCronNotification(
     ? [
         message,
         formatCronFailureAlertDeliveryNote(
-          "Failure alert delivery",
+          "The failure alert couldn't be sent.",
           privateFallback ? failedTransport : { status: failedTransport.status },
         ),
       ]

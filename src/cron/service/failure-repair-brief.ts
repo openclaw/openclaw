@@ -8,10 +8,9 @@ const REPAIR_DEFINITION_MAX_CHARS = 6_000;
 const REPAIR_ERROR_MAX_CHARS = 1_000;
 
 export function formatCronFailureAlertDeliveryNote(
-  label: string,
+  status: string,
   delivery: CronFailureNotificationDelivery,
 ): string {
-  const status = `${label}: ${delivery.status}.`;
   if (delivery.status !== "not-delivered" || !delivery.error?.trim()) {
     return status;
   }
@@ -59,7 +58,7 @@ export function buildCronFailureRepairBrief(params: {
     ...(params.previousFailureAlert
       ? [
           formatCronFailureAlertDeliveryNote(
-            "Previous failure notification outcome",
+            `Previous failure notification outcome: ${params.previousFailureAlert.status}.`,
             params.previousFailureAlert,
           ),
         ]

@@ -852,7 +852,8 @@ describe("cron failure alert outcome write-back", () => {
       expect(formatErrorMessage(err).length).toBeGreaterThan(1_000);
       expect(persisted).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
       const [fallbackMessage, target] = enqueueSessionEvent.mock.calls[0] ?? [];
-      expect(fallbackMessage).toContain("Failure alert delivery: not-delivered.");
+      expect(fallbackMessage).toContain("The failure alert couldn't be sent.");
+      expect(fallbackMessage).not.toContain("not-delivered");
       if (fallbackAudience === "shared") {
         expect(fallbackMessage).not.toContain("webhook rejected");
       } else {
