@@ -66,4 +66,27 @@ describe("applyCronRunUsage", () => {
     ]);
     expect(sessionEntry._fastModeDeclined).toEqual(stored);
   });
+
+  it("keeps the primary refusal when a resumed cron prompt falls back and declines too", () => {
+    const sessionEntry: Record<string, unknown> = { fastMode: true };
+    const prepared = {
+      runSessionKey: "agent:main:cron:job:run:1",
+      cronSession: { sessionEntry },
+    } as unknown as PreparedCronRunContext;
+    const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
+    applyCronRunUsage(prepared, [
+      promptRun(
+        { provider: "anthropic", model: "claude-sonnet-4-6", fastModeDeclined: declined },
+        1,
+      ),
+      {
+        ...promptRun(
+          { provider: "anthropic", model: "claude-opus-5-5", fastModeDeclined: declined },
+          2,
+        ),
+        fellBack: true,
+      },
+    ]);
+    expect(sessionEntry._fastModeDeclined).toMatchObject({ model: "claude-sonnet-4-6" });
+  });
 });

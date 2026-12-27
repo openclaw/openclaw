@@ -54,23 +54,21 @@ export function applyCronRunUsage(
   prepared: PreparedCronRunContext,
   runs: readonly CronCompletedPromptRun[],
 ): CronRunTelemetry["usage"] {
-  const declinedRun = runs.findLast((run) => run.runResult.meta?.agentMeta?.fastModeDeclined);
-  const fastModeDeclined = recordFastModeDeclined({
-    agentMeta: declinedRun?.runResult.meta?.agentMeta,
-    provider: declinedRun?.runResult.meta?.agentMeta?.provider ?? declinedRun?.fallbackProvider,
-    model: declinedRun?.runResult.meta?.agentMeta?.model ?? declinedRun?.fallbackModel,
-    session: prepared.runSessionKey,
-  });
   const fastFields: SessionFastModeFields = prepared.cronSession.sessionEntry;
-  if (
-    fastModeDeclined &&
-    !fallbackKeepsStoredRefusal(
-      fastFields._fastModeDeclined,
-      fastModeDeclined,
-      declinedRun?.fellBack === true,
-    )
-  ) {
-    fastFields._fastModeDeclined = fastModeDeclined;
+  for (const run of runs) {
+    const agentMeta = run.runResult.meta?.agentMeta;
+    const declined = recordFastModeDeclined({
+      agentMeta,
+      provider: agentMeta?.provider ?? run.fallbackProvider,
+      model: agentMeta?.model ?? run.fallbackModel,
+      session: prepared.runSessionKey,
+    });
+    if (
+      declined &&
+      !fallbackKeepsStoredRefusal(fastFields._fastModeDeclined, declined, run.fellBack === true)
+    ) {
+      fastFields._fastModeDeclined = declined;
+    }
   }
   const usage = resolveCronRunUsage(runs);
   // Finalization already committed context after compaction. Only replace billing
