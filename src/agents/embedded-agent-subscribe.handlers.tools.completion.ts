@@ -427,6 +427,9 @@ export async function prepareToolExecutionEnd(
     }
     const sourceReplyPayload = extractMessagingToolSourceReplyPayload(result);
     if (sourceReplyPayload) {
+      if (sends) {
+        sends.sourceReplies++;
+      }
       ctx.state.messagingToolSourceReplyPayloads.push({
         ...sourceReplyPayload,
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),

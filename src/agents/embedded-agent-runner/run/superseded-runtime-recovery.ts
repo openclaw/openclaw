@@ -44,6 +44,8 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
   modelRun?: boolean;
   promptMode?: string;
   supersededRetries: number;
+  reply: Parameters<typeof settledReplyStopReason>[0];
+  replyOperation?: EmbeddedRunAttemptParams["replyOperation"];
 }): boolean {
   const {
     externalAbort,
@@ -59,6 +61,11 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
 
   return (
     supersededPreparedRuntime &&
+    !(
+      !promptError &&
+      input.reply.answerSegments?.length &&
+      settledReplyStopReason(input.reply, input.replyOperation)
+    ) &&
     input.supersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
     !externalAbort &&
     !input.signalOwnedInterruption &&
@@ -128,24 +135,13 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   );
   const toolsAllowContinuation = settledToolsAllowContinuation(evidence, settledEvidence);
 
-  if (
-    toolsAllowContinuation &&
-    settledEvidence.allToolsProvenSettled &&
-    attemptAssistant?.stopReason === "error" &&
-    !projectAgentRunAttemptTerminal(input.terminal).promptError &&
-    input.subscription.answerSegments?.length &&
-    settledReplyStopReason(
-      {
-        answerSegments: input.subscription.answerSegments,
-        sourceReplyDeliveryState: evidence.sourceReplyDeliveryState,
-      },
-      input.attempt.replyOperation,
-    )
-  ) {
-    return false;
-  }
   return canRecoverSupersededPreparedRuntimeAttempt({
     terminal: input.terminal,
+    reply: {
+      answerSegments: input.subscription.answerSegments,
+      sourceReplyDeliveryState: evidence.sourceReplyDeliveryState,
+    },
+    replyOperation: input.attempt.replyOperation,
     terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
     signalOwnedInterruption: terminalState.signalOwnedInterruption,
     attemptAssistant,

@@ -283,9 +283,19 @@ describe("subscribeEmbeddedAgentSession", () => {
     await emitMessageToolLifecycle(emit, "New details", {
       toolCallId: "followup-send",
       media: "https://example.test/chart.png",
+      details: {
+        deliveryStatus: "sent",
+        sourceReplySink: "internal-ui",
+        sourceReply: { text: "New details" },
+      },
     });
     await subscription.waitForPendingEvents();
-    expect(boundary?.followingInputSends).toMatchObject({ texts: 1, targets: 1, media: 1 });
+    expect(boundary?.followingInputSends).toMatchObject({
+      texts: 1,
+      targets: 1,
+      media: 1,
+      sourceReplies: 1,
+    });
     expect(subscription.getMessagingToolSentTexts()).toEqual(["Earlier status", "New details"]);
   });
 

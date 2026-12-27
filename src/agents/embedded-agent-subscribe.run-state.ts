@@ -101,6 +101,7 @@ export class EmbeddedAgentSubscribeState {
       targets: number;
       texts: number;
       media: number;
+      sourceReplies: number;
       sourceReplyDelivered?: true;
       deliveredViaMessageTool?: boolean;
     };

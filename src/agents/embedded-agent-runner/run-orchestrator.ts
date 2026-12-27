@@ -688,7 +688,7 @@ async function runEmbeddedAgentForSession(
             assistantErrorTranscript?.settle(failed && !callerAbortSignal?.aborted);
           }
         }
-        refresh.mergeTerminalReceipt(result);
+        refresh.mergeTerminalDelivery(result);
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined

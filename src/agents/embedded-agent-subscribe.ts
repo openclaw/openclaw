@@ -370,6 +370,10 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     sourceReplyCapableToolNames: params.sourceReplyCapableToolNames,
     idempotencyScope: params.runId,
     onSourceReplies: (payloads) => {
+      const sends = state.answerSegments.at(-1)?.followingInputSends;
+      if (sends) {
+        sends.sourceReplies += payloads.length;
+      }
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });

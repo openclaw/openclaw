@@ -1760,6 +1760,24 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(failoverRetryController.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
 
+  it("preserves a composed answer when refreshed again before any new tool starts", async () => {
+    const prior = buildEmbeddedRunnerAssistant({
+      stopReason: "stop",
+      content: [{ type: "text", text: "The note was saved." }],
+    });
+    const { recovery } = await recoverAfterTransportDrop({
+      noTools: true,
+      replaySafe: true,
+      errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+      errorMessage: "prepared model runtime publication was superseded",
+      content: [],
+      diagnostics: [],
+      afterToolMessages: [prior, { role: "user", content: "Include the totals.", timestamp: 3 }],
+      answerSegments: [{ textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: prior }],
+    });
+    expect(recovery.action).toBe("proceed");
+  });
+
   it.each([
     {
       name: "mid-turn settled tools via assistant errorCode",

@@ -533,6 +533,15 @@ describe("attempt result projection", () => {
       composed: true,
       outputs: 1,
     },
+    {
+      name: "a composed answer on the retry before another tool starts",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      noNewTools: true,
+      outputs: 1,
+    },
     { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
     {
       name: "retry cap exhausted",
@@ -543,7 +552,7 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, steer, composed, outputs }) => {
+    ({ retries, activeCount, steer, composed, noNewTools, outputs }) => {
       const followUp = {
         role: "user" as const,
         content: "Include the totals.",
@@ -590,14 +599,16 @@ describe("attempt result projection", () => {
           ...(steer ? [followUp] : []),
           supersededAssistant,
         ],
-        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+        toolMetas: noNewTools
+          ? []
+          : [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
       });
       vi.spyOn(
         fixture.input.preparedStreamRuntime.stream.subscription,
         "getItemLifecycle",
       ).mockReturnValue({
-        startedCount: 1,
-        completedCount: 1 - activeCount,
+        startedCount: noNewTools ? 0 : 1,
+        completedCount: noNewTools ? 0 : 1 - activeCount,
         activeCount,
       });
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);

@@ -787,6 +787,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (
     canRecoverSupersededPreparedRuntimeAttempt({
       terminal: attempt.terminal,
+      reply: attempt,
+      replyOperation: params.replyOperation,
       terminalInterrupted,
       signalOwnedInterruption,
       attemptAssistant,

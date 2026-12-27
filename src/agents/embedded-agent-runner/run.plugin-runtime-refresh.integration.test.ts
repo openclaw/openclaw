@@ -828,7 +828,7 @@ async function queueAccountRetry(
               sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
                 ? "delivered"
                 : "missing",
-              followingInputSends: { texts: sends, targets: sends, media: 0 },
+              followingInputSends: { texts: sends, targets: sends, media: 0, sourceReplies: 0 },
             },
           ]
         : undefined,
@@ -997,7 +997,9 @@ it.each(["quota", "billing"] as const)(
       mediaUrls,
       idempotencyKey,
     });
-    expect(result.payloads?.filter((p) => p.text === answer)).toHaveLength(1);
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([text, answer]);
+    expect(getReplyPayloadMetadata(pending[0]!)?.precedingInputAnswer).toBe(true);
+    expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
   },
 );
 
