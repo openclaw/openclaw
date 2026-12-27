@@ -28,6 +28,36 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "separate-arms",
+      'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); if (observeOnly) socket.setTimeout(5000,logIdle);else socket.setTimeout(configured,stop);',
+      false,
+    ],
+    [
+      "ts",
+      "disabled-listener",
+      'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); socket.setTimeout(configured,stop);socket.setTimeout(0,stop);socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "removed-listener",
+      'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); socket.on("timeout",stop);socket.off("timeout",stop);socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "direct-listener",
+      'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); if(active)socket.setTimeout(5000,stop);',
+      true,
+    ],
+    [
+      "ts",
+      "ignored-arm",
+      'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); if(enabled)socket.on("timeout",stop);socket.setTimeout(5000,logIdle);',
+      false,
+    ],
+    [
+      "ts",
       "server-reconfigure",
       'import http from "node:http";const srv=http.createServer(); srv.setTimeout(configured,logIdle);srv.setTimeout(5000);srv.listen(port);',
       false,

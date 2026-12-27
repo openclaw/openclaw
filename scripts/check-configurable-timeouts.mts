@@ -1231,7 +1231,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         );
     return supported ? value : undefined;
   }
-  const listeners = new Map<ts.Expression, ts.Expression[]>();
+  const listeners = new Map<ts.Expression, ts.CallExpression[]>();
   function isPromiseSettlement(name: ts.Identifier) {
     const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
     if (
@@ -1283,9 +1283,40 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       return false;
     }
     const server = /^https?\.createServer$/u.test(timerMember(receiver.expression) ?? "");
-    const callbacks = (listeners.get(receiver) ?? []).filter((cb) => blockOf(cb) === blockOf(node));
+    const registrations = listeners.get(receiver) ?? [];
+    const callbacks: ts.Expression[] = [];
+    if (node.arguments[1]) {
+      callbacks.push(node.arguments[1]);
+    }
+    const block = blockOf(node);
+    let uncertain = false;
+    for (const registration of registrations) {
+      if (registration === node) {
+        continue;
+      }
+      const callback = registration.arguments[1];
+      const method = registration.expression;
+      const removal =
+        ts.isPropertyAccessExpression(method) &&
+        (/^(?:off|removeListener|removeAllListeners)$/u.test(method.name.text) ||
+          (method.name.text === "setTimeout" &&
+            registration.arguments[0]?.kind === ts.SyntaxKind.NumericLiteral &&
+            registration.arguments[0].getText(source) === "0"));
+      if (
+        removal ||
+        registration.parent.parent !== block ||
+        !ts.isExpressionStatement(registration.parent)
+      ) {
+        uncertain = true;
+      } else if (callback) {
+        callbacks.push(callback);
+      }
+    }
+    if (uncertain) {
+      callbacks.length = node.arguments[1] ? 1 : 0;
+    }
     if (!callbacks.length) {
-      return server;
+      return server && !uncertain;
     }
     return callbacks.some((callback) => {
       if (ts.isIdentifier(callback) && isPromiseSettlement(callback)) {
@@ -1427,18 +1458,23 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       if (
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        (node.expression.name.text === "setTimeout" ||
-          (/^(?:on|once|addListener)$/u.test(node.expression.name.text) &&
-            node.arguments[0] &&
-            ts.isStringLiteral(node.arguments[0]) &&
-            node.arguments[0].text === "timeout"))
+        ts.isIdentifier(node.expression.expression)
       ) {
-        const receiver = deadlineReceiver(node.expression.expression);
-        if (receiver && node.arguments[1]) {
-          const callbacks = listeners.get(receiver) ?? [];
-          callbacks.push(node.arguments[1]);
-          listeners.set(receiver, callbacks);
+        const method = node.expression.name.text;
+        const event = node.arguments[0];
+        const isTimer = method === "setTimeout" && node.arguments[1];
+        const isListener =
+          /^(?:on|once|addListener|off|removeListener|removeAllListeners)$/u.test(method) &&
+          (event
+            ? ts.isStringLiteral(event) && event.text === "timeout"
+            : method === "removeAllListeners");
+        if (isTimer || isListener) {
+          const receiver = deadlineReceiver(node.expression.expression);
+          if (receiver) {
+            const calls = listeners.get(receiver) ?? [];
+            calls.push(node);
+            listeners.set(receiver, calls);
+          }
         }
       }
       const options = optionIndex(node);
