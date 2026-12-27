@@ -58,7 +58,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
     "src/configurable.ts",
-    "const defaults = { timeoutMs: 1000 }; Object.keys(defaults); request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+    [
+      "const defaults = { timeoutMs: 1000 };",
+      "Object.keys(defaults);",
+      'Reflect.has(defaults, "timeoutMs");',
+      'Object.prototype.hasOwnProperty.call(defaults, "timeoutMs");',
+      "request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+    ].join("\n"),
   );
   const advice: string[] = [];
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message))).toEqual(

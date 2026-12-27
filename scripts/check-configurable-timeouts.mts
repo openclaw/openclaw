@@ -75,22 +75,32 @@ function isObjectFreeze(callee: ts.Expression) {
 
 function inspectsData(callee: ts.Expression): boolean {
   const node = unwrapExpression(callee);
-  if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) {
+  if (!ts.isPropertyAccessExpression(node)) {
     return false;
   }
+  const owner = node.expression;
   const method = node.name.text;
-  switch (node.expression.text) {
-    case "Object":
-      return /^(?:keys|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|isFrozen|isSealed|isExtensible)$/u.test(
-        method,
-      );
-    case "Reflect":
-      return method === "ownKeys";
-    case "console":
-      return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
-    default:
-      return false;
+  if (ts.isIdentifier(owner)) {
+    switch (owner.text) {
+      case "Object":
+        return /^(?:keys|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
+          method,
+        );
+      case "Reflect":
+        return method === "ownKeys" || method === "has" || method === "isExtensible";
+      case "console":
+        return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
+    }
   }
+  return (
+    method === "call" &&
+    ts.isPropertyAccessExpression(owner) &&
+    /^(?:hasOwnProperty|propertyIsEnumerable|isPrototypeOf|toString)$/u.test(owner.name.text) &&
+    ts.isPropertyAccessExpression(owner.expression) &&
+    owner.expression.name.text === "prototype" &&
+    ts.isIdentifier(owner.expression.expression) &&
+    owner.expression.expression.text === "Object"
+  );
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
