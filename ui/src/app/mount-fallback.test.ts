@@ -351,10 +351,7 @@ describe("Control UI mount fallback", () => {
     map.textContent = JSON.stringify({
       imports: { "./assets/_1_.js": "/assets/main.runtime-12345678.js" },
     });
-    const elsewhere = win.document.createElement("link");
-    elsewhere.rel = "modulepreload";
-    elsewhere.href = "https://elsewhere.test/other.js";
-    win.document.head.append(map, elsewhere);
+    win.document.head.append(map);
     const failed = "http://localhost:3000/src/main.runtime.ts";
     win.dispatchEvent(new win.CustomEvent("openclaw-control-ui-import-failed", { detail: failed }));
     await vi.advanceTimersByTimeAsync(0);
@@ -362,12 +359,38 @@ describe("Control UI mount fallback", () => {
     expect(refreshed).toEqual([
       [
         "http://localhost:3000/assets/main.runtime-12345678.js",
-        expect.objectContaining({ cache: "reload", credentials: "same-origin" }),
+        expect.objectContaining({ cache: "reload" }),
       ],
     ]);
-    expect(fetch.mock.calls.some(([url]) => url.includes("elsewhere"))).toBe(false);
     expect(fetch.mock.calls.map(([url]) => url)).toContain(failed);
     expect(fallbackElement(win).hidden).toBe(false);
+  });
+
+  it.each(["arrive", "stall"])("reloads once its fresh files %s", async (outcome) => {
+    const file = Promise.withResolvers<Response>();
+    const fetch = vi.fn((url: string, _init?: RequestInit) =>
+      url.includes("openclaw_mount_recovery=")
+        ? Promise.resolve({ ok: true } as Response)
+        : file.promise,
+    );
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    win.dispatchEvent(
+      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // The page aborts what it still waits for when it leaves, which is how a test can see it go.
+    const status = () =>
+      win.document.getElementById("openclaw-mount-fallback-summary")!.textContent;
+    const before = fetch.mock.calls.length;
+    if (outcome === "arrive") {
+      file.resolve(new Response("fresh"));
+      await vi.advanceTimersByTimeAsync(0);
+    } else {
+      await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    }
+    expect(status()).not.toContain("Couldn’t reach OpenClaw");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch.mock.calls.length).toBe(before);
   });
 
   it("offers Reload while OpenClaw stays unreachable, and refreshes the files first", async () => {
@@ -400,20 +423,17 @@ describe("Control UI mount fallback", () => {
     expect(signal.aborted).toBe(true);
   });
 
-  it.each([
-    [true, "Close OpenClaw completely and open it again."],
-    [false, "Close this tab and open OpenClaw in a new one."],
-  ])("ends with a way out when installed is %s", async (standalone, message) => {
+  it("ends with a way out after its last reload", async () => {
     const fetch = vi.fn();
-    const win = createIsolatedWindow(
-      "http://localhost:3000/?openclaw_mount_recovery=3",
+    const win = boot(
       fetch as never,
+      "http://localhost:3000/?openclaw_mount_recovery=3",
+      "complete",
     );
-    Object.defineProperty(win.navigator, "standalone", { configurable: true, value: standalone });
-    vi.spyOn(win.document, "readyState", "get").mockReturnValue("complete");
-    installShell(win);
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
-    expect(fallbackElement(win).textContent).toContain(message);
+    expect(fallbackElement(win).textContent).toContain(
+      "Close OpenClaw or this tab completely, then open it again.",
+    );
     expect(fetch).not.toHaveBeenCalled();
   });
 

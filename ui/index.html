@@ -1819,55 +1819,38 @@
           scheduleRecovery();
         }
 
-        // Safari remembers a failed import across reloads, even forced ones, until the file has been
-        // fetched past its cache. The names carry their build, so a copy never mixes two builds.
-        function refreshStartupFiles(signal) {
-          var files = document.querySelectorAll(
-            'script[type="module"][src], link[rel="modulepreload"], link[rel="stylesheet"]',
-          );
-          var urls = Array.from(files, function (file) {
-            return file.src || file.href;
-          });
-          // The import map names the startup files of every page, preloaded or not.
-          try {
-            var imports = JSON.parse(
-              document.querySelector('script[type="importmap"]').textContent,
-            ).imports;
-            Object.keys(imports).forEach(function (name) {
-              urls.push(new URL(imports[name], document.baseURI).href);
+        // Safari remembers a failed import across reloads until the file is fetched past its cache.
+        // The names carry their build, so fresh copies never mix two builds.
+        function reloadFresh() {
+          var files = new Set(failedImport ? [failedImport] : []);
+          document
+            .querySelectorAll(
+              'script[type="importmap"],script[type="module"],[rel="modulepreload"]',
+            )
+            .forEach(function (file) {
+              if (file.type !== "importmap") return files.add(file.src || file.href);
+              for (var path of Object.values(JSON.parse(file.textContent).imports)) {
+                files.add(new URL(path, document.baseURI).href);
+              }
             });
-          } catch (e) {}
-          if (failedImport) urls.push(failedImport);
-          urls = urls.filter(function (url, index, all) {
-            return url.indexOf(window.location.origin + "/") === 0 && all.indexOf(url) === index;
-          });
-          return Promise.all(
-            urls.map(function (url) {
-              return window
-                .fetch(url, { cache: "reload", credentials: "same-origin", signal: signal })
-                .then(function (response) {
+          var controller = new AbortController();
+          recoveryController = controller;
+          function navigate() {
+            if (recoveryController === controller) window.location.replace(documentUrl.href);
+          }
+          var documentUrl = new URL(window.location.href);
+          documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
+          // A file that stalls must not keep the page from reloading.
+          recoveryTimer = window.setTimeout(navigate, delay);
+          Promise.allSettled(
+            Array.from(files, function (file) {
+              return fetch(file, { cache: "reload", signal: controller.signal }).then(
+                function (response) {
                   return response.arrayBuffer();
-                })
-                .catch(function () {});
+                },
+              );
             }),
-          );
-        }
-
-        function stopRecovery() {
-          var classes = document.documentElement.classList;
-          var installed =
-            Boolean(window.__OPENCLAW_NATIVE_EMBED__) ||
-            classes.contains("openclaw-native-macos") ||
-            classes.contains("openclaw-native-web-chrome") ||
-            window.navigator.standalone === true ||
-            (typeof window.matchMedia === "function" &&
-              window.matchMedia("(display-mode: standalone)").matches);
-          setManualRecovery(true);
-          setSummary(
-            installed
-              ? "Close OpenClaw completely and open it again."
-              : "Close this tab and open OpenClaw in a new one.",
-          );
+          ).then(navigate);
         }
 
         function retryCurrentDocument() {
@@ -1880,7 +1863,8 @@
           setManualRecovery(false);
           var documentUrl = new URL(window.location.href);
           if (recoveryNavigation >= maxRecoveryNavigations) {
-            stopRecovery();
+            setManualRecovery(true);
+            setSummary("Close OpenClaw or this tab completely, then open it again.");
             return;
           }
           recoveryAttempt += 1;
@@ -1898,12 +1882,7 @@
             })
             .then(function (response) {
               if (!response.ok) throw new Error("gateway unavailable");
-              return refreshStartupFiles(controller.signal);
-            })
-            .then(function () {
-              if (controller.signal.aborted) throw new Error("gateway unavailable");
-              if (!bootSettled && recoveryController === controller)
-                window.location.replace(documentUrl.href);
+              if (!bootSettled && recoveryController === controller) reloadFresh();
             })
             .catch(function () {
               if (recoveryController !== controller) return;
@@ -2006,18 +1985,10 @@
 
         retry.addEventListener("click", function () {
           cancelRecovery();
-          retry.disabled = true;
-          var controller = new AbortController();
-          window.setTimeout(function () {
-            controller.abort();
-          }, delay);
-          recoveryController = controller;
-          refreshStartupFiles(controller.signal).then(function () {
-            if (bootSettled || recoveryController !== controller) return;
-            var documentUrl = new URL(window.location.href);
-            documentUrl.searchParams.set("openclaw_mount_recovery", "1");
-            window.location.replace(documentUrl.href);
-          });
+          // Only the browser guidance failed to load, and it has no recovery of its own.
+          if (bootSettled) return window.location.reload();
+          recoveryNavigation = 0;
+          reloadFresh();
         });
       })();
     </script>

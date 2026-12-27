@@ -259,10 +259,11 @@ identity does not work for it.
 If the page says **This browser is not supported**, use an up-to-date browser or update
 your system WebView.
 
-If the page stays blank, a recovery panel appears. **Control UI is still loading** means
-that downloads are still running. **Keep waiting** gives the page more time, and **Try
-again** reloads it. If the app can't start, the page reloads itself up to three times with
-fresh files, then asks you to close OpenClaw and open it again. If it stays blank:
+If the page stays blank, a recovery panel appears. **OpenClaw is still loading** means that
+downloads are still running. **OpenClaw didn't start** means that the app failed to start.
+The page then reloads itself up to three times with fresh files. **Reload** does the same.
+If the panel asks you to close OpenClaw or the tab, do that and open it again. If it still
+doesn't start:
 
 - Turn off extensions that run on all pages.
 - Try a private window, a clean browser profile, or another browser.
