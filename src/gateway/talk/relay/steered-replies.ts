@@ -84,7 +84,8 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         progress && !sentReply,
       );
   }
-  const settleFollowUps = (result: unknown, audible = false) => {
+  const settleFollowUps = (result: unknown, spokenResult?: unknown) => {
+    const spokenId = spokenResult === undefined ? undefined : [...followUps].at(-1);
     for (const id of followUps) {
       const pending = session.activeAgentToolCalls.get(id);
       if (pending) {
@@ -93,8 +94,8 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       void submitRelayResult(
         session,
         id,
-        result,
-        audible
+        id === spokenId ? spokenResult : result,
+        id === spokenId
           ? undefined
           : findForcedConsult(session, id)
             ? { suppressResponse: true }
@@ -138,7 +139,9 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
     } else if (failed) {
-      settleFollowUps({ result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT }, true);
+      settleFollowUps(buildAlreadyDeliveredToolResult(), {
+        result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT,
+      });
     } else {
       settleFollowUps(buildAlreadyDeliveredToolResult());
     }

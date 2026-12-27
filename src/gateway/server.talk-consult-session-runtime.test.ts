@@ -593,10 +593,16 @@ it.each([
   },
 );
 
-it.each(["spoken", "refused", "failed", "failed after an update"] as const)(
+it.each([
+  "spoken",
+  "refused",
+  "failed",
+  "failed after an update",
+  "failed with two questions",
+] as const)(
   "settles a steered follow-up with the outcome of the running task (%s)",
   async (mode) => {
-    const failed = mode === "failed" || mode === "failed after an update";
+    const failed = mode.startsWith("failed");
     await prepare({});
     const started = createDeferredCore<string>();
     const finish = createDeferredCore();
@@ -676,21 +682,24 @@ it.each(["spoken", "refused", "failed", "failed after an update"] as const)(
     try {
       await ask("storage", "Run the storage check");
       const runId = await started.promise;
-      gatewayReplyMock.mockImplementationOnce(async (_ctx, options) => {
-        expectDefined(resolveReplyOperationRunState(options), "steered run state").admission = {
-          status: "accepted",
-          mode: "steer",
-        };
-        return undefined;
-      });
-      await ask("wifi", "What is the guest network called?");
-      await vi.waitFor(() =>
-        expect(
-          relaySessions.get(relaySessionId)?.activeAgentToolCalls.get("wifi")
-            ?.awaitingSteeredAnswer,
-        ).toBe(true),
-      );
-      await submit("wifi", "OpenClaw finished with no text.");
+      const followUp = async (callId: string, question: string) => {
+        gatewayReplyMock.mockImplementationOnce(async (_ctx, options) => {
+          expectDefined(resolveReplyOperationRunState(options), "steered run state").admission = {
+            status: "accepted",
+            mode: "steer",
+          };
+          return undefined;
+        });
+        await ask(callId, question);
+        await vi.waitFor(() =>
+          expect(
+            relaySessions.get(relaySessionId)?.activeAgentToolCalls.get(callId)
+              ?.awaitingSteeredAnswer,
+          ).toBe(true),
+        );
+        await submit(callId, "OpenClaw finished with no text.");
+      };
+      await followUp("wifi", "What is the guest network called?");
       expect(sent()).toEqual([]);
       if (mode !== "failed") {
         emitAgentEvent({
@@ -708,18 +717,28 @@ it.each(["spoken", "refused", "failed", "failed after an update"] as const)(
           expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
         );
       }
-      const wifi = () => sent().filter(({ callId }) => callId === "wifi");
-      expect(wifi()).toEqual([]);
+      if (mode === "failed with two questions") {
+        await followUp("printer", "Which printer is online?");
+      }
+      const followUps = () => sent().filter(({ callId }) => callId !== "storage");
+      expect(followUps()).toEqual([]);
       finish.resolve();
-      await vi.waitFor(() => expect(wifi()).toHaveLength(1));
-      expect(wifi()[0]?.text).toBe(
-        failed
-          ? "OpenClaw stopped before finishing. Details are in the chat."
-          : "already_delivered",
+      const outcome = failed
+        ? "OpenClaw stopped before finishing. Details are in the chat."
+        : "already_delivered";
+      const expected =
+        mode === "failed with two questions"
+          ? [
+              ["wifi", "already_delivered"],
+              ["printer", outcome],
+            ]
+          : [["wifi", outcome]];
+      await vi.waitFor(() =>
+        expect(followUps().map(({ callId, text }) => [callId, text])).toEqual(expected),
       );
       if (failed) {
-        const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
-        expect(wifiCall?.[2]?.suppressResponse).not.toBe(true);
+        const lastCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id !== "storage");
+        expect(lastCall?.[2]?.suppressResponse).not.toBe(true);
       }
     } finally {
       finish.resolve();
