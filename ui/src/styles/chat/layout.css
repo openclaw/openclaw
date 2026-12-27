@@ -723,7 +723,6 @@ openclaw-pending-session-create {
 .chat-pending-inputs {
   flex: 0 0 auto;
   flex-direction: row;
-  justify-content: center;
   gap: 10px;
   padding: 8px 12px;
 }
