@@ -31,6 +31,7 @@ import {
 } from "../../config/runtime-schema.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
+import { findSshMachineWithMovedPassword } from "../../config/ssh-machine-password.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
@@ -40,6 +41,7 @@ import {
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
 import { hasSameCredentialInputs } from "../../secrets/runtime-source-contract.js";
+import { isRuntimeSshMachineSecretOwner } from "../../secrets/runtime-ssh-machine-secret-owner.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
@@ -195,6 +197,9 @@ async function prepareConfigReplacementOrRespond(
     respondError(respond, ErrorCodes.INVALID_REQUEST, parsedRes.error);
     return null;
   }
+  if (respondIfSshPasswordMoves({ submitted: parsedRes.parsed, saved: snapshot.config, respond })) {
+    return null;
+  }
   const uiHints = loadGatewayConfigRedactionHints();
   const restored = restoreRedactedValues(parsedRes.parsed, snapshot.config, uiHints);
   if (!restored.ok) {
@@ -225,6 +230,24 @@ async function prepareConfigReplacementOrRespond(
     writeConfig: validatedSubmission.validationCandidate,
     uiHints,
   };
+}
+
+function respondIfSshPasswordMoves(params: {
+  submitted: unknown;
+  saved: OpenClawConfig;
+  partial?: boolean;
+  respond: RespondFn;
+}): boolean {
+  const name = findSshMachineWithMovedPassword(params);
+  if (name === undefined) {
+    return false;
+  }
+  respondError(
+    params.respond,
+    ErrorCodes.INVALID_REQUEST,
+    `To change the address, port, or username of SSH machine "${name}", enter its password again in the same change, or remove the saved password.`,
+  );
+  return true;
 }
 
 function listExplicitAgentRosterIds(config: OpenClawConfig): string[] {
@@ -275,7 +298,7 @@ async function ensureResolvableSecretRefsOrRespond(params: {
     });
     for (const owner of snapshot.degradedOwners ?? []) {
       const reason = redactSecretDegradationReason(owner.reason);
-      if (!isRetryableSecretDegradationReason(reason)) {
+      if (!isRetryableSecretDegradationReason(reason) && !isRuntimeSshMachineSecretOwner(owner)) {
         throw new Error(reason);
       }
     }
@@ -338,6 +361,7 @@ async function commitConfigRestartWrite(params: {
     snapshot,
     writeOptions,
     nextConfig: params.writeConfig,
+    resolvedConfig: params.preparedSecretsSnapshot.config,
     context: params.context,
     client: params.client,
     disconnectSharedAuthClients,
@@ -420,6 +444,7 @@ async function commitGatewayConfigWriteOrRespond(
     respond: RespondFn;
     context: GatewayRequestContext;
     client: GatewayClient | null;
+    resolvedConfig: OpenClawConfig;
   },
 ): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
   const lockout = resolveOperatorRoleSelfLockout({
@@ -435,11 +460,16 @@ async function commitGatewayConfigWriteOrRespond(
       continue;
     }
     const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+    const { SshMachineCredentialError } = await import("../../agents/ssh-machine-credentials.js");
     const checked = await runSshMachineCommand({
-      machine: { name, settings },
+      machine: { name, settings: params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings },
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
-    }).catch(() => undefined);
+    }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
+    if (checked instanceof SshMachineCredentialError) {
+      respondError(params.respond, ErrorCodes.INVALID_REQUEST, checked.message);
+      return null;
+    }
     if (!checked?.success) {
       respondError(
         params.respond,
@@ -594,6 +624,7 @@ export const configHandlers: GatewayRequestHandlers = {
       snapshot,
       writeOptions,
       nextConfig: parsed.writeConfig,
+      resolvedConfig: preparedSecretsSnapshot.config,
       context,
       client,
       respond,
@@ -660,6 +691,16 @@ export const configHandlers: GatewayRequestHandlers = {
         ErrorCodes.INVALID_REQUEST,
         "config base hash required; re-run config.get and retry",
       );
+      return;
+    }
+    if (
+      respondIfSshPasswordMoves({
+        submitted: normalizedPatch,
+        saved: snapshot.config,
+        partial: true,
+        respond,
+      })
+    ) {
       return;
     }
     const replacePaths = normalizeConfigPatchReplacePaths(params.replacePaths);

@@ -427,6 +427,28 @@ describe("restoreRedactedValues", () => {
     });
   });
 
+  it("redacts and restores saved SSH machine credentials", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const credentials = {
+      identityData: "key-placeholder",
+      identityPassphrase: "phrase-placeholder",
+      password: "sign-in-placeholder",
+    };
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...credentials } } } },
+    };
+    const redacted = redactConfigSnapshot(makeSnapshot(config), hints).config;
+    expect(redacted).toHaveProperty("gateway.nodes.ssh.Lab", {
+      host: "lab",
+      user: "dev",
+      port: 22,
+      identityData: REDACTED_SENTINEL,
+      identityPassphrase: REDACTED_SENTINEL,
+      password: REDACTED_SENTINEL,
+    });
+    expect(restoreRedactedValues(redacted, config, hints)).toEqual(config);
+  });
+
   it("rejects sentinel literals even when uiHints mark the path non-sensitive", () => {
     const hints: ConfigUiHints = { "gateway.auth.token": { sensitive: false } };
     const incoming = tokenConfig(REDACTED_SENTINEL);

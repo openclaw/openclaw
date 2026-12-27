@@ -18,6 +18,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
+import { SshMachineForm } from "./ssh-machines.tsx";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
 function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
@@ -97,6 +98,72 @@ describe("device pairing dialog", () => {
     for (const [field, value] of fields) {
       expect(field).toHaveProperty("value", value);
     }
+  });
+
+  it("saves, keeps and removes SSH credentials", async () => {
+    const gateway = createApplicationGateway(
+      gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),
+    );
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const base = {
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: { host: "lab", user: "dev", port: 22, password: "saved", identityData: "saved" },
+          },
+        },
+      },
+    };
+    const patches: unknown[] = [];
+    vi.spyOn(config, "patchFromSnapshot").mockImplementation(async (build) => {
+      patches.push(build(base));
+      return false;
+    });
+    const view = mountSolid(() => (
+      <SshMachineForm
+        config={config}
+        machine={{
+          name: "Lab",
+          host: "lab",
+          user: "dev",
+          port: 22,
+          credentials: ["password", "identityData"],
+        }}
+        close={() => {}}
+      />
+    ));
+    const save = async () => {
+      view.getByRole("button", { name: "Save" }).click();
+      await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+      return patches.at(-1);
+    };
+    const saved = (settings: Record<string, unknown>) => ({
+      options: {
+        note: "Update SSH machines",
+        raw: {
+          gateway: {
+            nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...settings } } },
+          },
+        },
+      },
+    });
+    const password = view.getByLabelText("Password");
+    expect(password).toHaveProperty("type", "password");
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({}));
+
+    fireEvent.input(password, { target: { value: "new-placeholder" } });
+    view.getByRole("button", { name: "Remove saved value: Private key" }).click();
+    flush();
+    expect(await save()).toEqual(saved({ password: "new-placeholder", identityData: null }));
+
+    fireEvent.input(password, { target: { value: "" } });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Bench" },
+    });
+    flush();
+    expect(await save()).toEqual({ error: expect.stringContaining("rename") });
   });
 
   it("checks the existing setup status and retires the pending read on close", async () => {
