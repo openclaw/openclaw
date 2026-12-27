@@ -19,7 +19,9 @@ const run = vi.hoisted(() => vi.fn());
 // mock-isolation: Keep host processes outside this command-lifecycle fixture.
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: run }));
 const roots = useAutoCleanupTempDirTracker(afterEach);
-beforeEach(() => run.mockReset());
+beforeEach(() => {
+  run.mockReset();
+});
 afterEach(() => closeSkillsWatchers(true));
 const protectedRoots = { autoreview: "/guest/repo/skills/autoreview" };
 const preferred = { model: "fixture/preferred", explicit: false };
