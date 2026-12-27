@@ -37,6 +37,8 @@ import { makeProviderModel } from "../packages/ai/src/providers/provider-model.t
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
 import { createOpenAICompletionsTransportStreamFn } from "../packages/ai/src/transports/openai-completions-transport.js";
+import { createOpenAIResponsesTransportStreamFn } from "../packages/ai/src/transports/openai-responses-client.js";
+import { responsesServiceTierObserver } from "../packages/ai/src/transports/openai-responses-contracts.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
 import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
@@ -549,6 +551,57 @@ it.each(["", "visible\n", "```\n"])(
     expect(observation.snapshot?.kind).toBe(prefix ? "initial" : undefined);
   },
 );
+
+it("ends managed Responses timing before terminal accounting", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  const target = model("openai-responses");
+  const request = { ...options, serviceTier: "priority" as const, sessionId: "timed-response" };
+  responsesServiceTierObserver.set(request, () => {
+    clock.mockReturnValue(180);
+  });
+  const item = { type: "message", id: "msg", role: "assistant", content: [] };
+  respond(
+    sseResponse(
+      { type: "response.output_item.added", output_index: 0, item },
+      { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "reply" },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp",
+          status: "completed",
+          service_tier: "priority",
+          output: [{ ...item, content: [{ type: "output_text", text: "reply", annotations: [] }] }],
+        },
+      },
+    ),
+  );
+  const { signal } = new AbortController();
+  const times = [100, 100, 160];
+  const stop = onLlmRequestActivity(signal, () => {
+    clock.mockReturnValue(times.shift() ?? 160);
+  });
+  try {
+    const stream = await createOpenAIResponsesTransportStreamFn()(target, context, {
+      ...request,
+      signal,
+    });
+    const timings = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta" || event.type === "done") {
+        timings.push([event.type, getAssistantEventTimes(event)?.last]);
+      }
+    }
+    const result = await stream.result();
+    expect(result.stopReason, result.errorMessage).toBe("stop");
+    expect(Date.now()).toBe(180);
+    expect(timings).toEqual([
+      ["text_delta", 100],
+      ["done", 160],
+    ]);
+  } finally {
+    stop();
+  }
+});
 
 it("times a managed Completions stream at a split DONE marker before cleanup", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);

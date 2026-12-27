@@ -337,7 +337,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             signal: options?.signal,
           }
         : undefined;
-    await processResponsesStream(hookedOpenAIStream, output, stream, model, {
+    const { terminalAt } = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
@@ -353,7 +353,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         sessionId: options?.sessionId,
       }),
     });
-    finalizeTransportStream({ stream, output, signal: options?.signal });
+    finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
   } catch (error) {
     itemRecovery?.reject(error);
     const response = error instanceof ResponsesStreamFailure ? error.response : error;

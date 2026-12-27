@@ -79,7 +79,12 @@ export function createResponsesOutputTracker(
   let providerToolObserved = false;
   let visibleTextEmitted = false;
   let observedOutput = false;
-  type Snapshot = { timestamp: number; kind: "initial" | "subsequent"; confirmed: boolean };
+  type Snapshot = {
+    timestamp: number;
+    kind: "initial" | "subsequent";
+    confirmed: boolean;
+    completedPart?: boolean;
+  };
   let snapshot: Snapshot | undefined;
   let candidates: Map<object | undefined, Snapshot> | undefined;
   let hasConfirmedSnapshot = false;
@@ -154,7 +159,7 @@ export function createResponsesOutputTracker(
     ) {
       if (
         hasConfirmedSnapshot ||
-        candidates?.has(item) ||
+        (candidates?.has(item) && !update?.completed) ||
         (update && (typeof update.text !== "string" || !update.text))
       ) {
         return;
@@ -187,7 +192,13 @@ export function createResponsesOutputTracker(
       } else if (!update && !content.some(partText)) {
         return;
       }
-      this.observeSnapshot(item);
+      if (!candidates?.has(item)) {
+        this.observeSnapshot(item);
+      }
+      const candidate = candidates?.get(item);
+      if (candidate && update?.completed) {
+        candidate.completedPart = true;
+      }
     },
     observeSnapshot(item?: object) {
       if (hasConfirmedSnapshot) {
@@ -219,6 +230,15 @@ export function createResponsesOutputTracker(
       }
       if (candidate === snapshot) {
         selectSnapshot(candidates.values().next().value);
+      }
+    },
+    settleTextSnapshots() {
+      if (candidates) {
+        selectSnapshot(
+          [...candidates.values()].find(
+            (candidate) => candidate.confirmed || candidate.completedPart,
+          ),
+        );
       }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {

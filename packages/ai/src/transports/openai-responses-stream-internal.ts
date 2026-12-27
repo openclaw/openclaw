@@ -136,7 +136,7 @@ export async function processResponsesStream<TApi extends Api>(
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
   const outputs = createResponsesOutputTracker(output, options);
   const stream = outputs.trackStream(sink);
-  let terminalResponse: CompletedResponse | null | undefined;
+  let terminalResult: { response: CompletedResponse | undefined; terminalAt: number } | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
   let refused = false;
   let lastTextBlock: TextBlockReference | null = null;
@@ -736,6 +736,7 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        const terminalAt = Date.now();
         if (refused || (event.response.output ?? []).some(isRefusalMessageItem)) {
           appendAssistantMessageDiagnostic(output, {
             type: "provider_refusal",
@@ -750,7 +751,10 @@ export async function processResponsesStream<TApi extends Api>(
             event.type === "response.completed" ? prepareTerminalToolCalls(items) : undefined;
           terminal.recoverTerminalOutput(items, completeToolCall);
         }
-        terminalResponse = event.type === "response.completed" ? event.response : null;
+        terminalResult = {
+          response: event.type === "response.completed" ? event.response : undefined,
+          terminalAt,
+        };
         if (
           output.stopReason === "stop" &&
           output.content.some((block) => block.type === "toolCall")
@@ -783,10 +787,11 @@ export async function processResponsesStream<TApi extends Api>(
     if (streamingToolCalls.hasActive()) {
       throw new Error("Responses stream ended with unresolved tool calls");
     }
-    if (terminalResponse === undefined) {
+    if (!terminalResult) {
       throw new Error("OpenAI Responses stream ended before a terminal response event");
     }
-    return terminalResponse ?? undefined;
+    outputs.settleTextSnapshots();
+    return terminalResult;
   } finally {
     for (const block of output.content) {
       if (block.type === "toolCall") {

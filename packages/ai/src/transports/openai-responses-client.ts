@@ -584,13 +584,14 @@ function createResponsesTransportExecutor(config: {
         } else {
           responseStream = await createSseStream();
         }
+        let terminalAt: number;
         try {
           const acceptedResponseStream = withResponsesRequestAcceptance(
             responseStream,
             requestLifecycle,
             transport === "websocket" ? websocketSignal : firstEvent.signal,
           );
-          const terminal = await processResponsesStream(
+          const result = await processResponsesStream(
             acceptedResponseStream,
             output,
             stream,
@@ -623,6 +624,8 @@ function createResponsesTransportExecutor(config: {
               ...responseModelTracker.terminalOptions,
             },
           );
+          terminalAt = result.terminalAt;
+          const terminal = result.response;
           finishWebSocket?.();
           if (options?.signal?.aborted) {
             throw transportAbortError(options.signal);
@@ -660,7 +663,7 @@ function createResponsesTransportExecutor(config: {
             `[responses] completed provider=${model.provider} api=${model.api} model=${model.id} ` +
             `transport=${transport} elapsedMs=${Date.now() - requestStartedAt}`,
         );
-        finalizeTransportStream({ stream, output, signal: options?.signal });
+        finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
       } catch (error) {
         itemRecovery.reject(error);
         if (requestLifecycle) {

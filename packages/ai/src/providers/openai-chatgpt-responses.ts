@@ -30,7 +30,6 @@ import {
 import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
-import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
 import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
@@ -270,18 +269,21 @@ export const streamOpenAICodexResponses: StreamFunction<
           applyServiceTierPricing: (usage, serviceTier) =>
             applyResponsesServiceTierPricing(usage, serviceTier, model),
         });
-      const completeStream = (ErrorType: new (message: string) => Error) => {
+      const completeStream = (ErrorType: new (message: string) => Error, terminalAt: number) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
         }
-        stream.push({
-          type: "done",
-          reason: output.stopReason as "stop" | "length" | "toolUse",
-          message: output,
-        });
+        stream.push(
+          {
+            type: "done",
+            reason: output.stopReason as "stop" | "length" | "toolUse",
+            message: output,
+          },
+          terminalAt,
+        );
         stream.end();
       };
       const transport = options?.transport || "auto";
@@ -325,7 +327,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            await processWebSocketStream(
+            const { terminalAt } = await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -344,7 +346,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(CodexApiError);
+            completeStream(CodexApiError, terminalAt);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
@@ -527,8 +529,12 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      await processStream(hookedResponseStream, dispatchedServiceTier, options);
-      completeStream(Error);
+      const { terminalAt } = await processStream(
+        hookedResponseStream,
+        dispatchedServiceTier,
+        options,
+      );
+      completeStream(Error, terminalAt);
     } catch (error) {
       await responsesRequestLifecycle
         .get(options)
@@ -1054,7 +1060,7 @@ async function processWebSocketStream(
   payloadVariant: ResponsesEncryptedContentAttempt<RequestBody>["kind"] = "initial",
   onRequestSent?: (request: RequestBody) => void,
   activitySignal?: AbortSignal,
-): Promise<CompletedResponse | null | undefined> {
+): ReturnType<typeof processResponsesStream> {
   const { socket, entry, release } = await acquireWebSocket(
     state,
     authority,
