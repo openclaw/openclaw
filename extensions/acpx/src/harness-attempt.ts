@@ -158,11 +158,15 @@ const AGY_TAG_NAMES = [
   "internal",
   "antthinking",
 ];
+// Same grammar as core's reasoning tag scanner: a name still being typed, or a known name whose
+// attributes are, which can hold quoted angle brackets.
+const AGY_UNFINISHED_TAG = new RegExp(
+  `<\\s*/?\\s*(?:([a-z\\d:]*)|(?:${AGY_TAG_NAMES.join("|")})[\\s/](?:[^<>"']|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)?)$`,
+  "i",
+);
 const dropUnfinishedTag = (text: string) =>
-  text.replace(/<\s*\/?\s*([\w:]*)([\s/][^<>]*)?$/, (tag, name: string, rest?: string) =>
-    AGY_TAG_NAMES.some((known) =>
-      rest === undefined ? known.startsWith(name.toLowerCase()) : known === name.toLowerCase(),
-    )
+  text.replace(AGY_UNFINISHED_TAG, (tag, name?: string) =>
+    name === undefined || AGY_TAG_NAMES.some((known) => known.startsWith(name.toLowerCase()))
       ? ""
       : tag,
   );
@@ -758,6 +762,9 @@ export async function runAcpHarnessAttempt(params: {
   // segment, with the place recorded here, until it completes the error or rules it out.
   let openJoins: number[] = [];
   let openErrorStart = 0;
+  // A thought or tool call inside a message ends an error, but not the message. If the text around
+  // it would still form an error, it becomes separate paragraphs at this place.
+  let openBreak: number | undefined;
   const classifySegment = () => {
     segmentMayBeSilent = antigravity
       ? mayBecomeSilentAgyText(segmentText)
@@ -780,15 +787,16 @@ export async function runAcpHarnessAttempt(params: {
       splitJoins();
     }
   };
-  const joinsAgyError = (next: string) => {
+  const endsInOpenAgyError = () => {
     const notice = matchAgyNotice(segmentText);
     if (!notice) {
       return false;
     }
     openErrorStart = segmentText.indexOf("⚠", notice.index);
-    const open = segmentText.slice(openErrorStart);
-    return agyErrorProgress(open) === "open" && agyErrorProgress(open + next) !== "no";
+    return agyErrorProgress(segmentText.slice(openErrorStart)) === "open";
   };
+  const joinsAgyError = (next: string) =>
+    endsInOpenAgyError() && agyErrorProgress(segmentText.slice(openErrorStart) + next) !== "no";
   const finishSegment = () => {
     settleJoins();
     if (isSilentSegment(segmentText)) {
@@ -799,6 +807,7 @@ export async function runAcpHarnessAttempt(params: {
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    openBreak = undefined;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -2038,6 +2047,15 @@ export async function runAcpHarnessAttempt(params: {
               finishSegment();
             } else if (segmentText && fallbackBoundary && !sameIdentifiedSegment) {
               openJoins.push(segmentText.length);
+            } else if (
+              antigravity &&
+              openBreak === undefined &&
+              sameIdentifiedSegment &&
+              fallbackBoundary &&
+              !onlyUsageBoundary &&
+              endsInOpenAgyError()
+            ) {
+              openBreak = segmentText.length;
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
@@ -2055,13 +2073,17 @@ export async function runAcpHarnessAttempt(params: {
             onlyUsageBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += carriedText + event.text;
-            if (openJoins.length) {
+            if (openJoins.length || openBreak !== undefined) {
               const progress = agyErrorProgress(segmentText.slice(openErrorStart));
-              if (progress === "no") {
-                splitJoins();
-                segmentMessageId = event.messageId;
-              } else if (progress === "done") {
-                openJoins = [];
+              if (progress === "done") {
+                openJoins = openBreak === undefined ? [] : [openBreak];
+              }
+              if (progress !== "open") {
+                openBreak = undefined;
+                if (openJoins.length) {
+                  splitJoins();
+                  segmentMessageId = event.messageId;
+                }
               }
             }
             if (segmentMayBeSilent) {
