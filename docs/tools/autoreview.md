@@ -50,7 +50,14 @@ Install the complete `/absolute/staging/guest/skills/autoreview` directory under
 `SKILL.md`, `skill.json`, and `scripts/autoreview`. Keep the previous installation for rollback.
 [Native build and export instructions](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/README.md#install-the-matching-development-skill)
 
-On Windows MXC, export the matching Windows development skill with `guest stream-v1` support. It contains `scripts/autoreview.exe`. The tool reviews the Git repository in the current read-only sandbox workspace. MXC's writable workspace mode does not expose protected installations. [Windows development build](https://github.com/openclaw/autoreview/tree/8a39c24e41aa5754a224f625a0ec71c647ba8433)
+On Windows, run the Gateway as a standard Windows user. Clone or initialize the repository as that
+user so the checkout and its `.git` directory have the same owner. Select this checkout as the
+read-only MXC workspace. If Git refuses repository ownership, use a checkout owned by the Gateway
+user. An Administrators-owned checkout can trigger this refusal even when the Gateway runs elevated.
+
+Export the matching Windows development skill with `guest stream-v1` support. It contains
+`scripts/autoreview.exe`. MXC exposes protected skill installations in read-only workspace mode.
+[Windows development build](https://github.com/openclaw/autoreview/tree/6a408add31464991b80ac0034fdb5a35e63b00a8)
 
 The plugin verifies the native receipt in the sandbox before starting a review. If verification
 fails, reinstall the skill for that guest. The Gateway selects and runs the reviewer.
