@@ -1,5 +1,8 @@
+import path from "node:path";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   buildFileEntry,
   listMemoryFiles,
@@ -60,8 +63,26 @@ export async function resolveMemorySourceFileEntries(params: {
     params.onSkippedSymlinkRoot,
     params.settings.excludePaths,
   );
+  const mediaMimeTypes = params.mediaMimeTypes ?? params.settings.mediaMimeTypes;
+  const skippedMedia: string[] = [];
+  const skipFormat = (file: string, mimeType?: string) => {
+    skippedMedia.push(`Skipped ${file} (unsupported media format: ${mimeType ?? "unknown"}).`);
+  };
+  const candidates = mediaMimeTypes
+    ? files.filter((file) => {
+        if (!classifyMemoryMultimodalPath(file, params.settings.multimodal)) {
+          return true;
+        }
+        const mimeType = mimeTypeFromFilePath(file);
+        if (!mimeType || mediaMimeTypes.includes(mimeType)) {
+          return true;
+        }
+        skipFormat(path.relative(params.workspaceDir, file).split(path.sep).join("/"), mimeType);
+        return false;
+      })
+    : files;
   const entries = await runWithConcurrency(
-    files.map((file) => async () => {
+    candidates.map((file) => async () => {
       params.signal?.throwIfAborted();
       return await (params.files?.inspectFile ?? buildFileEntry)(
         file,
@@ -72,17 +93,14 @@ export async function resolveMemorySourceFileEntries(params: {
     params.concurrency,
   );
   params.signal?.throwIfAborted();
-  const skippedMedia: string[] = [];
-  const mediaMimeTypes = params.mediaMimeTypes ?? params.settings.mediaMimeTypes;
+  // Extensions can rule a file out, but only inspected bytes can admit it.
   const eligible = entries.filter((entry): entry is MemoryFileEntry => {
     if (
       entry?.kind === "multimodal" &&
       mediaMimeTypes &&
       (!entry.mimeType || !mediaMimeTypes.includes(entry.mimeType))
     ) {
-      skippedMedia.push(
-        `Skipped ${entry.path} (unsupported media format: ${entry.mimeType ?? "unknown"}).`,
-      );
+      skipFormat(entry.path, entry.mimeType);
       return false;
     }
     return entry !== null;

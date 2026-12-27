@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { ensureMemoryIndexSchema } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  buildFileEntry,
+  ensureMemoryIndexSchema,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -29,6 +32,42 @@ async function fixture(canonicalMemory = true) {
   await fs.writeFile(path.join(vaultDir, "vault-note.md"), "# Vault\n");
   return { workspaceDir, vaultDir };
 }
+
+it("skips unsupported paths before inspection and validates supported files after reading", async () => {
+  const { workspaceDir } = await fixture(false);
+  const jpeg = path.join(workspaceDir, "photo.jpg");
+  const webp = path.join(workspaceDir, "blocked.WEBP");
+  const disguised = path.join(workspaceDir, "disguised.jpg");
+  await fs.writeFile(jpeg, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+  await fs.writeFile(disguised, Buffer.from("524946460c000000574542505650382000000000", "hex"));
+  const unreadable = new Error("unreadable file");
+  const scan = (deny: string) =>
+    resolveMemorySourceFileEntries({
+      workspaceDir,
+      settings: {
+        extraPaths: [],
+        mediaMimeTypes: ["image/jpeg"],
+        multimodal: { enabled: true, modalities: ["image"], maxFileBytes: 1024 },
+      },
+      concurrency: 1,
+      files: {
+        listFiles: async () => [webp, jpeg, disguised],
+        inspectFile: async (file, ...args) => {
+          if (file === deny) {
+            throw unreadable;
+          }
+          return buildFileEntry(file, ...args);
+        },
+      },
+    });
+  const result = await scan(webp);
+  expect(result.entries.map((entry) => entry.path)).toEqual(["photo.jpg"]);
+  expect(result.skippedMedia).toEqual([
+    "Skipped blocked.WEBP (unsupported media format: image/webp).",
+    "Skipped disguised.jpg (unsupported media format: image/webp).",
+  ]);
+  await expect(scan(jpeg)).rejects.toBe(unreadable);
+});
 
 it("stops dispatching file inspections after discovery is cancelled", async () => {
   const controller = new AbortController();

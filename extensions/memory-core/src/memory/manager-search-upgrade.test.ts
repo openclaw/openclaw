@@ -498,8 +498,23 @@ it.each(mediaUpgradeCases)(
       if (folder) {
         // Search serves in-scope results while the new scope publishes in the background.
         expect(await manager.search("alpha")).toEqual(alphaResult);
+        const expectedPaths = [
+          ...(explicit ? [] : ["media/diagram.png", ...(imageOnly ? [] : ["media/meeting.wav"])]),
+          note,
+          ...(explicit ? ["new.md"] : []),
+        ];
         await vi.waitFor(
-          () => expect(withDatabase(dbPath, readMeta).scopeHash).not.toBe(before.scopeHash),
+          () => {
+            expect(withDatabase(dbPath, readMeta).scopeHash).not.toBe(before.scopeHash);
+            const paths = withDatabase(dbPath, (db) =>
+              db
+                .prepare(
+                  "SELECT path FROM memory_index_chunks WHERE source = 'memory' ORDER BY path",
+                )
+                .all(),
+            );
+            expect(paths.map((row) => row.path)).toEqual(expectedPaths);
+          },
           { timeout: 30_000, interval: 50 },
         );
         expect(await manager.search("alpha")).toEqual(alphaResult);
@@ -510,11 +525,9 @@ it.each(mediaUpgradeCases)(
             .prepare("SELECT path, source, updated_at FROM memory_index_chunks ORDER BY path")
             .all(),
         );
-        expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual([
-          ...(explicit ? [] : ["media/diagram.png", ...(imageOnly ? [] : ["media/meeting.wav"])]),
-          note,
-          ...(explicit ? ["new.md"] : []),
-        ]);
+        expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual(
+          expectedPaths,
+        );
         if (rebuild) {
           expect(rows.find((row) => row.path === note)?.updated_at).toBeGreaterThan(17);
           expect(rows.find((row) => row.source === "sessions")?.updated_at).toBeGreaterThan(23);
