@@ -1657,6 +1657,31 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("checks unresolved decision intervals nested inside a ready wait", async () => {
+    const h = harness(handOff(snapshot(), READY, firstProof));
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-10-11T00:00:00Z";
+    marker.body = marker.body.replace(firstProof, marker.updated_at);
+    h.state.pr.labels = ["stale"];
+    const released = "2026-10-12T00:00:00Z";
+    h.state.timeline.push(statusEvent(READY, released, "unlabeled"));
+    const due = Date.parse(released) + 7 * DAY;
+    const scan = async () =>
+      (await runStaleLifecycle({ ...h.options, now: () => due })).decisions[0];
+    assert.equal((await scan()).action, "warn");
+    for (const status of [DECISION, WAITING]) {
+      h.state.timeline.splice(
+        1,
+        0,
+        statusEvent(status, "2026-10-05T00:00:00Z"),
+        statusEvent(status, "2026-10-10T00:00:00Z", "unlabeled"),
+      );
+      assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+      h.state.timeline.splice(1, 2);
+    }
+    assert.deepEqual(h.writes, []);
+  });
+
   it("checks a manual ready hold removed inside a proof interval", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const marker = h.state.comments.at(-1);

@@ -729,6 +729,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
         event,
         status,
         applied: time(application?.created_at),
+        automated: application?.actor?.id === CLAWSWEEPER && event.actor?.id === CLAWSWEEPER,
         manual:
           application?.actor?.type === "User" &&
           Number.isSafeInteger(application.actor.id) &&
@@ -738,30 +739,40 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
     }
   }
   let released = after;
-  let overlap = after || Infinity;
-  for (const [status, entry] of applied) {
-    if (status !== READY_FOR_MAINTAINER) {
-      overlap = Math.min(overlap, time(entry.created_at));
-    }
-  }
+  let overlap = Math.min(
+    after || Infinity,
+    ...Array.from(applied.values(), (entry) => time(entry.created_at)),
+  );
   for (const interval of intervals.toReversed()) {
     const cleared = time(interval.event.created_at);
-    if (interval.status !== READY_FOR_MAINTAINER && cleared >= released && interval.applied) {
-      overlap = Math.min(overlap, interval.applied);
-    }
-    if (cleared <= released) {
-      if (cleared <= overlap) {
-        break;
-      }
-      if (interval.status !== READY_FOR_MAINTAINER || !interval.manual) {
-        continue;
-      }
+    if (cleared <= released && cleared < overlap) {
+      break;
     }
     const outcome = removedInterval(snapshot, interval, witnesses, marker);
+    if (
+      outcome.protection &&
+      cleared <= released &&
+      interval.applied &&
+      interval.applied < overlap &&
+      interval.automated &&
+      marker?.at >= overlap &&
+      marker.at <= cleared &&
+      PR_HANDOFFS.some(
+        (status) =>
+          status !== interval.status &&
+          matchesHandoff(marker, status) &&
+          assignedBySweeper(snapshot, status, overlap),
+      )
+    ) {
+      continue;
+    }
     if (outcome.protection) {
       return outcome;
     }
-    released = Math.max(released, outcome.released ?? 0);
+    if (outcome.released) {
+      overlap = Math.min(overlap, interval.applied);
+      released = Math.max(released, outcome.released);
+    }
   }
   return released ? { released } : {};
 }
