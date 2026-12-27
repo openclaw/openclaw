@@ -77,8 +77,9 @@ sidebarTitle: "Setup"
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies and the host does not already list it.
     - If the local model you name is missing, setup attempts to download it.
-    - If a download fails, setup uses an installed chat model with at least 4,000
-      tokens of context, or stops without saving if none is available.
+    - If a download fails or the automatically selected model cannot chat with at
+      least 4,000 tokens of context, setup uses an eligible installed chat model,
+      or stops without saving if none is available.
     - With `--reset`, automatic selection checks for an eligible installed chat
       model before removing the existing configuration. This check does not
       download a model or require `gemma4`.

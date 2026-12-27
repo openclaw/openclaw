@@ -1137,19 +1137,42 @@ describe("Ollama non-interactive onboarding", () => {
       embeddings: 0,
       primary: "ollama/qwen2.5-coder:7b",
     },
+    {
+      contextWindow: 2_048,
+      contextTokens: undefined,
+      embeddings: 0,
+      primary: "ollama/qwen2.5-coder:7b",
+      automatic: true,
+    },
+    {
+      contextWindow: 32_768,
+      contextTokens: undefined,
+      embeddings: 0,
+      primary: "ollama/qwen2.5-coder:7b",
+      automatic: true,
+      capabilities: ["embedding"],
+    },
   ])(
-    "skips unusable fallback models with context $contextWindow and allocation $contextTokens",
-    async ({ contextWindow, contextTokens, embeddings, primary }) => {
+    "skips unusable defaults with context $contextWindow, allocation $contextTokens and automatic $automatic",
+    async ({
+      contextWindow,
+      contextTokens,
+      embeddings,
+      primary,
+      automatic = false,
+      capabilities = ["completion"],
+    }) => {
+      const modelId = automatic ? "gemma4:latest" : "small-chat";
       const embeddingNames = Array.from({ length: embeddings }, (_, index) => `embedding-${index}`);
       const { configure, runtime, nextConfig, fetchMock } = startNonInteractive(
         {
           fallbackCapabilities: true,
-          tags: [...embeddingNames, "small-chat", "qwen2.5-coder:7b"],
-          show: { "small-chat": contextWindow },
+          tags: [...embeddingNames, modelId, "qwen2.5-coder:7b"],
+          show: { [modelId]: contextWindow, "qwen2.5-coder:7b": 8_192 },
           capabilities: {
             ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
-            "small-chat": ["completion"],
-            "qwen2.5-coder:7b": ["tools"],
+            [modelId]: capabilities,
+            "qwen2.5-coder:7b": ["completion"],
           },
           pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
         },
@@ -1158,7 +1181,7 @@ describe("Ollama non-interactive onboarding", () => {
             providers: {
               ollama: {
                 baseUrl: "http://127.0.0.1:11434",
-                models: [{ ...buildOllamaModelDefinition("small-chat", 32_768), contextTokens }],
+                models: [{ ...buildOllamaModelDefinition(modelId, 32_768), contextTokens }],
               },
             },
           },
@@ -1185,8 +1208,15 @@ describe("Ollama non-interactive onboarding", () => {
       expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
         "http://127.0.0.1:11434/api/pull",
       );
-      const result = await configure({ customModelId: "missing-model" });
-      expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
+      const result = await configure({ customModelId: automatic ? undefined : "missing-model" });
+      if (automatic) {
+        expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+          "http://127.0.0.1:11434/api/pull",
+        );
+        expect(runtime.error).not.toHaveBeenCalled();
+      } else {
+        expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
+      }
       expect(result.agents?.defaults?.model).toEqual({
         primary,
         fallbacks: ["anthropic/claude-sonnet-4-6"],

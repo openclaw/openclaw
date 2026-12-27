@@ -600,7 +600,15 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
-  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+  if (
+    !findAvailableOllamaModelName(defaultModelId, availableModelNames) ||
+    (!explicitModel &&
+      !isUsableOllamaFallback(
+        params.nextConfig,
+        baseUrl,
+        await inspectAvailableModel(defaultModelId),
+      ))
+  ) {
     const fallbackModels = explicitModel
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
@@ -631,7 +639,7 @@ export async function configureOllamaNonInteractive(params: {
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `Ollama model ${requestedDefaultModelId} was not available; using ${defaultModelId} instead.`,
+      `Ollama model ${requestedDefaultModelId} could not be used; using ${defaultModelId} instead.`,
     );
   }
 
