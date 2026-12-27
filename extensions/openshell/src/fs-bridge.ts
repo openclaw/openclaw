@@ -170,24 +170,54 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const target = this.resolveCopySourceTarget(params);
     const containerMounts = this.containerMounts();
     const policyRoots = await this.expandMirrorPolicyMounts(containerMounts);
-    const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
-    const requestedRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
-    const requestedMount = policyRoots.find(
+    const targetMount = policyRoots.find(
       (mount) =>
-        mount.remote === requestedRoot?.remote &&
-        mount.value.hostRoot === requestedRoot?.value.hostRoot &&
-        mount.owner === requestedRoot?.owner,
+        mount.value.hostRoot === target.mountHostRoot &&
+        isOpenShellRemotePathInside(mount.remote, target.containerPath),
     );
-    const selectedMount =
-      requestedMount && isPathInside(requestedMount.value.canonicalHostRoot, canonicalHostPath)
-        ? requestedMount
-        : policyRoots
-            .toSorted((a, b) => b.value.canonicalHostRoot.length - a.value.canonicalHostRoot.length)
-            .find((mount) => isPathInside(mount.value.canonicalHostRoot, canonicalHostPath));
-    if (!selectedMount) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+    const requestedRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
+    const requestedMount =
+      targetMount ??
+      policyRoots.find(
+        (mount) =>
+          mount.remote === requestedRoot?.remote &&
+          mount.value.hostRoot === requestedRoot?.value.hostRoot &&
+          mount.owner === requestedRoot?.owner,
       );
+    const hasNestedPublication = this.hasNestedPublishedRoot(target.containerPath);
+    let canonicalHostPath: string;
+    let selectedMount: MirrorPolicyRoot | undefined;
+    if (hasNestedPublication) {
+      selectedMount =
+        targetMount ??
+        policyRoots.find((mount) =>
+          isOpenShellRemotePathInside(mount.remote, target.containerPath),
+        );
+      if (!selectedMount) {
+        throw new Error(
+          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+        );
+      }
+      const relativeContainer = path.posix.relative(selectedMount.remote, target.containerPath);
+      canonicalHostPath = path.resolve(
+        selectedMount.value.canonicalHostRoot,
+        ...(relativeContainer && relativeContainer !== "." ? relativeContainer.split("/") : []),
+      );
+    } else {
+      canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
+      selectedMount =
+        requestedMount && isPathInside(requestedMount.value.canonicalHostRoot, canonicalHostPath)
+          ? requestedMount
+          : policyRoots
+              .toSorted(
+                (a, b) => b.value.canonicalHostRoot.length - a.value.canonicalHostRoot.length,
+              )
+              .find((mount) => isPathInside(mount.value.canonicalHostRoot, canonicalHostPath));
+      if (!selectedMount) {
+        throw new Error(
+          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+        );
+      }
     }
     const relativeHost = path.relative(selectedMount.value.canonicalHostRoot, canonicalHostPath);
     const first = normalizeMirrorContainerPath(
@@ -224,26 +254,21 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (!isPathInside(selectedMount.value.canonicalHostRoot, anchorHostPath)) {
       throw this.mirrorIdentityError(target.containerPath);
     }
-    const anchorRelative = path.relative(selectedMount.value.canonicalHostRoot, anchorHostPath);
-    const segments = anchorRelative.split(path.sep).filter(Boolean);
     const prefixIdentities = new Map<string, string>();
     let sourceIdentity: string | undefined;
-    for (let index = 0; index <= segments.length; index += 1) {
-      const prefix = segments.slice(0, index).join(path.sep);
-      const hostPath = prefix
-        ? path.join(selectedMount.value.canonicalHostRoot, prefix)
-        : selectedMount.value.canonicalHostRoot;
-      const status = await probeMirrorHostIdentity(hostPath);
-      if (status.kind === "error") {
-        throw this.mirrorIdentityError(target.containerPath);
-      }
+    let currentAncestorPath = anchorHostPath;
+    while (true) {
+      const status = await probeMirrorHostIdentity(currentAncestorPath);
       if (status.kind !== "ok") {
         throw this.mirrorIdentityError(target.containerPath);
       }
-      prefixIdentities.set(status.identity, prefix);
-      if (index === segments.length) {
-        sourceIdentity = status.identity;
+      prefixIdentities.set(status.identity, currentAncestorPath);
+      sourceIdentity ??= status.identity;
+      const parentPath = path.dirname(currentAncestorPath);
+      if (parentPath === currentAncestorPath) {
+        break;
       }
+      currentAncestorPath = parentPath;
     }
     for (const mount of policyRoots) {
       const mountStatus = await probeMirrorHostIdentity(mount.value.hostRoot);
@@ -256,11 +281,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (mountStatus.kind === "missing") {
         continue;
       }
-      const matchedPrefix = prefixIdentities.get(mountStatus.identity);
-      if (matchedPrefix === undefined) {
+      const matchedAncestorPath = prefixIdentities.get(mountStatus.identity);
+      if (matchedAncestorPath === undefined) {
         continue;
       }
-      const remainder = path.relative(matchedPrefix || ".", anchorRelative || ".");
+      const remainder = path.relative(matchedAncestorPath, anchorHostPath);
       const anchorPolicyPath = normalizeMirrorContainerPath(
         remainder === "."
           ? mount.remote
@@ -273,7 +298,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           ? path.posix.join(anchorPolicyPath, ...trailingSegments)
           : anchorPolicyPath,
       );
-      const effectiveMount = resolveOpenShellWorkspaceRoot(policyRoots, policyPath);
+      const effectiveMount = this.resolveMirrorPublishedEffectiveMount(policyRoots, policyPath);
       if (
         !effectiveMount ||
         !isOpenShellRemotePathInside(effectiveMount.remote, anchorPolicyPath)
@@ -332,6 +357,24 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return paths;
   }
 
+  private resolveMirrorPublishedEffectiveMount(
+    policyRoots: readonly MirrorPolicyRoot[],
+    containerPath: string,
+  ): MirrorPolicyRoot | undefined {
+    const matches = policyRoots.filter((mount) =>
+      isOpenShellRemotePathInside(mount.remote, containerPath),
+    );
+    if (matches.length === 0) {
+      return undefined;
+    }
+    const depth = (remote: string) => remote.split("/").filter(Boolean).length;
+    const maxDepth = Math.max(...matches.map((mount) => depth(mount.remote)));
+    return matches
+      .filter((mount) => depth(mount.remote) === maxDepth)
+      .toSorted((a, b) => (a.owner === "workspace" ? 0 : 1) - (b.owner === "workspace" ? 0 : 1))
+      .at(-1);
+  }
+
   private mirrorPublishedRootFor(containerPath: string):
     | {
         remote: string;
@@ -388,6 +431,32 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
+  private async mirrorHostDirectoryExistsForListing(
+    rootDir: string,
+    directoryPath: string,
+  ): Promise<boolean> {
+    const relative = path.relative(rootDir, directoryPath);
+    if (relative === "") {
+      return (await lstatIfExists(rootDir, "ENOENT"))?.isDirectory() === true;
+    }
+    const segments = relative.split(path.sep).filter(Boolean);
+    let currentPath = rootDir;
+    for (const [index, segment] of segments.entries()) {
+      currentPath = path.join(currentPath, segment);
+      const stats = await lstatIfExists(currentPath, "ENOENT");
+      if (!stats || stats.isSymbolicLink()) {
+        return false;
+      }
+      if (index === segments.length - 1) {
+        return stats.isDirectory();
+      }
+      if (!stats.isDirectory()) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   async readAdmittedDirectory(
     params: Parameters<CopySourceAdmissionContract["readDirectory"]>[0],
   ): Promise<Awaited<ReturnType<CopySourceAdmissionContract["readDirectory"]>>> {
@@ -421,18 +490,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         : listingHostRoot;
     try {
       const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
-      let hostDirectoryExists = false;
-      try {
-        hostDirectoryExists =
-          (await lstatIfExists(directoryPath, "ENOENT"))?.isDirectory() === true;
-      } catch (error) {
-        if (
-          !hasNestedPublishedRoot ||
-          !(hasNodeErrorCode(error, "ENOTDIR") || hasNodeErrorCode(error, "ENOENT"))
-        ) {
-          throw error;
-        }
-      }
+      const hostDirectoryExists = await this.mirrorHostDirectoryExistsForListing(
+        listingHostRoot,
+        directoryPath,
+      );
       if (!hostDirectoryExists && !hasNestedPublishedRoot) {
         throw new Error(
           `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
@@ -615,27 +676,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<SandboxFsStat | null> {
     const target = this.resolveCopySourceTarget(params);
     if (this.hasNestedPublishedRoot(target.containerPath)) {
-      let hostStats: Awaited<ReturnType<typeof lstatIfExists>>;
-      try {
-        hostStats = await lstatIfExists(target.hostPath, "ENOENT");
-      } catch (error) {
-        if (hasNodeErrorCode(error, "ENOTDIR") || hasNodeErrorCode(error, "ENOENT")) {
-          hostStats = undefined;
-        } else {
-          throw this.mirrorCopySourceProbeError(target.containerPath, error);
-        }
-      }
-      if (hostStats?.isDirectory()) {
-        await assertLocalPathSafety({
-          target,
-          allowFinalSymlinkForUnlink: false,
-        });
-        return {
-          type: "directory",
-          size: hostStats.size,
-          mtimeMs: hostStats.mtimeMs,
-        };
-      }
       return { type: "directory", size: 0, mtimeMs: 0 };
     }
     let stats: Awaited<ReturnType<typeof lstatIfExists>>;

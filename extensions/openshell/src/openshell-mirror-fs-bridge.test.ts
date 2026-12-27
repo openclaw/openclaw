@@ -529,3 +529,62 @@ it("sanitizes mirror directory probe errors", async () => {
     lstatSpy.mockRestore();
   }
 });
+
+it("projects equal-root policy names from the nested published host root", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox";
+  const nestedAgent = path.join(workspaceDir, "agent");
+  bridge = createBridge({
+    agentWorkspaceDir: nestedAgent,
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await fs.mkdir(nestedAgent, { recursive: true });
+  await fs.writeFile(path.join(nestedAgent, "published.txt"), "agent");
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: "/sandbox/published.txt" }),
+  ).resolves.toEqual(["/sandbox/published.txt"]);
+});
+
+it("includes enclosing mirror roots in copy policy names", async () => {
+  const nestedAgent = path.join(workspaceDir, "agent");
+  backend.remoteAgentWorkspaceDir = "/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: nestedAgent,
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await fs.mkdir(nestedAgent, { recursive: true });
+  await fs.writeFile(path.join(nestedAgent, "file.txt"), "agent");
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: "/agent/file.txt" }),
+  ).resolves.toEqual(expect.arrayContaining(["/agent/file.txt", "/sandbox/agent/file.txt"]));
+});
+
+it("classifies and traverses synthetic directories above a host symlink ancestor", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox/nested/deep/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await fs.mkdir(local("real/deep"), { recursive: true });
+  await fs.writeFile(local("real/deep/hostonly.txt"), "must-not-be-visible");
+  await fs.symlink("real", local("nested"));
+  await fs.mkdir(agentDir(), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent-tree");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/nested",
+      expectedPolicyPath: "/sandbox/nested",
+    }),
+  ).resolves.toEqual([{ name: "deep", isDirectory: true, isFile: false }]);
+  await expect(bridge.statCopySource({ filePath: "/sandbox/nested/deep" })).resolves.toMatchObject({
+    type: "directory",
+  });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/nested/deep",
+      expectedPolicyPath: "/sandbox/nested/deep",
+    }),
+  ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
+});
