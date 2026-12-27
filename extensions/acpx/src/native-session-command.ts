@@ -1,4 +1,5 @@
 import type { AcpAgentSessionInfo, AcpAgentSessionPage } from "acpx/runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/account-core";
 import type {
   OpenClawPluginCommandDefinition,
   PluginCommandContext,
@@ -8,7 +9,6 @@ import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
 

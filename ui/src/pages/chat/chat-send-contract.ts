@@ -32,8 +32,10 @@ export type ChatSendSubmitOptions = {
 export type ChatHost = ToolStreamHost &
   ChatCommandHost & {
     chatSubmissions: ApplicationChatSubmissions;
+    onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     getWorkContext?: () => ChatWorkContext | undefined;
@@ -46,6 +48,6 @@ export type ChatHost = ToolStreamHost &
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
     chatFollowUpMode?: ControlUiFollowUpMode;
-    openSessionCompanion?: (question: string) => Promise<void> | void;
+    openSessionCompanion?: (question: string) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

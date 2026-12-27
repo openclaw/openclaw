@@ -388,7 +388,6 @@ describe("AppSidebar session ownership filtering", () => {
     const row = sidebar.querySelector(`[data-session-key="${key}"]`);
     expect(row?.querySelector(".session-glyph openclaw-session-owner-chip")).not.toBeNull();
     const badge = row?.querySelector(".sidebar-session-indicator .session-glyph__badge--unread");
-    expect(badge).not.toBeNull();
     expect(badge?.getAttribute("role")).toBe("img");
     const link = row!.querySelector("a")!;
     const description = (link.getAttribute("aria-describedby") ?? "")

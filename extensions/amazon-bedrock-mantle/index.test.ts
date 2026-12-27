@@ -127,6 +127,25 @@ describe("amazon-bedrock-mantle provider plugin", () => {
     expect(oss).not.toHaveProperty("baseUrl");
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "uses Messages for listed %s only",
+    async (id) => {
+      mockModels([{ id: `anthropic.${id}` }]);
+      const result = await catalog({}, `test-${id}`);
+      assert(result && "provider" in result);
+      expect(result.provider.models.filter((m) => m.id.endsWith("-5-6"))).toMatchObject([
+        {
+          id: `anthropic.${id}`,
+          api: "anthropic-messages",
+          input: ["text", "image"],
+          params: { canonicalModelId: id },
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        },
+      ]);
+    },
+  );
+
   it("provides a custom stream only for Mantle Anthropic models", () => {
     const createStream = (modelId: string, api: string) =>
       provider.createStreamFn?.({
@@ -166,6 +185,14 @@ describe("amazon-bedrock-mantle provider plugin", () => {
   );
 
   it.each([
+    {
+      id: "claude-opus-5-6",
+      configuredCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    },
+    {
+      id: "claude-sonnet-5-6",
+      configuredCost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    },
     {
       id: "claude-opus-5-5",
       configuredCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },

@@ -2,6 +2,10 @@ import { expect, it, vi } from "vitest";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import {
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
+} from "../shared/run-failure-notice.js";
+import {
   SKILL_READ_CHANGED_MESSAGE,
   SKILL_READ_UNAVAILABLE_MESSAGE,
 } from "../skills/skill-read-error.js";
@@ -37,6 +41,18 @@ it.each([
     notice: selectedLoginSummary,
     summary: selectedLoginSummary,
     presentation: { title: selectedLoginTitle, description: selectedLoginDescription },
+  },
+  {
+    error: "Private device diagnostic",
+    notice:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    summary:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    presentation: {
+      title: "The device runner is offline.",
+      description: "Reconnect it, retry later, or bring the session back to this gateway.",
+      recoveries: ["retry"],
+    },
   },
   {
     error: selectedLoginSummary,
@@ -90,6 +106,18 @@ it.each([
     "Make sure it is still installed and any update has finished, open Skills, choose Refresh, and try again.",
   ],
   [
+    "Error: OpenClaw timed out checking the worktree source after 30 seconds. Wait for disk activity to settle, then retry.",
+    "OpenClaw timed out checking the worktree source after 30 seconds.",
+    "Wait for disk activity to settle, then retry in this session.",
+    ["retry"],
+  ],
+  [
+    "Managed worktree source Git storage cannot be inspected safely. Repair its Git metadata before retrying.",
+    "Managed worktree source Git storage cannot be inspected safely.",
+    "Repair its Git metadata before retrying.",
+    ["retry"],
+  ],
+  [
     "managed worktree was removed: /synthetic/workspace-main",
     "The managed worktree was removed before this run could start.",
     "Select an available worktree or create a new one.",
@@ -99,30 +127,64 @@ it.each([
     "OpenClaw could not lock the managed worktree.",
     "Repair its Git metadata or create a new worktree before retrying.",
   ],
-] as const)("keeps exact sibling recovery for %s", async (error, title, description) => {
-  expect.hasAssertions();
-  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
-    if (report.kind !== "custom") {
-      throw new Error("Expected a custom run-failure notice");
-    }
-    expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
-      title,
-      description,
+] as const)(
+  "keeps exact sibling recovery for %s",
+  async (...[error, title, description, recoveries]) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
+        title,
+        description,
+        ...(recoveries ? { recoveries } : {}),
+      });
+      return { ok: true, value: undefined };
     });
-    return { ok: true, value: undefined };
-  });
 
-  await recordGatewaySessionRunFailure({
-    target: {
-      agentId: "main",
-      storePath: "/synthetic/sessions.json",
-      sessionKey: "agent:main:host-guidance",
-      sessionId: "host-guidance",
-    },
-    runId: "failed-run",
-    error,
-  });
-});
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:host-guidance",
+        sessionId: "host-guidance",
+      },
+      runId: "failed-run",
+      error,
+    });
+  },
+);
+
+it.each([{}, { notice: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`, summaryAsTitle: true as const }])(
+  "shows why a missing history summary stopped a model's reply: %j",
+  async (finished) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({
+        content: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+        details: { presentation: HISTORY_SUMMARY_FAILED_PRESENTATION },
+      });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:history-summary",
+        sessionId: "history-summary",
+      },
+      runId: "failed-run",
+      error: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      errorObservation: { provider: "demo", model: "demo-model" },
+      ...finished,
+    });
+  },
+);
 
 it.each([
   ...[
@@ -193,6 +255,40 @@ it.each([
     });
   },
 );
+
+it.each([
+  [
+    'Session "Garden notes": its worktree was removed and could not be restored.',
+    "Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying. Send another message to retry, or start a new session.",
+  ],
+  [
+    "This session's worktree storage is temporarily unavailable.",
+    "Reconnect or mount the original storage, then retry. The registered checkout is retained.",
+  ],
+])("shows why a session worktree is unavailable: %s", async (title, description) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      content: `${title} ${description}`,
+      details: { presentation: { title, description } },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:worktree-failure",
+      sessionId: "worktree-failure",
+    },
+    runId: "failed-run",
+    error: new Error(`${title} ${description}`),
+  });
+});
 
 it.each([
   [
@@ -300,6 +396,74 @@ it.each([
     });
   },
 );
+
+it("keeps the Persistent chain failure and continuation action without provider data", async () => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain("Persistent lost the response chain");
+    expect(saved?.content).not.toContain("private");
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "openai", code: "persistent_chain_lost" },
+      presentation: { title: "Persistent lost the response chain", recoveries: ["retry"] },
+    });
+    return { ok: true, value: undefined };
+  });
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:interrupted",
+      sessionId: "interrupted",
+    },
+    runId: "failed-run",
+    error: "Opaque private diagnostic",
+    errorObservation: { provider: "openai", providerErrorCode: "persistent_chain_lost" },
+  });
+});
+
+it("saves a credential gateway's missing key with vault guidance and no Models action", async () => {
+  expect.hasAssertions();
+  const guidance =
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain(guidance);
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "anthropic", failoverReason: "auth", code: "gateway_credential_missing" },
+      presentation: {
+        title: "Credentials not found",
+        description: guidance,
+        recoveries: ["retry"],
+      },
+    });
+    return { ok: true, value: undefined };
+  });
+  for (const error of ["Opaque private diagnostic", guidance]) {
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:missing-key",
+        sessionId: "missing-key",
+      },
+      runId: "failed-run",
+      error,
+      errorObservation: {
+        provider: "anthropic",
+        failoverReason: "auth",
+        providerErrorCode: "gateway_credential_missing",
+        httpStatus: 401,
+      },
+    });
+  }
+});
 
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();

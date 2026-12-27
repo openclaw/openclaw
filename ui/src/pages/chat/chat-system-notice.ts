@@ -213,7 +213,6 @@ export function projectChatSystemNotice(
     }
   }
   const provenance = asRecord(raw?.provenance);
-  const agentUpdate = provenance?.kind === "inter_session";
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
     const { endCause, canResend } = pending;
@@ -223,13 +222,7 @@ export function projectChatSystemNotice(
     ) {
       pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
     } else if (endCause !== "user-stop") {
-      pendingText = t(
-        agentUpdate
-          ? "chat.pendingInputs.agentUpdate.cancelled"
-          : canResend
-            ? "chat.pendingInputs.cancelled"
-            : "common.cancelled",
-      );
+      pendingText = t(canResend ? "chat.pendingInputs.cancelled" : "common.cancelled");
     }
   } else if (pending && pending.status !== "queued") {
     pendingText = t(`chat.pendingInputs.${pending.status}`);

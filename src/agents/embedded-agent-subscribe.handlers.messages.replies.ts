@@ -1,5 +1,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import type { EmbeddedAgentSubscribeState } from "./embedded-agent-subscribe.handlers.types.js";
@@ -10,6 +11,7 @@ type PendingToolMediaState = Pick<
   | "pendingToolMediaAttachments"
   | "pendingToolMediaTrustByUrl"
   | "pendingToolAudioAsVoice"
+  | "pendingToolVoiceUrls"
 >;
 
 export function hasReplyDirectiveMetadata(
@@ -65,11 +67,16 @@ export function consumePendingToolMediaIntoReply(
       audioAsVoice: payload.audioAsVoice || pendingMedia.audioAsVoice || undefined,
       ...(payload.trustedLocalMedia ? { trustedLocalMedia: true } : {}),
     };
+    const toolVoiceMediaUrls = getReplyPayloadMetadata(pendingMedia)?.toolVoiceMediaUrls;
+    if (toolVoiceMediaUrls && !payload.audioAsVoice) {
+      setReplyPayloadMetadata(mergedPayload, { toolVoiceMediaUrls });
+    }
   }
   state.pendingToolMediaUrls = [];
   state.pendingToolMediaAttachments = [];
   state.pendingToolMediaTrustByUrl.clear();
   state.pendingToolAudioAsVoice = false;
+  state.pendingToolVoiceUrls?.clear();
   return mergedPayload;
 }
 
@@ -96,6 +103,9 @@ export function restorePendingToolMediaReply(
     } else if (!state.pendingToolMediaTrustByUrl.has(url)) {
       state.pendingToolMediaTrustByUrl.set(url, false);
     }
+  }
+  for (const url of getReplyPayloadMetadata(payload)?.toolVoiceMediaUrls ?? []) {
+    (state.pendingToolVoiceUrls ??= new Set()).add(url);
   }
   state.pendingToolAudioAsVoice ||= payload.audioAsVoice === true;
   state.pendingToolMediaDeliveryFailed = true;
@@ -127,12 +137,15 @@ export function readPendingToolMediaReply(state: PendingToolMediaState): BlockRe
   const allPendingMediaTrusted =
     mediaUrls.length > 0 &&
     mediaUrls.every((url) => state.pendingToolMediaTrustByUrl.get(url) === true);
-  return {
+  const pending = {
     mediaUrls: mediaUrls.length ? mediaUrls : undefined,
     attachments: alignedAttachments,
     audioAsVoice: state.pendingToolAudioAsVoice || undefined,
     ...(allPendingMediaTrusted ? { trustedLocalMedia: true } : {}),
   };
+  return state.pendingToolVoiceUrls?.size
+    ? setReplyPayloadMetadata(pending, { toolVoiceMediaUrls: [...state.pendingToolVoiceUrls] })
+    : pending;
 }
 
 export function recordPendingAssistantReplyDirectives(

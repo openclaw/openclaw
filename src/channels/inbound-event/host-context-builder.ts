@@ -222,10 +222,6 @@ export function createHostChannelInboundEventContextBuilder<
             admitted &&
             captureChannelOperatorRunAuthority({
               ...admitted,
-              requesterBound:
-                linked && requester && admitted.canonicalIdentity?.profileId === requester.id
-                  ? true
-                  : undefined,
               getRuntimeConfig: () => gateway.getRuntimeConfig(),
             });
           if (operatorAuthority?.rolePolicy?.sandboxRequired) {

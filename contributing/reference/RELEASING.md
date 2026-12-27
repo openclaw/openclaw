@@ -123,6 +123,11 @@ reviewer. Unreadable approval status is **unknown**, not none, and monitoring
 continues. Anonymous rate-limit fallback applies only to public evidence, not
 caller-specific approval reads.
 
+The npm, Docker, ClawHub, signed APK, and desktop signing environments require a
+release manager other than the deployment initiator. Administrator bypass is
+disabled. Store staging continues from `main` on its existing schedule, with
+public promotion in the store consoles.
+
 ### Resume activation while ClawHub recovery is independent
 
 For already-published core, recovery accepts `defer_clawhub=true`,
@@ -452,7 +457,7 @@ so later export-budget reductions cannot authorize their removal.
 
 <a id="package" />
 
-[Package Acceptance](https://docs.openclaw.ai/ci/release-validation/package-acceptance).
+[Package Acceptance](../ci/release-validation/package-acceptance.md).
 
 <a id="regular-release-publish-automation" />
 <a id="check-publication-gates" />

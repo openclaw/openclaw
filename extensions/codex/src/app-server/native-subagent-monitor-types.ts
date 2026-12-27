@@ -13,7 +13,10 @@ import type {
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import type { NativeSubagentAssignment } from "./native-subagent-assignment.js";
-import type { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
+import type {
+  CodexNativeSubagentDeliveryReceipts,
+  NativeWaitGroup,
+} from "./native-subagent-delivery-receipts.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 import type { CodexNativeSubagentAssignmentStore } from "./native-subagent-pending-assignments.js";
@@ -22,6 +25,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexServerNotification } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -93,6 +97,14 @@ export type NativeModelToolInputRequest = Omit<NativeModelInputRequest, "targetT
   assertCurrent: () => void;
 };
 
+export type CaptureNativeWaitDecisions = (
+  threadId: string,
+  turnId: string,
+  waitCallId: string | undefined,
+) =>
+  | ((tracker: CodexNativeSubagentDeliveryReceipts, refresh: () => void) => NativeWaitGroup)
+  | undefined;
+
 export type ParentOwner = {
   requestCustody?: NativeRequestCustody;
   cancelChildProcesses?: (
@@ -119,6 +131,7 @@ export type ParentOwner = {
   modelExecutionCancelled?: true;
   modelExecutionSettled?: true;
   isTurnYielded?: () => boolean;
+  captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
   nativeReviewRequirement?: { required: boolean };
   claimDirectChild?: (threadId: string) => (() => void) | undefined;
   rejectPendingDirectChild?: (threadId: string, reason: string) => void;
@@ -159,7 +172,7 @@ export type NativeChildAdmissionEvidence = DirectSpawnEvidence &
         itemId?: string;
         owner?: ParentOwner;
         admittedOwner?: ParentOwner;
-        modelSource?: NativeModelSourceCustody;
+        modelSource?: NativeModelSourceCustody | NativeModelExecution;
         modelOwner?: ParentOwner;
         modelSourceTurnId?: string;
         modelSourceConsumed?: true;
@@ -236,6 +249,7 @@ export type ChildState = NativeSubagentAssignment & {
   recoveryAttempt: number;
   recoveryTimer?: ReturnType<typeof setTimeout>;
   recoveryInFlight?: Promise<boolean>;
+  interruptedSuccessorId?: string;
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
@@ -261,6 +275,10 @@ export type KnownChild = {
     NativeTurnObservation & {
       admittedOwner?: ParentOwner;
       admittedSubmission?: CodexNativeSubagentSubmission;
+      completion?: CodexServerNotification;
+      completionSource?: "history";
+      reconcilingInterruption?: true;
+      cancelledModelTurnId?: string;
       modelSource?: NativeModelExecution;
       completionCustody?: AgentHarnessCompletionCustody;
     }
@@ -284,6 +302,7 @@ export type ThreadRecovery = {
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
+  interruptedSuccessorId?: string;
   observedPendingTurns: NativeTurnObservation[];
   completion?: RecoveredCompletion;
   fallbackCompletion?: RecoveredCompletion;

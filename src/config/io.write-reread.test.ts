@@ -53,7 +53,7 @@ async function prepareWrite(home: string, existed = true) {
     observe: false,
     skipPluginValidation: true,
   };
-  return { configPath, env, io, snapshot, options };
+  return { configPath, env, io, options };
 }
 
 function refuseRefresh(before: () => void = () => {}) {

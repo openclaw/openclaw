@@ -437,7 +437,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
           const deadline = Date.now() + 5_000;
           vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-            if (scenario === "expired" && line === "finished: finished") {
+            if (scenario === "expired" && line === "finished") {
               vi.setSystemTime(deadline);
             }
           });

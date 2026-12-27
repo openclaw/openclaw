@@ -2,7 +2,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { hasAcpAgentAllowlist, resolveAcpAgentPolicyError } from "../../../acp/policy.js";
 import { getAcpRuntimeBackend } from "../../../acp/runtime/registry.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { normalizeAgentIdStrict, normalizeOptionalAgentId } from "../../../routing/session-key.js";
+import {
+  normalizeAgentIdSelectorStrict,
+  normalizeOptionalAgentId,
+} from "../../../routing/session-key.js";
 import {
   resolveConfiguredAcpHarnessIds,
   resolveConfiguredAcpSubagentTargetIds,
@@ -44,7 +47,9 @@ export function resolveTargetAcpAgentId(params: {
   cfg: OpenClawConfig;
 }): ResolvedAcpAgentTarget | { ok: false; error: string } {
   const normalizedRequest =
-    params.requestedAgentId === undefined ? null : normalizeAgentIdStrict(params.requestedAgentId);
+    params.requestedAgentId === undefined
+      ? null
+      : normalizeAgentIdSelectorStrict(params.requestedAgentId);
   if (normalizedRequest && !normalizedRequest.ok) {
     return { ok: false, error: `agentId "${params.requestedAgentId}" was not found` };
   }

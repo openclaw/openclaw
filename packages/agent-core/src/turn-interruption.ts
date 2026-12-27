@@ -17,7 +17,9 @@ export function createFailureMessage(
     model: model.id,
     stopReason: aborted ? "aborted" : "error",
     errorMessage: coerceErrorMessage(error),
-    ...(temporaryAuthorizationFailureKind(errorCode) ? { errorCode } : {}),
+    ...(temporaryAuthorizationFailureKind(errorCode) || errorCode === "persistent_chain_lost"
+      ? { errorCode }
+      : {}),
     timestamp: Date.now(),
     usage: {
       input: 0,

@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { parseWorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import { assertNativeInferenceAssignment } from "../worker/native-inference-startup.js";
@@ -61,6 +63,36 @@ it.each<[string, Partial<ModelProviderConfig>]>([
 ])("supports %s", async (_name, overrides) => {
   const startup = project((await snapshot(overrides))!, descriptor());
   expect(startup.config.models[0]?.api).toBe("openai-completions");
+});
+
+it("can launch models without a declared context window alongside sized models", async () => {
+  const captured = await snapshot({
+    models: [
+      { ...model("unknown"), contextWindow: undefined },
+      { ...model("large"), contextWindow: undefined, contextTokens: 300_000 },
+      model("small"),
+    ],
+  });
+  const startup = project(captured!, descriptor("unknown"));
+  expect(startup.config.models.map(({ id, contextWindow }) => [id, contextWindow])).toEqual([
+    ["unknown", DEFAULT_CONTEXT_TOKENS],
+    ["large", 300_000],
+    ["small", 8192],
+  ]);
+});
+
+it("passes unknown prices to the local runtime", async () => {
+  const cost = { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 };
+  const captured = await snapshot({
+    models: [{ ...model("model-1"), cost: { ...cost, unpriced: ["cacheWrite"] } }, model("known")],
+  });
+  const [partial, known] = project(captured!, descriptor()).config.models;
+  const usage = { input: 1_000_000, cacheWrite: 50 };
+  expect(calculateUsageCost(usage, partial!.cost)).toMatchObject({
+    total: 0.8,
+    status: "partial",
+  });
+  expect(calculateUsageCost(usage, known!.cost)).not.toHaveProperty("status");
 });
 
 it("rejects a selected model that is absent from the node config", async () => {

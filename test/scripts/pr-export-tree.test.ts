@@ -86,6 +86,23 @@ it.skipIf(process.platform === "win32")(
       spawnSync("git", ["--no-lazy-fetch", "--version"], { env }).status === 0;
     const objects = (directory: string) =>
       git("-C", directory, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
+    const tracedGit = join(root, "traced-git");
+    writeFileSync(
+      tracedGit,
+      `#!/bin/sh
+case "$*" in
+  *" cat-file --batch"*)
+    if [ -p /dev/stdin ] && [ -p /dev/stdout ]; then
+      echo "duplex pipes" >> "$0.probes"
+    else
+      echo "one-way" >> "$0.probes"
+    fi
+    ;;
+esac
+exec git "$@"
+`,
+      { mode: 0o755 },
+    );
     const originalIndex = readFileSync(join(repo, ".git/index"));
     for (const paths of [["scripts"], []]) {
       const suffix = paths.length ? "selected" : "full";
@@ -98,7 +115,7 @@ it.skipIf(process.platform === "win32")(
       execFileSync("tar", ["-xpf", archive, "-C", expected]);
       const before = objects(repo);
       const trace = join(root, `${suffix}.trace`);
-      execFileSync("python3", ["-I", "-B", exporter, "git", repo, "HEAD", actual, ...paths], {
+      execFileSync("python3", ["-I", "-B", exporter, tracedGit, repo, "HEAD", actual, ...paths], {
         env: { ...env, GIT_TRACE_PACK_ACCESS: trace },
       });
       expect(inventory(actual)).toEqual(inventory(expected));
@@ -166,6 +183,7 @@ it.skipIf(process.platform === "win32")(
         expect(readFileSync(trace, "utf8").trim().split("\n").length).toBeLessThanOrEqual(9);
       }
     }
+    expect(readFileSync(`${tracedGit}.probes`, "utf8")).toBe("one-way\n".repeat(4));
     expect(readFileSync(join(repo, ".git/index"))).toEqual(originalIndex);
   },
 );

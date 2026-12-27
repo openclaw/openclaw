@@ -10,6 +10,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
 import * as processRole from "../../infra/database-engine/admission-scope.js";
 import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
@@ -598,7 +599,7 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
       .mockReturnValue(resolveCliDatabaseProcessRole(["node", "openclaw", "agent", "--local"]));
     const reading = createSessionTranscriptHistoryPool(1);
     const sibling = createSessionTranscriptHistoryPool(1);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     try {
       const warm = {
@@ -629,10 +630,7 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
           },
         },
       );
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
-        signal,
-      );
+      await entered.waitBefore(search, "Search ended before its host exchange", signal);
       await sibling.rotate();
       release.resolve();
       expect(await withinTest(search, signal)).toMatchObject({
@@ -704,7 +702,7 @@ it.for([false, true])(
         }
         return opened;
       };
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const delayed = withHistoryDatabase(database, "delayed", async () => {
         entered.resolve();
@@ -712,10 +710,7 @@ it.for([false, true])(
         return read ? borrow() : undefined;
       });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, delayed, "First read ended early"),
-          signal,
-        );
+        await entered.waitBefore(delayed, "First read ended early", signal);
         const { value: sibling } = await withHistoryDatabase(database, "sibling", borrow);
         release.resolve();
         const completed = await withinTest(delayed, signal);

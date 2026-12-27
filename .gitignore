@@ -199,6 +199,7 @@ ui/.vitest/
 
 # Generated docs baseline artifacts (locally generated, only drift detectors tracked)
 docs/.generated/*.json
+!docs/.generated/config-baseline.counts.json
 docs/.generated/*.jsonl
 !docs/.generated/plugin-sdk-api-baseline/
 !docs/.generated/plugin-sdk-api-baseline/*.json

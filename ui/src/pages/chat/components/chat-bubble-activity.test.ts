@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawCanvasWidgetView } from "../../../components/canvas-widget-view.tsx";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
@@ -10,15 +10,10 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { agentEvent, createHost, useToolStreamFakeTimers } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 function mountThread(id: string, overrides: Partial<ChatThreadProps> = {}) {
   const container = document.body.appendChild(

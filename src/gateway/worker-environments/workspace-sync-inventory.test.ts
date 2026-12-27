@@ -10,6 +10,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import { useSpawnBrokerTestFixture } from "../../process/spawn-broker/host.test-support.js";
 import { supportsSpawnBrokerCommandTransport } from "../../process/spawn-broker/pipe.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   MAX_WORKSPACE_GIT_CANDIDATES,
   MAX_WORKSPACE_INVENTORY_ENTRIES,
@@ -24,10 +25,7 @@ import { writeWorkspaceFiles as files } from "./workspace-sync-scripts.test-supp
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const startBroker = useSpawnBrokerTestFixture(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function commandFixture() {
   const root = tempDirs.make("openclaw-workspace-inventory-");

@@ -315,25 +315,37 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
 }
 
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
-  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:performance|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^\.github\/workflows\/ci\.yml$/u;
+  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:interaction-budgets|performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-(?:interaction-budgets|startup-budget-baseline)\.json$|^\.github\/workflows\/ci\.yml$/u;
 
 export function hasControlUiPerformanceAffectingChange(
   changedPaths: string[],
   options: CwdOptions = {},
 ) {
-  const sources = changedPaths.filter(
-    (file) => !isTestOnlyPath(file) && !isDocumentationPath(file),
-  );
+  const nonDocPaths = changedPaths.filter((file) => !isDocumentationPath(file));
+  const sources = nonDocPaths.filter((file) => !isTestOnlyPath(file));
   if (sources.some((file) => CONTROL_UI_PERFORMANCE_SURFACE_RE.test(file))) {
     return true;
   }
+  const cwd = options.cwd ?? process.cwd();
+  if (
+    hasImportGraphImpactOnTargets(
+      sources,
+      (file) =>
+        (!isTestOnlyPath(file) &&
+          (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
+        /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(
+          file,
+        ),
+      cwd,
+      { tooling: true, resolveAliases: true, runtimeOnly: true },
+    )
+  ) {
+    return true;
+  }
   return hasImportGraphImpactOnTargets(
-    sources,
-    (file) =>
-      (!isTestOnlyPath(file) &&
-        (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
-      /^scripts\/check-control-ui-(?:performance|precompressed-assets)\.mts$/u.test(file),
-    options.cwd ?? process.cwd(),
+    nonDocPaths,
+    (file) => file === "scripts/check-control-ui-interaction-budgets.mts",
+    cwd,
     { tooling: true, resolveAliases: true, runtimeOnly: true },
   );
 }
@@ -448,6 +460,19 @@ const BEHAVIOR_DEPENDENCIES = [
       /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
     ],
     tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
+  },
+  {
+    owners: [
+      /^src\/agents\/(?!.*\.test)(?:apply-patch|bash-tools\.(?:descriptions|exec-output|process-actions|schemas)|code-mode|openclaw-tools(?:\.[^/.]+)?|schema\/typebox|sessions\/tools\/(?:edit|ls|read|tool-schemas|write)|tool-(?:catalog|description-presets|search(?:-catalog)?)|tools\/[^/]+)\.ts$/u,
+      /^src\/infra\/outbound\/channel-target\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
+  },
+  {
+    owners: [
+      /^src\/agents\/(?:(?:bootstrap|credential-safety|promised-work|ui-presentation)-prompt|delegation-guidance|system-prompt(?:-[^/.]+)?|tool-search-directory)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
   },
   {
     owners: [

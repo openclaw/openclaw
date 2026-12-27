@@ -77,13 +77,13 @@ beforeAll(() => {
   write(manifest, "{}");
   commit();
   base = git("rev-parse", "HEAD");
-  git("update-ref", "refs/remotes/origin/ci-check-base", base);
+  git("update-ref", "refs/remotes/origin/ci-ratchet-base", base);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
   git("reset", "--hard", base);
   git("clean", "-fd");
-  git("update-ref", "refs/remotes/origin/ci-check-base", base);
+  git("update-ref", "refs/remotes/origin/ci-ratchet-base", base);
 });
 
 it("skips dependency setup for committed source-only changes without installed packages", () => {
@@ -108,7 +108,7 @@ it("keeps full sweeps, historical targets, and invalid or mismatched base refs",
   expect(canSkipNpmLockSetup({ cwd })).toBe(false);
   expect(canSkipNpmLockSetup({ cwd, base, historical: true })).toBe(false);
   expect(canSkipNpmLockSetup({ cwd, base: "missing" })).toBe(false);
-  git("update-ref", "-d", "refs/remotes/origin/ci-check-base");
+  git("update-ref", "-d", "refs/remotes/origin/ci-ratchet-base");
   expect(skip()).toBe(false);
 });
 it("keeps each conservative path class even when untracked", () => {
@@ -182,7 +182,7 @@ it.each([
 ])("retains invalid %s even when comparing a revision to itself", (file, content) => {
   change(file, content);
   const head = git("rev-parse", "HEAD");
-  git("update-ref", "refs/remotes/origin/ci-check-base", head);
+  git("update-ref", "refs/remotes/origin/ci-ratchet-base", head);
   expect(canSkipNpmLockSetup({ cwd, base: head })).toBe(false);
 });
 
@@ -203,7 +203,7 @@ it.each([
   const shallow = temps.make("npm-lock-shallow-");
   const run = (...args: string[]) => gitAt(shallow, ...args);
   run("clone", "--quiet", "--depth=1", pathToFileURL(cwd).href, ".");
-  run("fetch", "--quiet", "--depth=1", "origin", `${base}:refs/remotes/origin/ci-check-base`);
+  run("fetch", "--quiet", "--depth=1", "origin", `${base}:refs/remotes/origin/ci-ratchet-base`);
   expect(run("rev-parse", "--is-shallow-repository")).toBe("true");
   expect(() => run("diff", `${base}...HEAD`)).toThrow("no merge base");
   expect(runAdmission(shallow)).toBe(`skip=${expected}\n`);

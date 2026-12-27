@@ -67,10 +67,8 @@ function renderSignalText(ir: MarkdownIR): SignalFormattedText {
   const keepCodeTail = codeEnd > 0 && codeEnd > ir.text.trimEnd().length;
   const retained = sliceMarkdownIR(ir, 0, keepCodeTail ? codeEnd : ir.text.length);
   const normalize = (value: string, preserveSuffixCase: boolean) => {
-    const normalized = value
-      .trim()
-      .replace(/^(?:https?:\/\/)?(?:www\.)?/i, "")
-      .replace(/\/+$/, "");
+    const stripped = value.trim().replace(/^(?:https?:\/\/)?(?:www\.)?/i, "");
+    const normalized = /[?#]/.test(stripped) ? stripped : stripped.replace(/\/+$/, "");
     return preserveSuffixCase
       ? normalized.replace(/^[^/?#]+/, (host) => host.toLowerCase())
       : normalizeLowercaseStringOrEmpty(normalized);

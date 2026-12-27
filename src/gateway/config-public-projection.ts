@@ -49,6 +49,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
         experimental: {
           templates: isTemplatesEnabled(config),
           chatBubbles: config.gateway?.controlUi?.experimental?.chatBubbles,
+          audioRecordings: config.gateway?.controlUi?.experimental?.audioRecordings,
           composerPredictions: {
             enabled: config.gateway?.controlUi?.experimental?.composerPredictions?.enabled,
           },

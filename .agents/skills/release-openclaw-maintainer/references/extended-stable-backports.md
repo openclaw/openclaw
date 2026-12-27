@@ -99,7 +99,8 @@ git diff --name-status "$baseline_sha".."$candidate_sha" -- \
   scripts/lib/plugin-sdk-private-local-only-subpaths.json \
   scripts/lib/plugin-sdk-deprecated-public-subpaths.json \
   scripts/generate-config-doc-baseline.ts \
-  docs/.generated/config-baseline.sha256
+  docs/.generated/config-baseline.sha256 \
+  docs/.generated/config-baseline.counts.json
 
 pnpm plugin-sdk:api:diff -- \
   --base "$baseline_sha" \
@@ -107,7 +108,8 @@ pnpm plugin-sdk:api:diff -- \
   --json .artifacts/extended-stable-plugin-sdk-api-diff.json
 
 git diff --numstat "$baseline_sha".."$candidate_sha" -- \
-  docs/.generated/config-baseline.sha256
+  docs/.generated/config-baseline.sha256 \
+  docs/.generated/config-baseline.counts.json
 ```
 
 Any Plugin SDK API change in the readable report, or nonempty config-manifest

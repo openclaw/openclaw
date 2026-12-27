@@ -258,6 +258,7 @@ it("shares selection revisions with events, ignoring activity", async (f) => {
   for (const [patch, changed] of [
     [{}, true],
     [{ label: "Renamed", updatedAt: 2, lastReadAt: 2 }, false],
+    [{ agentHarnessId: "openclaw", totalTokens: 10 }, false],
     [{ authProfileOverride: "openai:shared" }, true],
     [{ modelOverride: "gpt-5.6-luna", providerOverride: "openai" }, true],
     [{ agentRuntimeOverride: "openclaw" }, true],
@@ -320,6 +321,8 @@ it.each(["missing", "foreign"] as const)(
 
 it.each([
   "selected patch",
+  "recorded harness",
+  "locked harness",
   "unselected model",
   "selected reset",
   "store close",
@@ -337,6 +340,12 @@ it.each([
         await patchSessionEntryCore(scope, () => ({ label: "changed", lastReadAt: 2 }), {
           preserveActivity: true,
           skipMaintenance: true,
+        });
+      } else if (change === "recorded harness" || change === "locked harness") {
+        await writeSessionFixture(scope, {
+          agentHarnessId: "openclaw",
+          totalTokens: 10,
+          ...(change === "locked harness" ? { modelSelectionLocked: true } : {}),
         });
       } else if (change === "unselected model") {
         const other = await f.saveSession("agent:main:other");
@@ -366,6 +375,7 @@ it.each([
   );
   if (
     change === "selected patch" ||
+    change === "recorded harness" ||
     change === "unselected model" ||
     change === "profile alias change"
   ) {

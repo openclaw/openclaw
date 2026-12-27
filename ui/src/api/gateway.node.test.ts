@@ -24,6 +24,10 @@ import {
   readSessionPlacementRecovery,
   writeSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { expectSignedPayloadFields } from "./gateway-signature.test-support.ts";
 import {
@@ -252,16 +256,13 @@ function emitAuthFailure(
   code = "AUTH_TOKEN_MISMATCH",
   canRetryWithDeviceToken = false,
 ) {
-  ws.emitMessage({
-    type: "res",
-    id,
-    ok: false,
-    error: {
+  ws.emitMessage(
+    gatewayErrorFrame(id, {
       code: "INVALID_REQUEST",
       message: "unauthorized",
       details: { code, ...(canRetryWithDeviceToken ? { canRetryWithDeviceToken } : {}) },
-    },
-  });
+    }),
+  );
 }
 
 describe("GatewayBrowserClient", () => {
@@ -390,15 +391,12 @@ describe("GatewayBrowserClient", () => {
       },
     });
     const { ws, connectFrame } = await startConnect(client);
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: true,
-      payload: {
+    ws.emitMessage(
+      gatewaySuccessFrame(connectFrame.id, {
         type: "hello-ok",
         auth: { role: "operator", deviceToken: "late-device-token", scopes: [] },
-      },
-    });
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "response observer closed" });
     expect(onHello).not.toHaveBeenCalled();
@@ -956,6 +954,46 @@ describe("GatewayBrowserClient", () => {
       scopes: stored.scopes,
       token: "stored-device-token",
       nonce: "nonce-1",
+    });
+  });
+
+  it("does not offer role refresh for an explicit scope request", async () => {
+    storeDeviceAuthToken({ token: STORED_CRED, scopes: ["operator.read"] });
+    const scopes = ["operator.sessions.read"];
+    const { connectFrame } = await startConnect(createClient({ scopes }));
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    expect(connectFrame.params.caps).not.toContain("operator-role-refresh");
+  });
+
+  it("signs in again with the approved scopes after a role promotion", async () => {
+    useNodeFakeTimers();
+    const scopes = ["operator.read", "operator.sessions.write"];
+    const approvedScopes = ["operator.read", "operator.write"];
+    storeDeviceAuthToken({ token: STORED_CRED, scopes });
+    const onClose = vi.fn();
+    const { ws, connectFrame } = await startConnect(createClient({ onClose }));
+    expect(connectFrame.params.caps).toContain("operator-role-refresh");
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    ws.emitMessage(
+      gatewayErrorFrame(connectFrame.id, {
+        code: "UNAVAILABLE",
+        message: "Role changed",
+        retryable: true,
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes },
+      }),
+    );
+    await expectSocketClosed(ws);
+    ws.emitClose(4008, "connect failed");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onClose).not.toHaveBeenCalled();
+    const { connectFrame: retry } = await continueConnect(getLatestWebSocket(), "nonce-2");
+    expect(retry.params.auth).toBeUndefined();
+    expect(retry.params.scopes).toEqual(approvedScopes);
+    expect(retry.params.caps).toContain("operator-role-refresh");
+    expectSignedPayloadFields(signDevicePayloadMock.mock.calls.at(-1)?.[1], {
+      scopes: approvedScopes,
+      token: "",
+      nonce: "nonce-2",
     });
   });
 

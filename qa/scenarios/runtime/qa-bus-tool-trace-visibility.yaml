@@ -9,29 +9,30 @@ scenario:
     secondary:
       - observability.telemetry-qa-bus
       - observability.telemetry-trace
-  objective: Verify QA-Lab can assert sanitized tool-call traces directly on bus messages.
+  objective: Verify searchable QA bus traces and redaction at the diagnostic boundary.
   successCriteria:
     - QA bus messages can carry a toolCalls array.
-    - Readback preserves the tool name while redacting sensitive argument values.
+    - Readback preserves synthetic arguments; debug output masks the token and retains the command.
     - QA bus search can locate the message by tool name.
   docsRefs:
     - contributing/help/testing.md
     - qa/scenarios/index.yaml
   codeRefs:
     - extensions/qa-lab/src/bus-state.ts
+    - extensions/qa-lab/src/gateway-log-redaction.ts
     - extensions/qa-lab/src/bus-queries.ts
     - extensions/qa-lab/runtime-api.ts
   execution:
     kind: flow
-    summary: Add a synthetic tool-backed bus message and verify sanitized trace assertions.
+    summary: Check synthetic bus arguments, diagnostic redaction and tool search.
     config:
       expectedToolName: exec
-      expectedRedaction: "[redacted]"
+      fixtureToken: qa-secret-token
       searchQuery: exec
 
 flow:
   steps:
-    - name: preserves searchable sanitized tool-call traces
+    - name: keeps tool traces searchable and masks diagnostic tokens
       actions:
         - call: reset
         - call: state.addOutboundMessage
@@ -44,7 +45,8 @@ flow:
                     expr: config.expectedToolName
                   arguments:
                     command: pwd
-                    apiToken: qa-secret-token
+                    apiToken:
+                      expr: config.fixtureToken
         - set: readback
           value:
             expr: "state.readMessage({ messageId: outbound.id })"
@@ -53,9 +55,15 @@ flow:
             message:
               expr: "`expected tool name ${config.expectedToolName}, got ${String(readback.toolCalls?.[0]?.name ?? '')}`"
         - assert:
-            expr: "readback.toolCalls?.[0]?.arguments?.command === config.expectedRedaction && readback.toolCalls?.[0]?.arguments?.apiToken === config.expectedRedaction"
-            message:
-              expr: "`expected redacted tool arguments, got ${JSON.stringify(readback.toolCalls?.[0]?.arguments ?? null)}`"
+            expr: "readback.toolCalls?.[0]?.arguments?.command === 'pwd' && readback.toolCalls?.[0]?.arguments?.apiToken === config.fixtureToken"
+            message: "QA bus did not preserve synthetic tool arguments"
+        - set: diagnostic
+          value:
+            expr: >-
+              (await qaImport('./gateway-log-redaction.js')).redactQaGatewayDebugText(JSON.stringify(readback.toolCalls[0].arguments))
+        - assert:
+            expr: "diagnostic.includes('pwd') && diagnostic.includes('apiToken') && !diagnostic.includes(config.fixtureToken)"
+            message: "QA debug output must preserve the command and mask the token"
         - set: searchMatches
           value:
             expr: "state.searchMessages({ query: config.searchQuery })"
@@ -63,4 +71,4 @@ flow:
             expr: "searchMatches.some((message) => message.id === outbound.id)"
             message:
               expr: "`expected search query ${config.searchQuery} to find ${outbound.id}, got ${JSON.stringify(searchMatches.map((message) => message.id))}`"
-      detailsExpr: "`${readback.toolCalls?.[0]?.name}:${String(readback.toolCalls?.[0]?.arguments?.command ?? '')}`"
+      detailsExpr: "`${config.expectedToolName}: verified search and diagnostic redaction`"

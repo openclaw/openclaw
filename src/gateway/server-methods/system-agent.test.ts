@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import * as embedded from "../../agents/embedded-agent.js";
-import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import type { SandboxContext } from "../../agents/sandbox/types.js";
+import {
+  installSessionPlacementAdmissionProvider,
+  type SessionPlacementAdmissionProvider,
+  type SessionPlacementSandboxParams,
+} from "../../agents/session-placement-admission.js";
 import { applyWizardMetadata } from "../../commands/onboard-helpers.js";
 import * as configModule from "../../config/config.js";
 import {
@@ -22,6 +28,7 @@ import type { ActivateSetupInferenceParams } from "../../system-agent/setup-infe
 import * as workerConversation from "../../system-agent/worker-conversation.js";
 import type { SystemAgentWorkerRunTarget } from "../../system-agent/worker-session.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
+import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { withGatewayWorkerSessionAdmission } from "../server-worker-placement-dispatch-admission.js";
 import { createRequiredWorkerSessionPreparation } from "../server-worker-required-profile.js";
 import { resolveWorkerTurnTranscriptTarget } from "../worker-environments/worker-turn-transcript-target.js";
@@ -163,13 +170,9 @@ describe("openclaw.setup", () => {
   });
 
   it("returns a retryable busy error while another activation is running", async () => {
-    const firstStarted = createDeferred();
-    const releaseFirst = createDeferred();
-    const first = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      firstStarted.resolve();
-      await releaseFirst.promise;
-    });
-    await firstStarted.promise;
+    const firstStartedGate = createEnteredGate();
+    const first = setupAdmission.runExclusiveSystemAgentSetupActivation(firstStartedGate.wait);
+    await firstStartedGate.entered;
 
     try {
       const { calls, respond } = makeRespond();
@@ -191,7 +194,7 @@ describe("openclaw.setup", () => {
         },
       ]);
     } finally {
-      releaseFirst.resolve();
+      firstStartedGate.release();
       await first;
     }
   });
@@ -204,13 +207,9 @@ describe("openclaw.setup", () => {
     ],
     ["openclaw.setup.prepare.start" as const, { sessionId: "busy-prepare", authChoice: "ollama" }],
   ])("rejects %s before creating a wizard session when setup is busy", async (method, params) => {
-    const ownerStarted = createDeferred();
-    const releaseOwner = createDeferred();
-    const owner = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      ownerStarted.resolve();
-      await releaseOwner.promise;
-    });
-    await ownerStarted.promise;
+    const ownerStartedGate = createEnteredGate();
+    const owner = setupAdmission.runExclusiveSystemAgentSetupActivation(ownerStartedGate.wait);
+    await ownerStartedGate.entered;
     const { wizardSessions, context } = makeWizardContext();
 
     try {
@@ -231,7 +230,7 @@ describe("openclaw.setup", () => {
       ]);
       expect(wizardSessions.size).toBe(0);
     } finally {
-      releaseOwner.resolve();
+      ownerStartedGate.release();
       await owner;
     }
   });
@@ -257,14 +256,11 @@ describe("openclaw.chat", () => {
 
     const call = await callChat(makeContext(sessions), { sessionId: "s1" });
 
-    expect(call).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message: "OpenClaw requires working inference: no configured model",
-        details: {
-          code: "system_agent_inference_unavailable",
-        },
+    expectRpcFailure(call, {
+      code: "UNAVAILABLE",
+      message: "OpenClaw requires working inference: no configured model",
+      details: {
+        code: "system_agent_inference_unavailable",
       },
     });
     expect(sessions.size).toBe(0);
@@ -282,7 +278,7 @@ describe("openclaw.chat", () => {
       cloudWorkers: {
         requiredProfile: "dedicated",
         profiles: {
-          dedicated: { provider: "device", settings: { device: "first", inference: "worker" } },
+          dedicated: { provider: "device", settings: { device: "first" } },
         },
       },
     });
@@ -303,9 +299,9 @@ describe("openclaw.chat", () => {
       },
     );
 
-    expect(await callChat(context, { sessionId: "caller-chosen" })).toMatchObject({
-      ok: false,
-      error: { code: "UNAVAILABLE", details: { code: "system_agent_inference_unavailable" } },
+    expectRpcFailure(await callChat(context, { sessionId: "caller-chosen" }), {
+      code: "UNAVAILABLE",
+      details: { code: "system_agent_inference_unavailable" },
     });
     const target = expectDefined(captured, "probe target");
     expect(target.target.sessionKey).not.toContain("caller-chosen");
@@ -316,11 +312,11 @@ describe("openclaw.chat", () => {
     expect(sessions.size).toBe(0);
   });
 
-  it("returns an admitted worker answer and detects a device change on the next turn", async () => {
+  it("answers from a Gateway turn on the required node sandbox and detects a device change on the next turn", async () => {
     const sessions = new Map<string, SystemAgentChatSession>();
     const context = makeContext(sessions);
     context.getSessionEventSubscriberConnIds = () => new Set();
-    const settings = { device: "first", inference: "worker" };
+    const settings = { device: "first" };
     context.getRuntimeConfig = () => ({
       agents: { defaults: { model: "openai/fixture" } },
       cloudWorkers: {
@@ -330,21 +326,29 @@ describe("openclaw.chat", () => {
     });
     vi.stubEnv("OPENCLAW_STATE_DIR", systemAgentTempDirs.make("openclaw-worker-chat-"));
     vi.spyOn(configModule, "getRuntimeConfig").mockImplementation(context.getRuntimeConfig);
-    const releasePlacement = installSessionPlacementAdmissionProvider({
-      withRequiredSession: createRequiredWorkerSessionPreparation({
-        getConfig: context.getRuntimeConfig,
-        dispatch: {
-          ensurePlacement: async ({ assertCurrent }) => {
-            assertCurrent();
-            return { assertCurrent, release() {} };
+    const nodeSandbox = { backendId: "node" } as SandboxContext;
+    const prepareSandbox = vi.fn(async (_params: SessionPlacementSandboxParams) => ({
+      sandbox: nodeSandbox,
+      assertCurrent() {},
+      [Symbol.dispose]() {},
+    }));
+    const provider: SessionPlacementAdmissionProvider & { prepareSandbox: typeof prepareSandbox } =
+      {
+        withRequiredSession: createRequiredWorkerSessionPreparation({
+          getConfig: context.getRuntimeConfig,
+          dispatch: {
+            ensurePlacement: async ({ assertCurrent }) => {
+              assertCurrent();
+              return { assertCurrent, release() {} };
+            },
           },
-        },
-      }),
-      usesWorkerInference: async () => true,
-      executeTurn: vi.fn(),
-      executeLocalTurn: vi.fn(),
-      assertCompactionSuccessorAllowed: vi.fn(),
-    });
+        }),
+        prepareSandbox,
+        executeTurn: vi.fn(),
+        executeLocalTurn: vi.fn(),
+        assertCompactionSuccessorAllowed: vi.fn(),
+      };
+    const releasePlacement = installSessionPlacementAdmissionProvider(provider);
     const reply = { meta: { durationMs: 1, finalAssistantVisibleText: "worker reply" } };
     const ask = vi.spyOn(embedded, "runEmbeddedAgent").mockResolvedValue(reply);
     const chat = (message?: string) => callChat(context, { sessionId: "direct", message });
@@ -362,16 +366,20 @@ describe("openclaw.chat", () => {
       await entered.promise;
       settings.device = "second";
       finish.resolve();
-      expect(await pending).toMatchObject({
-        ok: true,
-        payload: { reply: "worker reply" },
-      });
+      expectRpcSuccess(await pending, { reply: "worker reply" });
       expect(ask.mock.calls[0]![0].sessionTarget).toEqual(ask.mock.calls[1]![0].sessionTarget);
-      expect(await chat("Continue")).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", details: { code: "system_agent_session_invalidated" } },
+      expectRpcFailure(await chat("Continue"), {
+        code: "UNAVAILABLE",
+        details: { code: "system_agent_session_invalidated" },
       });
       expect(ask).toHaveBeenCalledTimes(2);
+      // Each answer is a Gateway-run turn with Gateway inference, gated on the required node
+      // being this session's sandbox.
+      expect(ask.mock.calls.every(([turn]) => !("inference" in turn))).toBe(true);
+      expect(prepareSandbox).toHaveBeenCalledTimes(2);
+      expect(prepareSandbox.mock.calls[0]![0]).toMatchObject({
+        sessionId: ask.mock.calls[0]![0].sessionId,
+      });
       expect(sessions.size).toBe(0);
     } finally {
       releasePlacement();
@@ -808,6 +816,7 @@ describe("openclaw.chat", () => {
           setting: { path: ["accounts", "name.with.dots"], label: "Account" },
         },
       },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -827,7 +836,9 @@ describe("openclaw.chat", () => {
       });
 
       expect(call.ok).toBe(true);
-      expect(handle).toHaveBeenCalledWith("Status please.");
+      expect(handle).toHaveBeenCalledWith("Status please.", {
+        assertCurrent: expect.any(Function),
+      });
     },
   );
 
@@ -846,6 +857,7 @@ describe("openclaw.chat", () => {
     expect(call.ok).toBe(true);
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings" },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -867,6 +879,7 @@ describe("openclaw.chat", () => {
     });
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings", plugin: { id: "example", name: "Example" } },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -985,13 +998,10 @@ describe("openclaw.chat", () => {
 
     const failed = await callChat(context, { sessionId: "s1", message: "status please" });
 
-    expect(failed).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message: expect.stringContaining("workspace owner openclaw is missing from the roster"),
-        details: { code: "system_agent_session_invalidated" },
-      },
+    expectRpcFailure(failed, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("workspace owner openclaw is missing from the roster"),
+      details: { code: "system_agent_session_invalidated" },
     });
     expect(dispose).toHaveBeenCalledOnce();
     expect(sessions.has("s1")).toBe(false);

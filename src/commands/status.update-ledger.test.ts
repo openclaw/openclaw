@@ -171,8 +171,7 @@ describe("status update ledger evidence", () => {
         expect(rows[0]?.Value).toContain("Last update run failed (post-update-failed)");
         expect(rows[0]?.Value).not.toContain("openclaw update");
       } else {
-        expect(rows[0]?.Value).toContain("(post-update-failed)");
-        expect(rows[0]?.Value).toContain("gateway verification");
+        expect(rows[0]?.Value).not.toContain("(post-update-failed)");
         expect(rows[0]?.Value).toContain(
           "Gateway did not settle; startup phase: waiting for managed service",
         );
@@ -620,4 +619,17 @@ describe("update formatting", () => {
         : `Update available (${cached ? "git behind 2 (cached) · " : ""}npm ${latestVersion}). Run: openclaw update`,
     );
   });
+});
+
+it.each([
+  { error: "TimeoutError: request timed out", expected: "npm latest unknown (check timed out)" },
+  { error: "npm view failed: E503", expected: "npm latest unknown" },
+])("shows a failed release check as $expected", ({ error, expected }) => {
+  const line = formatUpdateOneLiner({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: null, error },
+  });
+  expect(line.endsWith(` · ${expected}`)).toBe(true);
 });

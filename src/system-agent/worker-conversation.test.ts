@@ -1,9 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as embedded from "../agents/embedded-agent.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import {
   installSessionPlacementAdmissionProvider,
+  type PreparedSessionPlacementSandbox,
   type SessionPlacementAdmissionProvider,
+  type SessionPlacementSandboxParams,
 } from "../agents/session-placement-admission.js";
 import * as config from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -35,33 +38,42 @@ const route = {
   agentDir: "/synthetic/agent",
 };
 let dispose: () => void;
-const usesWorkerInference =
-  vi.fn<NonNullable<SessionPlacementAdmissionProvider["usesWorkerInference"]>>();
+const nodeSandbox = { backendId: "node", workspaceDir: "/remote/workspace" } as SandboxContext;
+const released = vi.fn();
+const prepareSandbox = vi.fn(
+  async (_params: SessionPlacementSandboxParams): Promise<PreparedSessionPlacementSandbox> => ({
+    sandbox: nodeSandbox,
+    assertCurrent: () => {},
+    [Symbol.dispose]: released,
+  }),
+);
 beforeEach(() => {
   vi.spyOn(config, "getRuntimeConfig").mockReturnValue(cfg);
   vi.spyOn(selection, "resolveSystemAgentConfiguredRouteFromConfig").mockResolvedValue(route);
   vi.spyOn(embedded, "runEmbeddedAgent").mockResolvedValue({
     meta: { durationMs: 1, finalAssistantVisibleText: "worker reply" },
   });
-  usesWorkerInference.mockResolvedValue(true);
-  dispose = installSessionPlacementAdmissionProvider({
+  const provider: SessionPlacementAdmissionProvider & { prepareSandbox: typeof prepareSandbox } = {
     withRequiredSession: async (identity, run) => {
       expect(identity).toMatchObject(target);
       return await run(() => {});
     },
-    usesWorkerInference,
+    prepareSandbox,
     executeTurn: vi.fn(),
     executeLocalTurn: vi.fn(),
     assertCompactionSuccessorAllowed: vi.fn(),
-  });
+  };
+  dispose = installSessionPlacementAdmissionProvider(provider);
 });
 afterEach(() => {
   dispose();
+  prepareSandbox.mockClear();
+  released.mockClear();
   vi.restoreAllMocks();
 });
 
 it.each([undefined, "How do I update the Gateway?"])(
-  "runs a tool-free worker turn for %s",
+  "runs a tool-free Gateway turn with the required node as its sandbox for %s",
   async (message) => {
     await expect(runSystemAgentWorkerConversation({ worker, message })).resolves.toBe(
       "worker reply",
@@ -79,28 +91,39 @@ it.each([undefined, "How do I update the Gateway?"])(
       allowAuthProfileFallback: false,
     });
     expect(run).not.toHaveProperty("systemAgentTool");
+    expect(run).not.toHaveProperty("inference");
+    expect(prepareSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: target.sessionId, sessionKey: target.sessionKey }),
+    );
+    expect(released).toHaveBeenCalledOnce();
     expect(run.prompt).toContain(message ?? "Welcome the user");
     expect(run.prompt).toContain("cannot inspect the Gateway");
   },
 );
 
-it("rejects Gateway inference and never starts a local turn", async () => {
-  usesWorkerInference.mockResolvedValue(false);
+it("refuses before inference when the required node isn't this session's sandbox", async () => {
+  prepareSandbox.mockResolvedValueOnce({
+    sandbox: null,
+    assertCurrent: () => {},
+    [Symbol.dispose]: released,
+  });
   await expect(runSystemAgentWorkerConversation({ worker })).rejects.toThrow(
-    "worker-local inference",
+    "connected as this session's sandbox",
   );
+  expect(released).toHaveBeenCalledOnce();
   expect(embedded.runEmbeddedAgent).not.toHaveBeenCalled();
 });
 
-it("rejects a pinned Gateway account", async () => {
+it("uses the pinned Gateway account for Gateway inference", async () => {
   vi.mocked(selection.resolveSystemAgentConfiguredRouteFromConfig).mockResolvedValue({
     ...route,
     authProfileId: "selected",
   });
-  await expect(runSystemAgentWorkerConversation({ worker })).rejects.toThrow(
-    "Gateway auth profile",
-  );
-  expect(embedded.runEmbeddedAgent).not.toHaveBeenCalled();
+  await expect(runSystemAgentWorkerConversation({ worker })).resolves.toBe("worker reply");
+  expect(vi.mocked(embedded.runEmbeddedAgent).mock.lastCall?.[0]).toMatchObject({
+    authProfileId: "selected",
+    authProfileIdSource: "user",
+  });
 });
 
 it("uses the configured setup owner when the Gateway has several agents", async () => {

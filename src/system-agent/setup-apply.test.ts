@@ -483,6 +483,19 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     expect(mocks.waitForGatewayReachable).not.toHaveBeenCalled();
   });
 
+  it("points a container-blocked service install at the foreground gateway", async () => {
+    const gateway = { status: "skipped", reason: "container-host" } as const;
+    mocks.ensureGatewayService.mockResolvedValueOnce({ gateway });
+    const result = await apply({ surface: "cli" });
+
+    expect(result.gateway).toEqual(gateway);
+    expect(result.lines).toContain(
+      "Gateway: service installation skipped. Run `openclaw gateway run` to start it in the foreground.",
+    );
+    expect(result.lines.join("\n")).not.toContain("start gateway");
+    expect(mocks.waitForGatewayReachable).not.toHaveBeenCalled();
+  });
+
   it.each(["linux", "win32"] as const)(
     "uses the %s readiness budget after service installation",
     async (platform) => {

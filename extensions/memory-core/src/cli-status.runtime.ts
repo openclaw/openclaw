@@ -77,7 +77,14 @@ function formatMemoryIndexIdentityWarning(
   return {
     reason: `${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code})`,
     fix: `Run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
-    paused: diagnostic.owner === "configuration" ? "paused until memory is rebuilt" : "paused",
+    paused:
+      diagnostic.status === "mismatched" &&
+      diagnostic.owner === "configuration" &&
+      diagnostic.scopeOnly === true
+        ? "the Gateway searches notes already indexed in the current folders while it rebuilds"
+        : diagnostic.owner === "configuration"
+          ? "paused until memory is rebuilt"
+          : "paused",
   };
 }
 async function runSelectedMemoryProviderStatus(
@@ -119,9 +126,16 @@ async function runSelectedMemoryProviderStatus(
 export async function runMemoryStatus(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal = getAsyncWorkSignal(),
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   setVerbose(Boolean(opts.verbose));
   const runtimeConfig = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
+  if (signal?.aborted) {
+    return;
+  }
   const slotOwner = resolveForeignMemorySlotOwner(runtimeConfig);
   if (slotOwner) {
     await runSelectedMemoryProviderStatus(opts, runtimeConfig, slotOwner);
@@ -137,11 +151,11 @@ export async function runMemoryStatus(
     indexError?: string;
     scan?: MemorySourceScan;
   }> = [];
-  const signal = getAsyncWorkSignal();
   const cfg = await withMemoryCommand({
     commandName: "memory status",
     options: opts,
     allAgents: true,
+    signal,
     purpose: opts.index ? "cli" : "status",
     inspectSources: true,
     ...hostOptions,
@@ -150,6 +164,7 @@ export async function runMemoryStatus(
       let indexError: string | undefined;
       const syncFn = manager.sync ? manager.sync.bind(manager) : undefined;
       if (deep) {
+        signal?.throwIfAborted();
         const initialStatus = await readMemorySearchManagerStatus(manager);
         const hasVectorStoreProbe =
           initialStatus.backend === "builtin" &&
@@ -157,15 +172,18 @@ export async function runMemoryStatus(
         await withProgress(
           { label: "Checking memory…", total: hasVectorStoreProbe ? 3 : 2 },
           async (progress) => {
+            signal?.throwIfAborted();
             progress.setLabel(hasVectorStoreProbe ? "Checking vector store…" : "Checking vectors…");
             if (hasVectorStoreProbe) {
               await manager.probeVectorStoreAvailability?.();
             } else {
               await manager.probeVectorAvailability();
             }
+            signal?.throwIfAborted();
             progress.tick();
             progress.setLabel("Checking embeddings…");
             embeddingProbe = await manager.probeEmbeddingAvailability();
+            signal?.throwIfAborted();
             progress.tick();
             if (hasVectorStoreProbe) {
               progress.setLabel("Checking semantic vectors…");
@@ -178,6 +196,7 @@ export async function runMemoryStatus(
           await syncMemoryWithProgress({
             sync: syncFn,
             options: opts,
+            signal,
             onError: (err) => {
               indexError = formatErrorMessage(err);
             },
@@ -186,6 +205,7 @@ export async function runMemoryStatus(
           defaultRuntime.log("Memory backend does not support manual reindex.");
         }
       }
+      signal?.throwIfAborted();
       const status = await readMemorySearchManagerStatus(manager);
       if (opts.index && syncFn) {
         indexError ??= status.lastSyncError;

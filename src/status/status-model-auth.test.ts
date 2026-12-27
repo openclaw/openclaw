@@ -10,6 +10,7 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { buildStatusMessage, statusModelRefs } from "./status-message.test-support.js";
 import { createStatusModelResolver } from "./status-model-auth.js";
 
@@ -133,10 +134,7 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_API_KEY", undefined);
   vi.spyOn(openaiRoutes, "resolveOpenAIModelRoutes").mockReturnValue(dualRoutes);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   ["api_key", undefined, "api-key (codex)", "https://api.openai.com/v1"],

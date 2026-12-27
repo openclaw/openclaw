@@ -18,4 +18,3 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
 ];
 
 export { planRetiredMemoryState } from "./src/migration/doctor-dreaming-state.js";
-export { reportReview } from "./src/migration/doctor-memory-reports.js";

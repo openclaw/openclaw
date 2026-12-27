@@ -57,6 +57,8 @@ import {
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
+import { confirmPatchMime } from "./patch-media.js";
+import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
 import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
 
@@ -80,6 +82,7 @@ type WebMediaOptions = {
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   requestInit?: RequestInit;
   readIdleTimeoutMs?: number;
+  bodyTimeoutMs?: number;
   trustExplicitProxyDns?: boolean;
   workspaceDir?: string;
   localRoots?: readonly string[] | "any";
@@ -522,6 +525,7 @@ async function loadWebMediaInternal(
     fetchImpl,
     requestInit,
     readIdleTimeoutMs,
+    bodyTimeoutMs,
     trustExplicitProxyDns,
     workspaceDir,
     localRoots,
@@ -599,6 +603,10 @@ async function loadWebMediaInternal(
       fetchImpl,
       requestInit,
       readIdleTimeoutMs,
+      // The web-media loader keeps no built-in whole-download bound so channel
+      // sends and SDK plugins preserve their transfer contract; interactive tool
+      // callers opt in by passing bodyTimeoutMs (DEFAULT_MEDIA_TOTAL_TIMEOUT_MS).
+      bodyTimeoutMs,
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,
@@ -691,9 +699,11 @@ async function loadWebMediaInternal(
       throw err;
     }
   }
+  recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
   const sniffedMime = validateHostReadMedia ? await detectMime({ buffer: data }) : undefined;
-  const mime = await detectMime({ buffer: data, filePath: mediaUrl });
+  const mime =
+    (await detectMime({ buffer: data, filePath: mediaUrl })) ?? confirmPatchMime(mediaUrl, data);
   const kind = kindFromMime(mime);
   if (validateHostReadMedia) {
     assertHostReadMediaAllowed({

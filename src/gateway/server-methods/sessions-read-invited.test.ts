@@ -18,6 +18,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import * as transcriptPreview from "../session-transcript-preview.js";
@@ -25,6 +26,7 @@ import { chatHistoryHandlers } from "./chat-history-handler.js";
 import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { progressCardHandlers } from "./progress-card.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
 import type { RespondFn } from "./types.js";
 
@@ -50,18 +52,11 @@ async function withInvitedRead(
 async function readFixture(invitation: boolean) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.sessions.read"],
-            sessions: { others: "invited" },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const owner = ensureProfileForEmail("read-owner@invited.test");
@@ -311,11 +306,9 @@ it("progressCard.get finishes an admitted invited read after revocation", async 
     };
     const member = dispatch();
     await member.pending;
-    expect(member.respond).toHaveBeenCalledWith(
-      true,
-      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
-      undefined,
-    );
+    expectRpcResult(member.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
     const hidden = {
       error: { code: "INVALID_REQUEST", message: expect.stringContaining("not found") },
     };
@@ -342,11 +335,9 @@ it("progressCard.get finishes an admitted invited read after revocation", async 
       enteredGate.release();
       await request.pending;
     }
-    expect(request.respond).toHaveBeenCalledWith(
-      true,
-      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
-      undefined,
-    );
+    expectRpcResult(request.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
     const next = dispatch();
     await expect(next.pending).rejects.toMatchObject(hidden);
     expect(next.respond).not.toHaveBeenCalled();

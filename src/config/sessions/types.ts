@@ -315,6 +315,7 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
+    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
@@ -559,7 +560,10 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     sourceRunId?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+    memoryImport?: {
+      kind: "memory";
+      sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
+    };
     operatorSource?: QueuedOperatorRecoverySource;
     scope?: string;
   };

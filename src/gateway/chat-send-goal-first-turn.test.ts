@@ -14,16 +14,15 @@ import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
-import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 it("starts goals in new, completed-turn, and interrupted sessions without losing history", async ({
   signal,
 }) => {
-  const state = await createOpenClawTestState({
-    label: "chat-send-goal-first-turn",
-    env: createPluginEnabledGatewayTestEnv(),
-  });
+  const state = await createOpenClawTestState(
+    kernelGatewayTestStateOptions("chat-send-goal-first-turn"),
+  );
   const providerStarted = createDeferred();
   const requests: string[] = [];
   const endpoint = createServer((request, response) => {
@@ -66,6 +65,11 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
           workspace: state.workspaceDir,
           skipBootstrap: true,
           model: { primary: model.modelRef, fallbacks: [] },
+          models: {
+            [model.modelRef]: {
+              params: { transport: "sse", openaiWsWarmup: false },
+            },
+          },
         },
       },
       models: {
@@ -74,6 +78,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
         providers: { [model.providerId]: { ...model.config, agentRuntime: { id: "openclaw" } } },
       },
       hooks: { enabled: false },
+      plugins: { enabled: false },
     } satisfies OpenClawConfig;
     await state.writeConfig(cfg);
     const { client, server } = await startGatewayWithClient({

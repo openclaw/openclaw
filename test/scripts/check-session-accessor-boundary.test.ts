@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
+  compareSessionAccessorDebt,
   collectSessionAccessorSyntaxFacts,
   collectSessionAccessorFindings,
   findEmbeddedAgentSessionTargetViolations,
@@ -11,6 +12,7 @@ import {
   findSessionAccessorBoundaryViolations,
   findSessionAccessorWriteBoundaryViolations,
   findSessionStoreRuntimeFileBackedCompatExportViolations,
+  formatSessionAccessorDebtImprovements,
 } from "../../scripts/check-session-accessor-boundary.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -27,6 +29,14 @@ function parseFixture(content: string) {
   ] as const;
 }
 const issue = (line: number, reason: string) => ({ line, reason });
+const counts = (
+  sessionAccessorRead: Record<string, number>,
+  sessionAccessorWrite?: Record<string, number>,
+) => ({
+  sessionAccessorRead,
+  ...(sessionAccessorWrite === undefined ? {} : { sessionAccessorWrite }),
+});
+
 type ViolationFinder = typeof findSessionAccessorBoundaryViolations;
 function check(
   find: ViolationFinder,
@@ -206,13 +216,50 @@ describe("session accessor guards", () => {
   });
 });
 
+describe("session accessor debt ratchet", () => {
+  it("flags unmigrated files whose legacy call-site count exceeds the baseline", () => {
+    expect(
+      compareSessionAccessorDebt(
+        counts({ "src/a.ts": 3, "src/unchanged.ts": 1 }, { "src/new.ts": 1 }),
+        counts({ "src/a.ts": 2, "src/unchanged.ts": 1 }, {}),
+      ),
+    ).toEqual({
+      regressions: [
+        { concern: "sessionAccessorRead", path: "src/a.ts", currentCount: 3, baselineCount: 2 },
+        { concern: "sessionAccessorWrite", path: "src/new.ts", currentCount: 1, baselineCount: 0 },
+      ],
+      improvements: [],
+    });
+  });
+
+  it("fails with a regen instruction when counts drop below the baseline", () => {
+    const debt = compareSessionAccessorDebt(
+      counts({ "src/a.ts": 1 }),
+      counts({ "src/a.ts": 2, "src/gone.ts": 3 }),
+    );
+    expect(debt).toEqual({
+      regressions: [],
+      improvements: [
+        { concern: "sessionAccessorRead", path: "src/a.ts", currentCount: 1, baselineCount: 2 },
+        { concern: "sessionAccessorRead", path: "src/gone.ts", currentCount: 0, baselineCount: 3 },
+      ],
+    });
+    expect(formatSessionAccessorDebtImprovements(debt.improvements)).toEqual([
+      "Legacy session accessor debt dropped below scripts/lib/session-accessor-debt-baseline.json:",
+      "- src/a.ts [sessionAccessorRead]: 1 legacy call site(s), stale baseline allows 2",
+      "- src/gone.ts [sessionAccessorRead]: 0 legacy call site(s), stale baseline allows 3",
+      "Run `pnpm lint:tmp:session-accessor-boundary:gen` to ratchet the baseline down and commit it.",
+    ]);
+  });
+});
+
 describe("session accessor scan", () => {
-  it("enforces every boundary family only at its registered paths", async () => {
+  it("enforces every retained family and ratchets only unmigrated source", async () => {
     const root = tempDirs.make("session-accessor-scan-");
     const fixtures = [
       [
         "src/commands/health.ts",
-        String.raw`resolveSessionStoreEntry\u0043ore(store);`,
+        "resolveSessionStoreEntryCore(store);",
         'calls legacy session store reader "resolveSessionStoreEntryCore"',
       ],
       [
@@ -276,11 +323,24 @@ describe("session accessor scan", () => {
       line: 1,
       reason: 'calls legacy session store writer "updateSessionStoreEntry"',
     });
-    expect(red).toHaveLength(expected.length);
-    expect(red).toEqual(expect.arrayContaining(expected));
+    expect(red.violations).toEqual(expected);
+    expect(red.counts).toEqual({
+      embeddedAgentSessionTarget: {},
+      memoryHostSessionCorpus: {},
+      sessionAccessorRead: { "src/agents/escaped.ts": 1 },
+      sessionAccessorWrite: { "src/agents/future.ts": 1 },
+      sessionLifecycleCleanup: {},
+      transcriptWriter: {},
+    });
     for (const [file] of fixtures) {
       await write(file, "export {};\n");
     }
-    expect(await collectSessionAccessorFindings(root)).toEqual([]);
+    await write("src/agents/future.ts", "patchSessionEntry(params);");
+    await write("src/agents/escaped.ts", "export {};\n");
+    const green = await collectSessionAccessorFindings(root);
+    expect(green.violations).toEqual([]);
+    expect(Object.values(green.counts).every((files) => Object.keys(files).length === 0)).toBe(
+      true,
+    );
   });
 });

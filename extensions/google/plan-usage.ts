@@ -32,7 +32,9 @@ export async function fetchGooglePlanUsage(
     if (!response.ok) {
       await response.body?.cancel();
       log.debug(`Allowance check returned HTTP ${response.status}`);
-      return snapshot;
+      return ctx.requiredAuthProfileId
+        ? { ...snapshot, error: `HTTP ${response.status}` }
+        : snapshot;
     }
     const data = await readProviderJsonResponse<unknown>(response, "google-plan-usage");
     if (
@@ -71,6 +73,9 @@ export async function fetchGooglePlanUsage(
     }
   } catch {
     log.debug("Allowance check unavailable");
+    if (ctx.requiredAuthProfileId) {
+      snapshot.error = "Allowance check unavailable";
+    }
   }
   return snapshot;
 }

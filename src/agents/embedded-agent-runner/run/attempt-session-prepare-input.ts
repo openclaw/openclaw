@@ -51,6 +51,7 @@ export type EmbeddedAttemptSessionBoundaryInput = {
   getUserTranscriptContexts: () => LlmBoundaryOptions["userTranscriptContexts"];
   isRawModelRun: boolean;
   preparedUserTurnMessage: PersistedUserTurnMessage | undefined;
+  recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
   sessionManager: ReturnType<typeof guardSessionManager>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 };

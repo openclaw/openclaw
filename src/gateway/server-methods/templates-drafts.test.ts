@@ -225,6 +225,7 @@ async function publicationFixture(name = "@maker/research-brief") {
     attemptStatus: "pending_checks",
     attemptName: name,
     reads: 0,
+    unavailable: false,
     dropUploadResponse: false,
     postRevoke: false,
   };
@@ -236,6 +237,12 @@ async function publicationFixture(name = "@maker/research-brief") {
     }
     expect(request.headers.get("Authorization")).toBe("Bearer fixture-personal-token");
     if (request.url.endsWith("/whoami")) {
+      if (registry.unavailable) {
+        return new Response("Service unavailable", {
+          status: 503,
+          headers: { "Retry-After": "120" },
+        });
+      }
       if (identity.revoke) {
         connections.delete("draft-author");
       }
@@ -714,6 +721,23 @@ Research public sources.
       retryable: false,
       details: { templatePublication: { effect: "unconfirmed", code: "human_required" } },
     });
+    expect(fixture.posts).toBe(1);
+  });
+
+  it("allows a retry when ClawHub is unreachable before upload", async () => {
+    const fixture = await publicationFixture();
+    const review = await fixture.review();
+    fixture.registry.unavailable = true;
+    const result = await fixture.publish(review.reviewToken);
+    expect(fixture.posts).toBe(0);
+    expect(result[2]).toMatchObject({
+      retryable: true,
+      details: { templatePublication: { effect: "none" } },
+      message: expect.stringContaining("ClawHub"),
+    });
+
+    fixture.registry.unavailable = false;
+    expect((await fixture.publish(review.reviewToken))[0]).toBe(true);
     expect(fixture.posts).toBe(1);
   });
 
