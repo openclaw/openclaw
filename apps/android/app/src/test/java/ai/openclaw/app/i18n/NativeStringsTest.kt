@@ -58,7 +58,6 @@ class NativeStringsTest {
     ConfigurationCompat.setLocales(configuration, LocaleListCompat.forLanguageTags("fr"))
     NativeStringResources.setConfigurationLocales(configuration)
 
-    assertEquals("Mikrofon aus", nativeString("Mic off", language = "de"))
     assertEquals("Micro désactivé", nativeString("Mic off"))
 
     ConfigurationCompat.setLocales(configuration, LocaleListCompat.forLanguageTags("de"))

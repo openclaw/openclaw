@@ -1,6 +1,8 @@
 package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearProxyCapability
+import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -232,6 +234,30 @@ class WearSessionScopeTest {
     assertTrue(updated.controlBusy)
     assertEquals("phone-b", updated.phoneNodeId)
     assertEquals("agent-b", updated.activeAgentId)
+  }
+
+  @Test
+  fun gatewayToggleRestoresLiveGuidanceOnlyAfterTheOriginalRosterReturns() {
+    val chat = WearSession(key = "main", title = "Main", updatedAt = null, hasActiveRun = false, phoneNodeId = "phone-a", gatewayRoute = "gateway-a")
+    val refusal = WearRealtimeTalkSnapshot(status = WearRealtimeTalkStatus.ERROR, statusText = "Stop Talk on your phone.")
+    val active = WearUiState(connected = true, selectedSession = chat, phoneNodeId = chat.phoneNodeId, realtimeTalk = refusal, talkStartFailed = true)
+    val status =
+      WearProxyStatus(
+        connected = false,
+        activeAgentId = null,
+        activeSessionKey = null,
+        selectedModelRef = null,
+        capabilities = setOf(WearProxyCapability.GatewayControls),
+        eventSequence = null,
+        phoneNodeId = chat.phoneNodeId,
+      )
+    val off = applyWearGatewayControlStatus(active, status, enabled = false)
+    assertFalse(off.talkStartFailed)
+    assertEquals(WearRealtimeTalkSnapshot(), off.realtimeTalk)
+    val on = applyWearGatewayControlStatus(off, status.copy(connected = true), enabled = true)
+    assertFalse(on.talkStartFailed)
+    assertEquals(refusal, on.retainTalkStartFor(chat, chat.phoneNodeId).realtimeTalk)
+    assertEquals(WearRealtimeTalkSnapshot(), on.retainTalkStartFor(chat.copy(gatewayRoute = "gateway-b"), chat.phoneNodeId).realtimeTalk)
   }
 
   @Test

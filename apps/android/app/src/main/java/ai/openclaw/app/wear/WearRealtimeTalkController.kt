@@ -2,6 +2,8 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.TalkSessionCloseDisposition
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.parseJsonParamsObject
 import ai.openclaw.app.voice.RealtimeAgentConsult
@@ -23,15 +25,19 @@ import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -134,7 +140,7 @@ internal class WearRealtimeTalkController(
     owner: WearRealtimeAttemptOwner,
     sessionKey: String,
     language: String?,
-    watchLanguage: String? = null,
+    lease: GatewaySession.RequestLease? = null,
     onSessionActivated: () -> Unit = {},
   ): Boolean =
     lifecycleMutex.withLock {
@@ -171,11 +177,14 @@ internal class WearRealtimeTalkController(
           activeOwner != owner ||
           ownerSessionKey != sessionKey
 
+      val caller = currentCoroutineContext().job
       val payload =
         try {
           requestPhoneRealtimeSessionWithLanguageFallback(language) { requestedLanguage ->
-            requestGateway(
-              "talk.session.create",
+            caller.ensureActive()
+            createRelay(
+              lease,
+              caller,
               buildJsonObject {
                 put("sessionKey", JsonPrimitive(sessionKey))
                 put("mode", JsonPrimitive("realtime"))
@@ -183,7 +192,6 @@ internal class WearRealtimeTalkController(
                 put("brain", JsonPrimitive("agent-consult"))
                 if (requestedLanguage != null) put("language", JsonPrimitive(requestedLanguage))
               }.toString(),
-              SESSION_CREATE_TIMEOUT_MILLIS,
             )
           }
         } catch (err: Throwable) {
@@ -194,30 +202,23 @@ internal class WearRealtimeTalkController(
               val requiresProvider =
                 rejection?.code == "UNAVAILABLE" &&
                   (reason == "No realtime voice provider registered" || MISSING_PROVIDER.matches(reason))
-              val recovery = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.", language = watchLanguage) else null
+              val recovery = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.") else null
               fail(
                 err.message ?: "Unable to start Real-Time Talk",
                 expectedOwner = owner,
                 statusText = recovery.orEmpty(),
               )
-              if (recovery != null) throw WearProxyGatewayException("action_rejected", recovery)
+              if (recovery != null) throw WearProxyGatewayException("talk_provider_missing", recovery)
             }
           }
           return@withLock false
         }
-      val root = parseJsonParamsObject(payload)
-      val createdSessionId =
-        root
-          ?.get("relaySessionId")
-          .asStringOrNull()
-          ?: root
-            ?.get("sessionId")
-            .asStringOrNull()
+      val createdSessionId = relayId(payload)
       // The state lock makes activation linearizable with abort(): either Talk commits first and
       // abort tears it down, or abort wins and the late relay is closed without resurrection.
       val activated =
         synchronized(lifecycleStateLock) {
-          if (startIsStale()) {
+          if (!caller.isActive || lease?.isCurrent() == false || startIsStale()) {
             if (activeOwner == owner) resetLocked()
             false
           } else if (createdSessionId.isNullOrBlank()) {
@@ -241,8 +242,10 @@ internal class WearRealtimeTalkController(
         }
       if (!activated) {
         if (!createdSessionId.isNullOrBlank()) {
-          runCatching {
-            closeGatewaySession(createdSessionId)
+          if (lease == null) {
+            runCatching { closeGatewaySession(createdSessionId) }
+          } else {
+            scope.launch { runCatching { lease.closeTalkSession(createdSessionId, TalkSessionCloseDisposition.Abort) } }
           }
         }
         return@withLock false
@@ -250,6 +253,42 @@ internal class WearRealtimeTalkController(
       onSessionActivated()
       true
     }
+
+  private fun relayId(payload: String): String? {
+    val root = parseJsonParamsObject(payload)
+    return root?.get("relaySessionId").asStringOrNull() ?: root?.get("sessionId").asStringOrNull()
+  }
+
+  private suspend fun createRelay(
+    lease: GatewaySession.RequestLease?,
+    caller: Job,
+    params: String,
+  ): String {
+    if (lease == null) return requestGateway("talk.session.create", params, SESSION_CREATE_TIMEOUT_MILLIS)
+    val reply =
+      scope.async(start = CoroutineStart.UNDISPATCHED) {
+        val transport = coroutineContext.job
+        val cancelUnsent = caller.invokeOnCompletion { transport.cancel() }
+        runCatching {
+          lease.request("talk.session.create", params, SESSION_CREATE_TIMEOUT_MILLIS) { enqueue ->
+            cancelUnsent.dispose()
+            caller.ensureActive()
+            enqueue()
+          }
+        }.also { cancelUnsent.dispose() }
+      }
+    return try {
+      reply.await().getOrThrow()
+    } catch (err: CancellationException) {
+      scope.launch {
+        runCatching {
+          val id = relayId(reply.await().getOrThrow())
+          if (!id.isNullOrBlank()) lease.closeTalkSession(id, TalkSessionCloseDisposition.Abort)
+        }
+      }
+      throw err
+    }
+  }
 
   suspend fun stop(
     nodeId: String? = null,

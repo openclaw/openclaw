@@ -121,6 +121,17 @@ class WearTalkStartLifecycleTest {
   fun refusedStartKeepsThePhoneRecoveryVisibleWithoutStartingCapture() = assertRefusedStart("action_rejected", "Stop Talk on your phone.", "Stop Talk on your phone.")
 
   @Test
+  @Config(qualifiers = "zh-rTW")
+  fun phoneTalkRefusalUsesTheWatchLocale() = assertRefusedStart("talk_phone_active", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_phone_active))
+
+  @Test
+  @Config(qualifiers = "zh-rCN")
+  fun missingProviderUsesTheWatchLocale() = assertRefusedStart("talk_provider_missing", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_provider_missing))
+
+  @Test
+  fun slowGatewayUsesTheWatchLocale() = assertRefusedStart("talk_start_timeout", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout))
+
+  @Test
   fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
 
   @Test

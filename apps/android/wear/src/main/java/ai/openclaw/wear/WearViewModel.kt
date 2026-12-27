@@ -282,6 +282,15 @@ private fun WearUiState.withoutSessionRoster(): WearUiState =
     sessionToRestore = selectedSession ?: sessionToRestore,
   )
 
+private fun WearUiState.disconnected(): WearUiState =
+  withoutSessionRoster().clearReplyState().copy(
+    realtimeTalk = WearRealtimeTalkSnapshot(),
+    talkStartToRestore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null },
+    talkStartFailed = false,
+    talkBusy = false,
+    talkStopping = false,
+  )
+
 private fun WearUiState.clearConversationContext(): WearUiState =
   clearReplyState().clearSessionSearch().copy(
     realtimeTalk = WearRealtimeTalkSnapshot(),
@@ -787,6 +796,9 @@ internal class WearViewModel(
           val failure = err.toWearConversationFailure()
           val recovery =
             when (proxy?.code) {
+              "talk_phone_active" -> app.getString(R.string.live_phone_active)
+              "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
+              "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
               "phone_unavailable", "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
               "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
               else -> null
@@ -1937,15 +1949,6 @@ internal class WearViewModel(
     return pendingEvents
   }
 
-  private fun WearUiState.disconnected(): WearUiState =
-    withoutSessionRoster().clearReplyState().copy(
-      realtimeTalk = WearRealtimeTalkSnapshot(),
-      talkStartToRestore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null },
-      talkStartFailed = false,
-      talkBusy = false,
-      talkStopping = false,
-    )
-
   private fun handleConnectionEvent(payload: JsonObject?) {
     cancelLoad()
     val connected = payload.boolean("connected") ?: false
@@ -2413,8 +2416,7 @@ internal fun applyWearGatewayControlStatus(
   status: WearProxyStatus,
   enabled: Boolean,
 ): WearUiState =
-  (if (status.connected) state else state.withoutSessionRoster()).copy(
-    connected = state.connected && status.connected,
+  (if (enabled && status.connected) state else state.disconnected()).copy(
     failure = status.failure,
     phoneNodeId = status.phoneNodeId,
     gatewayRoute = status.gatewayRoute,
@@ -2426,10 +2428,6 @@ internal fun applyWearGatewayControlStatus(
         status.selectedModelRef ?: state.selectedModelRef,
       ),
     proxyCapabilities = status.capabilities,
-    realtimeTalk = if (enabled) state.realtimeTalk else WearRealtimeTalkSnapshot(),
-    talkStartFailed = enabled && state.talkStartFailed,
-    talkStartToRestore = if (enabled) state.talkStartToRestore else null,
-    talkStopping = enabled && state.talkStopping,
   )
 
 internal fun wearSnapshotSourcesMatch(
@@ -2588,7 +2586,7 @@ internal fun Throwable.toWearConversationFailure(): WearConversationFailure =
     "phone_unavailable", "unavailable", "timeout" -> WearConversationFailure.PHONE_UNAVAILABLE
     "unsupported_peer" -> WearConversationFailure.INCOMPATIBLE
     "not_found", "selection_not_found" -> WearConversationFailure.NOT_FOUND
-    "action_rejected", "rejected" -> WearConversationFailure.ACTION_REJECTED
+    "action_rejected", "rejected", "talk_phone_active", "talk_provider_missing", "talk_start_timeout" -> WearConversationFailure.ACTION_REJECTED
     "gateway_changed" -> WearConversationFailure.NOT_FOUND
     else -> WearConversationFailure.INTERNAL_ERROR
   }

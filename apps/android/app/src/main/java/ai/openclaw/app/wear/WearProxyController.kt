@@ -154,7 +154,7 @@ internal class WearProxyController(
           throw WearProxyGatewayException("rejected", "Real-Time Talk is unavailable")
         }
         started
-      } ?: throw WearProxyGatewayException("action_rejected", nativeString("Live timed out. Try again.", language = language))
+      } ?: throw WearProxyGatewayException("talk_start_timeout", nativeString("Live timed out. Try again."))
     return WearRealtimeTalkCodec.encode(snapshot)
   }
 

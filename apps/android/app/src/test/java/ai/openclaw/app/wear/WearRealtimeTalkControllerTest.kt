@@ -2,6 +2,7 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.wear.shared.WearDecodeResult
 import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -296,9 +298,38 @@ class WearRealtimeTalkControllerTest {
       advanceTimeBy(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS)
       assertTrue("phone must reply before the watch gives up", reply.isCompleted)
       val failure = reply.await().error
-      assertEquals("action_rejected", failure?.code)
+      assertEquals("talk_start_timeout", failure?.code)
       assertEquals("Live timed out. Try again.", failure?.message)
       assertFalse(relay.snapshot.value.active)
+    }
+
+  @Test
+  fun canceledStartClosesOnlyTheLateRelayOnItsOriginalConnection() =
+    runTest {
+      val calls = mutableListOf<String>()
+      val lease =
+        GatewaySession.RequestLease("gateway-a") { method, params, timeout, withEnqueue ->
+          withEnqueue { calls += if (method == "talk.session.create") "$method:$timeout" else "$method:$params" }
+          if (method == "talk.session.create") delay(9_000L)
+          """{"relaySessionId":"late"}"""
+        }
+      val controller =
+        testTalkController(
+          requestGateway = { method, _, _ ->
+            calls += "replacement:$method"
+            "{}"
+          },
+        )
+      val owner = testWearRealtimeOwner("watch-a", "attempt-a")
+      val start = async { controller.start(owner, "session-a", "de", lease = lease) { calls += "activated" } }
+      advanceTimeBy(8_000L)
+      start.cancelAndJoin()
+      assertFalse(controller.snapshot.value.active)
+      assertEquals(listOf("talk.session.create:15000"), calls)
+      advanceTimeBy(1_000L)
+      runCurrent()
+      assertEquals(listOf("talk.session.create:15000", """talk.session.close:{"sessionId":"late"}"""), calls)
+      assertFalse(controller.snapshot.value.active)
     }
 
   @Test
@@ -327,7 +358,7 @@ class WearRealtimeTalkControllerTest {
           assertFalse(message, result.getOrThrow())
         } else {
           val refusal = result.exceptionOrNull() as? WearProxyGatewayException
-          assertEquals(message, "action_rejected", refusal?.code)
+          assertEquals(message, "talk_provider_missing", refusal?.code)
           assertEquals(message, expected, refusal?.message)
         }
         assertEquals("attempt-a", controller.snapshot.value.attemptId)

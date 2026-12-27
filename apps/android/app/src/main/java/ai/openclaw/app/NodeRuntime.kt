@@ -1647,7 +1647,9 @@ class NodeRuntime internal constructor(
       readTalkReply = { nodeId, sessionKey, attemptId, entryId, offset, revision ->
         wearRealtimeTalkController.readReply(nodeId, sessionKey, attemptId, entryId, offset, revision)
       },
-      startRealtimeTalk = ::startWearRealtimeTalk,
+      startRealtimeTalk = { nodeId, sessionKey, attemptId, language, scopedAudio ->
+        lease?.let { startWearRealtimeTalk(nodeId, sessionKey, attemptId, language, scopedAudio, it) }
+      },
       stopRealtimeTalk = { nodeId, attemptId ->
         if (stopWearRealtimeTalk(nodeId, attemptId)) wearRealtimeTalkSnapshot.value else null
       },
@@ -2338,10 +2340,11 @@ class NodeRuntime internal constructor(
     attemptId: String,
     language: String?,
     attemptScopedAudio: Boolean,
+    lease: GatewaySession.RequestLease,
   ): WearRealtimeTalkSnapshot? {
     fun phoneAvailable(): Boolean {
       if (talkModeEnabled.value) {
-        throw WearProxyGatewayException("action_rejected", nativeString("Stop Talk on your phone.", language = language))
+        throw WearProxyGatewayException("talk_phone_active", nativeString("Stop Talk on your phone."))
       }
       return !micEnabled.value && !micCooldown.value
     }
@@ -2369,7 +2372,7 @@ class NodeRuntime internal constructor(
                 owner = owner,
                 sessionKey = sessionKey,
                 language = resolvedLanguage,
-                watchLanguage = language,
+                lease = lease,
                 onSessionActivated = onSessionActivated,
               )
             },
