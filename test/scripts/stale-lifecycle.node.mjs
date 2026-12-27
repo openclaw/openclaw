@@ -1610,6 +1610,22 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
     review.body = oldReview + afterPush(first);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    const restoredAt = "2026-10-17T12:00:00Z";
+    h.state.timeline.push({
+      event: "head_ref_force_pushed",
+      actor: bot,
+      created_at: "2026-10-16T00:00:00Z",
+      commit_id: HEAD,
+    });
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    h.state.timeline.push({
+      event: "head_ref_force_pushed",
+      actor: bot,
+      created_at: restoredAt,
+      commit_id: current,
+    });
+    assert.equal((await scan(deadline)).eligibleAt, "2026-10-24T12:00:00.000Z");
+    h.state.timeline.splice(-2);
     const runs = h.state.workflowRuns;
     h.state.workflowRuns = [];
     const pushed = {
@@ -2109,6 +2125,16 @@ describe("Barnacle maintainer handoffs", () => {
     const confirmation = "2026-10-05T10:00:00.000Z";
     review.body = reviewHistory(reviewed) + review.body.replace(reviewed, confirmation);
     assert.deepEqual(await scan(due + DAY), queue);
+    review.body = review.body.replace(
+      "blocked before merge.",
+      "needs real behavior proof before merge.",
+    );
+    assert.deepEqual(await scan(due + DAY), queue);
+    review.body = review.body.replace(
+      "needs real behavior proof before merge.",
+      "needs changes before merge.",
+    );
+    assert.deepEqual(await scan(due + DAY), []);
     assert.deepEqual(h.writes, []);
   });
 

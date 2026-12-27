@@ -424,8 +424,10 @@ function assignedBySweeper(snapshot, status, at) {
   );
 }
 
-function latestForcePush(snapshot) {
-  return snapshot.timeline.findLast((entry) => entry.event === "head_ref_force_pushed");
+function latestForcePush(snapshot, through = Infinity) {
+  return snapshot.timeline.findLast(
+    (entry) => entry.event === "head_ref_force_pushed" && time(entry.created_at) <= through,
+  );
 }
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
@@ -476,7 +478,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
         if (outgoing && review.at > marker.prior) {
           continue;
         }
-        if (!review.blocked) {
+        if (!review.blocked && !(outgoing && review.decision)) {
           break;
         }
         if (review.at <= since) {
@@ -578,7 +580,7 @@ function matchesHandoff(marker, status) {
 }
 
 function headTransitionAt(snapshot, witnesses, after, through = Infinity) {
-  const replaced = latestForcePush(snapshot);
+  const replaced = latestForcePush(snapshot, through);
   const pushed = time(replaced?.created_at);
   if (pushed > after && pushed <= through && replaced.commit_id === snapshot.pr.head.sha) {
     return pushed;
@@ -631,7 +633,10 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = 
     Math.max(applied, marker.priorHeadAt),
     firstReview,
   );
-  return witness ? { released: witness } : UNKNOWN_HANDOFF;
+  if (!witness) {
+    return UNKNOWN_HANDOFF;
+  }
+  return restoredHeadRelease(snapshot, witnesses, firstReview) ?? { released: witness };
 }
 
 function assignedInInterval(snapshot, marker, status, applied, removed = Infinity) {
