@@ -174,7 +174,7 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
-function startCursorWindow(supported = true, beforeHelloMs?: number) {
+function startCursorWindow(supported = true, beforeHelloMs?: number, timeout: number | null = 10) {
   const acceptance = createDeferred();
   const timing = vi.fn();
   const controller = new AbortController();
@@ -195,7 +195,7 @@ function startCursorWindow(supported = true, beforeHelloMs?: number) {
       method,
       { key: "main", initialHistory: { cursor: "saved" } },
       {
-        timeoutMs: 10,
+        timeoutMs: timeout,
         signal: controller.signal,
         initialHistoryResponseWindow: beforeHelloMs === undefined ? undefined : { beforeHelloMs },
       },
@@ -203,6 +203,19 @@ function startCursorWindow(supported = true, beforeHelloMs?: number) {
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
 }
+it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
+  const late = startCursorWindow(pipeline, 20, null);
+  const ready = startCursorWindow(pipeline, 20, null);
+  receiveHello(ready.connection);
+  ready.acceptance.resolve();
+  await vi.advanceTimersByTimeAsync(21);
+  expect(ready.client.hasUnboundedPendingRequests).toBe(true);
+  respond(ready.connection, lastFrame(ready.connection).id, "ok");
+  await expect(ready.result).resolves.toBe("ok");
+  expect(late.timing).toHaveBeenCalledOnce();
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: pipeline, timeoutMs: 20 };
+  await expect(late.result).resolves.toMatchObject(timeout);
+});
 it.each([19, 20])("bounds a pipelined cursor with hello at %i ms", async (elapsed) => {
   const { connection, result, acceptance, timing, method } = startCursorWindow(true, 20);
   await vi.advanceTimersByTimeAsync(elapsed);

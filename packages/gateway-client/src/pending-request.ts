@@ -248,12 +248,16 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
-      let deadline: number | undefined;
+      let deadline = Infinity;
       const armTimeout = (start: number, timeoutMs = requestMs) => {
-        if (timeoutMs === undefined || (deadline !== undefined && start >= deadline)) {
+        if (start >= deadline) {
           return;
         }
         clearTimeout(timeout);
+        if (timeoutMs === undefined) {
+          deadline = Infinity;
+          return;
+        }
         deadline = start + timeoutMs;
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
@@ -278,17 +282,14 @@ export class GatewayPendingRequests {
           }
         };
       }
-      if (requestMs !== undefined && typeof responseWindow === "object") {
+      if (typeof responseWindow === "object") {
         armTimeout(
           pending.startedAtMs,
           resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 }),
         );
-      } else if (
-        requestMs !== undefined &&
-        (deferUntilHello !== "cursor" || responseWindow === false)
-      ) {
+      } else if (deferUntilHello !== "cursor" || responseWindow === false) {
         let waitMs = requestMs;
-        if (responseWindow === "afterHello") {
+        if (responseWindow === "afterHello" && requestMs !== undefined) {
           const connectMs = this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
           waitMs = addSafeTimeoutDelayGraceMs(connectMs, requestMs);
         }
@@ -311,11 +312,7 @@ export class GatewayPendingRequests {
         // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
         const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
         const send = (startInitialHistoryWindow = false) => {
-          if (
-            !isPending() ||
-            signal?.aborted ||
-            (deadline !== undefined && this.nowMs() >= deadline)
-          ) {
+          if (!isPending() || signal?.aborted || this.nowMs() >= deadline) {
             return;
           }
           const pause = pending.resend ? this.#bootstrapPause : undefined;
