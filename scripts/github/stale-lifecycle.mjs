@@ -556,6 +556,21 @@ function matchesHandoff(marker, status) {
     : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
 }
 
+function restoredHeadRelease(snapshot, witnesses, after, removed = Infinity) {
+  const replaced = latestForcePush(snapshot);
+  const pushed = time(replaced?.created_at);
+  if (pushed <= after || pushed > removed) {
+    return null;
+  }
+  const restored =
+    replaced.commit_id === snapshot.pr.head.sha
+      ? pushed
+      : witnesses.find(
+          ({ source, at }) => source.startsWith("workflow-run:") && at >= pushed && at <= removed,
+        )?.at;
+  return restored ? { released: restored } : UNKNOWN_HANDOFF;
+}
+
 function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = Infinity) {
   const pushes = witnesses.filter(({ source }) => source.startsWith("workflow-run:"));
   if (marker.head !== snapshot.pr.head.sha) {
@@ -650,7 +665,14 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
     marker.at <= removed &&
     reviewInInterval(snapshot, status, marker.at, applied);
   if (verified || assignedInInterval(snapshot, marker, status, applied, removed)) {
-    return { released: contributorReturn(snapshot, marker, status, applied, removed) };
+    const restored =
+      verified && restoredHeadRelease(snapshot, witnesses, Math.max(marker.at, applied), removed);
+    return {
+      released: Math.min(
+        restored?.released ?? removed,
+        contributorReturn(snapshot, marker, status, applied, removed),
+      ),
+    };
   }
   return UNKNOWN_HANDOFF;
 }
@@ -714,15 +736,9 @@ function labelHandoff(snapshot, witnesses) {
     const handback = outgoing ? contributorReturn(snapshot, marker, status, since) : Infinity;
     return Number.isFinite(handback) ? { released: Math.max(released, handback) } : unknown;
   }
-  const replaced = latestForcePush(snapshot);
-  const pushed = time(replaced?.created_at);
-  if (pushed > handoffAt) {
-    const restored =
-      replaced.commit_id === pr.head.sha
-        ? pushed
-        : witnesses.find(({ source, at }) => source.startsWith("workflow-run:") && at >= pushed)
-            ?.at;
-    return restored ? { released: restored } : unknown;
+  const restored = restoredHeadRelease(snapshot, witnesses, handoffAt);
+  if (restored) {
+    return restored;
   }
   return {
     since: currentHeadWait(snapshot, marker, since, status),

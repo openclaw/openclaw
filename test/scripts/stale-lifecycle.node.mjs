@@ -1075,7 +1075,13 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
     h.state.timeline.at(-1).commit_id = HEAD;
     assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
-    assert.equal((await scan(Date.parse(RECENT) + 7 * DAY)).action, "warn");
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(due)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(READY, new Date(due + DAY).toISOString(), "unlabeled"));
+    assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(due + 7 * DAY)).action, "close");
   });
 
   for (const status of [READY, DECISION]) {
@@ -1876,9 +1882,13 @@ describe("Barnacle maintainer handoffs", () => {
       since: start,
       priority: "remind",
     });
+    h.state.workflowRuns.push({ ...blockedCi(), id: 901, created_at: new Date(NOW).toISOString() });
+    assert.partialDeepStrictEqual((await scan())[0], { task: "authorize CI", since: start });
     h.job.run_attempt = 1;
     h.run.run_attempt = 1;
     actions.listJobsForWorkflowRunAttempt = list;
+    assert.equal((await scan())[0]?.since, start);
+    h.state.workflowRuns.pop();
     assert.equal((await scan())[0]?.since, start);
     first.conclusion = "failure";
     assert.deepEqual(await scan(), []);

@@ -544,7 +544,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       approvalSince ||= time(earlier.created_at);
       continue;
     }
-    if (approvalSince && time(earlier.created_at) > approvalSince) {
+    if ((approvalSince || earlier.run_attempt) && time(earlier.created_at) > approvalSince) {
       approvalIntervals.push({
         since: approvalSince,
         through: time(earlier.created_at),
@@ -589,7 +589,7 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function observedCiHandoff(io, pr, workflowRuns) {
+async function observedCiHandoff(io, pr, workflowRuns, timeline) {
   const unexecuted = new Set();
   let uniqueSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
@@ -606,7 +606,17 @@ async function observedCiHandoff(io, pr, workflowRuns) {
       continue;
     }
     const result = execution?.released ? execution : ci;
-    if ((!checkApproval && !ci.task) || !ci.approvalIntervals?.length) {
+    if (
+      !ci.approvalIntervals?.length ||
+      (!checkApproval &&
+        !(
+          ci.task &&
+          timeline.some(
+            (entry) =>
+              entry.event === "labeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
+          )
+        ))
+    ) {
       return result;
     }
     const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
@@ -614,12 +624,14 @@ async function observedCiHandoff(io, pr, workflowRuns) {
       if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
         const outcome = await forkRunOutcome(io, replacement, true, since);
         approvalIntervals.push(...(outcome.approvalIntervals ?? []));
-        if (outcome.approvalSince === since && outcome.released) {
-          approvalIntervals.push({ since, through: outcome.released });
+        if (outcome.approvalSince && outcome.released) {
+          approvalIntervals.push({ since: outcome.approvalSince, through: outcome.released });
           continue;
         }
       }
-      approvalIntervals.push({ since, through });
+      if (since) {
+        approvalIntervals.push({ since, through });
+      }
     }
     return { ...result, approvalIntervals };
   }
@@ -873,7 +885,7 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
-  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns) : {};
+  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns, timeline) : {};
   const changeRequestedAt = inspectChecks
     ? await outstandingChangeRequestAt(io, pr, reviews, timeline)
     : 0;
