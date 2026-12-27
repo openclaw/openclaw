@@ -198,7 +198,11 @@ it.each([
     },
     runtimeId: "openclaw",
   });
-  expect(result).toEqual({ authLabel: `api-key (${label})`, endpoint: undefined });
+  expect(result).toEqual({
+    authLabel: `api-key (${label})`,
+    authProfileId: label === "models.json" ? undefined : label,
+    endpoint: undefined,
+  });
 });
 
 it("identifies a selected environment credential without exposing its value", async () => {
@@ -234,7 +238,11 @@ it.each(["openclaw", "codex"])(
       sessionEntry: { ...pinnedProfile(profileId), sessionId: "status-personal" },
       runtimeId,
     });
-    expect(result).toEqual({ authLabel: "oauth (personal account)", endpoint: platformEndpoint });
+    expect(result).toEqual({
+      authLabel: "oauth (personal account)",
+      authProfileId: profileId,
+      endpoint: platformEndpoint,
+    });
   },
 );
 

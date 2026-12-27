@@ -88,7 +88,12 @@ vi.mock("../../agents/harness/builtin-openclaw.js", () => ({
 
 const baseCfg = baseCommandTestConfig;
 const expectedCodexRuntimeUsageAuth = [
-  { provider: "openai", token: "codex-app-server", hookProvider: "codex" },
+  {
+    provider: "openai",
+    token: "codex-app-server",
+    hookProvider: "codex",
+    authProfileId: "openai:status",
+  },
 ];
 const codexStatusModel: ModelDefinitionConfig = {
   id: "gpt-5.5",
@@ -196,7 +201,7 @@ function registerStatusCodexHarness(): void {
   registerAgentHarness(harness, { ownerPluginId: "codex" });
 }
 
-function saveStatusTestAuthProfiles(dir: string, includeAnthropic = false): void {
+function saveStatusTestAuthProfiles(dir: string, includeOtherProviders = false): void {
   const agentDir = path.join(dir, ".openclaw", "agents", "main", "agent");
   fs.mkdirSync(agentDir, { recursive: true });
   saveAuthProfileStore(
@@ -210,8 +215,13 @@ function saveStatusTestAuthProfiles(dir: string, includeAnthropic = false): void
           refresh: "refresh-token",
           expires: Date.now() + 60 * 60_000,
         },
-        ...(includeAnthropic
+        ...(includeOtherProviders
           ? {
+              "google:work": {
+                type: "api_key",
+                provider: "google",
+                key: "test-key",
+              } satisfies AuthProfileCredential,
               "anthropic:work": {
                 type: "api_key",
                 provider: "anthropic",
@@ -380,34 +390,55 @@ describe("buildStatusReply subagent summary", () => {
     expectText(text, ["native (claude-cli)", "5h 11% left"], ["anthropic:work"]);
   });
 
-  it("does not forward stale non-OpenAI profile overrides to Codex usage", async () => {
-    registerStatusCodexHarness();
-    providerUsageMock.loadProviderUsageSummary.mockResolvedValue({
-      updatedAt: Date.now(),
-      providers: [
-        { provider: "openai", displayName: "OpenAI", windows: [{ label: "5h", usedPercent: 9 }] },
-      ],
-    });
+  it.each([undefined, "google:work", "anthropic:work"])(
+    "binds Codex usage to the displayed account with override %s",
+    async (authProfileOverride) => {
+      registerStatusCodexHarness();
+      providerUsageMock.loadProviderUsageSummary.mockResolvedValue({
+        updatedAt: Date.now(),
+        providers: [
+          { provider: "openai", displayName: "OpenAI", windows: [{ label: "5h", usedPercent: 9 }] },
+        ],
+      });
 
-    await withTempHome(
-      async (dir) => {
+      await withTempHome(async (dir) => {
         saveStatusTestAuthProfiles(dir, true);
 
-        await renderStatus({
+        const text = await renderStatus({
           cfg: codexRuntimeConfig,
           sessionEntry: {
             ...statusDefaults.sessionEntry,
-            authProfileOverride: "anthropic:work",
+            authProfileOverride,
           },
         });
 
         const providerUsageCall = providerUsageMock.loadProviderUsageSummary.mock.calls.find(
           ([params]) => params?.providers?.includes("openai"),
         );
-        expect(providerUsageCall?.[0]?.auth).toEqual(expectedCodexRuntimeUsageAuth);
-      },
-      { skipSessionCleanup: true, skipHomeCleanup: true },
-    );
+        expect(text).toContain("oauth (openai:status)");
+        expect(providerUsageCall?.[0]).toMatchObject({
+          auth: expectedCodexRuntimeUsageAuth,
+          requiredAuthProfileId: "openai:status",
+        });
+      });
+    },
+  );
+
+  it("does not query an unrelated Codex account for a missing manual selection", async () => {
+    registerStatusCodexHarness();
+    await withTempHome(async (dir) => {
+      saveStatusTestAuthProfiles(dir);
+      const text = await renderStatus({
+        cfg: codexRuntimeConfig,
+        sessionEntry: {
+          ...statusDefaults.sessionEntry,
+          authProfileOverride: "openai:missing",
+          authProfileOverrideSource: "user",
+        },
+      });
+      expect(text).not.toContain("openai:status");
+      expect(providerUsageMock.loadProviderUsageSummary).not.toHaveBeenCalled();
+    });
   });
 
   it("uses the session-selected provider for /status usage when runtime state is stale", async () => {

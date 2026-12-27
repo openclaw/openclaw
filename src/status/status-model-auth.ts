@@ -9,13 +9,16 @@ import {
   CliExecutionAuthProfileError,
   readCliExecutionAuthSelection,
 } from "../agents/cli-execution-auth.js";
-import { resolveModelAuthLabelAsync } from "../agents/model-auth-label.js";
+import { resolveModelAuthDisplayAsync } from "../agents/model-auth-label.js";
 import { prepareModelCatalogDecisions } from "../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { getPreparedModelRuntimeAuthStore } from "../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import type { SessionEntry } from "../config/sessions.js";
-import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
+import {
+  resolveCollapsedSessionAuthPinSource,
+  resolveSessionAuthProfileOverrideSource,
+} from "../config/sessions/auth-profile-override-provenance.js";
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
@@ -32,7 +35,7 @@ type StatusModelContext = {
 
 type StatusModelAuth = {
   authLabel?: string;
-  requiredAuthProfileId?: string;
+  authProfileId?: string;
   unavailableReason?: string;
 };
 
@@ -64,7 +67,7 @@ async function resolveClaudeCliStatusAuth(
       },
     });
     if (selection?.kind !== "stored") {
-      return { authLabel: "native (claude-cli)", requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID };
+      return { authLabel: "native (claude-cli)", authProfileId: CLAUDE_CLI_PROFILE_ID };
     }
     const { profileId } = selection;
     const mode = store.profiles[profileId]?.type;
@@ -73,7 +76,7 @@ async function resolveClaudeCliStatusAuth(
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
     return {
       authLabel: `${mode === "api_key" ? "api-key" : (mode ?? "unknown")} (${label})`,
-      requiredAuthProfileId: profileId,
+      authProfileId: profileId,
     };
   } catch (error) {
     if (!(error instanceof CliExecutionAuthProfileError)) {
@@ -86,6 +89,10 @@ async function resolveClaudeCliStatusAuth(
 export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
+  const pinnedProfileId =
+    resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
+      ? sessionEntry?.authProfileOverride
+      : undefined;
   const preparation =
     owner && authStore
       ? prepareModelCatalogDecisions({
@@ -101,10 +108,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
           observationConfig: owner.observationConfig,
           isCurrent: owner.isCurrent,
           preferredProfileId: sessionEntry?.authProfileOverride,
-          pinnedProfileId:
-            sessionEntry?.authProfileOverrideSource === "user"
-              ? sessionEntry.authProfileOverride
-              : undefined,
+          pinnedProfileId,
           profileProvider: sessionEntry?.providerOverride ?? sessionEntry?.modelProvider,
         })
       : undefined;
@@ -135,21 +139,21 @@ export function createStatusModelResolver(params: StatusModelContext) {
             model,
           )
         : undefined;
-    const auth: StatusModelAuth = cli ?? {
-      authLabel:
-        !hasAuthOverride && usesHostAuth
-          ? await resolveModelAuthLabelAsync({
-              provider,
-              acceptedProviderIds: selection.acceptedProviderIds,
-              cfg: params.cfg,
-              sessionEntry,
-              agentDir: params.agentDir,
-              workspaceDir: params.workspaceDir,
-              includeExternalProfiles: false,
-              authStore,
-            })
-          : "unknown",
-    };
+    const auth: StatusModelAuth =
+      cli ??
+      (!hasAuthOverride && usesHostAuth
+        ? await resolveModelAuthDisplayAsync({
+            provider,
+            acceptedProviderIds: selection.acceptedProviderIds,
+            cfg: params.cfg,
+            sessionEntry,
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            includeExternalProfiles: false,
+            requirePinnedProfile: true,
+            authStore,
+          })
+        : { authLabel: "unknown" });
     if (hasAuthOverride) {
       auth.authLabel = selection.authLabelOverride;
     }
@@ -177,10 +181,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
         cfg: params.cfg,
         store: authStore,
         provider,
-        requiredAuthProfileId:
-          sessionEntry?.authProfileOverrideSource === "user"
-            ? sessionEntry.authProfileOverride
-            : undefined,
+        requiredAuthProfileId: pinnedProfileId,
       });
       return unavailable
         ? { ...auth, unavailableReason: INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode] }
@@ -212,6 +213,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
     return {
       authLabel:
         (mode ?? (evaluation.runtimeAuth ? "native" : "unknown")) + (label ? ` (${label})` : ""),
+      authProfileId: profileId,
       endpoint,
     };
   };
