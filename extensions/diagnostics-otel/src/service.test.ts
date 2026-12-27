@@ -2191,6 +2191,7 @@ describe("diagnostics-otel service", () => {
       "openclaw.tool.source": "core",
       "openclaw.errorCategory": "TypeError",
       "openclaw.errorCode": "429",
+      "error.type": "TypeError",
       "openclaw.tool.params.kind": "object",
       "gen_ai.tool.name": "read",
     });
