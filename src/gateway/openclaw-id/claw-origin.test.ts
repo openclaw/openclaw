@@ -64,6 +64,95 @@ describe("OpenClaw ID claw origin", () => {
   });
 });
 
+describe("OpenClaw ID v2 claw origin", () => {
+  const head = (membershipRevision: number, bindingDigest = "binding", routeDigest = "route") => ({
+    checkpoint: { bindingDigest, membershipRevision },
+    route: { revision: 1, bindingDigest, routeDigest },
+    serverKey: "server",
+  });
+  const originOf = (trust: Record<string, unknown>, record: Record<string, unknown> = {}) =>
+    clawOriginOfRecord({
+      authority: null,
+      binding: null,
+      client_trust: {
+        revision: 4,
+        binding: { bindingDigest: "binding" },
+        publicBinding: { hostname: "studio-k7x2q.claws.example.test" },
+        delivery: { accepted: head(4), pending: null },
+        ...trust,
+      },
+      ...record,
+    } as unknown as Parameters<typeof clawOriginOfRecord>[0]);
+
+  it.each([
+    ["everything is published", {}],
+    ["a membership change is not published yet", { revision: 5 }],
+    [
+      "a membership change is being published",
+      { revision: 5, delivery: { accepted: head(4), pending: { target: head(5) } } },
+    ],
+    [
+      "another change follows one that is being published",
+      { revision: 6, delivery: { accepted: head(4), pending: { target: head(5) } } },
+    ],
+  ])("stays while %s", (_state, trust) => {
+    expect(originOf(trust)).toBe(CLAW);
+  });
+
+  it.each([
+    ["nothing was ever published", { delivery: { accepted: null, pending: { target: head(4) } } }],
+    ["there is no publication state", { delivery: undefined }],
+    ["a reset is in progress", { pendingReset: {} }],
+    [
+      "the published membership belongs to another binding",
+      {
+        delivery: {
+          accepted: { ...head(4), checkpoint: head(4, "old").checkpoint },
+          pending: null,
+        },
+      },
+    ],
+    [
+      "the published route belongs to another binding",
+      {
+        delivery: { accepted: { ...head(4), route: head(4, "old").route }, pending: null },
+      },
+    ],
+    ["the claw has a new binding", { binding: { bindingDigest: "next" } }],
+    ["the published membership is newer than this copy", { revision: 3 }],
+    [
+      "the address is moving to another Gateway",
+      {
+        delivery: { accepted: head(4), pending: { target: { ...head(4), serverKey: "next" } } },
+      },
+    ],
+    [
+      "the route is being replaced",
+      {
+        delivery: { accepted: head(4), pending: { target: head(4, "binding", "next") } },
+      },
+    ],
+    [
+      "the pending publication is for another binding",
+      {
+        delivery: {
+          accepted: head(4),
+          pending: { target: { ...head(5, "next"), route: head(4).route } },
+        },
+      },
+    ],
+  ])("does not exist while %s", (_state, trust) => {
+    expect(originOf(trust)).toBeUndefined();
+  });
+
+  it("does not exist after an unlink or while the claw still runs on v1", async () => {
+    expect(originOf({}, { client_trust: undefined })).toBeUndefined();
+    const v1 = (await linkedClaw()).authority.current()!;
+    expect(originOf({}, { authority: v1.authority })).toBeUndefined();
+    expect(originOf({}, { binding: v1.binding })).toBeUndefined();
+  });
+});
+
 describe("WebSocket origin policy for a linked claw", () => {
   const tunnel = {
     origin: CLAW,

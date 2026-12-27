@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { StoredClaw } from "./claw-store.js";
+import type { ClientTrust } from "./client-trust.js";
 
 export type OpenClawIdClawOriginResolver = () => string | undefined;
 
@@ -15,6 +17,24 @@ export function setOpenClawIdClawOriginResolver(
   resolver = next;
 }
 
+/** Membership can be ahead of Discovery; a route or binding that differs from the accepted one cannot. */
+function servesAcceptedAddress(trust: ClientTrust): boolean {
+  const { bindingDigest } = trust.binding;
+  const accepted = trust.delivery?.accepted;
+  const next = trust.delivery?.pending?.target;
+  return Boolean(
+    accepted &&
+    !trust.pendingReset &&
+    accepted.checkpoint.bindingDigest === bindingDigest &&
+    accepted.route.bindingDigest === bindingDigest &&
+    accepted.checkpoint.membershipRevision <= trust.revision &&
+    (!next ||
+      (next.checkpoint.bindingDigest === bindingDigest &&
+        next.serverKey === accepted.serverKey &&
+        isDeepStrictEqual(next.route, accepted.route))),
+  );
+}
+
 export function clawOriginOfRecord(
   record:
     | (Pick<StoredClaw, "authority" | "client_trust"> & {
@@ -25,16 +45,7 @@ export function clawOriginOfRecord(
   const trust = record?.client_trust;
   if (trust) {
     const binding = trust.publicBinding;
-    const accepted = trust.delivery?.accepted;
-    return !record?.authority &&
-      !record?.binding &&
-      binding &&
-      accepted &&
-      !trust.pendingReset &&
-      !trust.delivery?.pending &&
-      accepted.checkpoint.membershipRevision === trust.revision &&
-      accepted.checkpoint.bindingDigest === trust.binding.bindingDigest &&
-      accepted.route.bindingDigest === trust.binding.bindingDigest
+    return !record?.authority && !record?.binding && binding && servesAcceptedAddress(trust)
       ? `https://${binding.hostname}`
       : undefined;
   }
