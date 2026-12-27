@@ -294,7 +294,7 @@ it("withdraws only the moved agent's picker and rejects stale replies", async ()
   const defaults = () => readAgentModelCatalog(client, moved.agentId);
   expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
   request.mockResolvedValueOnce({ models: [], refreshFailed: true });
-  await loadModelCatalog(client, moved);
+  await expect(loadModelCatalog(client, moved)).rejects.toThrow("Models unavailable");
   expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
   await loadModelCatalog(client, moved);
   expect(defaults()).toMatchObject({ ...result, retired: false, hasSnapshot: true });
@@ -316,7 +316,7 @@ it("preserves withdrawal for implicit reads and through a same-client reconnect"
   });
   expect.soft(isModelCatalogRetired(client, implicit)).toBe(true);
   request.mockResolvedValueOnce({ models: [], refreshFailed: true });
-  await loadModelCatalog(client, implicit);
+  await expect(loadModelCatalog(client, implicit)).rejects.toThrow("Models unavailable");
   expect.soft(peekModelCatalog(client, implicit, { allowStale: true })).toBeUndefined();
   await loadModelCatalog(client, implicit);
   expect(isModelCatalogRetired(client, implicit)).toBe(false);

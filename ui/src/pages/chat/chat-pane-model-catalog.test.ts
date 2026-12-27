@@ -218,6 +218,36 @@ describe("chat pane composer controls", () => {
     expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
   });
 
+  it.each(["automatic", "picker"])(
+    "reports an unsuccessful %s replacement without restoring withdrawn choices",
+    async (entry) => {
+      const request = makeRequestMock({
+        "models.list": { models: cachedModels, refreshFailed: true },
+        "chat.metadata": { commands: [] },
+      });
+      const client = createTestGatewayClient(request);
+      invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear");
+      const { state } = createRefreshChatPane(client);
+      state.sessionKey = "agent:main:retry";
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
+      rememberChoice(state);
+      const container = mountPicker(state, true);
+      await (entry === "automatic"
+        ? refreshChatMetadata(state)
+        : refreshChatModelCatalogOnDemand(state));
+      await menuReady(container);
+      expect(state.chatModelCatalogRetired).toBe(true);
+      expect(state.chatModelCatalog).toEqual([]);
+      expect(container.textContent).not.toContain(cachedModel.name);
+      expect(container.textContent).toContain("Models unavailable");
+      request.mockResolvedValueOnce({ models: [freshModel] });
+      await refreshChatModelCatalogOnDemand(state);
+      await waitForSolid(() => expect(container.textContent).toContain(freshModel.name));
+      expect(container.textContent).not.toContain("Models unavailable");
+      expect(state.chatModelCatalogRetired).toBe(false);
+    },
+  );
+
   it("shares a pending picker catalog when session facts change before reopening", async () => {
     const htmlStyle = document.documentElement.style.cssText;
     const replacement = createDeferred<ModelCatalogResult>();
