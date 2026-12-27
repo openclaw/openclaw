@@ -192,6 +192,7 @@ export class GatewayBrowserClient {
   readonly #unrepeatable = new Set<Promise<unknown>>();
   readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
+  readonly #historyChecks = new Map<string, WatchTime>();
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -407,10 +408,7 @@ export class GatewayBrowserClient {
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
-          const oldest = this.#awaitingReply.keys().next().value;
-          if (this.#awaitingReply.delete(responseId) && responseId === oldest) {
-            this.#armFirstReplyTimer();
-          }
+          this.#retireReplyDeadline(responseId);
         }
       },
       onRequestTiming: (timing) => {
@@ -702,6 +700,14 @@ export class GatewayBrowserClient {
     }, INBOUND_SILENCE_CHECK_INTERVAL_MS);
   }
 
+  #retireReplyDeadline(id: string): void {
+    this.#historyChecks.delete(id);
+    const oldest = this.#awaitingReply.keys().next().value;
+    if (this.#awaitingReply.delete(id) && id === oldest) {
+      this.#armFirstReplyTimer();
+    }
+  }
+
   #armFirstReplyTimer(): void {
     clearTimeout(this.#firstReplyTimer);
     const sent = this.#awaitingReply.values().next().value;
@@ -734,6 +740,29 @@ export class GatewayBrowserClient {
     if (this.#firstReplyTimer === undefined && this.#awaitingReply.size > 0) {
       this.forceReconnect("gateway first reply timeout");
       return;
+    }
+    const history: string[] = [];
+    for (const [id, sent] of this.#historyChecks) {
+      if (elapsedMs(sent, now) < FIRST_REPLY_TIMEOUT_MS - 1.5 * INBOUND_SILENCE_PROBE_TIMEOUT_MS) {
+        break;
+      }
+      this.#historyChecks.delete(id);
+      history.push(id);
+    }
+    if (history.length) {
+      const connection = this.#connectionHello;
+      void this.#client
+        .request("health.ping", undefined, { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS })
+        .then(
+          () => {
+            if (connection === this.#connectionHello) {
+              for (const id of history) {
+                this.#retireReplyDeadline(id);
+              }
+            }
+          },
+          () => {},
+        );
     }
     let probe = this.#inboundSilenceProbe;
     if (probe && elapsedMs(probe.started, now) >= probe.expiresAfterMs) {
@@ -880,6 +909,7 @@ export class GatewayBrowserClient {
     this.#clearInboundSilenceProbe();
     this.#silentSendAt = null;
     clearTimeout(this.#firstReplyTimer);
+    this.#historyChecks.clear();
     this.#awaitingReply.clear();
     this.#lastProbeRoundTripMs = 0;
     this.#maxInboundSilenceMs = null;
@@ -1021,7 +1051,15 @@ export class GatewayBrowserClient {
       method === "presence.activity" ||
       method === "sessions.observer.visibility" ||
       method === "sessions.viewers.set";
-    const timeoutMs = options?.timeoutMs;
+    const browserHistory =
+      method === "chat.history" &&
+      this.#controlUiHandshake &&
+      !isNativeMobileHost() &&
+      !options?.background;
+    const timeoutMs =
+      browserHistory && options?.signal && options.timeoutMs === undefined
+        ? FIRST_REPLY_TIMEOUT_MS
+        : options?.timeoutMs;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       timeoutMs: presenceReport
@@ -1050,6 +1088,14 @@ export class GatewayBrowserClient {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
+          }
+          if (
+            browserHistory &&
+            typeof timeoutMs === "number" &&
+            timeoutMs >= 0 &&
+            timeoutMs <= FIRST_REPLY_TIMEOUT_MS
+          ) {
+            this.#historyChecks.set(requestId, now);
           }
         }
         options?.onSent?.(requestId);
