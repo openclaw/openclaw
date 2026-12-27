@@ -214,7 +214,11 @@ export async function resolveMcpOAuthAccessToken(
       await lease.assertOwned();
       const pendingChallenge = store.pendingAuthorizationChallenge;
       await mutateMcpOAuthStore({ storeKey, lease, context }, { kind: "bindTokensIssuer" });
-      const boundary = createMcpOAuthRefreshBoundary({ storeKey, lease, context });
+      const boundary = createMcpOAuthRefreshBoundary(
+        { storeKey, lease, context },
+        params.identity,
+        scopeLimit,
+      );
       const provider = await createMcpOAuthClientProvider({
         identity: params.identity,
         config: params.config,
@@ -406,6 +410,8 @@ async function runMcpOAuthAuthorizationAttempt(
   params.login?.assertCurrent();
   const boundary = createMcpOAuthRefreshBoundary(
     { storeKey: params.identity.storeKey, lease, context },
+    params.identity,
+    scopeLimit,
     params.login?.assertCurrent,
   );
   const provider = await createMcpOAuthClientProvider({

@@ -202,7 +202,8 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
 - Use the scope names that the provider returns, with the same upper and lower case. If
   a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
   the new token. The error names the scope so that you can add it if you accept it.
-- If a token refresh is refused this way, sign in again.
+- When OpenClaw renews a sign-in, it asks only for the listed scopes that the sign-in
+  already has. If the provider or OpenClaw refuses the renewal, sign in again.
 - An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
   its scopes were never recorded. The same happens when you remove a scope from the list.
 

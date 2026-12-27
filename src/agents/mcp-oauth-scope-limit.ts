@@ -5,10 +5,11 @@ import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.
 
 const MAX_REPORTED_SCOPES = 8;
 const MAX_REPORTED_SCOPE_LENGTH = 80;
+const OFFLINE_ACCESS = "offline_access";
 
 export class McpOAuthScopeLimitError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "McpOAuthScopeLimitError";
   }
 }
@@ -27,6 +28,12 @@ function describeScopes(names: readonly string[]): string {
     .join(", ");
   const hidden = names.length - MAX_REPORTED_SCOPES;
   return `OAuth scope${names.length === 1 ? "" : "s"} ${shown}${hidden > 0 ? ` and ${hidden} more` : ""}`;
+}
+
+function nextStep(identity: McpOAuthIdentity, operatorStep: string): string {
+  return identity.principal === "requester"
+    ? "Ask an operator to review this permission."
+    : operatorStep;
 }
 
 export function resolveMcpOAuthScopeLimit(
@@ -118,6 +125,33 @@ export function confirmMcpOAuthGrantedScope(
     refused.length > 0
       ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. Add the scope to \`oauth.scope\`, or limit what the service grants, then sign in again.`
       : `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`,
+  );
+}
+
+export function limitMcpOAuthRefreshRequest(
+  form: URLSearchParams,
+  limit: McpOAuthScopeLimit,
+  store: McpOAuthStore,
+): URLSearchParams {
+  const recorded = scopeNames(store.tokens?.scope);
+  const offlineAccessOffered =
+    store.discoveryState?.authorizationServerMetadata?.scopes_supported?.includes(OFFLINE_ACCESS);
+  const scope = limit.filter(
+    (name) => recorded.includes(name) || (name === OFFLINE_ACCESS && offlineAccessOffered),
+  );
+  const limited = new URLSearchParams(form);
+  limited.set("scope", scope.join(" "));
+  return limited;
+}
+
+export function mcpOAuthRefreshScopeRejectedError(
+  identity: McpOAuthIdentity,
+  requested: string | undefined,
+  cause: Error,
+): McpOAuthScopeLimitError {
+  return new McpOAuthScopeLimitError(
+    `The sign-in service for MCP server "${identity.serverName}" refused to renew the sign-in with ${describeScopes(scopeNames(requested))}. Sign in again. ${nextStep(identity, "If this happens again, remove the scopes that the service does not grant from `oauth.scope`.")}`,
+    { cause },
   );
 }
 

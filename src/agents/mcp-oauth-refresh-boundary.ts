@@ -7,15 +7,24 @@ import {
   createOAuthRefreshResponseError,
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
+import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import {
+  limitMcpOAuthRefreshRequest,
+  mcpOAuthRefreshScopeRejectedError,
+} from "./mcp-oauth-scope-limit.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
+import type { McpOAuthScopeLimit } from "./mcp-oauth-store.types.js";
 
 export function createMcpOAuthRefreshBoundary(
   options: Parameters<typeof mutateMcpOAuthStore>[0],
+  identity: McpOAuthIdentity,
+  scopeLimit: McpOAuthScopeLimit | undefined,
   assertCurrent?: () => void,
 ) {
   const id = randomUUID();
   let claimed = false;
   let dispatched = false;
+  let requestedScope: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
     createOAuthRefreshError(
@@ -31,6 +40,9 @@ export function createMcpOAuthRefreshBoundary(
   return {
     get claim() {
       return claimed ? id : undefined;
+    },
+    get requestedScope() {
+      return requestedScope;
     },
     assertTokens(tokens: OAuthTokens) {
       if (!dispatched) {
@@ -62,6 +74,7 @@ export function createMcpOAuthRefreshBoundary(
           return await fetchFn(url, init);
         }
         let responseFailure: Error | undefined;
+        let request = init;
         try {
           if (claimed) {
             throw unknown();
@@ -76,6 +89,11 @@ export function createMcpOAuthRefreshBoundary(
             claimed = result.applied && result.store.refreshClaim === id;
             if (!claimed) {
               throw unknown();
+            }
+            if (scopeLimit) {
+              const body = limitMcpOAuthRefreshRequest(form, scopeLimit, result.store);
+              requestedScope = body.get("scope") ?? undefined;
+              request = { ...init, body };
             }
           } catch (error) {
             await check();
@@ -92,16 +110,21 @@ export function createMcpOAuthRefreshBoundary(
           ]);
           signal.throwIfAborted();
           dispatched = true;
-          const response = await fetchFn(url, { ...init, signal });
+          const response = await fetchFn(url, { ...request, signal });
           const bytes = await readResponseWithLimit(response, 262_144, { signal });
           const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
           const payload: unknown = JSON.parse(text);
-          if (!response.ok || readOAuthRefreshErrorReason(payload)) {
-            responseFailure = createOAuthRefreshResponseError(
+          const reason = readOAuthRefreshErrorReason(payload);
+          if (!response.ok || reason) {
+            const rejected = createOAuthRefreshResponseError(
               "MCP OAuth refresh",
               response.status,
               payload,
             );
+            responseFailure =
+              scopeLimit && reason === "invalid_scope"
+                ? mcpOAuthRefreshScopeRejectedError(identity, requestedScope, rejected)
+                : rejected;
             throw responseFailure;
           }
           return new Response(text, {

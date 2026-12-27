@@ -8,21 +8,33 @@ import {
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
+const scopeNames = (scope: string) => scope.split(" ").filter(Boolean);
+
 type RpcMessage = { id?: number; method?: string; params?: { name?: string } };
 
 export async function startScopedMcpServer() {
   let origin = "";
   let issued = 0;
-  const grants = new Map<string, string>();
+  let authorizedScope = "";
+  const accessScopes = new Map<string, string>();
+  const refreshScopes = new Map<string, string>();
+  const refreshRequests: string[] = [];
   const registrations: Record<string, unknown>[] = [];
   const bearers: string[] = [];
   const control: {
     codeScope?: string;
     refreshScope?: string;
+    rejectsRefreshScope?: boolean;
+    rotatesOnlyForOfflineAccess?: boolean;
+    offlineAccessAdvertised: boolean;
     expiresIn: number;
     unauthorizedScope?: string;
     writeChallenge: string;
-  } = { expiresIn: 3600, writeChallenge: 'error="insufficient_scope", scope="docs.write"' };
+  } = {
+    offlineAccessAdvertised: true,
+    expiresIn: 3600,
+    writeChallenge: 'error="insufficient_scope", scope="docs.write"',
+  };
   const refuse = (response: ServerResponse, status: number, challenge: string) =>
     response.writeHead(status, { "WWW-Authenticate": `Bearer ${challenge}` }).end();
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
@@ -44,7 +56,11 @@ export async function startScopedMcpServer() {
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
         code_challenge_methods_supported: ["S256"],
-        scopes_supported: ["docs.read", "docs.write", "offline_access"],
+        scopes_supported: [
+          "docs.read",
+          "docs.write",
+          ...(control.offlineAccessAdvertised ? ["offline_access"] : []),
+        ],
       });
     }
     if (path === "/register") {
@@ -53,17 +69,43 @@ export async function startScopedMcpServer() {
       return respondJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (path === "/token") {
-      const form = new URLSearchParams(await readRequestText(request));
-      const scope =
-        form.get("grant_type") === "refresh_token" ? control.refreshScope : control.codeScope;
+      const body = await readRequestText(request);
+      const form = new URLSearchParams(body);
+      const refreshes = form.get("grant_type") === "refresh_token";
+      const presented = form.get("refresh_token") ?? "";
+      const originalScope = refreshes ? refreshScopes.get(presented) : authorizedScope;
+      if (originalScope === undefined) {
+        return respondJson(response, { error: "invalid_grant" }, 400);
+      }
+      const requestedScope = refreshes ? form.get("scope") : null;
+      if (refreshes) {
+        refreshRequests.push(body);
+      }
+      if (
+        requestedScope !== null &&
+        (control.rejectsRefreshScope ||
+          !scopeNames(requestedScope).every((name) => scopeNames(originalScope).includes(name)))
+      ) {
+        return respondJson(response, { error: "invalid_scope" }, 400);
+      }
+      const statedScope = refreshes ? control.refreshScope : control.codeScope;
       const accessToken = `fixture-access-${++issued}`;
-      grants.set(accessToken, scope ?? "docs.read");
+      const refreshToken = `fixture-refresh-${issued}`;
+      accessScopes.set(accessToken, statedScope ?? requestedScope ?? originalScope);
+      const rotates =
+        !refreshes ||
+        !control.rotatesOnlyForOfflineAccess ||
+        scopeNames(requestedScope ?? originalScope).includes("offline_access");
+      refreshScopes.delete(presented);
+      if (rotates) {
+        refreshScopes.set(refreshToken, originalScope);
+      }
       return respondJson(response, {
         access_token: accessToken,
-        refresh_token: `fixture-refresh-${issued}`,
+        ...(rotates ? { refresh_token: refreshToken } : {}),
         token_type: "Bearer",
         expires_in: control.expiresIn,
-        ...(scope === undefined ? {} : { scope }),
+        ...(statedScope === undefined ? {} : { scope: statedScope }),
       });
     }
     if (path !== "/mcp" || request.method !== "POST") {
@@ -72,7 +114,8 @@ export async function startScopedMcpServer() {
     const message = JSON.parse(await readRequestText(request)) as RpcMessage;
     const bearer = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
     bearers.push(bearer);
-    if (!grants.has(bearer)) {
+    const permissions = accessScopes.get(bearer);
+    if (permissions === undefined) {
       const scope = control.unauthorizedScope;
       return refuse(response, 401, `error="invalid_token"${scope ? `, scope="${scope}"` : ""}`);
     }
@@ -97,7 +140,8 @@ export async function startScopedMcpServer() {
       });
     }
     if (message.method === "tools/call") {
-      return message.params?.name === "write_page"
+      return message.params?.name === "write_page" &&
+        !scopeNames(permissions).includes("docs.write")
         ? refuse(response, 403, control.writeChallenge)
         : reply({ content: [{ type: "text", text: "page text" }] });
     }
@@ -119,8 +163,14 @@ export async function startScopedMcpServer() {
     control,
     registrations,
     bearers,
-    allow: (accessToken: string) => grants.set(accessToken, "docs.read"),
-    revoke: (accessToken: string) => grants.delete(accessToken),
+    refreshRequests,
+    permissionsOf: (accessToken: string) => accessScopes.get(accessToken),
+    authorize: (scope: string) => {
+      authorizedScope = scope;
+    },
+    allow: (accessToken: string, scope: string) => accessScopes.set(accessToken, scope),
+    allowRefresh: (refreshToken: string, scope: string) => refreshScopes.set(refreshToken, scope),
+    revoke: (accessToken: string) => accessScopes.delete(accessToken),
     close: () => closeHttpServer(server),
   };
 }
