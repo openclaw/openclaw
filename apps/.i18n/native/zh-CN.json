@@ -3694,6 +3694,7 @@
     "native.apple.796ef2a7f92bf945": "保持连接",
     "native.apple.7974f6ffeb50c566": "%@ 的选项",
     "native.apple.797ee6028dff2201": "置顶位置已更改。请刷新列表后重试。",
+    "native.apple.7989288b2ee5d560": "无法加载更新的消息。",
     "native.apple.798da1ce5a3baade": "关闭命令面板",
     "native.apple.799091cc9e23b4b2": "重新检查",
     "native.apple.79adcac3fa11acb7": "在保持连接并托管会话期间，OpenClaw 会在任务间隙让未锁定的桌面保持唤醒。手动锁定或退出登录仍会停止 Computer 工作。关闭此设置将恢复正常的空闲行为。",
