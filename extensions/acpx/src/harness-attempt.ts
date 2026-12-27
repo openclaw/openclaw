@@ -135,8 +135,11 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
-const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+// An executor error can span two lines, so hold whatever follows its first line until the turn ends.
+const AGY_NOTICE = /(?:^|\n)⚠ ?(agent executor error: [^\n]*\n[^\n]*\S|[^\n]*?)\s*$/;
+const AGY_BACKEND_ERROR = /^(?:agent executor error: .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_GENERATION_EXHAUSTED =
+  /^agent executor error: .*(A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -586,6 +589,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let interacted = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -755,6 +759,7 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
+          interacted = true;
         },
       });
       if (deadline) {
@@ -1602,6 +1607,7 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
+      interacted = true;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
       // is its command line, so neither title may pass as an OpenClaw tool.
@@ -1739,6 +1745,7 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
+        interacted = true;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -1914,9 +1921,11 @@ export async function runAcpHarnessAttempt(params: {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
+      const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
       if (
         !notice ||
         (!backend &&
+          !exhausted &&
           (body !== AGY_VERIFICATION_REQUIRED ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
@@ -1927,6 +1936,13 @@ export async function runAcpHarnessAttempt(params: {
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (exhausted) {
+        // Antigravity has already retried, so another prompt would only repeat the failure.
+        return {
+          retry: false,
+          error: new Error(`${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}`),
+        };
       }
       if (!backend) {
         return {
@@ -2247,7 +2263,7 @@ export async function runAcpHarnessAttempt(params: {
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
+      replaySafe: replaySafe || (backendFailed && !interacted && toolUpdates.size === 0),
     },
     itemLifecycle: {
       startedCount: toolMetas.length,
