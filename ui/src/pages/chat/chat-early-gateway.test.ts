@@ -146,12 +146,10 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
   pane.sessionKey = key;
   pane.connectedClient = null;
-  const gateway = createApplicationGateway(
-    { ...loadSettings(), gatewayUrl: options.url, token: options.token, sessionKey: key },
-    "",
-    "",
-    { earlyGateway: { transport: early, credentials: createGatewayCredentials(true) } },
-  );
+  const { url: gatewayUrl, token } = options;
+  const settings = { ...loadSettings(), gatewayUrl, token, sessionKey: key };
+  const earlyGateway = { transport: early, credentials: createGatewayCredentials(true) };
+  const gateway = createApplicationGateway(settings, "", "", { earlyGateway });
   onTestFinished(() => gateway.stop());
   onTestFinished(gateway.subscribeEvents((event) => emitGatewayEvent(event.event, event.payload)));
   gateway.start();
@@ -187,6 +185,7 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
     }
     expect(gateway.snapshot.client === early.client).toBe(!replace);
     expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account");
+    expect(wsInstances).toHaveLength(replace ? 3 : 2);
     const retry = getLatestWebSocket();
     retry.emitOpen();
     const capabilities = ["chat-cursor-subscribe-pipeline-v1"];
