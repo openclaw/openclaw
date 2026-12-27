@@ -22,12 +22,14 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import type { MsgContext } from "../templating.js";
+import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import {
   getSessionEventRuntimeConfig,
@@ -185,6 +187,45 @@ export async function prepareSessionEventContext(
           readCronOperatorSnapshot(job)?.openclawIdPrincipal,
         )
       : undefined;
+  const { options, target, sessionKey, agentId, deliveryContext: route } = params;
+  if (
+    target.sessionId &&
+    !(options.groupSpace || options.groupParentId || options.groupChannel) &&
+    resolveSessionKeyConversationScope(sessionKey)
+  ) {
+    const { resolveCurrentSessionPrimaryConversation } =
+      await import("../../config/sessions/conversation-registry.js");
+    const stored = await resolveCurrentSessionPrimaryConversation({
+      agentId,
+      sessionKey,
+      sessionId: target.sessionId,
+      storePath: target.storePath,
+      env: readSessionEventTargetEnvironment(target),
+    });
+    // Room policy uses the parent route; requester and delivery still use the exact thread.
+    const channel = normalizeMessageChannel(route?.channel);
+    const peer = channel && normalizeEffectiveReplyTarget(route?.to, channel);
+    if (
+      stored?.routeContext &&
+      (!route?.channel ||
+        (peer &&
+          channel === normalizeMessageChannel(stored.channel) &&
+          normalizeAccountId(route.accountId) === normalizeAccountId(stored.accountId) &&
+          peer === normalizeEffectiveReplyTarget(stored.target, channel)))
+    ) {
+      const { guildId, teamId, parentPeerId } = stored.routeContext;
+      return buildSessionEventContext({
+        ...params,
+        creatorSandbox,
+        options: {
+          ...options,
+          groupSpace: guildId ?? teamId,
+          groupParentId: parentPeerId,
+          groupChannel: parentPeerId ? undefined : target.groupChannel,
+        },
+      });
+    }
+  }
   return buildSessionEventContext({ ...params, creatorSandbox });
 }
 
