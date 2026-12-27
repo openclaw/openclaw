@@ -38,6 +38,20 @@ function successfulMessage(contextUsage?: ContextUsage): AssistantMessage {
 
 describe("provider overflow messages", () => {
   it.each([
+    [
+      "invalid_request_error",
+      "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+    ],
+    [
+      "server_error",
+      "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+    ],
+  ])("recognizes a compatible provider's %s overflow", (type, message) => {
+    const text = JSON.stringify({ error: { type, param: null, code: null, message } });
+    expect(isContextOverflow(errorMessage(text))).toBe(true);
+    expect(matchesContextOverflowMessage(text, "failover-explicit")).toBe(true);
+  });
+  it.each([
     ["1048576 bytes", false],
     ["1,048,576 bytes", false],
     ["8192 tokens", true],
