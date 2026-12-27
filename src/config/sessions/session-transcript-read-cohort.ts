@@ -14,6 +14,7 @@ import {
   runOpenClawAgentPreparedWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
+import { transcriptOrderKey } from "./session-actor-command.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
@@ -65,7 +66,13 @@ export async function readSessionTranscriptCohort<T, R>(
         return value;
       },
       true,
-      { signal, caller, admissionScope: { chatKeys } },
+      {
+        signal,
+        caller,
+        admissionScope: {
+          chatKeys: chatKeys.length ? [...chatKeys, transcriptOrderKey(scope.sessionId)] : chatKeys,
+        },
+      },
     );
   const captureMutationWitness = (identity: DatabasePathIdentity, requireToken = false) => {
     const token = readWriteToken(database.path, writeScopes, identity);

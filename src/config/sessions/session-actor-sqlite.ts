@@ -26,7 +26,7 @@ import {
   captureSessionEntryMaintenanceAgeChange,
   publishSessionEntryMaintenanceAgeChanges,
 } from "./session-accessor.sqlite-maintenance-age.js";
-import { sessionActorWriteKeys } from "./session-actor-command.js";
+import { sessionActorCommandKeys } from "./session-actor-command.js";
 import type {
   SessionActorAuthority,
   SessionActorAuthorityFacts,
@@ -552,7 +552,7 @@ export function createSqliteSessionActorExecutor(
           : undefined,
         authority,
         captured.expected?.postgresWriter,
-        sessionActorWriteKeys(target.sessionKey, "turn" in captured ? captured.turn : undefined),
+        sessionActorCommandKeys(target.sessionKey, captured),
       );
     } catch (error) {
       if (running) {

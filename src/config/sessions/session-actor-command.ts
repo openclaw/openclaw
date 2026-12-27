@@ -2,15 +2,38 @@ import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js"
 import type {
   SessionActorAuthorityFacts,
   SessionActorOperations,
+  SessionActorPhaseInputs,
 } from "./session-actor-contract.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
+
+export const transcriptOrderKey = (sessionId: string) => `turn-id:${sessionId}`;
+
+export function sessionActorCommandKeys(
+  sessionKey: string,
+  input: SessionActorPhaseInputs[keyof SessionActorPhaseInputs],
+) {
+  if ("turn" in input && input.turn) {
+    return sessionActorWriteKeys(sessionKey, input.turn);
+  }
+  const sessionId =
+    "append" in input && input.append
+      ? input.append.input.scope.sessionId
+      : "eventJson" in input && "sessionId" in input
+        ? input.sessionId
+        : undefined;
+  return sessionId ? [sessionKey, transcriptOrderKey(sessionId)] : [sessionKey];
+}
 
 export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan) {
   if (!turn) {
     return [sessionKey];
   }
   // Deferred and directly addressed appends share this key even across a move.
-  const keys = new Set([sessionKey, turn.sessionKey, `turn-id:${turn.options.expectedSessionId}`]);
+  const keys = new Set([
+    sessionKey,
+    turn.sessionKey,
+    transcriptOrderKey(turn.options.expectedSessionId),
+  ]);
   if (turn.custody) {
     keys.add(turn.custody.sessionKey);
     for (const source of turn.custody.sources ?? []) {

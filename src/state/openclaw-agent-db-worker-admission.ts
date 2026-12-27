@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import {
   readDatabasePathIdentity,
@@ -138,6 +139,8 @@ export async function withWorkerAdmission<T>(
         await execution.prepare(source, signal);
         return publishAlias ? execution.captureGenerationClaim().identity : undefined;
       },
+      undefined,
+      getDatabaseEngineInput("agent") ? signal : undefined,
     );
     assertAdmission();
     if (alias !== undefined) {
