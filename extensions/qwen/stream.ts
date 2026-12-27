@@ -601,7 +601,11 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               delete payload.reasoningEffort;
               delete payload.reasoning;
-              if (retainedClear && Object.hasOwn(payload, "reasoning_effort")) {
+              // Reading a hook's tool choice may have replaced the data field.
+              if (
+                retainedClear &&
+                Object.getOwnPropertyDescriptor(payload, "reasoning_effort")?.writable
+              ) {
                 payload.reasoning_effort = null;
               }
             }

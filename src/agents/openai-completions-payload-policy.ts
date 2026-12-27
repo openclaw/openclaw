@@ -220,54 +220,30 @@ function captureCopiedEdits(
 
   const writableRecord = (key: string) =>
     Object.getOwnPropertyDescriptor(merged, key)?.writable ? copiedRecord(merged, key) : undefined;
-  // The hook may have deleted keys before cloning. Check the reattached
-  // control independently of whether the returned copy shares its identity.
-  const completeControl = <T extends object>(saved: T, issued: T) =>
-    retainsConfiguredKeys(saved, issued) ? issued : structuredClone(saved);
+  // A shallow copy can share the control the hook just edited. Rebuild
+  // from saved settings so sharing cannot bypass the provider's validation.
+  const edits = (returned: Record<string, unknown> | undefined, saved: object) =>
+    returned && retainsConfiguredKeys(saved, returned) ? copiedValues(returned, saved) : {};
 
-  // The hook can replace fields on the original before spreading it. The
-  // second merge reattaches the controls issued for this request, so use
-  // those as the baseline and the captured fields as the proposed edits.
   return () => {
     const issued = thinking && writableRecord("thinking");
     const saved = issued && thinking?.get(issued);
-    if (thinking && saved && issued) {
-      const current = completeControl(saved, issued);
-      const edited =
-        returnedThinking && returnedThinking !== issued
-          ? copiedValues(returnedThinking, saved)
-          : undefined;
-      const next =
-        edited &&
-        edited.type === Object.getOwnPropertyDescriptor(current, "type")?.value &&
-        retainsConfiguredKeys(saved, edited)
-          ? edited
-          : current;
-      if (next !== issued) {
-        thinking.set(next, saved);
-        merged.thinking = next;
-      }
+    if (thinking && saved) {
+      const options = edits(returnedThinking, saved);
+      // The provider decided replay from this mode before invoking the hook.
+      delete options.type;
+      const next = { ...structuredClone(saved), ...options };
+      thinking.set(next, saved);
+      merged.thinking = next;
     }
-    const issuedReasoning = configuredReasoning && writableRecord("reasoning");
-    if (issuedReasoning && configuredReasoning) {
-      const reasoning = completeControl(configuredReasoning, issuedReasoning);
-      if (reasoning !== issuedReasoning) {
-        merged.reasoning = reasoning;
-      }
-      if (
-        returnedReasoning &&
-        issuedReasoning !== returnedReasoning &&
-        retainsConfiguredKeys(configuredReasoning, returnedReasoning)
-      ) {
-        const options = reasoningResponseOptions(
-          copiedValues(returnedReasoning, configuredReasoning),
-        );
-        for (const [key, value] of Object.entries(options)) {
-          setCopiedOption(reasoning, key, value);
-        }
-      }
+    if (configuredReasoning && writableRecord("reasoning")) {
+      merged.reasoning = {
+        ...structuredClone(configuredReasoning),
+        ...reasoningResponseOptions(edits(returnedReasoning, configuredReasoning)),
+      };
     }
-    if (!configured || !input || !copiedRecord(original, "chat_template_kwargs")) {
+    const prior = Object.getOwnPropertyDescriptor(original, "chat_template_kwargs");
+    if (!configured || (prior && !("value" in prior))) {
       return;
     }
     const mergedTemplate = writableRecord("chat_template_kwargs");
@@ -276,14 +252,14 @@ function captureCopiedEdits(
     }
     // A shallow copy may still share the merged template. Validate even
     // shared options against configuration so a partial edit cannot drop keys.
-    const complete = retainsConfiguredKeys(configured, input);
+    const complete = input && retainsConfiguredKeys(configured, input);
     for (const [key, option] of Object.entries(configured)) {
-      if (!option || typeof option !== "object") {
-        continue;
-      }
-      const returned: unknown = complete
-        ? Object.getOwnPropertyDescriptor(input, key)?.value
-        : undefined;
+      // Template scalars are configured overrides. A missing field must
+      // survive the second merge even when the hook mutated its source.
+      const returned: unknown =
+        complete && option && typeof option === "object"
+          ? Object.getOwnPropertyDescriptor(input, key)?.value
+          : undefined;
       setCopiedOption(
         mergedTemplate,
         key,
@@ -309,8 +285,8 @@ function createCopiedClearPolicy(
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const state = { copies, thinking, enabled: false };
   return {
-    // Both merges must use the same request-local controls. Cloning again
-    // on a replacement would undo edits the hook made before copying.
+    // Keep the issued controls local to both merges. Validated copies
+    // recover their edits once, just before the first provider patch.
     controlsFor(payload: Record<string, unknown>) {
       const original = controls.get(payload);
       if (original) {

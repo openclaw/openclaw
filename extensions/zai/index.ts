@@ -268,9 +268,6 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       },
       (payload, restore) => {
         if (prepareCopiedClear(payload, options)) {
-          if (omitEffort) {
-            delete payload.reasoning_effort;
-          }
           return;
         }
         const scalar = payload.reasoning_effort;
@@ -306,7 +303,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true },
+      { preserveCopiedClear: omitEffort ? "prepare-only" : true },
     );
   };
 }

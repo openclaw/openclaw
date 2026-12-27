@@ -106,7 +106,7 @@ export function streamWithPayloadPatch(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy = { preserveCopiedClear: false },
+  copyPolicy: { preserveCopiedClear: boolean | "prepare-only" } = { preserveCopiedClear: false },
 ): ReturnType<StreamFn> {
   // Existing plugins reconcile in-place edits only. A replacement patch can
   // deliberately remove the scalar when the wire format uses nested reasoning.
@@ -126,11 +126,14 @@ export function streamWithPayloadPatch(
           if (replacement && replacement !== payload) {
             const clear = edited && prepareCopiedClear(replacement, patchOptions);
             patchPayload(replacement);
-            // A missing scalar is final unless a provider reconciles edits
-            // itself, including switch-only formats that delete it again.
-            if (clear && (reconcileEdit || Object.hasOwn(replacement, "reasoning_effort"))) {
-              replacement.reasoning_effort = null;
-              reconcileEdit?.(replacement, () => patchPayload(replacement));
+            // Switch-only routes need the nested edits but own the omission.
+            // A provider may also have run a getter that changed the scalar.
+            if (clear && copyPolicy.preserveCopiedClear === true) {
+              const effort = Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
+              if (effort ? effort.writable : reconcileEdit && Object.isExtensible(replacement)) {
+                replacement.reasoning_effort = null;
+                reconcileEdit?.(replacement, () => patchPayload(replacement));
+              }
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider

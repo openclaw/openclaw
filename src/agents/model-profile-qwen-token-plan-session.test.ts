@@ -612,6 +612,14 @@ it.each([
         reasoning_effort: null,
         thinking: { ...configured, clear_thinking: true },
       });
+      const switched = await send((body) => {
+        assert(body && typeof body === "object" && "thinking" in body);
+        const control = body.thinking;
+        assert(control && typeof control === "object");
+        Object.assign(control, { type: "disabled", clear_thinking: true });
+        return deep ? structuredClone(body) : { ...body };
+      });
+      expect(switched).toEqual(full);
       expect(configured.clear_thinking).toBe(false);
       expect(await send()).toEqual(original);
     }
@@ -1345,10 +1353,25 @@ it.each([
       compat: { thinkingFormat: "together", supportedReasoningEfforts: [...tiers] },
     });
     const reasoning = { enabled: true, exclude: true };
+    const metadata = { format: "brief", locale: "en" };
+    const nested = configuredTransport(model, "high", {
+      extra_body: { ...clearEffort, reasoning: { ...reasoning, metadata } },
+    });
     const stream = configuredTransport(model, "high", {
       extra_body: { ...clearEffort, reasoning },
     });
     const { send } = captureCompletion(model, "high");
+    for (const deep of [false, true]) {
+      const sent = await send(nested, (source) => {
+        const copy = deep ? structuredClone(source) : source;
+        assert(copy && typeof copy === "object" && "reasoning" in copy);
+        const options = copy.reasoning;
+        assert(options && typeof options === "object");
+        Object.assign(options, { metadata: { format: "long" }, exclude: false });
+        return { ...copy };
+      });
+      expect(sent).toHaveProperty("reasoning", { ...reasoning, metadata, exclude: false });
+    }
     for (const style of [
       "shallow",
       "assign",
@@ -1356,6 +1379,8 @@ it.each([
       "partial",
       "shared",
       "before-clone",
+      "shared-budget",
+      "shared-controls",
       "controls",
     ]) {
       const partial = style === "partial" || style === "shared" || style === "before-clone";
@@ -1366,7 +1391,7 @@ it.each([
           return { ...source };
         }
         const body =
-          style === "shallow" || style === "shared" || style === "before-clone"
+          style === "shallow" || style.startsWith("shared") || style === "before-clone"
             ? { ...source }
             : structuredClone(source);
         const options = body.reasoning;
@@ -1374,7 +1399,9 @@ it.each([
         Object.assign(options, { exclude: false });
         if (partial) {
           Reflect.deleteProperty(options, "enabled");
-        } else if (style === "controls") {
+        } else if (style === "shared-budget") {
+          Object.assign(options, { max_tokens: 1024 });
+        } else if (style.endsWith("controls")) {
           Object.assign(options, { enabled: false, effort: "max", max_tokens: 1024 });
         }
         return style === "before-clone" ? structuredClone(body) : body;
@@ -1425,6 +1452,32 @@ it.each([
         return deep ? Promise.resolve(structuredClone(source)) : { ...source };
       });
       expect(copy).toEqual(effort ? { ...original, ...clearEffort } : original);
+    }
+    if (effort) {
+      const writes: unknown[] = [];
+      const sent = await send(stream, (source) => {
+        assert(source && typeof source === "object");
+        const copy = { ...source };
+        let tier: unknown;
+        return Object.assign(copy, {
+          tool_choice: {
+            get type() {
+              Object.defineProperty(copy, "reasoning_effort", {
+                configurable: true,
+                enumerable: true,
+                get: () => tier,
+                set(value: unknown) {
+                  writes.push(value);
+                  tier = value;
+                },
+              });
+              return "auto";
+            },
+          },
+        });
+      });
+      expect(writes).toEqual([effort]);
+      expect(sent).toHaveProperty("reasoning_effort", effort);
     }
     for (const edit of ["delete", "replace", "pin"]) {
       const sent = await send(stream, (source) => {
@@ -1922,10 +1975,13 @@ it.each(["glm-5.2", "glm-5.3"])(
       const original = await send(stream);
       expect(original).toMatchObject({ ...clearEffort, thinking: { type: "enabled" } });
       expect(await send(stream, (input) => input)).toEqual(original);
-      for (const deep of [false, true]) {
+      for (const style of ["spread", "deep", "non-extensible"]) {
         const sent = await send(stream, (body) => {
           assert(body && typeof body === "object");
-          return deep ? Promise.resolve(structuredClone(body)) : { ...body };
+          if (style === "non-extensible") {
+            return Object.preventExtensions({ ...body });
+          }
+          return style === "deep" ? Promise.resolve(structuredClone(body)) : { ...body };
         });
         expect(sent).toMatchObject({ thinking: { type: "enabled" } });
         expect(sent).not.toHaveProperty("reasoning_effort");
@@ -2301,13 +2357,25 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
-    for (const replaceTemplate of [false, true]) {
+    const missing = await send(stream, (source) => {
+      assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+      const args = source.chat_template_kwargs;
+      assert(args && typeof args === "object");
+      Reflect.deleteProperty(args, "language");
+      return { ...source };
+    });
+    expect(missing).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    for (const style of ["replace", "shared", "remove-original"]) {
       const replaced = await send(stream, (source) => {
         assert(source && typeof source === "object" && "chat_template_kwargs" in source);
         const args = source.chat_template_kwargs;
         assert(args && typeof args === "object");
         const edit = { formatting: { compact: false } };
-        if (replaceTemplate) {
+        if (style === "remove-original") {
+          Reflect.deleteProperty(source, "chat_template_kwargs");
+          return { ...source, chat_template_kwargs: { ...args, ...edit } };
+        }
+        if (style === "replace") {
           source.chat_template_kwargs = { ...args, ...edit };
         } else {
           Object.assign(args, edit);
