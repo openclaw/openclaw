@@ -957,15 +957,28 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each(["reasoning_text", "output_text"] as const)(
-    "retains an earlier Responses snapshot when the reader stops at a %s delta",
-    async (kind) => {
+  it.each([
+    { prefix: "discard", end: "success", delta: "reasoning" },
+    { prefix: "keep", end: "success", delta: "reasoning" },
+    { prefix: "discard", end: "failure", delta: "none" },
+    { prefix: "none", end: "early", delta: "reasoning" },
+    { prefix: "none", end: "early", delta: "text" },
+  ])(
+    "orders Responses snapshots against delivered output ($prefix prefix, $delta delta, $end)",
+    async ({ prefix, end, delta }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const model = responsesModel();
       const events = await collect(async () => {
         const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(model, { messages: [] });
+        const streamFn =
+          prefix === "none"
+            ? () => source
+            : wrapStreamFnTextTransforms({
+                streamFn: () => source,
+                output: [{ from: prefix === "discard" ? "prefix" : "unused", to: "" }],
+              });
+        const stream = await wrap(streamFn)(model, { messages: [] });
         const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
         async function* wire() {
           yield {
@@ -973,46 +986,75 @@ describe("model diagnostic lifecycle", () => {
             output_index: 0,
             item: { type: "message", id: "answer", content: [] },
           };
-          if (kind === "reasoning_text") {
+          if (delta === "reasoning") {
             yield {
               type: "response.output_item.added",
               output_index: 1,
               item: { type: "reasoning", id: "plan", summary: [] },
             };
           }
-          now += 30;
+          now += 20;
+          if (prefix !== "none") {
+            yield { type: "response.output_text.delta", output_index: 0, delta: "prefix" };
+          }
+          now += 10;
           yield {
             type: "response.content_part.done",
             output_index: 0,
             part: { type: "output_text", text: "First." },
           };
           now += 30;
-          if (kind === "reasoning_text") {
+          if (end === "failure") {
+            throw new Error("lost connection");
+          }
+          if (delta === "reasoning") {
             yield { type: "response.reasoning_text.delta", output_index: 1, delta: "live" };
           } else {
             yield { type: "response.output_text.delta", output_index: 0, delta: "live" };
             now += 20;
             yield { type: "response.output_text.delta", output_index: 0, delta: " suffix" };
           }
+          now += 40;
           yield {
             type: "response.completed",
             response: { id: "resp", status: "completed", output: [] },
           };
         }
-        await processResponsesStream(wire(), message, source, model);
+        const parsing = processResponsesStream(wire(), message, source, model);
+        if (end === "failure") {
+          await expect(parsing).rejects.toThrow("lost connection");
+          message.stopReason = "error";
+          source.push({ type: "error", reason: "error", error: message });
+        } else {
+          await parsing;
+          source.push({ type: "done", reason: "stop", message });
+        }
         source.end(message);
-        let seen = "";
+        const seen = [];
         for await (const event of stream) {
-          if (event.type === "thinking_delta" || event.type === "text_delta") {
-            seen = event.delta;
-            break;
+          if ((event.type === "thinking_delta" || event.type === "text_delta") && event.delta) {
+            seen.push(event.delta);
+            if (end === "early") {
+              break;
+            }
           }
         }
-        expect(seen).toBe(kind === "output_text" ? "live suffix" : "live");
+        expect(seen).toEqual([
+          ...(prefix === "keep" ? ["prefix"] : []),
+          ...(delta === "none" ? [] : [delta === "text" ? "live suffix" : "live"]),
+        ]);
+        if (end !== "early") {
+          await stream.result();
+        }
       });
-      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
-      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-      expect(events[1]).not.toHaveProperty("generationDurationMs");
+      if (prefix === "keep") {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 20, generationDurationMs: 80 });
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      } else {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
     },
   );
 

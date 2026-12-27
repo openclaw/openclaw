@@ -207,9 +207,9 @@ export class AssistantMessageEventStream
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
-  override push(event: AssistantMessageEvent): void {
+  override push(event: AssistantMessageEvent, observedAt?: number): void {
     if (!this.done && !assistantEventTimes.has(event)) {
-      const now = Date.now();
+      const now = observedAt ?? Date.now();
       assistantEventTimes.set(event, { first: now, last: now });
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {

@@ -128,15 +128,15 @@ export function createResponsesOutputTracker(
   };
   return {
     observeSnapshot() {
-      if (!observedOutput) {
-        observedOutput = true;
-        snapshotAt = Date.now();
-        appendAssistantMessageDiagnostic(message, {
-          type: "provider_response_buffered",
-          timestamp: snapshotAt,
-          details: { outputObserved: true },
-        });
+      if (snapshotAt !== undefined) {
+        return;
       }
+      snapshotAt = Date.now();
+      appendAssistantMessageDiagnostic(message, {
+        type: observedOutput ? "provider_output_snapshot" : "provider_response_buffered",
+        timestamp: snapshotAt,
+        details: { outputObserved: true },
+      });
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {

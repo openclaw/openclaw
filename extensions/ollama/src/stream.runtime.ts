@@ -624,6 +624,7 @@ function createRawOllamaStreamFn(
           const accumulatedToolCalls: OllamaToolCall[] = [];
           const streamedToolCalls: ToolCall[] = [];
           let finalResponse: OllamaChatResponse | undefined;
+          let finalRecordAt: number | undefined;
           let pendingFinalVisibleContent: string | undefined;
           const modelInfo = {
             api: model.api,
@@ -797,6 +798,7 @@ function createRawOllamaStreamFn(
               }
             }
             if (chunk.done) {
+              finalRecordAt = Date.now();
               pendingFinalVisibleContent = resolveVisibleContent(true);
               finalResponse = chunk;
               continue;
@@ -891,11 +893,7 @@ function createRawOllamaStreamFn(
             }
           }
 
-          stream.push({
-            type: "done",
-            reason,
-            message: assistantMessage,
-          });
+          stream.push({ type: "done", reason, message: assistantMessage }, finalRecordAt);
         } finally {
           try {
             await release();

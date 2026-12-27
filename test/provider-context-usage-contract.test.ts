@@ -95,20 +95,34 @@ function model<A extends Api>(api: A, provider = "openai", id = "gpt-5.5") {
 it("keeps Ollama reasoning and terminal producer times when restoring tool aliases", async () => {
   const produced = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(produced);
+  const record = JSON.stringify({
+    model: "qwen3.5",
+    message: {
+      role: "assistant",
+      content: "",
+      thinking: "plan",
+      tool_calls: [{ function: { name: "openclaw_ls", arguments: {} } }],
+    },
+    done: true,
+    done_reason: "stop",
+  });
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode(record + "\n"));
+        } else {
+          clock.mockReturnValue(produced + 500);
+          controller.close();
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
   upstream.guardedFetch.mockResolvedValue({
-    response: new Response(
-      JSON.stringify({
-        model: "qwen3.5",
-        message: {
-          role: "assistant",
-          content: "",
-          thinking: "plan",
-          tool_calls: [{ function: { name: "openclaw_ls", arguments: {} } }],
-        },
-        done: true,
-        done_reason: "stop",
-      }),
-    ),
+    response: new Response(body),
     release: async () => {},
   });
   const stream = await createOllamaStreamFn("http://127.0.0.1:11434")(

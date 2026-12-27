@@ -208,7 +208,11 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       );
     const buffered = Array.isArray(value.diagnostics)
       ? value.diagnostics.find(
-          (entry: unknown) => isRecord(entry) && entry.type === "provider_response_buffered",
+          (entry: unknown) =>
+            isRecord(entry) &&
+            (entry.type === "provider_response_buffered" ||
+              (entry.type === "provider_output_snapshot" &&
+                state.timeToFirstTokenMs === undefined)),
         )
       : undefined;
     if (isRecord(buffered)) {
@@ -316,7 +320,11 @@ function observeModelResponse(
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
-    if (timing?.snapshotAt !== undefined) {
+    if (
+      timing?.snapshotAt !== undefined &&
+      timing.snapshotAt <= timing.first &&
+      state.timeToFirstTokenMs === undefined
+    ) {
       state.bufferedResponse ??= { observedAtMs: timing.snapshotAt, outputObserved: true };
     }
   }
