@@ -610,7 +610,20 @@ it("explains why a saved profile can still win after a provider SecretRef is sav
   expect(selected.profileId).toBe(profileId);
   expect(reply).toContain("saved profile or environment key can take precedence");
   expect(reply).toContain("update the credential in use");
-  expect(reply).not.toMatch(/synthetic-original|SAVED_KEY|fireworks:existing/u);
+  expect(reply).not.toMatch(/paste-api-key|synthetic-original|SAVED_KEY|fireworks:existing/u);
+});
+
+it("checks the existing Fireworks profile before suggesting key entry", () => {
+  const provider = "fireworks";
+  const config = applyAuthProfileConfig(
+    {},
+    { profileId: "fireworks:manual", provider, mode: "api_key" },
+  );
+  const reply = guidance(provider, config);
+  expect(reply).toContain("models auth list --provider fireworks --agent AGENT_ID --json");
+  expect(reply).toContain("Add account");
+  expect(reply).toContain("Replace");
+  expect(reply).not.toMatch(/paste-api-key|fireworks:manual|select Connect/u);
 });
 
 it.each(["byteplus", "volcengine"])(
@@ -631,20 +644,18 @@ it.each(["byteplus", "volcengine"])(
           },
         },
       };
-      const check = () => {
-        const reply = formatModelProviderSetup(plan);
-        expect(reply).toContain(`paste-api-key --provider ${provider} `);
-        expect(reply).not.toContain(`models.providers.${provider}.apiKey`);
-        expect(reply).toContain("shared");
-        expect(reply).not.toContain("SAVED_KEY");
-      };
-      check();
       setRuntimeConfigSnapshot(config, config);
       expect(resolveProviderConfigSecretInput(config, plan).ref).toBeNull();
       expect(resolveProviderConfigSecretInput(config, provider).ref).toMatchObject({
         id: "SAVED_KEY",
       });
-      check();
+      // The default CLI writer rebinds the named provider, even when it has a SecretRef.
+      const reply = formatModelProviderSetup(plan);
+      expect(reply).toContain(`models auth list --provider ${provider} --agent AGENT_ID --json`);
+      expect(reply).toContain("shared");
+      expect(reply).not.toMatch(
+        /paste-api-key|models\.providers\.|Replace|SAVED_KEY|select Connect/u,
+      );
     });
   },
 );
@@ -654,7 +665,8 @@ it("keeps an alias with its own key separate from the shared account", async () 
   withPluginCache(cache, () => {
     const plan = "byteplus-plan";
     const shared = "paste-api-key --provider byteplus ";
-    expect(formatModelProviderSetup(plan)).toContain(shared);
+    expect(formatModelProviderSetup(plan)).toContain("models auth list --provider byteplus ");
+    expect(formatModelProviderSetup(plan)).not.toContain(shared);
     const config: OpenClawConfig = {
       models: {
         providers: {
@@ -862,12 +874,8 @@ it.each([
     /select Connect|paste-api-key|SecretRef|SAVED_KEY|synthetic-shared-key/u,
   );
   const single = guidance("fireworks", { models: { providers } });
-  if (typeof apiKey === "string") {
-    expect(single).toContain("sign-in method");
-    expect(single).not.toMatch(/for all agents|paste-api-key|synthetic-shared-key/u);
-  } else {
-    expect(single).toContain("paste-api-key --provider fireworks ");
-  }
+  expect(single).toContain("sign-in method");
+  expect(single).not.toMatch(/for all agents|paste-api-key|synthetic-shared-key|SAVED_KEY/u);
 });
 
 it("offers a saved key for a custom provider only after its endpoint exists", () => {

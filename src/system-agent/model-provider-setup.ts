@@ -27,6 +27,9 @@ import {
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { formatHumanList } from "../shared/human-list.js";
 
+const ADD_ACCOUNT = "Select Add account on the provider row to see sign-in options.";
+const KEY_PRECEDENCE =
+  "A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use.";
 const REPLACE_KEY =
   "For API keys, expand the provider in Settings → Models. For one saved key, choose Replace. For multiple keys, use Set API key → Choose account. Check who shares the key before saving. Rotate external keys at their source.";
 
@@ -87,9 +90,9 @@ function setupAlias(
     : "ambiguous";
 }
 
-function signInSteps(choices: ProviderChannelLoginChoice[]): string {
+function signInSteps(choices: ProviderChannelLoginChoice[], connected = false): string {
   const [only] = choices;
-  if (only && choices.length === 1) {
+  if (!connected && only && choices.length === 1) {
     return formatProviderLoginControlUiHandoff(only);
   }
   const labels = (methods: ProviderChannelLoginChoice[]) =>
@@ -101,15 +104,10 @@ function signInSteps(choices: ProviderChannelLoginChoice[]): string {
     steps.push(`Open Settings → Models → Find local models and choose ${labels(wizard)}.`);
   }
   if (connect.length) {
-    steps.push(PROVIDER_LOGIN_CONTROLS);
+    steps.push(connected ? ADD_ACCOUNT : PROVIDER_LOGIN_CONTROLS);
     steps.push(`Choose ${labels(connect)}.`);
   }
   return steps.join(" ");
-}
-
-function keyBinding(config: OpenClawConfig | undefined, id: string) {
-  const { providerConfig, ref } = resolveProviderConfigSecretInput(config, id);
-  return ref ?? providerConfig?.apiKey;
 }
 
 function providerSteps(input: string): string {
@@ -166,13 +164,15 @@ function providerSteps(input: string): string {
     if (duplicateRequest || duplicate) {
       return "Multiple provider entries match. Check their endpoints in Settings → Models before choosing where to sign in.";
     }
-    if (requested && providerId !== id && keyBinding(config, requested) !== undefined) {
-      return "This provider has its own API key setting. Review its credential in Settings → Models before changing the shared account.";
-    }
-    const method = configured?.auth;
-    const auth = method && method !== "api-key" ? method : stored && providers?.[stored]?.auth;
-    const binding = stored ? keyBinding(config, stored) : undefined;
     const inspect = `Check the account and sign-in method in Settings → Models. On the Gateway host, replace AGENT_ID with the intended agent’s id. Compare \`openclaw models auth order get --provider ${providerId} --agent AGENT_ID\` with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\` before changing a credential. Keep account details out of chat.`;
+    // Auth aliases share profiles, but both config edits and paste-api-key can rebind the
+    // login owner's endpoint. A request for a different endpoint only warrants inspection.
+    if (endpoint && id !== providerId) {
+      return `This endpoint can use a shared sign-in. Review its own API key setting before changing the shared account. ${inspect}`;
+    }
+    const { providerConfig, ref } = resolveProviderConfigSecretInput(config, providerId);
+    const auth = providerConfig?.auth;
+    const binding = ref ?? providerConfig?.apiKey;
     if (auth && auth !== "api-key") {
       // A named profile can win before the declared auth method. Only the agent knows its type.
       if (binding !== undefined) {
@@ -215,24 +215,19 @@ function providerSteps(input: string): string {
       (account && account.mode !== "api_key" && !token)
     ) {
       const scope = shared ? "Gateway config sets this credential for all agents. " : "";
-      return `${scope}${inspect} Select Add account on the provider row to see sign-in options. ${REPLACE_KEY}`;
+      return `${scope}${inspect} ${ADD_ACCOUNT} ${REPLACE_KEY}`;
     }
     if (token) {
       return `${inspect} For a new sign-in, the wizard can create a separate profile. ${signInSteps([token])}`;
     }
-    let reference = "";
-    if (endpoint && id !== providerId) {
-      // Auth aliases share profiles, but config keys belong to individual endpoints.
-      reference = " This sign-in is shared. Check which endpoints use it before changing a key.";
-    } else if (stored || isBuiltInModelProviderOverlayId(providerId)) {
-      const path = formatConcreteConfigPath([
-        "models",
-        "providers",
-        stored ?? providerId,
-        "apiKey",
-      ]);
-      reference = ` A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use. For a shared Gateway key, set \`${path}\` to its SecretRef.`;
+    if (binding !== undefined || account) {
+      return `${inspect} ${KEY_PRECEDENCE} ${REPLACE_KEY} ${signInSteps(choices, true)}`;
     }
+    const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
+    const reference =
+      stored || isBuiltInModelProviderOverlayId(providerId)
+        ? ` ${KEY_PRECEDENCE} For a shared Gateway key, set \`${path}\` to its SecretRef.`
+        : "";
     const keyOnly = choices.length > 1 ? ` The next steps apply only to “${key.label}”.` : "";
     return `${signInSteps(choices)}${keyOnly} ${REPLACE_KEY}${reference} For masked input on the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Replace AGENT_ID with the intended agent’s id. Other agents can inherit credentials saved for \`main\`.`;
   }
