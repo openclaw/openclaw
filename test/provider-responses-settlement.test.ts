@@ -42,6 +42,37 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  {
+    outcome: "substitution copies later suffix instead of the seed",
+    raw: "draftanswer",
+    id: "m",
+    bound: 100,
+    visible: "answeranswer",
+    transforms: [{ from: /draft/, to: "$'" }],
+    measure: true,
+  },
+  {
+    outcome: "insertion at the source end survives later deletion",
+    raw: "draft",
+    id: "m",
+    bound: 20,
+    visible: "!",
+    live: true,
+    transforms: [{ from: /(?<=draft)$/, to: "!" }, erase],
+    measure: true,
+  },
+  {
+    outcome: "erased replacement clears ambiguous source",
+    raw: "draftdraftanswer",
+    id: "m",
+    visible: "answer",
+    live: true,
+    transforms: [
+      { from: /draftdraft/, to: "X" },
+      { from: /X/, to: "" },
+    ],
+    measure: true,
+  },
   ...[
     { outcome: "whole match suffix", from: /answer/, to: "$&!", visible: "draftdraftanswer!" },
     { outcome: "captured suffix", from: /(answer)/, to: "[$1]", visible: "draftdraft[answer]" },

@@ -60,6 +60,8 @@ function replacementWidth(
   const whole = spans[0]!;
   const [start, end] = whole;
   let retained = 0;
+  let copiesPrefix = false;
+  let copiesSuffix = false;
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
   for (const token of to.matchAll(substitutions)) {
@@ -103,6 +105,8 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
+      copiesPrefix ||= span[0] < start;
+      copiesSuffix ||= span[1] > end;
       retained += Math.max(0, Math.min(span[1], prefixSpan[1], length) - span[0]);
       if (span[1] !== prefixSpan[1] || span[1] > length) {
         return { retained, partial: true };
@@ -111,7 +115,7 @@ function replacementWidth(
   }
   retained += to.length - offset;
 
-  return { retained, partial: false };
+  return { retained, partial: false, copiesPrefix, copiesSuffix };
 }
 
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
@@ -304,8 +308,8 @@ function wrapStreamTextTransforms(
 
 function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
   const lengthIndex = ends.length - 1;
+  const cursors = [0, 1];
   const substitution = to.includes("$");
-  let index = 0;
   let shift = 0;
   for (const spans of replacementOffsets(text, from)) {
     const match = spans[0];
@@ -313,28 +317,44 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
       continue;
     }
     const [start, end] = match;
-    const width = substitution
-      ? replacementWidth(spans, spans, text.length, text.length, to).retained
-      : to.length;
-    while (index < lengthIndex && ends[index]! <= start) {
-      if (ends[index]! >= 0) {
-        ends[index]! += shift;
+    const replacement = substitution
+      ? replacementWidth(spans, spans, text.length, text.length, to)
+      : undefined;
+    const width = replacement?.retained ?? to.length;
+    for (const side of [0, 1]) {
+      let index = cursors[side]!;
+      while (index < lengthIndex) {
+        const position = ends[index]!;
+        if (position > end) {
+          break;
+        }
+        if (position < start) {
+          ends[index] = position + shift;
+        } else if (start === end) {
+          if (position > 0 && (position === text.length || side === 1)) {
+            break;
+          }
+          ends[index] = position + shift;
+        } else if (position === end && !(side === 0 && replacement?.copiesSuffix)) {
+          break;
+        } else if (
+          (position === start && !(side === 1 && replacement?.copiesPrefix)) ||
+          (position < end && to.startsWith("$&"))
+        ) {
+          ends[index] = position + shift;
+        } else {
+          ends[index] = start + shift + side * width;
+        }
+        index += 2;
       }
-      index++;
-    }
-    while (index < lengthIndex && ends[index]! < end) {
-      if (ends[index]! >= 0) {
-        ends[index] = !width ? start + shift : to.startsWith("$&") ? ends[index]! + shift : -1;
-      }
-      index++;
+      cursors[side] = index;
     }
     shift += width - (end - start);
   }
-  while (index < lengthIndex) {
-    if (ends[index]! >= 0) {
+  for (let index of cursors) {
+    for (; index < lengthIndex; index += 2) {
       ends[index]! += shift;
     }
-    index++;
   }
   ends[lengthIndex] = text.length + shift;
 }

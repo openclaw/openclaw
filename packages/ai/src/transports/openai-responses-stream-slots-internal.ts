@@ -100,17 +100,25 @@ function settleTextRanges(
     positions.add(end);
   }
   const sorted = [...positions].toSorted((a, b) => a - b);
-  const ends = [...sorted, raw.length];
+  const ends = sorted.flatMap((position) => [position, position]);
+  ends.push(raw.length);
   const visible = project(raw, ends, "settled");
   if (visible === "") {
     return;
   }
-  const mapped = new Map<number, number>();
+  const mapped = new Map<number, { lower: number; upper: number }>();
   if (visible !== undefined && ends.at(-1) === visible.length) {
     sorted.forEach((position, i) => {
-      const end = ends[i];
-      if (end !== undefined && end >= 0 && end <= visible.length) {
-        mapped.set(position, end);
+      const lower = ends[i * 2];
+      const upper = ends[i * 2 + 1];
+      if (
+        lower !== undefined &&
+        upper !== undefined &&
+        lower >= 0 &&
+        lower <= upper &&
+        upper <= visible.length
+      ) {
+        mapped.set(position, { lower, upper });
       }
     });
   }
@@ -119,10 +127,10 @@ function settleTextRanges(
     const to = mapped.get(end);
     if (!candidate.part && start === 0 && end === raw.length && visible) {
       candidate.visible = true;
-    } else if (from === undefined || to === undefined || from > to) {
-      candidate.ambiguous = true;
-    } else if (from < to) {
+    } else if (from && to && from.upper < to.lower) {
       candidate.visible = true;
+    } else if (!from || !to || from.lower < to.upper) {
+      candidate.ambiguous = true;
     }
   }
 }
