@@ -627,7 +627,7 @@ describe("mirror path exclusions", () => {
     const folded = await isMirrorHostOnlyPath(source, ["hookſ"]);
     const caseInsensitive =
       probePathCaseInsensitiveSync(source, { allowTemporaryProbe: false }) === true;
-    await expect(folded).toBe(caseInsensitive);
+    expect(folded).toBe(caseInsensitive);
   });
 
   it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
