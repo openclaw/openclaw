@@ -493,7 +493,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
           {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r"}},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
            "__openclaw":{"runId":"r"},"content":[
-            {"type":"thinking","thinking":""},{"type":"text","text":"I’ll stop the watcher first."},
+            {"type":"text","text":"I’ll stop the watcher first."},
+            {"type":"thinking","thinking":"The map may be stale."},
             {"type":"toolCall","id":"stop","name":"process","arguments":{"action":"kill","sessionId":"sample"}},
             {"type":"toolCall","id":"wait","name":"exec","arguments":{"command":"sleep 1"}}]},
           {"role":"toolResult","toolCallId":"stop","toolName":"process","content":"Stopped","__openclaw":{"runId":"r"}},
@@ -534,6 +535,18 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(
             transcript.toolItems(in: work.messages, live: []).map(\.id),
             ["stop", "wait", "view", "send"])
+        func steps(_ options: OpenClawChatDisplayOptions) -> [String] {
+            ChatToolGroupSheet(
+                selection: .work(work), focusedCallID: nil, liveTools: [], displayOptions: options, openChat: { _ in })
+                .steps.map { step in
+                    switch step {
+                    case let .note(_, text): text
+                    case let .tool(_, tool): tool.item.id
+                    }
+                }
+        }
+        XCTAssertEqual(steps(.assistantTrace), ["The map may be stale.", "stop", "wait", "view", "send"])
+        XCTAssertEqual(steps(.toolActivity), ["stop", "wait", "view", "send"])
     }
 
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
