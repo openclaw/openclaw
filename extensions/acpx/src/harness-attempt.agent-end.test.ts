@@ -3768,11 +3768,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: ["\n⚠ PERMISSION_DENIED (code", " 403): The caller does not have permission."],
       message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
     },
-    {
-      name: "inside the message of a coded error",
-      chunks: ["\n⚠ PERMISSION_DENIED (code 403): The caller", " does not have permission", "."],
-      message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
-    },
     ...["Request con", "Request contains an invalid argument"].map((end) => {
       const at = wrappedInvalidArgument.lastIndexOf(end) + end.length;
       return {
@@ -3781,11 +3776,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       };
     }),
-    {
-      name: "inside a word of a coded error",
-      chunks: ["\n⚠ PERMISSION_DENIED (code 403): Request den", "ied"],
-      message: "PERMISSION_DENIED (code 403): Request denied",
-    },
     {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
@@ -3936,6 +3926,10 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         { text: "try another model." },
       ],
     },
+    ...["1. The tests pass.", "the tests pass.", "(The tests pass.)"].map((text) => ({
+      name: `"${text}" follows a bare coded error`,
+      chunks: [{ text: "⚠ PERMISSION_DENIED (code 403): Request denied" }, { text }],
+    })),
     {
       name: "a lowercase reply follows a finished warning",
       chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "try another model." }],
