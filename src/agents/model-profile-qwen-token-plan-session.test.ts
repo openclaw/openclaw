@@ -54,7 +54,9 @@ registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
   providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("deepseek"),
     await loadBundledProviderPlugin("kimi"),
+    await loadBundledProviderPlugin("openrouter"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
     await loadBundledProviderPlugin("zai"),
@@ -114,22 +116,193 @@ async function promptSession(
 function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   const requests: Request[] = [];
   const host = captureHost(requests, model.id);
-  async function send(stream: StreamFn): Promise<unknown> {
+  async function send(
+    stream: StreamFn,
+    onPayload?: NonNullable<Parameters<StreamFn>[2]>["onPayload"],
+  ): Promise<unknown> {
     const response = await runWithAiTransportHost(host, () =>
       stream(
         model,
         { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
+        { apiKey: "fixture", reasoning, onPayload },
       ),
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
-    const [request] = requests;
+    const request = requests.shift();
     assert(request);
     return request.json();
   }
-  return { host, send };
+  async function checkCopiedClear(stream: StreamFn, original: unknown) {
+    assert(original && typeof original === "object");
+    const copied = await send(stream, (body) => structuredClone(body));
+    // A copy must also keep the serialized field order for prompt caches.
+    expect(JSON.stringify(copied)).toBe(JSON.stringify(original));
+    const annotated = await send(stream, async (body) => {
+      assert(body && typeof body === "object");
+      return { ...body, note: "added" };
+    });
+    expect(annotated).toEqual({ ...original, note: "added" });
+  }
+  return { host, send, checkCopiedClear };
 }
+
+function captureConfiguredClear(
+  providerId: string,
+  id: string,
+  level: "off" | "high" = "high",
+  thinking: Record<string, unknown> = { type: "enabled" },
+  compat?: typeof highOnly,
+) {
+  const routed = providerId === "openrouter";
+  const model = makeProviderModelFixture<"openai-completions">({
+    id,
+    provider: providerId,
+    api: "openai-completions",
+    reasoning: true,
+    compat,
+    baseUrl: routed ? "https://openrouter.ai/api/v1" : "https://example.invalid/v1",
+  });
+  const extraParams = { extra_body: { reasoning_effort: null, thinking } };
+  const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: level,
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const completion = captureCompletion(model, level);
+  return {
+    send: (hook?: Parameters<typeof completion.send>[1]) => completion.send(stream, hook),
+    configured: extraParams.extra_body,
+  };
+}
+
+it.each([
+  ["zai", "glm-5.2", "disabled"],
+  ["xiaomi", "mimo-v2.5", "enabled"],
+] as const)(
+  "keeps in-place thinking edits local to one off request on %s/%s",
+  async (providerId, id, generated) => {
+    const configured = { type: "enabled", clear_thinking: true };
+    const { send } = captureConfiguredClear(providerId, id, "off", configured);
+    const edited = await send((body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      const { thinking } = body;
+      assert(thinking && typeof thinking === "object" && "clear_thinking" in thinking);
+      thinking.clear_thinking = false;
+    });
+    expect(edited).toMatchObject({
+      reasoning_effort: null,
+      thinking: { type: "enabled", clear_thinking: false },
+    });
+    expect(configured.clear_thinking).toBe(true);
+
+    // A fresh object is an independent edit, even when its fields are identical.
+    const replaced = await send(async (body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      body.thinking = { ...configured };
+      return body;
+    });
+    expect(replaced).toMatchObject({ reasoning_effort: null, thinking: { type: generated } });
+    expect(replaced).not.toHaveProperty("thinking.clear_thinking");
+    expect(await send()).toMatchObject({ reasoning_effort: null, thinking: configured });
+  },
+);
+
+it.each([
+  ["enabled", "disabled", undefined],
+  ["disabled", "enabled", "high"],
+] as const)(
+  "rechecks an excluded scalar after editing GLM thinking from %s to %s",
+  async (from, to, effort) => {
+    const thinking = { type: from, clear_thinking: true };
+    const { send } = captureConfiguredClear("zai", "glm-5.2", "high", thinking, highOnly);
+    const result = await send((body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      const control = body.thinking;
+      assert(control && typeof control === "object" && "type" in control);
+      control.type = to;
+      Object.assign(body, { reasoning_effort: "max" });
+    });
+    expect(result).toMatchObject({ thinking: { type: to, clear_thinking: true } });
+    if (effort) {
+      expect(result).toHaveProperty("reasoning_effort", effort);
+    } else {
+      expect(result).not.toHaveProperty("reasoning_effort");
+    }
+    expect(thinking.type).toBe(from);
+  },
+);
+
+it("leaves OpenRouter in control of its nested reasoning format on copies", async () => {
+  const { send } = captureConfiguredClear("openrouter", "deepseek/deepseek-v4-pro");
+  const sent = await send((body) => structuredClone(body));
+  expect(sent).toMatchObject({ reasoning: { effort: "high" } });
+  expect(sent).not.toHaveProperty("thinking");
+  expect(sent).not.toHaveProperty("reasoning_effort");
+});
+
+it.each([
+  ["deepseek", "deepseek-v4-pro", "high"],
+  ["xiaomi", "mimo-v2.5", "off"],
+  ["zai", "glm-5.2", "off"],
+] as const)(
+  "keeps %s/%s settings separate from a retained hook result",
+  async (providerId, id, level) => {
+    const thinking = { type: "enabled", clear_thinking: true };
+    const { send } = captureConfiguredClear(providerId, id, level, thinking);
+    for (const clone of [false, true]) {
+      const retained: { result?: Record<string, unknown> } = {};
+      const first = await send(async (body) => {
+        assert(body && typeof body === "object");
+        retained.result = clone ? structuredClone({ ...body }) : { ...body };
+        return retained.result;
+      });
+      expect(first).toMatchObject({ reasoning_effort: null, thinking });
+      const control = retained.result?.thinking;
+      assert(control && typeof control === "object" && "type" in control);
+      control.type = "disabled";
+      expect(thinking.type).toBe("enabled");
+      expect(await send()).toEqual(first);
+    }
+  },
+);
+
+it("validates edits to a shared thinking object like edits to a deep copy", async () => {
+  const { send, configured } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+  const separate = await send((body) => {
+    assert(body && typeof body === "object");
+    return { ...body, thinking: { type: "disabled" } };
+  });
+  const shared = await send(async (body) => {
+    assert(body && typeof body === "object" && "thinking" in body);
+    const { thinking } = body;
+    assert(thinking && typeof thinking === "object" && "type" in thinking);
+    thinking.type = "disabled";
+    return { ...body };
+  });
+  expect(separate).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: null });
+  expect(shared).toEqual(separate);
+  expect(configured.thinking.type).toBe("enabled");
+});
+
+it("does not write to unrelated read-only fields when validating a copied clear", async () => {
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+  const sent = await send((body) => {
+    assert(body && typeof body === "object");
+    return {
+      ...body,
+      get note() {
+        return "kept";
+      },
+    };
+  });
+  expect(sent).toMatchObject({ note: "kept", reasoning_effort: null });
+});
 
 it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
@@ -275,6 +448,7 @@ const binaryTemplate = {
   supportsReasoningEffort: false,
 };
 const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+const templateWithClear = { chat_template_kwargs: { language: "en" }, reasoning_effort: null };
 const templateOn = { chat_template_kwargs: { enable_thinking: true } };
 const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
 const lowAndHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "high"] };
@@ -391,6 +565,36 @@ it.each([
     undefined,
   ],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    { thinkingFormat: "qwen" },
+    switchWithClear,
+    switchWithClear,
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+    templateOff,
+    null,
+  ],
+  ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    binaryTemplate,
+    clearEffort,
+    { chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } },
+    null,
+    undefined,
+    templateLow,
+  ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
@@ -542,6 +746,9 @@ it.each([
     } else {
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
+    if (effort === null) {
+      await completion.checkCopiedClear(stream, body);
+    }
   },
 );
 
@@ -570,6 +777,50 @@ it.each([
   ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
+  ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearedOff],
+  [
+    "deepseek",
+    "deepseek-v4-pro",
+    "off",
+    "extraBody",
+    highOnly,
+    { ...clearEffort, thinking: explicitThinking },
+  ],
+  [
+    "deepseek",
+    "deepseek-v4-pro",
+    "off",
+    "extra_body",
+    highOnly,
+    { ...clearEffort, reasoning: { enabled: false, exclude: true } },
+  ],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    "extra_body",
+    highOnly,
+    { ...clearEffort, enable_thinking: false, temperature: 0.2 },
+    undefined,
+    clearedOff,
+  ],
+  [
+    "deepseek",
+    "deepseek-v4-pro",
+    "off",
+    "extraBody",
+    highOnly,
+    { ...clearEffort, temperature: 0.2 },
+  ],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    "extraBody",
+    highOnly,
+    { ...clearEffort, ...disabledSwitch, temperature: 0.2 },
+  ],
   ["zai", "glm-5.2", "high", "extraBody", highOnly, clearEffort],
   ["zai", "glm-5.2", "off", "extraBody", offAsLow, clearEffort, undefined, clearedOff],
   ["zai", "glm-5.2", "high", "extra_body", {}, switchWithClear],
@@ -598,7 +849,57 @@ it.each([
     { ...templateOff, ...clearEffort },
   ],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    {
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high", language: "en" },
+    },
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    clearEffort,
+    undefined,
+    { ...clearEffort, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } },
+    templateLow,
+  ],
+  ["qwen-token-plan", "qwen4-max", "high", "extra_body", binaryTemplate, templateWithClear],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extra_body",
+    { ...binaryTemplate, ...highAsOff },
+    templateWithClear,
+    undefined,
+    { ...templateOff, ...clearEffort },
+  ],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    { chat_template_kwargs: { enable_thinking: null }, ...clearEffort },
+  ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+  ],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
   ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", binaryTemplate, clearTemplate],
@@ -632,6 +933,7 @@ it.each([
     body,
     thinkingLevelMap?: typeof hiddenUpper,
     expected: Record<string, unknown> = body,
+    templateParams?: typeof templateLow,
   ) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
@@ -642,7 +944,7 @@ it.each([
       compat,
       thinkingLevelMap,
     });
-    const extraParams = { [key]: body };
+    const extraParams = { ...templateParams, [key]: body };
     const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
       provider: model.provider,
       modelId: model.id,
@@ -653,8 +955,38 @@ it.each([
     });
     assert(wrapped);
     const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-    const payload = await captureCompletion(model, reasoning).send(stream);
+    const completion = captureCompletion(model, reasoning);
+    const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
+    if (templateParams) {
+      const changed = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return {
+          ...input,
+          chat_template_kwargs: { enable_thinking: true, reasoning_effort: "low" },
+        };
+      });
+      expect(changed).toMatchObject({ ...templateOff, ...clearEffort });
+      expect(changed).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+      const shared = await completion.send(stream, async (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object" && "enable_thinking" in template);
+        template.enable_thinking = true;
+        return { ...input };
+      });
+      expect(shared).toEqual(changed);
+    }
+    if (expected.reasoning_effort === null) {
+      await completion.checkCopiedClear(stream, payload);
+      if (providerId === "qwen" || providerId === "qwen-token-plan") {
+        const conflicting = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return { ...input, reasoning: { effort: "high" } };
+        });
+        expect(conflicting).toEqual(payload);
+      }
+    }
     if (!("reasoning_effort" in expected)) {
       expect(payload).not.toHaveProperty("reasoning_effort");
     }

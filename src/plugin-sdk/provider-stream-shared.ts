@@ -34,7 +34,11 @@ import {
   type GoogleThinkingInputLevel,
 } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
-import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  keepsConfiguredThinking,
+  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -555,6 +559,8 @@ export function resolveOpenAICompatibleEffortTiers<
     override,
     clearsEffort,
     configuredThinking: body?.thinking,
+    keepsThinking: (payload: Record<string, unknown>, options: Parameters<StreamFn>[2]) =>
+      keepsConfiguredThinking(payload, body?.thinking, options),
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has
@@ -780,22 +786,29 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       (typeof params.thinkingLevel === "function"
         ? params.thinkingLevel(model)
         : params.thinkingLevel);
-    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
-      if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
-        payload.thinking = { type: "disabled" };
-        delete payload.reasoning_effort;
-        delete payload.reasoning;
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: false });
-        return;
-      }
+    return streamWithPayloadPolicy(
+      underlying,
+      model,
+      context,
+      options,
+      (payload) => {
+        if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
+          payload.thinking = { type: "disabled" };
+          delete payload.reasoning_effort;
+          delete payload.reasoning;
+          normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: false });
+          return;
+        }
 
-      payload.thinking = { type: "enabled" };
-      payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
-      normalizeOpenAICompatibleReasoningReplay(payload, {
-        thinkingEnabled: true,
-        shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
-      });
-    });
+        payload.thinking = { type: "enabled" };
+        payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
+        normalizeOpenAICompatibleReasoningReplay(payload, {
+          thinkingEnabled: true,
+          shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
+        });
+      },
+      "accept",
+    );
   };
 }
 

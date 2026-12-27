@@ -1,6 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  applyValidatedPayload,
+  copiedPayloadOverrides,
+  streamWithPayloadPatch,
+  wrapProviderPayloadHook,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
 import {
@@ -53,6 +59,117 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
+function restoreCopiedClear(
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+  template: Record<string, unknown> | undefined,
+  switches: WeakMap<object, unknown> | undefined,
+) {
+  const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
+  const configured = bodyTemplate ?? template;
+  const input = asOptionalRecord(payload.chat_template_kwargs);
+  // Compare only configured reasoning controls. A deep copy loses object
+  // identity, and a newly injected field still needs full provider cleanup.
+  const retained = ["enable_thinking", "thinking", "reasoning"].filter(
+    (key) => Object.hasOwn(body, key) && isDeepStrictEqual(payload[key], body[key]),
+  );
+  return (original: Record<string, unknown>, checked: Record<string, unknown>) => {
+    checked.reasoning_effort = null;
+    // The body has been reapplied to the replacement. Keep only the local
+    // controls so a hook retaining its result cannot edit the next request.
+    for (const key of retained) {
+      checked[key] = payload[key];
+    }
+    const validated = asOptionalRecord(checked.chat_template_kwargs);
+    if (input && configured && validated) {
+      const hasSwitch = Object.hasOwn(configured, "enable_thinking");
+      const enabled = switches?.get(original);
+      if (input.enable_thinking !== enabled) {
+        return;
+      }
+      const output = { ...validated };
+      if (
+        Object.hasOwn(configured, "reasoning_effort") &&
+        input.reasoning_effort === configured.reasoning_effort
+      ) {
+        output.reasoning_effort = configured.reasoning_effort;
+      }
+      if (hasSwitch) {
+        output.enable_thinking = enabled;
+      } else if (bodyTemplate) {
+        delete output.enable_thinking;
+      }
+      if (
+        bodyTemplate &&
+        !Object.hasOwn(bodyTemplate, "preserve_thinking") &&
+        !Object.hasOwn(input, "preserve_thinking")
+      ) {
+        delete output.preserve_thinking;
+      }
+      checked.chat_template_kwargs = applyValidatedPayload({ ...input }, output);
+    }
+  };
+}
+
+function createCopiedClearPolicy(
+  options: Parameters<StreamFn>[2],
+  body: Record<string, unknown> | undefined,
+  template: Record<string, unknown> | undefined,
+) {
+  if (body?.reasoning_effort !== null || !options?.onPayload) {
+    return undefined;
+  }
+  const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
+  const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
+  const switches =
+    template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
+  return {
+    // The payload patch runs on both the input and any replacement. Neither
+    // may expose configured controls, even briefly through a property setter.
+    extraBody() {
+      const local = { ...body };
+      for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+        const source = asOptionalRecord(body[key]);
+        if (source) {
+          const control = structuredClone(source);
+          local[key] = control;
+          if (key === "thinking") {
+            thinking?.set(control, source);
+          }
+        }
+      }
+      return local;
+    },
+    options: {
+      ...options,
+      [copiedPayloadOverrides]: { copies, thinking },
+      onPayload: wrapProviderPayloadHook(
+        options.onPayload,
+        (input, result) => {
+          const copy = asOptionalRecord(result);
+          if (copy && copy !== input) {
+            // Record the retained clear before the extra body is reapplied to a copy.
+            if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
+              copies.set(copy, restoreCopiedClear(copy, body, template, switches));
+            } else {
+              copies.delete(copy);
+            }
+          }
+          return result;
+        },
+        (input) => {
+          const current = asOptionalRecord(input);
+          if (!current) {
+            return;
+          }
+          switches?.set(current, asOptionalRecord(current.chat_template_kwargs)?.enable_thinking);
+        },
+        true,
+      ),
+    },
+  };
+}
+
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
@@ -74,35 +191,45 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    return streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
-      if (configuredChatTemplateKwargs) {
-        const existing = payload.chat_template_kwargs;
-        payload.chat_template_kwargs =
-          existing && typeof existing === "object" && !Array.isArray(existing)
-            ? { ...existing, ...configuredChatTemplateKwargs }
+    const policy = createCopiedClearPolicy(options, extraBody, configuredChatTemplateKwargs);
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      policy?.options ?? options,
+      (payload) => {
+        if (configuredChatTemplateKwargs) {
+          const template = policy
+            ? structuredClone(configuredChatTemplateKwargs)
             : configuredChatTemplateKwargs;
-      }
-      if (extraBody) {
-        const clobberedManagedKeys = Object.keys(extraBody).filter(
-          (key) => Object.hasOwn(payload, key) && FRAMEWORK_MANAGED_EXTRA_BODY_KEYS.has(key),
-        );
-        if (clobberedManagedKeys.length > 0) {
-          log.warn(
-            `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
+          const existing = payload.chat_template_kwargs;
+          payload.chat_template_kwargs =
+            existing && typeof existing === "object" && !Array.isArray(existing)
+              ? { ...existing, ...template }
+              : template;
+        }
+        if (extraBody) {
+          const clobberedManagedKeys = Object.keys(extraBody).filter(
+            (key) => Object.hasOwn(payload, key) && FRAMEWORK_MANAGED_EXTRA_BODY_KEYS.has(key),
           );
+          if (clobberedManagedKeys.length > 0) {
+            log.warn(
+              `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
+            );
+          }
+          Object.assign(payload, policy?.extraBody() ?? extraBody);
+          if (
+            Object.hasOwn(extraBody, "tool_choice") &&
+            (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
+          ) {
+            delete payload.tool_choice;
+          }
         }
-        Object.assign(payload, extraBody);
-        if (
-          Object.hasOwn(extraBody, "tool_choice") &&
-          (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
-        ) {
-          delete payload.tool_choice;
+        if (stripStore) {
+          delete payload.store;
         }
-      }
-      if (stripStore) {
-        delete payload.store;
-      }
-    });
+      },
+    );
   };
   const format = asOptionalRecord(
     resolveAliasedParamValue(sources, ["response_format", "responseFormat"]),
