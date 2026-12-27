@@ -584,6 +584,63 @@ async function createRenewalAlertFixture(cronConfig?: CronServiceDeps["cronConfi
   return { context, job, resolver, enqueue, send };
 }
 
+async function createConditionalRenewalFixture(priorAlert = false) {
+  let now = Date.now();
+  type Step = "failed" | "agent" | "condition" | "quiet" | "success";
+  let step: Step = "failed";
+  const trigger = vi.fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>(async () => {
+    if (step === "condition") {
+      const { error, errorClassification } = blockedRenewalRun();
+      return { kind: "error", code: "internal_error", error, errorClassification };
+    }
+    return { kind: "evaluated", fire: step !== "quiet" };
+  });
+  const runAgent = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(async () => {
+    if (step === "agent") {
+      return blockedRenewalRun();
+    }
+    return step === "success" ? { status: "ok" } : { status: "error", error: "report failed" };
+  });
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
+    await params.onDeliverySettled?.({ delivered: true, status: "delivered" });
+  });
+  const { context, job, read } = await createNoticeFixture({
+    nowMs: () => now,
+    evaluateCronTrigger: trigger,
+    runIsolatedAgentJob: runAgent,
+    sendCronFailureAlert: send,
+  });
+  await context.cron.update(job.id, {
+    trigger: { script: "return { fire: true };" },
+    failureAlert: priorAlert
+      ? { after: 1, mode: "webhook", to: "https://example.invalid/alert" }
+      : false,
+  });
+  const run = async (next: Step, count: number, advance = 60_000) => {
+    step = next;
+    now += advance;
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await waitForGatewayRootWorkIdle({});
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
+    const state = expectDefined(
+      (await read()).find((item) => item.id === job.id)?.state,
+      "stored job",
+    );
+    if (step !== "success") {
+      expect(state.failureAlertIncident?.scope).toBe("run");
+    }
+    return state;
+  };
+  return {
+    run,
+    runAgent,
+    trigger,
+    send,
+    disableAlerts: () => context.cron.update(job.id, { failureAlert: false }),
+    nowMs: () => now,
+  };
+}
+
 it.each([
   ["condition", "quiet", false],
   ["condition", "quiet", true],
@@ -592,68 +649,74 @@ it.each([
 ] as const)(
   "scopes the %s renewal after the condition recovers (%s, prior alert = %s)",
   async (owner, recovery, priorAlert) => {
-    let now = Date.now();
-    let step: "failed" | "blocked" | "recovered" = "failed";
-    const trigger = vi.fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>(async () => {
-      if (step === "blocked" && owner === "condition") {
-        const { error, errorClassification } = blockedRenewalRun();
-        return { kind: "error", code: "internal_error", error, errorClassification };
-      }
-      return { kind: "evaluated", fire: step !== "recovered" || recovery === "fired" };
-    });
-    const runAgent = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(async () =>
-      step === "blocked" ? blockedRenewalRun() : { status: "error", error: "report failed" },
-    );
-    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
-      await params.onDeliverySettled?.({ delivered: true, status: "delivered" });
-    });
-    const { context, job, read } = await createNoticeFixture({
-      nowMs: () => now,
-      evaluateCronTrigger: trigger,
-      runIsolatedAgentJob: runAgent,
-      sendCronFailureAlert: send,
-    });
-    await context.cron.update(job.id, {
-      trigger: { script: "return { fire: true };" },
-      failureAlert: priorAlert
-        ? { after: 1, mode: "webhook", to: "https://example.invalid/alert" }
-        : false,
-    });
-    const run = async (next: "failed" | "blocked" | "recovered", count: number) => {
-      step = next;
-      now += 60_000;
-      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
-      await waitForGatewayRootWorkIdle({});
-      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
-      const state = expectDefined(
-        (await read()).find((item) => item.id === job.id)?.state,
-        "stored job",
-      );
-      expect(state.failureAlertIncident?.scope).toBe("run");
-      return state;
-    };
+    const { run, runAgent, trigger, send, disableAlerts, nowMs } =
+      await createConditionalRenewalFixture(priorAlert);
     const failed = await run("failed", 0);
-    expect(runAgent).toHaveBeenCalledOnce();
     if (priorAlert) {
-      expect(failed.lastFailureAlertAtMs).toBe(now);
-      await context.cron.update(job.id, { failureAlert: false });
-      now += 3_600_000;
+      expect(failed.lastFailureAlertAtMs).toBe(nowMs());
+      await disableAlerts();
     }
-    const first = (await run("blocked", 1)).failureAlertIncident?.renewalOutcome;
-    expect(first?.scope).toBe(owner === "condition" ? "trigger" : "run");
-    expect((await run("blocked", 1)).failureAlertIncident?.renewalOutcome).toEqual(first);
-    const after = await run("recovered", 1);
-    expect(after.failureAlertIncident?.renewalOutcome).toEqual(
+    expect(runAgent).toHaveBeenCalledOnce();
+    const blocked = await run(owner, 1, priorAlert ? 3_660_000 : 60_000);
+    const scope = owner === "condition" ? "trigger" : "run";
+    const first = blocked.failureAlertIncident?.renewalOutcomes?.[scope];
+    expect(first?.id).toBeTruthy();
+    expect((await run(owner, 1)).failureAlertIncident?.renewalOutcomes?.[scope]).toEqual(first);
+    const after = await run(recovery === "quiet" ? "quiet" : "failed", 1);
+    expect(after.failureAlertIncident?.renewalOutcomes?.[scope]).toEqual(
       owner === "condition" ? undefined : first,
     );
     expect(after.lastFailureAlertAtMs).toBe(failed.lastFailureAlertAtMs);
     expect(after.lastFailureNotificationId).toBe(failed.lastFailureNotificationId);
     expect(runAgent).toHaveBeenCalledTimes(owner === "agent" ? 3 : recovery === "quiet" ? 1 : 2);
     const count = owner === "condition" ? 2 : 1;
-    await run("blocked", count);
-    await run("blocked", count);
+    await run(owner, count);
+    await run(owner, count);
     expect(trigger).toHaveBeenCalledTimes(6);
     expect(send).toHaveBeenCalledTimes(priorAlert ? 1 : 0);
+    await expectOnlyNextQuestion();
+  },
+);
+
+it.each(["quiet", "fired", "missed"] as const)(
+  "keeps interleaved renewal reminders independent when the condition is %s",
+  async (recovery) => {
+    const { run, send } = await createConditionalRenewalFixture();
+    const hour = 3_600_000;
+    using lookup = vi.spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker");
+    const agent = (await run("agent", 1)).failureAlertIncident?.renewalOutcomes?.run;
+    expect(agent?.id).toBeTruthy();
+    await run("condition", 1, hour - 1);
+    if (recovery === "missed") {
+      lookup.mockRejectedValueOnce(new Error("condition owner lookup failed"));
+    }
+    const initial = (await run("condition", recovery === "missed" ? 1 : 2, 1)).failureAlertIncident
+      ?.renewalOutcomes;
+    expect(initial?.run).toEqual(agent);
+    expect(Boolean(initial?.trigger)).toBe(recovery !== "missed");
+    const both = (await run("condition", 2, hour)).failureAlertIncident?.renewalOutcomes;
+    expect(both?.run).toEqual(agent);
+    expect(both?.trigger?.id).toBeTruthy();
+    if (recovery === "quiet") {
+      expect((await run("quiet", 2, 1)).failureAlertIncident?.renewalOutcomes).toEqual({
+        run: agent,
+      });
+    }
+    expect((await run("agent", 2, hour)).failureAlertIncident?.renewalOutcomes).toEqual({
+      run: agent,
+    });
+    const reopened = (await run("condition", 3, 1)).failureAlertIncident?.renewalOutcomes;
+    expect(reopened?.trigger?.id).toBeTruthy();
+    expect(reopened?.trigger?.id).not.toBe(both?.trigger?.id);
+    expect((await run("agent", 3, 20 * hour)).failureAlertIncident?.renewalOutcomes?.run).toEqual(
+      agent,
+    );
+    const nextDay = (await run("agent", 4, hour)).failureAlertIncident?.renewalOutcomes?.run;
+    expect(nextDay?.id).toBeTruthy();
+    expect(nextDay?.id).not.toBe(agent?.id);
+    expect((await run("success", 4)).failureAlertIncident).toBeUndefined();
+    await run("agent", 5);
+    expect(send).not.toHaveBeenCalled();
     await expectOnlyNextQuestion();
   },
 );

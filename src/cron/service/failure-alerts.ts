@@ -742,8 +742,8 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   const current = job.state.failureAlertIncident;
   const streak = current?.signature?.split("~")[1];
   job.state.failureAlertIncident = {
-    // Keep only the current reminder. Older stores can contain retired repair markers.
-    ...(current?.renewalOutcome ? { renewalOutcome: current.renewalOutcome } : {}),
+    // Starting a routed alert must not reset either private reminder.
+    ...(current?.renewalOutcomes ? { renewalOutcomes: current.renewalOutcomes } : {}),
     signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
@@ -1027,11 +1027,15 @@ function maybeEmitFailureAlert(
   const ownerNoticeInCooldown =
     !terminal &&
     ownerIncident !== undefined &&
-    inFailureAlertCooldown(
-      now,
-      prior?.renewalOutcome?.atMs,
-      prior?.renewalOutcome?.signature === ownerIncident.signature,
-      cooldownMs,
+    // A different failure still observes the shared cooldown. Only a matching
+    // signature (which includes the scope) holds the longer reminder window.
+    Object.values(prior?.renewalOutcomes ?? {}).some((notice) =>
+      inFailureAlertCooldown(
+        now,
+        notice.atMs,
+        notice.signature === ownerIncident.signature,
+        cooldownMs,
+      ),
     );
   if (
     !alertConfig ||
@@ -1050,7 +1054,8 @@ function maybeEmitFailureAlert(
       }
       const incident = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
       const id = randomUUID();
-      incident.renewalOutcome = { id, atMs: now, ...ownerIncident };
+      const outcomes = (incident.renewalOutcomes ??= {});
+      outcomes[ownerIncident.scope] = { id, atMs: now, signature: ownerIncident.signature };
       params.eventPlan.renewalOutcomeId = id;
       return;
     }

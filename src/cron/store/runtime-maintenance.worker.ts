@@ -181,13 +181,15 @@ export function recordCronFailureAlertOutcomeInWorker(
       if ("missedRenewalId" in input.outcome) {
         // A later run can still be waiting on this post, or have replaced it after recovery.
         // Release only the matching reminder, leaving any routed alert receipt untouched.
-        if (
-          !job ||
-          job.state.failureAlertIncident?.renewalOutcome?.id !== input.outcome.missedRenewalId
-        ) {
+        const outcomes = job?.state.failureAlertIncident?.renewalOutcomes;
+        const { missedRenewalId } = input.outcome;
+        const scope = (["run", "trigger"] as const).find(
+          (key) => outcomes?.[key]?.id === missedRenewalId,
+        );
+        if (!job || !outcomes || !scope) {
           return { outcome: {} };
         }
-        delete job.state.failureAlertIncident.renewalOutcome;
+        delete outcomes[scope];
         updateCronRuntimeRow(db, input.storeKey, job);
         return { outcome: { job } };
       }

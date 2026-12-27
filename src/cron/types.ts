@@ -331,8 +331,10 @@ export type CronJobState = Omit<
     repairId?: string;
   }[];
   failureAlertIncident?: {
-    /** Private run outcome requested before an external failure alert was due. */
-    renewalOutcome?: { id: string; atMs: number; signature: string; scope: CronFailureScope };
+    /** A condition can recover while the agent run still needs renewal. */
+    renewalOutcomes?: Partial<
+      Record<CronFailureScope, { id: string; atMs: number; signature: string }>
+    >;
     signature?: string;
     scope: CronFailureScope;
   };

@@ -46,9 +46,8 @@ export function applyTriggerEvaluationState(
 ): void {
   // A failed check also reports fired=false. Only a quiet check or a firing
   // proves the condition recovered, independently of an unresolved agent run.
-  const incident = job.state.failureAlertIncident;
-  if ((outcome === "quiet" || triggerEval.fired) && incident?.renewalOutcome?.scope === "trigger") {
-    delete incident.renewalOutcome;
+  if (outcome === "quiet" || triggerEval.fired) {
+    delete job.state.failureAlertIncident?.renewalOutcomes?.trigger;
   }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
