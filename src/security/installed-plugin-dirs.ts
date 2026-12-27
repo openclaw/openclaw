@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
+import { resolveUserPath } from "../utils.js";
 
 const IGNORED_INSTALLED_PLUGIN_DIR_NAMES = new Set(["node_modules", ".openclaw-install-backups"]);
 
@@ -19,7 +21,7 @@ function shouldIgnoreInstalledPluginDirName(name: string): boolean {
 export async function listInstalledPluginDirs(params: {
   stateDir: string;
   onReadError?: (error: unknown) => void;
-}): Promise<{ extensionsDir: string; pluginDirs: string[] }> {
+}) {
   const extensionsDir = path.join(params.stateDir, "extensions");
   const entries = await fs.readdir(extensionsDir, { withFileTypes: true }).catch((err: unknown) => {
     const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -28,9 +30,39 @@ export async function listInstalledPluginDirs(params: {
     }
     return [];
   });
-  const pluginDirs = entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .filter((name) => !shouldIgnoreInstalledPluginDirName(name));
-  return { extensionsDir, pluginDirs };
+  const pluginInstalls = await loadInstalledPluginIndexInstallRecords({
+    stateDir: params.stateDir,
+  });
+  const roots = new Map<string, string>();
+  for (const [id, record] of Object.entries(pluginInstalls)) {
+    const location = record.installPath?.trim() || record.sourcePath?.trim();
+    if (!location) {
+      continue;
+    }
+    try {
+      const root = await fs.realpath(resolveUserPath(location));
+      if ((await fs.stat(root)).isDirectory()) {
+        roots.set(root, id);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        params.onReadError?.(error);
+      }
+    }
+  }
+  const base =
+    roots.size && entries.length
+      ? await fs.realpath(extensionsDir).catch(() => extensionsDir)
+      : extensionsDir;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || shouldIgnoreInstalledPluginDirName(entry.name)) {
+      continue;
+    }
+    const root = path.join(base, entry.name);
+    if (!roots.has(root)) {
+      roots.set(root, entry.name);
+    }
+  }
+  return { roots, pluginInstalls };
 }

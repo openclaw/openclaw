@@ -148,22 +148,21 @@ export async function collectPluginsCodeSafetyFindings(params: {
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { extensionsDir, pluginDirs } = await listInstalledPluginDirs({
+  const { roots } = await listInstalledPluginDirs({
     stateDir: params.stateDir,
     onReadError: (err) => {
       findings.push({
         checkId: "plugins.code_safety.scan_failed",
         severity: "warn",
         title: "Plugin extensions directory scan failed",
-        detail: `Static code scan could not list extensions directory: ${String(err)}`,
+        detail: `Static code scan could not inspect a plugin directory: ${String(err)}`,
         remediation:
           "Check file permissions and plugin layout, then rerun `openclaw security audit --deep`.",
       });
     },
   });
 
-  for (const pluginName of pluginDirs) {
-    const pluginPath = path.join(extensionsDir, pluginName);
+  for (const [pluginPath, pluginName] of roots) {
     let extensionEntries: string[] = [];
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);

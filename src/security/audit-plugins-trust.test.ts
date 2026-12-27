@@ -11,6 +11,7 @@ import { writeConfigMachineState } from "../state/config-machine-state-write.js"
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 import { collectPluginsTrustFindings } from "./audit-plugins-trust.js";
+import { collectPluginsCodeSafetyFindings } from "./audit.deep.runtime.js";
 
 const mockChannelPlugins = vi.hoisted(() => [
   {
@@ -140,6 +141,38 @@ describe("security audit install metadata findings", () => {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
     }
   });
+
+  it.each(["copied", "npm", "linked"])(
+    "audits %s plugin roots once by plugin id",
+    async (layout) => {
+      const stateDir = await makeTmpDir(layout);
+      const root =
+        layout === "copied"
+          ? path.join(stateDir, "extensions", "some-plugin")
+          : layout === "npm"
+            ? path.join(stateDir, "npm", "projects", "demo", "node_modules", "demo")
+            : await makeTmpDir("external-source");
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+      await writePluginIndexInstallRecords(stateDir, {
+        "some-plugin":
+          layout === "npm"
+            ? { source: "npm", installPath: root }
+            : { source: "path", sourcePath: root },
+      });
+      const trust = await runInstallMetadataAudit({}, stateDir);
+      expect(requireInstallFinding(trust, "plugins.extensions_no_allowlist").detail).toContain(
+        "Found 1 extension(s)",
+      );
+      expect(
+        requireInstallFinding(trust, "plugins.tools_reachable_permissive_policy").detail,
+      ).toContain("Enabled extension plugins: some-plugin.");
+      const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+      expect(deep.filter((item) => item.checkId === "plugins.code_safety")).toEqual([
+        expect.objectContaining({ title: expect.stringContaining("some-plugin") }),
+      ]);
+    },
+  );
 
   it("evaluates install metadata findings", async () => {
     type Flags = Partial<Record<"pinned" | "integrity" | "resolved" | "drift", boolean>>;

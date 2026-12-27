@@ -15,7 +15,6 @@ import {
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
@@ -204,9 +203,10 @@ export async function collectPluginsTrustFindings(params: {
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { extensionsDir, pluginDirs } = await listInstalledPluginDirs({
+  const { roots, pluginInstalls } = await listInstalledPluginDirs({
     stateDir: params.stateDir,
   });
+  const pluginDirs = [...new Set(roots.values())];
   if (pluginDirs.length > 0) {
     const allow = params.cfg.plugins?.allow;
     const allowConfigured = Array.isArray(allow) && allow.length > 0;
@@ -217,7 +217,7 @@ export async function collectPluginsTrustFindings(params: {
     const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
 
     if (allowConfigured) {
-      const installedPluginIds = new Set(pluginDirs.map((dir) => path.basename(dir).toLowerCase()));
+      const installedPluginIds = new Set(pluginDirs.map((id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -281,7 +281,7 @@ export async function collectPluginsTrustFindings(params: {
         severity: skillCommandsLikelyExposed ? "critical" : "warn",
         title: "Extensions exist but plugins.allow is not set",
         detail:
-          `Found ${pluginDirs.length} extension(s) under ${extensionsDir}. Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
+          `Found ${pluginDirs.length} extension(s). Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
           (skillCommandsLikelyExposed
             ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
             : ""),
@@ -366,9 +366,6 @@ export async function collectPluginsTrustFindings(params: {
     }
   }
 
-  const pluginInstalls = await loadInstalledPluginIndexInstallRecords({
-    stateDir: params.stateDir,
-  });
   const npmPluginInstalls = Object.entries(pluginInstalls).filter(
     ([, record]) => record?.source === "npm",
   );
