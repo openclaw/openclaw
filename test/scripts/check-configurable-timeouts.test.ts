@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it } from "vitest";
 import { findNewFixedTimeouts } from "../../scripts/check-configurable-timeouts.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -111,6 +112,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     ].join("\n"),
   );
   write(
+    "src/unknown-filter.ts",
+    [
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 2500, headers }).filter(([key]) => { return key !== "timeoutMs"; })));',
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 2550, headers }).filter(shouldSend)));",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 2650, headers }).filter(([, value]) => value === null)));",
+    ].join("\n"),
+  );
+  write(
     "src/kept.ts",
     [
       'request(Object.fromEntries(Object.entries({ timeoutMs: 2900, headers }).filter(([key]) => key !== "headers")));',
@@ -166,7 +175,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write("apps/ios/Client.swift", "request.timeoutInterval = 42");
   write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
-  write("apps/linux/worker.py", "request(url, timeout=3)");
+  write("apps/linux/worker.py", "request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)");
+  write("apps/linux/config.py", "timeout = 5\ndef poll(timeout=6):\n    return timeout");
+  const tmuxScript = "skills/tmux/scripts/wait-for-text.sh";
+  write(tmuxScript, readFileSync(new URL(`../../${tmuxScript}`, import.meta.url), "utf8"));
   write("crates/client/src/request.rs", "client.timeout(Duration::from_secs(8))");
   write("scripts/download.sh", "curl --max-time 60 example.test");
   write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
@@ -178,12 +190,27 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   const findings = findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
     warnings.push(warning),
   );
-  expect(warnings).toContain("src/remapped.ts:1 fixed timeoutMs: 2450");
+  expect
+    .soft(warnings)
+    .toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^skills\/tmux\/scripts\/wait-for-text\.sh:\d+ fixed timeout=[1-9]\d*$/u,
+        ),
+        "apps/linux/config.py:1 fixed timeout = 5",
+        "apps/linux/config.py:2 fixed timeout=6",
+        "src/remapped.ts:1 fixed timeoutMs: 2450",
+        "src/unknown-filter.ts:1 fixed timeoutMs: 2500",
+        "src/unknown-filter.ts:2 fixed timeoutMs: 2550",
+        "src/unknown-filter.ts:3 fixed timeoutMs: 2650",
+      ]),
+    );
   expect(findings).toEqual([
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
     "apps/linux/worker.py:1 fixed timeout=3",
+    "apps/linux/worker.py:4 fixed timeout=4",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
     "src/array.ts:1 fixed timeoutMs: 3300",

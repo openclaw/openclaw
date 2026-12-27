@@ -9,11 +9,39 @@ import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
-function nativeTimeouts(text: string) {
-  const hits: { key: string; line: number }[] = [];
+type TimeoutHit = { key: string; line: number; advisory?: boolean };
+
+function nativeCallArguments(text: string) {
+  const offsets = new Set<number>();
+  const groups: boolean[] = [];
+  const tokens =
+    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
+  for (const { 0: token, index } of text.matchAll(tokens)) {
+    if (/^["'#/]/u.test(token)) {
+      continue;
+    }
+    if (token.endsWith("(")) {
+      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token));
+    } else if (token === "[" || token === "{") {
+      groups.push(false);
+    } else if (token === "]" || token === "}" || token === ")") {
+      groups.pop();
+    } else if (groups.at(-1)) {
+      offsets.add(index);
+    }
+  }
+  return offsets;
+}
+
+function nativeTimeouts(file: string, text: string) {
+  const hits: TimeoutHit[] = [];
+  const args = /\.(?:kt|py|swift)$/u.test(file) ? nativeCallArguments(text) : undefined;
+  let offset = 0;
   const fixed =
     /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{]|\\$))|(?:--(?:connect-timeout|max-time|timeout)|-TimeoutSec)\s+[1-9][0-9]*(?=\s|$)/gu;
   for (const [index, line] of text.split("\n").entries()) {
+    const lineStart = offset;
+    offset += line.length + 1;
     if (/^\s*(?:#|\/\/|\*)/u.test(line)) {
       continue;
     }
@@ -21,7 +49,11 @@ function nativeTimeouts(text: string) {
       if (hit[1] !== undefined && !(Number.parseFloat(hit[1].replaceAll("_", "")) > 0)) {
         continue;
       }
-      hits.push({ key: hit[0].replaceAll(/\s+/gu, " "), line: index + 1 });
+      const advisory =
+        /^\w+\s*[:=]/u.test(hit[0]) &&
+        !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index)) &&
+        !args?.has(lineStart + hit.index);
+      hits.push({ key: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
     }
   }
   return hits;
@@ -83,7 +115,28 @@ function inspectsData(callee: ts.Expression): boolean {
   );
 }
 
-function entryFilter(predicate: ts.Expression | undefined): ((key: string) => boolean) | undefined {
+function excludesNullish(expr: ts.Expression, value: string): boolean {
+  const node = unwrapExpression(expr);
+  if (!ts.isBinaryExpression(node)) {
+    return false;
+  }
+  const { left, right, operatorToken } = node;
+  if (operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    return excludesNullish(left, value) && excludesNullish(right, value);
+  }
+  return (
+    (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken ||
+      operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) &&
+    ts.isIdentifier(left) &&
+    left.text === value &&
+    (right.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(right) && right.text === "undefined"))
+  );
+}
+
+function entryFilter(
+  predicate: ts.Expression | undefined,
+): ((key: string) => boolean) | "non-nullish" | undefined {
   if (!predicate || !ts.isArrowFunction(predicate)) {
     return undefined;
   }
@@ -92,7 +145,20 @@ function entryFilter(predicate: ts.Expression | undefined): ((key: string) => bo
     return () => body.kind === ts.SyntaxKind.TrueKeyword;
   }
   const pattern = predicate.parameters[0]?.name;
-  const binding = pattern && ts.isArrayBindingPattern(pattern) ? pattern.elements[0] : undefined;
+  if (!pattern || !ts.isArrayBindingPattern(pattern) || ts.isBlock(body)) {
+    return undefined;
+  }
+  const [binding, value] = pattern.elements;
+  if (
+    value &&
+    ts.isBindingElement(value) &&
+    !value.dotDotDotToken &&
+    value.name &&
+    ts.isIdentifier(value.name) &&
+    excludesNullish(body, value.name.text)
+  ) {
+    return "non-nullish";
+  }
   if (
     !binding ||
     !ts.isBindingElement(binding) ||
@@ -118,8 +184,6 @@ function entryFilter(predicate: ts.Expression | undefined): ((key: string) => bo
       return undefined;
   }
 }
-
-type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
 function fixedTimeouts(source: ts.SourceFile) {
   const constants = new Map<string, ts.Expression>();
@@ -191,13 +255,13 @@ function fixedTimeouts(source: ts.SourceFile) {
       } else if (first && method === (entries ? "entries" : "fromEntries")) {
         collectOptions(first, keys, seen, properties, include, !entries);
       } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
-        const filtersEntries = node.expression.name.text === "filter";
-        const keep = filtersEntries ? entryFilter(first) : undefined;
+        const filter = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
+        const keep = typeof filter === "function" ? filter : undefined;
         collectOptions(
           node.expression.expression,
           keep ? keys : new Set(keys),
           new Set(seen),
-          filtersEntries ? properties : otherProperties,
+          filter ? properties : otherProperties,
           keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
           true,
         );
@@ -414,7 +478,7 @@ export function findNewFixedTimeouts(
     const scan = (source: string): TimeoutHit[] =>
       jsSource.test(file)
         ? fixedTimeouts(parser.parseSourceFile(file, source))
-        : nativeTimeouts(source);
+        : nativeTimeouts(file, source);
     const existing = prior ? scan(prior) : [];
     for (const hit of scan(text)) {
       const index = existing.findIndex(
