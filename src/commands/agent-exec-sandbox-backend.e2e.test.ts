@@ -64,13 +64,15 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           buildExecSpec: unavailable, runShellCommand: unavailable };
         },
       });
-      api.lifecycle.registerRuntimeLifecycle({ id: "release-backend", cleanup({reason}) {
-        if (reason === "disable" || reason === "restart") {
+      api.lifecycle.registerRuntimeLifecycle({
+        id: "release-backend",
+        cleanup({reason}) { record("gateway cleanup " + reason); },
+        dispose() {
           unregister(); record("released");
           if (api.pluginConfig?.failCleanup === "error") throw new Error("fixture release failed");
           if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
-        }
-      }});
+        },
+      });
     }};
   `,
   );
@@ -154,6 +156,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       const events = await fs.readFile(receipt, "utf8");
       expect(events).toContain("provisioned none\n");
       expect(events.trimEnd()).toMatch(/released$/);
+      expect(events).not.toContain("gateway cleanup");
       async function declined(...args: string[]) {
         const failure = await review(...args).then(
           () => {
@@ -218,7 +221,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       await inspectRetained(persistent);
       for (const [mode, message] of [
         ["error", "fixture release failed"],
-        ["falsy", "Sandbox backend cleanup failed"],
+        ["falsy", "Plugin inspection disposal failed"],
       ] as const) {
         expect(await declined(...pluginConfig({ failCleanup: mode }))).toMatchObject({
           final: "restricted review complete",

@@ -40,6 +40,7 @@ export function registerMxcPlugin(api: OpenClawPluginApi): void {
 
   api.lifecycle.registerRuntimeLifecycle({
     id: "mxc-sandbox-cleanup",
+    dispose: unregister,
     cleanup: ({ reason, sessionKey, runId }) => {
       if (sessionKey !== undefined || runId !== undefined) {
         return;

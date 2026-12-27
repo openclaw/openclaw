@@ -190,6 +190,17 @@ test("preserves backend hooks during scoped disable and unscoped reset", async (
   expect(readBackend()).toEqual(generation.original);
 });
 
+test("disposes just the inspected registration synchronously", () => {
+  const retained = createApi();
+  const retainedBackend = retained.register();
+  const inspection = createApi();
+  expect(inspection.register().factory).not.toBe(retainedBackend.factory);
+  const dispose = inspection.lifecycles[0]?.dispose;
+  expect(dispose).toBeTypeOf("function");
+  expect(dispose?.()).toBeUndefined();
+  expect(readBackend()).toEqual(retainedBackend);
+});
+
 test.each([true, false])(
   "retires older first: %s without losing live hooks",
   async (olderFirst) => {

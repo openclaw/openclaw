@@ -7,8 +7,10 @@ import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getSandboxBackendFactory, registerSandboxBackend } from "../agents/sandbox/backend.js";
 import { resolveStateDir } from "../config/paths.js";
+import { withStateDirectory } from "../config/state-dir.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
+import { PluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import { createOwnershipRecord } from "../plugins/registry-ownership.test-support.js";
 import { createRuntimeTestRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
@@ -31,27 +33,35 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
+it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
   "retires the invocation factory according to admitted work settlement (%s)",
   async (mode) => {
     const factory = vi.fn();
     const release = vi.fn();
-    const hookState: string[] = [];
-    const hookStarted = createDeferred();
-    const finishHook = createDeferred();
+    const disable = vi.fn();
+    const disposalState: string[] = [];
+    const disposalStarted = createDeferred();
+    const finishDisposal = createDeferred();
     const resumedState = createDeferred<string>();
     acquired.mockImplementation(async () => {
       registerSandboxBackend(id, { factory, capabilities: { runtimeLifetime: "command" } });
       const builder = createRuntimeTestRegistry(createPluginRuntime());
-      onTestFinished(async () => void (await disposePluginRegistryInstances(builder.registry)));
+      const resources = new PluginRegistryInspectionResources(undefined);
+      resources.attach(builder.registry);
+      release.mockImplementation(() => resources.release());
+      onTestFinished(async () => {
+        await withStateDirectory(runState, () => resources.release());
+        await disposePluginRegistryInstances(builder.registry);
+      });
       const api = builder.createApi(createOwnershipRecord(id), { config: {} });
       api.lifecycle.registerRuntimeLifecycle({
         id: "fixture",
-        async cleanup() {
-          hookState.push(api.runtime.state.resolveStateDir());
-          hookStarted.resolve();
-          if (mode === "hook-timeout") {
-            await finishHook.promise;
+        cleanup: disable,
+        async dispose() {
+          disposalState.push(api.runtime.state.resolveStateDir());
+          disposalStarted.resolve();
+          if (mode === "retirement-timeout") {
+            await finishDisposal.promise;
             resumedState.resolve(api.runtime.state.resolveStateDir());
           }
         },
@@ -61,6 +71,7 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
     const allowRead = createDeferred();
     const entered = createDeferred();
     let observed: ReturnType<typeof getSandboxBackendFactory> = null;
+    let detachedState: string | undefined;
     let detached: Promise<void> | undefined;
     const runtime = createTestRuntime();
     const signals = captureNativeSignalBridge(processSignalBridge.createProcessSignalBridge);
@@ -93,6 +104,7 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
         detached = runWithGatewayDetachedWorkAdmission(async () => {
           entered.resolve();
           await allowRead.promise;
+          detachedState = resolveStateDir();
           observed = getSandboxBackendFactory(id);
         }, "test:one-shot-sandbox");
         return { payloads: [{ text: "reviewed", mediaUrl: null }], meta: { durationMs: 1 } };
@@ -115,11 +127,11 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
       expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual(
         [["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"]],
       );
-      if (mode === "hook-timeout") {
+      if (mode === "retirement-timeout") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         allowRead.resolve();
-        await hookStarted.promise;
-        await vi.advanceTimersByTimeAsync(5_001);
+        await disposalStarted.promise;
+        await vi.advanceTimersByTimeAsync(10_001);
         await expect(owner).resolves.toMatchObject({
           envelope: {
             final: "reviewed",
@@ -129,7 +141,7 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
         });
         expect((await fs.stat(runState)).isDirectory()).toBe(true);
         expect(resolveStateDir()).toBe(operator);
-        finishHook.resolve();
+        finishDisposal.resolve();
         await expect(resumedState.promise).resolves.toBe(runState);
       } else if (mode !== "normal") {
         if (mode === "unsettled") {
@@ -151,7 +163,7 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
         expect(release).not.toHaveBeenCalled();
       }
     } finally {
-      finishHook.resolve();
+      finishDisposal.resolve();
       allowRead.resolve();
       await detached;
       try {
@@ -164,8 +176,10 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
       }
     }
     expect(observed).toBe(mode === "unsettled" ? null : factory);
-    expect(release).toHaveBeenCalledTimes(mode === "unsettled" || mode === "hook-timeout" ? 0 : 1);
-    expect(hookState).toEqual(mode === "unsettled" ? [] : [runState]);
+    expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    expect(disposalState).toEqual(mode === "unsettled" ? [] : [runState]);
+    expect(disable).not.toHaveBeenCalled();
+    expect(detachedState).toBe(runState);
     expect(resolveStateDir()).toBe(operator);
   },
 );
