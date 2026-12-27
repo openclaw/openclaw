@@ -234,6 +234,7 @@ it("keeps Stop separate from opening output and restores list focus after return
     '.chat-processes__detail button[aria-label="Stop Build app"]',
   )!;
   expect(detailStop.disabled).toBe(true);
+  result = { ...result, processes: [{ ...result.processes[0]!, canStop: false }] };
   stopped.resolve({ requested: true });
   await vi.advanceTimersByTimeAsync(0);
   await panel.updateComplete;

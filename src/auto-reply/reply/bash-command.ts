@@ -293,6 +293,7 @@ export async function handleBashChatCommand(params: {
     const execTool = createExecTool({
       scopeKey,
       agentId,
+      spillOwner: entrySessionId ? { agentId, sessionId: entrySessionId } : undefined,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,

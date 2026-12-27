@@ -26,6 +26,37 @@ const schemaTool = createCronTool();
 const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
+  it("shows a working script reminder and warns about a bare string", () => {
+    expect(schemaTool.description).toContain('return {notify:"Time to stretch"}');
+    expect(schemaTool.description).toContain("A bare string fails");
+    expect(schemaTool.description).toContain("json()");
+    expect(schemaTool.description).toContain("nextCheck?, checks?");
+  });
+
+  it("describes the supported Telegram reminder route without varying the tool definition by requester", () => {
+    const generic = createCronTool({ config: {} });
+    const linked = createCronTool({
+      config: {},
+      personalReminder: {
+        profileId: "linked-human",
+        agentId: "main",
+        sessionKey: "agent:main:telegram:group:fixture:topic:7",
+        sessionId: "fixture-session",
+        accountId: "default",
+        to: "telegram:fixture",
+        threadId: 7,
+      },
+    });
+    expect(linked.parameters).toEqual(generic.parameters);
+    expect(linked.description).toBe(generic.description);
+    expect(linked.description).toContain("LINKED TELEGRAM CALLERS");
+    expect(linked.description).toContain(
+      "Omit sessionTarget for the current conversation's context",
+    );
+    expect(linked.description).toContain("Omit delivery to announce in the same chat and topic");
+    expect(linked.description).toContain("Manual runs require operator.write");
+  });
+
   it("distinguishes the legacy job field from direct wake timing", () => {
     expect(propertyAt(schema, "job.wakeMode")).toMatchObject({
       deprecated: true,

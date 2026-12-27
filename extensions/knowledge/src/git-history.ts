@@ -7,6 +7,7 @@ import { PublicationFiles } from "./publication-files.js";
 
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
+export const EXTERNAL_OBSERVATION = "external observation";
 export type GitChange = { path: string; raw: string | null; fileHash?: string };
 export type GitBatch = {
   token: string;

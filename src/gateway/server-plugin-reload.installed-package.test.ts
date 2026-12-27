@@ -45,7 +45,7 @@ import {
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { diffConfigPaths } from "./config-diff.js";
@@ -78,7 +78,7 @@ afterEach(async () => {
     }
     await clearActivePluginRegistry();
   } finally {
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
     clearRuntimeConfigSnapshot();
     resetGatewayWorkAdmission();
     clearPluginMetadataLifecycleCaches();

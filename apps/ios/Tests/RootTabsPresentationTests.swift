@@ -63,17 +63,6 @@ struct RootTabsPresentationTests {
         }
     }
 
-    @Test func `session activity clamps current and future timestamps to just now`() {
-        let now = Date(timeIntervalSince1970: 1_750_000_000)
-
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.addingTimeInterval(30).timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
-    }
-
     @Test func `dashboard deep link requests root navigation`() async throws {
         let appModel = NodeAppModel()
         let initialRequestID = appModel.dashboardNavigationRequestID

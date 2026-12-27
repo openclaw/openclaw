@@ -83,6 +83,9 @@ it("admits main-written ordinary recovery, queued input, and cron state after up
       const rows = (await readSessionQueuedInputPage(target)).rows;
       expect(rows).toEqual(fixture.queued);
       const source = decodeGatewayOperatorRecoverySource(fixture.job.operatorSource.source);
+      if (source.kind === "channel") {
+        throw new Error("Expected a Gateway operator source in the upgrade fixture.");
+      }
       expect(source.snapshot.version).toBeUndefined();
       const restored = await restoreGatewayOperatorSource({
         snapshot: source.snapshot,

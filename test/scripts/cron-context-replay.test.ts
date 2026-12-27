@@ -5,7 +5,11 @@ import { replayScheduledContextFixture } from "../../src/cron/execution-context.
 import { resolveScheduledRequester } from "../../src/cron/execution-context.js";
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
-import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-run-recovery-source.codec.js";
+import {
+  decodeGatewayOperatorRecoverySource,
+  gatewayOperatorSnapshot,
+  type RestartRecoveryOperatorSource,
+} from "../../src/gateway/operator-run-recovery-source.codec.js";
 
 vi.mock("../../src/cron/isolated-agent/model-selection.js", async (importOriginal) => {
   const actual =
@@ -70,7 +74,9 @@ const operatorSource = {
       sourceIngress: "control-ui",
     },
   },
-} as unknown as NonNullable<CronStoredJob["operatorSource"]>;
+} as unknown as NonNullable<CronStoredJob["operatorSource"]> & {
+  source: Extract<RestartRecoveryOperatorSource, { kind?: undefined }>;
+};
 
 const liveRow = {
   sessionId: "private-session",
@@ -81,7 +87,7 @@ const liveRow = {
 
 function parentFixture(
   row: Parameters<typeof anonymizeParentRow>[0] = liveRow,
-  source = operatorSource,
+  source: NonNullable<CronStoredJob["operatorSource"]> = operatorSource,
 ) {
   const job = storedJob({ operatorSource: source });
   return { job: anonymize(job, "ops", 1), parentRow: anonymizeParentRow(row, job) };
@@ -113,7 +119,9 @@ describe("cron context replay fixtures", () => {
         };
       }
       const fixture = parentFixture(liveRow, source);
-      expect(fixture.job.operatorSource?.source.snapshot.sourceIngress).toBe(sourceIngress);
+      expect(gatewayOperatorSnapshot(fixture.job.operatorSource?.source)?.sourceIngress).toBe(
+        sourceIngress,
+      );
       expect(() =>
         decodeGatewayOperatorRecoverySource(fixture.job.operatorSource?.source),
       ).not.toThrow();
@@ -128,6 +136,42 @@ describe("cron context replay fixtures", () => {
       });
     },
   );
+
+  it("anonymizes a channel operator source while retaining its parent", () => {
+    const source: NonNullable<CronStoredJob["operatorSource"]> = {
+      executionRevision: "private-revision",
+      source: {
+        version: 1,
+        kind: "channel",
+        agentId: "ops",
+        sessionKey: parentKey,
+        sessionId: "private-session",
+        lifecycleRevision: "private-rev",
+        sourceRunId: "private-run",
+        snapshot: {
+          reference: { version: 1, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+          profileId: "private-profile",
+          scopes: ["operator.write"],
+        },
+      },
+    };
+    const fixture = parentFixture(liveRow, source);
+    const decoded = decodeGatewayOperatorRecoverySource(fixture.job.operatorSource?.source);
+    expect(decoded).toMatchObject({
+      kind: "channel",
+      sessionId: "parent-session",
+      snapshot: {
+        profileId: "profile-1",
+        reference: { version: 1, id: "00000000-0000-4000-8000-000000000001" },
+        scopes: ["operator.write"],
+      },
+    });
+    expect(JSON.stringify(fixture)).not.toMatch(/private|c083c5f9/);
+    expect(replayScheduledContextFixture(fixture)).toMatchObject({
+      status: "ready",
+      principal: "parent",
+    });
+  });
 
   it("keeps a channel requester", () => {
     const job = storedJob({
@@ -213,17 +257,20 @@ describe("cron context replay fixtures", () => {
     expect(JSON.stringify(fixture)).not.toMatch(/private/);
   });
 
-  it("keeps a missing worktree", () => {
+  it("keeps a worktree binding without pausing the job", () => {
     const fixture = parentFixture({
       ...liveRow,
       cwd: "/private/worktree",
-      worktree: { path: "/private/worktree", exists: false },
+      worktree: { path: "/private/worktree" },
     });
 
     expect(fixture.parentRow).toMatchObject({
       cwd: "/work/parent/worktree",
-      worktree: { path: "/work/parent/worktree", exists: false },
+      worktree: { path: "/work/parent/worktree" },
     });
-    expect(replayScheduledContextFixture(fixture).status).toBe("pause");
+    expect(replayScheduledContextFixture(fixture)).toMatchObject({
+      status: "ready",
+      principal: "parent",
+    });
   });
 });

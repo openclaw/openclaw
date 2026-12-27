@@ -718,8 +718,9 @@ describe("chat pane retained presentation lifecycle", () => {
 
   it("restores the draft and fallback after eviction during prompt recall", async () => {
     vi.stubGlobal("sessionStorage", undefined);
+    const client = createGatewayBrowserClientFixture();
     const source = createTestChatPane({
-      client: {} as GatewayBrowserClient,
+      client,
       sessions: {} as SessionCapability,
     });
     source.pane.paneId = "p1";
@@ -753,7 +754,7 @@ describe("chat pane retained presentation lifecycle", () => {
     preparePaneStagedAttachments(source.pane.context, source.pane.paneId, source.state, owner, 0);
 
     const destination = createTestChatPane({
-      client: {} as GatewayBrowserClient,
+      client,
       sessions: {} as SessionCapability,
     });
     destination.pane.context = source.pane.context;

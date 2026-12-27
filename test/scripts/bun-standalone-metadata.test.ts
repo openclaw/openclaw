@@ -98,6 +98,7 @@ function ownerSource(relative: string, functionName?: string, typed = false): st
 function fixture({
   withPublicSurfaces = false,
   withPublicSurface = false,
+  withCliMetadata = false,
   minifiedMetadata = false,
   retainSourceFiles = false,
   retainImageFiles = false,
@@ -168,6 +169,10 @@ function fixture({
   const sourceFiles: string[] = [];
   if (withPublicSurface) {
     imageEntries.push(providerPolicy);
+  }
+  const cliMetadata = path.join(plugin, "cli-metadata.js");
+  if (withCliMetadata) {
+    imageEntries.push(cliMetadata);
   }
   if (withPublicSurfaces) {
     const sourcePlugin = path.join(runtime, "extensions/example");
@@ -300,9 +305,11 @@ function fixture({
     ["src/infra/runtime-process-dependency-url.ts", "resolvePluginRuntimeProcessAssetUrl"],
     ["src/plugins/plugin-cache-files.ts", undefined],
     ["src/plugins/plugin-registry-snapshot.ts", "fileContentMatches"],
+    ["src/plugins/loader-runtime-candidate.ts", "resolveCliMetadataEntrySource"],
     ["src/infra/openclaw-root.ts", "candidateDirsFromArgv1"],
     ["src/infra/openclaw-root.ts", "dedupeCandidates"],
     ["extensions/acpx/src/config.ts", undefined],
+    ["src/hooks/policy.ts", "shouldRejectHardlinkedHookFiles"],
     ["src/hooks/discovery.ts", "loadHookFromDir"],
     ["src/hooks/discovery.ts", "readRootFileUtf8"],
     ["src/hooks/discovery.ts", "withOpenedRootFileSync"],
@@ -347,6 +354,7 @@ function fixture({
     sqliteWorker,
     mainEntry,
     providerPolicy,
+    cliMetadata,
     safeOpen,
     rootOpen,
     context,
@@ -1600,6 +1608,17 @@ function loadLegacySessionSurface(rootPath: string) {
     expect(context.pluginCacheLstatSync(sdk).isSymbolicLink()).toBe(true);
     expect(context.pluginCacheStatSync(sdk).isDirectory()).toBe(true);
   });
+
+  it.each([false, true])(
+    "finds a plugin's CLI metadata entry only in the executable (present=%s)",
+    (withCliMetadata) => {
+      const { plugin, entry, cliMetadata, context } = fixture({ withCliMetadata });
+
+      expect(context.resolveCliMetadataEntrySource(plugin, entry)).toBe(
+        withCliMetadata ? cliMetadata : null,
+      );
+    },
+  );
 
   it("discovers and prepares a bundled hook with its handler only in the executable", async () => {
     const { runtime, hookDir, hookHandler, context, adapter, rootOpen } = fixture();

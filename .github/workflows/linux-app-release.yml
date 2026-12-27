@@ -592,6 +592,7 @@ jobs:
       - validate_release
       - build_linux
     runs-on: ubuntu-22.04
+    environment: release-signing
     timeout-minutes: 10
     permissions: {}
     outputs:
@@ -963,6 +964,7 @@ jobs:
       - qualify_windows
       - sign_windows
     runs-on: ubuntu-22.04
+    environment: release-signing
     timeout-minutes: 10
     permissions: {}
     outputs:

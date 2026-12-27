@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { addWebCitationLink } from "./web-citation-link.js";
 
 export type ResponsesMessageText = {
   text: string;
@@ -25,34 +26,9 @@ export function renderResponsesMessageText(content: readonly unknown[]): Respons
         return typeof part.refusal === "string" ? part.refusal : "";
       }
       for (const annotation of Array.isArray(part.annotations) ? part.annotations : []) {
-        if (
-          !isRecord(annotation) ||
-          annotation.type !== "url_citation" ||
-          typeof annotation.url !== "string"
-        ) {
-          continue;
+        if (isRecord(annotation) && annotation.type === "url_citation") {
+          addWebCitationLink(citations, annotation.url, annotation.title);
         }
-        let url: URL;
-        try {
-          url = new URL(annotation.url);
-        } catch {
-          continue;
-        }
-        if ((url.protocol !== "https:" && url.protocol !== "http:") || citations.has(url.href)) {
-          continue;
-        }
-        const title = (
-          typeof annotation.title === "string" && annotation.title.trim()
-            ? annotation.title
-            : url.hostname
-        )
-          .replace(/\s+/gu, " ")
-          .replace(/[!-/:-@[-`{-~]/g, "\\$&");
-        const href = url.href.replace(
-          /[()<>\\\s]/gu,
-          (character) => "%" + character.charCodeAt(0).toString(16).toUpperCase(),
-        );
-        citations.set(url.href, "[" + title + "](" + href + ")");
       }
       return typeof part.text === "string" ? part.text : "";
     })

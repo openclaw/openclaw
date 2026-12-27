@@ -98,6 +98,7 @@ export type CronDeliveryStatus = NonNullable<CronRunLogWireEntry["deliveryStatus
 export type CronWebhookDeliveryOutcome = {
   status: "delivered" | "not-delivered" | "unknown";
   error?: string;
+  rejected?: true;
 };
 
 export type CronDeliveryTraceTarget = NonNullable<CronDeliveryTrace["intended"]>;
@@ -195,6 +196,7 @@ export type CronRunOutcome = {
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
+  conflictNotice?: string;
   result?: AutomationResult;
   checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
@@ -206,9 +208,8 @@ export type CronRunOutcome = {
 };
 
 export type CronParentUnavailable = {
-  reason: "removed" | "archived" | "worktree-missing";
+  reason: "removed" | "archived";
   parentSessionKey: string;
-  worktreePath?: string;
 };
 
 export type CronRunDeliveryResult = {

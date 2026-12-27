@@ -69,6 +69,30 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) { try environment.store.stageRecovery(pending) }
     }
 
+    @Test func `an early refusal keeps another attempt's staged keys`() throws {
+        let owner = try OpenClawIDV2Claw(MacOpenClawIDV2SessionTests.listing(), accountID: "test-owner")
+        let environment = Self.environment(http: Discovery())
+        let pending = MacOpenClawIDDevice(
+            hostname: "studio.example.test",
+            clawID: "studio",
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
+        try environment.store.stageRecovery(pending)
+        defer { environment.store.clearPendingRecovery(pending.deviceEnrollmentID) }
+        environment.store.reconnect.requestStarted(hostname: owner.hostname)
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        let step = try service.enrollmentProblem(OpenClawIDV2Enrollment.Refused(), owner: owner)
+        #expect(step == .problem(.denied(claw: owner.hostname)))
+        #expect(environment.store.pendingRecovery() == pending)
+        #expect(!environment.store.reconnect.requestEnded(for: owner.hostname))
+    }
+
     @Test(arguments: [true, false])
     func `pending recovery checks a signed successor before installing the same device`(admitted: Bool) async throws {
         let http = Discovery()

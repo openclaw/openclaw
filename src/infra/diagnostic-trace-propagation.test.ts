@@ -8,6 +8,22 @@ import {
 
 afterEach(resetDiagnosticTracePropagationForTest);
 
+it.each([false, undefined])(
+  "requires positive export eligibility for sampled propagation (eligible=%s)",
+  (exportEligible) => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: "01" };
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => ({ ...trace, exportEligible }),
+    });
+    expect(
+      formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true }),
+    ).toBeUndefined();
+    expect(formatPropagatedDiagnosticTraceparent(trace)).toBe(
+      "00-11111111111111111111111111111111-2222222222222222-01",
+    );
+  },
+);
+
 it("shares exporter ordering and cleanup across module instances", async () => {
   const trace = {
     traceId: "1234567890abcdef1234567890abcdef",

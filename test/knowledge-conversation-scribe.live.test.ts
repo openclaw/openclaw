@@ -38,6 +38,7 @@ it.skipIf(!isLiveTestEnabled() || !model)(
     const receipts = await openFixtureReceiptChannel();
     const readable = "agent:main:harbor-clock";
     const trace = instance.state.path("scribe-reads.jsonl");
+    const inventoryTrace = instance.state.path("scribe-inventory.jsonl");
     await runQaGatewayFixture(
       async () => {
         const hook = instance.state.path("history-barrier.mjs");
@@ -51,6 +52,7 @@ export default { id: "history-barrier", register(api) {
     if (!e.runId?.startsWith(${JSON.stringify(runIdPrefix)}) || !["sessions_list", "sessions_history"].includes(e.toolName)) return;
     const result = e.result?.details ?? JSON.parse(e.result.content[0].text);
     if (e.toolName === "sessions_list") {
+      appendFileSync(${JSON.stringify(inventoryTrace)}, JSON.stringify({ listed: result.sessions?.length, activeOnly: e.params.activeOnly, archived: e.params.archived, visibility: result.visibility?.mode }) + "\\n");
       for (const row of result.sessions ?? []) sendReceipt(row.key, "listed");
     } else {
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ key: e.params.sessionKey, error: result.error, messages: result.messages?.length }) + "\\n");
@@ -252,6 +254,9 @@ export default { id: "history-barrier", register(api) {
           const diagnostic = JSON.stringify({
             wait: first.status,
             reason: first.error ?? first.stopReason,
+            inventory: await fs
+              .readFile(inventoryTrace, "utf8")
+              .catch(() => "no inventory receipt"),
             reply,
             tools,
           })

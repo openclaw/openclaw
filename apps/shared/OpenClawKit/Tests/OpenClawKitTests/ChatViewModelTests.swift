@@ -918,6 +918,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
+    private let liveConnection: Bool?
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -966,6 +967,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         thinkingPatchResults: [OpenClawChatModelPatchResult?] = [],
         commandResponses: [[OpenClawChatCommandChoice]] = [],
         requestHistoryHook: (@Sendable (String) async throws -> Void)? = nil,
+        liveConnection: Bool? = nil,
         historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)? = nil,
         fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)? = nil,
         advertisedMethodHook: (@Sendable (String) async -> Bool?)? = nil,
@@ -1008,6 +1010,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
+        self.liveConnection = liveConnection
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1065,6 +1068,10 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.record { $0.createdSessionKeys.append(key) }
         await self.state.record { $0.createdParentSessionKeys.append(parentSessionKey) }
         return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: "created-\(key)")
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        self.liveConnection
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
@@ -2420,15 +2427,18 @@ struct ChatViewModelTests {
     @Test @MainActor func `Swarm preserves partial children and rechecks capability before paging`() async {
         let script = SwarmCapabilityScript([.value(true), .value(false)])
         var child = sessionEntry(key: "agent:main:child", updatedAt: 1)
-        child.parentSessionKey = "main"
+        child.parentSessionKey = "agent:main:main"
         child.status = "running"
-        child.swarmGroupId = "swarm:main:turn-1"
+        child.swarmGroupId = "swarm:agent:main:main:turn-1"
         let swarmChild = child
         let transport = TestChatTransport(
             historyResponses: [],
             swarmEnabledHook: { _ in try await script.next() },
-            listChildSessionsHook: { _ in OpenClawChatChildSessionsResult(rows: [swarmChild], isComplete: false) })
-        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+            listChildSessionsHook: { parentKey in
+                OpenClawChatChildSessionsResult(
+                    rows: parentKey == "agent:main:main" ? [swarmChild] : [], isComplete: false)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport, activeAgentId: "main")
 
         await viewModel.refreshSwarmCapability()
         #expect(viewModel.swarmEnabled)
@@ -5260,6 +5270,111 @@ struct ChatViewModelTests {
         await refreshGate.open()
         await send.value
         await refresh?.value
+    }
+
+    @Test func `side reply stays once under its question and out of other clients`() async throws {
+        let later = historyPayload(messages: [userText("next question", at: 9_000_000_000_000)])
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload(), later],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+
+        func sideResult(_ runID: String) throws -> OpenClawChatTransportEvent {
+            let payload = AnyCodable([
+                "kind": AnyCodable("btw"), "runId": AnyCodable(runID), "sessionKey": AnyCodable("main"),
+                "question": AnyCodable("what is left?"), "text": AnyCodable("Side answer."),
+                "isError": AnyCodable(true), "ts": AnyCodable(1), "seq": AnyCodable(1),
+            ])
+            let frame = EventFrame(type: "event", event: "chat.side_result", payload: payload)
+            #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
+            return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
+        }
+        await vm.handleTransportEvent(try sideResult("another-client"))
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
+        await vm.handleTransportEvent(try sideResult(runId))
+        await vm.handleTransportEvent(try sideResult(runId))
+        let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
+        await send.value
+        await refresh?.value
+        #expect(await MainActor.run { vm.pendingRunCount } == 0)
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+
+        // The Gateway never saves the exchange, so a later turn's history must not drop it.
+        let request = await MainActor.run { vm.beginHistoryRequest() }
+        let decoded = await OpenClawChatViewModel.decodeMessages(later.messages ?? [])
+        _ = await MainActor.run {
+            vm.applyHistoryPayload(
+                later, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded)
+        }
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.", "next question",
+        ])
+    }
+
+    @Test @MainActor func `side reply does not answer or complete the main turn`() async throws {
+        let question = userText("main question", at: 1000)
+        let answer = assistantText("Main answer.", at: 2000)
+        let unanswered = historyPayload(messages: [question])
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [unanswered],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        #expect(vm.messages.compactMap { $0.content.first?.text } == [
+            "main question", "/btw what is left?", "Side answer.",
+        ])
+        // A side reply is not a final waiting for history, which would hold the main run's narration open.
+        #expect(vm.provisionalFinalMessagesByID.isEmpty)
+        #expect(OpenClawChatViewModel.hasUnansweredLatestUser(in: vm.conversationMessages))
+        #expect(!vm.clearPendingRunIfAssistantMessagePresent(runId: "main-run", after: 0))
+
+        // A page without the main answer must not reject an earlier request that has it.
+        let earlier = vm.beginHistoryRequest()
+        let later = vm.beginHistoryRequest()
+        for (request, messages) in [(later, [question]), (earlier, [question, answer])] {
+            _ = await vm.applyHistoryPayload(
+                historyPayload(messages: messages), for: request, preservingOptimisticLocalMessages: true,
+                decodedMessages: OpenClawChatViewModel.decodeMessages(messages))
+        }
+        #expect(vm.messages.contains { $0.content.first?.text == "Main answer." })
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `side exchange does not split a main answer from its saved copy`(repliesFirst: Bool) async throws {
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(messages: [userText("main question", at: 1000)])],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        let sideReply = OpenClawChatTransportEvent.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer."))
+        if repliesFirst { vm.handleTransportEvent(sideReply) }
+
+        // The live answer and its saved copy carry different timestamps and only the first names its run.
+        let live = finalChatEvent(runId: "main-run", message: assistantText("Main answer.", at: 2000))
+        let saved = sessionMessageEvent(
+            role: "assistant", text: "Main answer.", timestamp: 3000, messageId: "saved-answer", messageSeq: 2)
+        vm.handleTransportEvent(live)
+        vm.handleTransportEvent(saved)
+        if !repliesFirst { vm.handleTransportEvent(sideReply) }
+        #expect(vm.messages.filter { $0.content.first?.text == "Main answer." }.count == 1)
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test func `run wait returns a side reply the live event missed`() throws {
+        let data = Data(#"""
+        {"runId":"run-1","status":"ok","endedAt":2,
+         "payloads":[{"text":"Side answer.","btw":{"question":"what is left?"},"isError":true}]}
+        """#.utf8)
+        #expect(try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) == .sideReply("Side answer."))
     }
 
     @Test func `session message adopts provisional final event reply`() async throws {
@@ -14604,6 +14719,38 @@ struct ChatHistoryCoalescingTests {
         await disconnected.bootstrapTask?.value
         #expect(disconnected.errorText == "not connected")
         #expect(disconnected.chatLoadFailure == nil)
+    }
+
+    @Test(arguments: [
+        (URLError(.cannotConnectToHost) as any Error, false, "not connected"),
+        (CancellationError(), false, "not connected"),
+        (CancellationError(), true, nil),
+        (
+            GatewayResponseError(
+                method: "chat.history", code: "INVALID_REQUEST", message: "Rejected", details: nil),
+            true,
+            "Couldn’t load this chat."),
+    ] as [(any Error, Bool, String?)])
+    @MainActor func `a chat blames its load only while its connection is up`(
+        error: any Error, connected: Bool, expected: String?) async
+    {
+        let refused = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [assistantText("Saved reply", at: 1)])],
+            requestHistoryHook: { _ in if await refused.increment() > 1 { throw error } },
+            liveConnection: connected)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        let rows = model.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        model.refresh()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == expected)
+        #expect(model.messages.map(\.id) == rows)
+        #expect(!model.isLoading)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {

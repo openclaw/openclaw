@@ -1,17 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/index.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { recordAuditEventInDatabase } from "./audit-event-store.js";
 import { input as runInput } from "./audit-event-writer.test-support.js";
 import { recordExecutionDecisionFactInDatabase } from "./execution-decision-facts.js";
@@ -45,14 +42,7 @@ import {
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 let store: ReturnType<typeof createStore>;
-afterEach(restartDatabase);
-
-async function restartDatabase() {
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-}
-
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 function identity(id: string, now: number, runtimeInstanceId = "runtime-1") {
   return { contextId: `context-${id}`, executionId: `execution-${id}`, now, runtimeInstanceId };
@@ -163,7 +153,7 @@ describe("execution identity context storage", () => {
     } finally {
       stringify.mockRestore();
     }
-    await restartDatabase();
+    await closeStateDatabaseForTest();
     const second = persistEnvelope(structuredClone(envelope), { ...store.options, now: 999 });
     expect(second).toEqual(first);
     expect(first).toMatchObject({
@@ -177,7 +167,7 @@ describe("execution identity context storage", () => {
     expect(JSON.stringify(first)).not.toMatch(
       /selected-person|private-local-account|private-process-evidence|private-runtime|grant-é|grant-z|sk-1234567890abcdef/,
     );
-    await restartDatabase();
+    await closeStateDatabaseForTest();
     const result = await store.inspect({ runId: "run-present" }, 999);
     expect(result.identity).toEqual({ state: "present", context: first });
     const token = createExecutionIdentityAdmissionToken("run-present", identity("present", 100));
@@ -317,7 +307,7 @@ describe("execution identity context storage", () => {
   it("inspects through a read-only connection while another writer holds the database", async () => {
     store.prepare("locked", identity("locked", 100));
     const path = store.open().path;
-    await restartDatabase();
+    await closeStateDatabaseForTest();
     const lockDatabase = openNodeSqliteDatabase(path);
     lockDatabase.exec("BEGIN IMMEDIATE");
     try {
@@ -678,8 +668,7 @@ describe("owner-native execution lifecycle receipts", () => {
       const current = openOpenClawStateDatabase(options).db;
       current.prepare("UPDATE cron_run_receipts SET status = ?, finished_at_ms = 70").run(status);
 
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
       const reopened = openOpenClawStateDatabase(options).db;
       expect(page(reopened).entries[0]?.receipt.decision).toEqual({
         outcome: "not-applicable",

@@ -199,6 +199,13 @@ export async function settleAgentFallbackCycle(params: {
     const failureObservation = settledLifecycleTerminal
       ? settledLifecycleTerminal.getDeferredErrorObservation(deferredTerminal.metadata)
       : projectChatErrorDetail(deferredTerminal.metadata.errorObservation);
+    if (
+      embeddedError?.reason === "model_not_found" &&
+      !failureObservation &&
+      !Object.hasOwn(deferredTerminal.metadata, "errorObservation")
+    ) {
+      deferredTerminal.metadata.errorObservation = { failoverReason: embeddedError.reason };
+    }
     const failureReason = failureObservation?.failoverReason;
     const hostMissingFinal =
       embeddedError?.kind === "incomplete_turn" &&

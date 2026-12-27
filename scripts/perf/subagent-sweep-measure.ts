@@ -7,8 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { constants, monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import {
@@ -21,8 +23,9 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
-    operations: { type: "string", default: "4000" },
-    runs: { type: "string", default: "500" },
+    "owner-dir": { type: "string" },
+    operations: { type: "string" },
+    runs: { type: "string" },
     workload: { type: "string", default: "settled" },
     "yield-ms": { type: "string", default: "1" },
     "start-at": { type: "string", default: "0" },
@@ -33,15 +36,27 @@ const { values } = parseArgs({
     "observe-stalls": { type: "boolean", default: false },
   },
 });
-const integer = (name: "operations" | "runs" | "yield-ms" | "start-at", min: number) =>
-  parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min, fallback: min });
-const operations = integer("operations", 1);
-const runCount = integer("runs", 10);
+const workload = values.workload;
+const historyRetry = workload === "history-retry";
+const integer = (
+  name: "operations" | "runs" | "yield-ms" | "start-at",
+  min: number,
+  fallback = min,
+) => parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min, fallback });
+const operations = integer("operations", 1, historyRetry ? 8 : 4000);
+const runCount = integer("runs", 10, historyRetry ? 60 : 500);
 const yieldMs = integer("yield-ms", 0);
 const startAt = integer("start-at", 0);
-const workload = values.workload;
-assert.ok(workload === "settled" || workload === "mixed" || workload === "obligations");
+assert.ok(
+  historyRetry || workload === "settled" || workload === "mixed" || workload === "obligations",
+);
+assert.ok(
+  historyRetry || values["owner-dir"] === undefined,
+  "--owner-dir requires --workload history-retry",
+);
+assert.ok(!historyRetry || !values.timer, "History retries run directly, outside the sweep timer");
 assert.ok(global.gc, "Run with --expose-gc");
+const collectGarbage = global.gc;
 const stateDir = values["state-dir"]
   ? path.resolve(values["state-dir"])
   : mkdtempSync(path.join(os.tmpdir(), "subagent-sweep-"));
@@ -51,15 +66,25 @@ if (values["state-dir"]) {
 mkdirSync(path.join(stateDir, "home"));
 const configPath = path.join(stateDir, "openclaw.json");
 writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
-process.env = {
+const benchEnv = {
   ...createGatewayBenchEnv(path.join(stateDir, "home"), configPath, { startupTrace: false }),
   OPENCLAW_STATE_DIR: stateDir,
 };
+// Native workers use SHARE_ENV and keep Node's original environment object.
+for (const key of Object.keys(process.env)) {
+  delete process.env[key];
+}
+for (const [key, value] of Object.entries(benchEnv)) {
+  if (value !== undefined) {
+    process.env[key] = value;
+  }
+}
 const profilePath = path.join(stateDir, "allocation.heapprofile");
 writeGatewayGcTraceMarker("identify-start", profilePath);
-global.gc();
+collectGarbage();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
 
+await activateBenchmarkBaseline(values["owner-dir"]);
 const [memory, { createSubagentRegistrySweeper }, agentRuns] = await Promise.all([
   import("../../src/agents/subagents/registry/subagent-registry-memory.js"),
   import("../../src/agents/subagents/registry/subagent-registry-sweeper.js"),
@@ -97,7 +122,50 @@ const sweeper = createSubagentRegistrySweeper({
   getRunsForCollectorGroup: memory.getSubagentRunsForCollectorGroup,
   warn: unexpected,
 });
-const sweepOnce = () => (values.timer ? sweeper.runTick() : sweeper.sweepOnce());
+const requester = {
+  agentId: "main",
+  sessionKey: "agent:main:main",
+  sessionId: "requester",
+  storePath: path.join(stateDir, "transcript.sqlite"),
+};
+
+async function measureHistoryRetries() {
+  const ownerDir = values["owner-dir"];
+  if (ownerDir !== undefined) {
+    // The overlay falls back to the checkout for missing files. Never time that fallback.
+    assert.ok(ownerDir, "History retries require a nonempty --owner-dir when supplied");
+    const selected = import.meta
+      .resolve("../../src/agents/subagents/completion/subagent-completion-admission.store.js");
+    assert.equal(
+      fileURLToPath(selected),
+      path.resolve(
+        ownerDir,
+        "src/agents/subagents/completion/subagent-completion-admission.store.ts",
+      ),
+      "History retries must load the completion writer from --owner-dir",
+    );
+  }
+  const [{ upsertSessionEntryCore }, { withSessionTurn }, { settleSubagentCompletionInHistory }] =
+    await Promise.all([
+      import("../../src/config/sessions/session-accessor.js"),
+      import("../../src/sessions/session-controller.admission.js"),
+      import("../../src/agents/subagents/completion/subagent-completion-admission.store.js"),
+    ]);
+  await upsertSessionEntryCore(requester, { sessionId: requester.sessionId, updatedAt: 1 });
+  // V8 also counts async resumptions. Count the synchronous call into settlement once per child.
+  function settleHistoryRetry(subagent: SubagentRunRecord) {
+    return settleSubagentCompletionInHistory({ subagent });
+  }
+  // Cleanup retries share an already-running parent. Keep its setup and teardown out of timing.
+  await withSessionTurn(requester, async (turn) => {
+    assert.ok(turn, "History retries require an active requester");
+    await measure(async () => {
+      const outcomes = await Promise.all(Array.from(subagentRuns.values(), settleHistoryRetry));
+      assert.equal(outcomes.length, runCount);
+      assert.ok(outcomes.every((outcome) => outcome === "requesterBusy"));
+    });
+  });
+}
 
 const composition = { settled: 0, running: 0, pendingDelivery: 0, futureArchive: 0 };
 const claims = new Map<string, string | undefined>();
@@ -124,7 +192,13 @@ function makeRun(index: number): SubagentRunRecord {
     delivery: { status: "delivered" },
     cleanupCompletedAt: 400 + index,
   };
-  if (workload === "mixed" && index % 10 === 0) {
+  if (historyRetry) {
+    composition.pendingDelivery++;
+    entry.requesterStorePath = requester.storePath;
+    entry.completionRequesterSessionId = requester.sessionId;
+    entry.delivery = { status: "pending" };
+    delete entry.cleanupCompletedAt;
+  } else if (workload === "mixed" && index % 10 === 0) {
     composition.running++;
     entry.execution = { status: "running", startedAt: 200 + index };
     entry.delivery = { status: "pending" };
@@ -168,11 +242,18 @@ function allocation(profile: HeapProfiler.SamplingHeapProfile) {
   visit(profile.head);
   return {
     totalBytes,
-    bytesPerSweep: totalBytes / operations,
     registryBytes,
-    registryBytesPerSweep: registryBytes / operations,
-    projectedBytesPerIdleMinute: totalBytes / operations,
-    projectedRegistryBytesPerIdleMinute: registryBytes / operations,
+    ...(historyRetry
+      ? {
+          bytesPerBatch: totalBytes / operations,
+          registryBytesPerBatch: registryBytes / operations,
+        }
+      : {
+          bytesPerSweep: totalBytes / operations,
+          registryBytesPerSweep: registryBytes / operations,
+          projectedBytesPerIdleMinute: totalBytes / operations,
+          projectedRegistryBytesPerIdleMinute: registryBytes / operations,
+        }),
   };
 }
 
@@ -185,7 +266,7 @@ const collections: { kind: number; ms: number }[] = [];
 let measuredStart = Infinity;
 let measuredEnd = Infinity;
 
-try {
+async function measure(sweepOnce: () => Promise<void>) {
   assert.equal(subagentRuns.size, 0, "The harness requires an empty process-local registry");
   const expected = Array.from({ length: runCount }, (_, index) => makeRun(index));
   for (const entry of expected) {
@@ -199,11 +280,12 @@ try {
     }
     assert.equal(JSON.stringify([...subagentRuns.values()]), expectedJson);
   };
-  for (let index = 0; index < 100; index++) {
+  const warmups = historyRetry ? 1 : 100;
+  for (let index = 0; index < warmups; index++) {
     await sweepOnce();
   }
   assertUnchanged();
-  global.gc();
+  collectGarbage();
   await nextTurn();
   inspector.connect();
   loop.enable();
@@ -264,7 +346,7 @@ try {
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
   assertUnchanged();
-  assert.equal(lifecycleSweeps, operations + 100);
+  assert.equal(lifecycleSweeps, historyRetry ? 0 : operations + warmups);
   await inspector.post("Profiler.enable");
   await inspector.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
   await sweepOnce();
@@ -273,8 +355,9 @@ try {
   await inspector.post("Profiler.disable");
   assertUnchanged();
   const stepNames = new Set([
+    ...(historyRetry ? ["readSessionEntryReadOnlyInWorker"] : []),
     "getRecordedSubagentChildAuthority",
-    "settleSubagentCompletionInHistory",
+    historyRetry ? "settleHistoryRetry" : "settleSubagentCompletionInHistory",
     "reconcileRetiredSubagentCancellation",
     "settleUnreachableYieldedSubagentRun",
     "reconcileDurableSubagentKillIntent",
@@ -284,7 +367,13 @@ try {
   ]);
   const stepCalls = Object.fromEntries([...stepNames].map((name) => [name, 0]));
   for (const script of coverage.result) {
-    if (!script.url.includes("/subagents/")) {
+    if (
+      !script.url.includes("/subagents/") &&
+      !(
+        historyRetry &&
+        (script.url === import.meta.url || script.url.includes("/session-entry-read-runtime."))
+      )
+    ) {
       continue;
     }
     for (const fn of script.functions) {
@@ -292,6 +381,9 @@ try {
         stepCalls[fn.functionName] = (stepCalls[fn.functionName] ?? 0) + (fn.ranges[0]?.count ?? 0);
       }
     }
+  }
+  if (historyRetry) {
+    assert.equal(stepCalls.settleHistoryRetry, runCount);
   }
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
@@ -302,7 +394,9 @@ try {
     ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)
     : undefined;
   const result = {
-    scope: "production registry sweep and canonical memory; no Gateway/model latency claim",
+    scope: historyRetry
+      ? "concurrent history settlement for a running requester; no Gateway/model latency claim"
+      : "production registry sweep and canonical memory; no Gateway/model latency claim",
     node: process.version,
     workload,
     timer: values.timer,
@@ -314,30 +408,43 @@ try {
     startAt,
     stateDir,
     profilePath,
-    idleSweepIntervalMs: 60_000,
     allocationScope:
       "whole capture includes timing/yield overhead; registry stacks are also reported",
     unchangedRecordsSha256: hash("sha256", expectedJson, "hex"),
     lifecycleSweeps,
     externalEffects: 0,
     stepCalls,
-    eligibleRunsPerSweep: [...memory.getSubagentSweepRuns(subagentRuns, Date.now())].length,
     allocation: profile ? allocation(profile) : null,
     longestTurn: summarizeDurationDistribution(longestTurn),
-    profiledSweepLatency: summarizeDurationDistribution(latency),
+    ...(historyRetry
+      ? { profiledBatchLatency: summarizeDurationDistribution(latency) }
+      : {
+          idleSweepIntervalMs: 60_000,
+          eligibleRunsPerSweep: [...memory.getSubagentSweepRuns(subagentRuns, Date.now())].length,
+          profiledSweepLatency: summarizeDurationDistribution(latency),
+        }),
     elapsedMs: measuredEnd - measuredStart,
     cpuMs: (usedCpu.user + usedCpu.system) / 1000,
     mainThreadCpuMs: (usedThreadCpu.user + usedThreadCpu.system) / 1000,
     hostLoad: { before: hostLoadBefore, after: os.loadavg() },
     gc: {
       total: totalGc,
-      msPerSweep: totalGc.totalMs / operations,
-      projectedMsPerIdleMinute: totalGc.totalMs / operations,
+      ...(historyRetry
+        ? { msPerBatch: totalGc.totalMs / operations }
+        : {
+            msPerSweep: totalGc.totalMs / operations,
+            projectedMsPerIdleMinute: totalGc.totalMs / operations,
+          }),
       minor: gc(constants.NODE_PERFORMANCE_GC_MINOR),
       major: gc(constants.NODE_PERFORMANCE_GC_MAJOR),
     },
     promotion: promotion
-      ? { ...promotion, bytesPerSweep: promotion.promotedBytes / operations }
+      ? {
+          ...promotion,
+          ...(historyRetry
+            ? { bytesPerBatch: promotion.promotedBytes / operations }
+            : { bytesPerSweep: promotion.promotedBytes / operations }),
+        }
       : null,
     eventLoop: summarizeEventLoopDelay(loop),
     memory: { before, after, peakRssBytesIncludingSetup: process.resourceUsage().maxRSS * 1024 },
@@ -347,6 +454,14 @@ try {
     writeFileSync(values.output, output);
   }
   writeSync(1, output);
+}
+
+try {
+  if (historyRetry) {
+    await measureHistoryRetries();
+  } else {
+    await measure(() => (values.timer ? sweeper.runTick() : sweeper.sweepOnce()));
+  }
 } finally {
   stalls?.stop();
   observer.disconnect();

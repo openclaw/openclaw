@@ -700,6 +700,7 @@ describe("pending Stop admission", () => {
             reserveDedupe: lifecycle.reserve,
             bindDedupeSessionTarget: lifecycle.bindSessionTarget,
             clearDedupe: lifecycle.clearUnaccepted,
+            authorizeSession: async () => null,
           }),
         ).toBeDefined();
         expect(rpcSourceTesting.size).toBe(0);

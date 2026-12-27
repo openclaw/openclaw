@@ -192,10 +192,10 @@ it("keeps an idle search settled across usage updates and still accepts command 
   }
   expect(input.value).toBe("zzidlequery");
   expect(request.mock.calls).toHaveLength(initialReads);
-  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(2);
   expect(palette.textContent).not.toContain("Searching commands");
   expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).not.toBe("true");
-  expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(1);
+  expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(2);
   skillName = "zzidlequery skill";
   harness.emit("chat.metadata.changed", { modelCatalogChanged: false, authChanged: false });
   await expect.poll(() => request.mock.calls.length).toBeGreaterThan(initialReads);

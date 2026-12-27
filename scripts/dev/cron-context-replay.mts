@@ -34,7 +34,10 @@ import { resolveCronSessionTargetSessionKey } from "../../src/cron/session-targe
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../../src/gateway/operator-role-enforcement.js";
-import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-run-recovery-source.codec.js";
+import {
+  decodeGatewayOperatorRecoverySource,
+  type OperatorRunRecoverySnapshot,
+} from "../../src/gateway/operator-run-recovery-source.codec.js";
 
 type Args = { stateDir: string; configPath?: string; json: boolean; emitFixtures?: string };
 
@@ -101,9 +104,7 @@ function runSessionKeyFor(job: CronStoredJob, agentId: string) {
 
 type ParentRow = NonNullable<ScheduledAdmissionFacts["parentRow"]>;
 
-type RecoveryPrincipal = NonNullable<
-  ReturnType<typeof decodeGatewayOperatorRecoverySource>["snapshot"]["openclawIdPrincipal"]
->;
+type RecoveryPrincipal = NonNullable<OperatorRunRecoverySnapshot["openclawIdPrincipal"]>;
 
 function anonymizePrincipal(principal: RecoveryPrincipal): RecoveryPrincipal {
   const peerKey = `iroh:${"00".repeat(32)}`;
@@ -135,6 +136,25 @@ function anonymizeOperatorSource(
     source = decodeGatewayOperatorRecoverySource(operatorSource.source);
   } catch {
     return { source: { version: 1 }, executionRevision: "execution-1" } as never;
+  }
+  if (source.kind === "channel") {
+    return {
+      executionRevision: "execution-1",
+      source: {
+        version: 1,
+        kind: "channel",
+        agentId: source.agentId === agentId ? "main" : "other",
+        sessionKey: key(source.sessionKey),
+        sessionId: "parent-session",
+        ...(source.lifecycleRevision ? { lifecycleRevision: "rev-1" } : {}),
+        sourceRunId: "source-run",
+        snapshot: {
+          reference: { version: 1, id: "00000000-0000-4000-8000-000000000001" },
+          profileId: "profile-1",
+          scopes: [...source.snapshot.scopes],
+        },
+      },
+    };
   }
   const { snapshot } = source;
   const principal = snapshot.openclawIdPrincipal;
@@ -213,7 +233,7 @@ export function anonymizeParentRow(
     sandboxRequired: row.sandboxRequired,
     ...(row.workspaceDir ? { workspaceDir: "/work/parent" } : {}),
     ...(row.cwd ? { cwd: row.cwd === row.worktree?.path ? worktreePath : "/work/parent/cwd" } : {}),
-    ...(row.worktree ? { worktree: { path: worktreePath, exists: row.worktree.exists } } : {}),
+    ...(row.worktree ? { worktree: { path: worktreePath } } : {}),
   };
 }
 
@@ -427,11 +447,7 @@ async function main() {
               ...(node.archived_at ? { archivedAt: node.archived_at } : {}),
             }
           : undefined;
-        const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-        parentRow = parentRowFactsFromEntry(
-          entry,
-          worktreePath ? await exists(worktreePath) : false,
-        );
+        parentRow = parentRowFactsFromEntry(entry);
       }
       const requester = resolveScheduledRequester(job);
       let owner: boolean | undefined;

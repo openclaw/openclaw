@@ -20,6 +20,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import {
+  createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -120,7 +121,10 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
   const instance = admitted.operationalRunInstance;
   const assertAdmitted = resolveAdmittedRunActiveAssertion(admitted, abortSignal);
   if (!assertAdmitted) {
-    throw new Error("The agent run ended. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(
+      admitted,
+      "The agent run ended. Start a new turn to retry.",
+    );
   }
   const inherited = getGatewayToolCallerIdentity();
   const source = inherited?.operationalRunInstance === instance ? inherited : undefined;

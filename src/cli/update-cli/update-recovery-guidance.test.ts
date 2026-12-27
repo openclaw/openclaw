@@ -319,7 +319,7 @@ it.each([
     observed: "stopped candidate",
     result: { after: { version: "2026.11.6" } },
     options: { serviceRunning: false },
-    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. OpenClaw 2026.11.6 is installed; keep it and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next `openclaw update` runs the same check.",
+    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. OpenClaw 2026.11.6 is installed; keep it and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run `openclaw gateway start`. The next `openclaw update` runs the same check.",
   },
   {
     observed: "rolled-back package",
@@ -329,7 +329,7 @@ it.each([
       rollbackOutcome: { status: "succeeded", reason: "package restored" },
     },
     options: { serviceRunning: false },
-    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. The update was rolled back; OpenClaw 2026.11.5 is installed. Keep the recovery snapshots. Run `openclaw update repair` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next `openclaw update` runs the same check.",
+    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. The update was rolled back; OpenClaw 2026.11.5 is installed. Keep the recovery snapshots. Run `openclaw update repair`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run `openclaw gateway start`. The next `openclaw update` runs the same check.",
   },
   {
     observed: "failed rollback",
@@ -339,13 +339,13 @@ it.each([
       rollbackOutcome: { status: "failed", reason: "package restore failed" },
     },
     options: { serviceRunning: false },
-    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. OpenClaw 2026.11.6 is installed; keep it and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next `openclaw update` runs the same check.",
+    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway is stopped. OpenClaw 2026.11.6 is installed; keep it and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run `openclaw gateway start`. The next `openclaw update` runs the same check.",
   },
   {
     observed: "unobserved Gateway",
     result: {},
     options: {},
-    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway was not observed after the failure. Keep the installed version and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next `openclaw update` runs the same check.",
+    text: "This update recorded possible data at risk (rollback-state-unverified); nothing has verified it yet. The Gateway was not observed after the failure. Keep the installed version and do not roll back code by hand. Keep the recovery snapshots. Run `openclaw update repair`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run `openclaw gateway start`. The next `openclaw update` runs the same check.",
   },
 ] as const)("renders data-at-risk guidance for a $observed", ({ result, options, text }) => {
   vi.mocked(isContainerEnvironment).mockReturnValue(false);

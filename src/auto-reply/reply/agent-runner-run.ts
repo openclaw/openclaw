@@ -19,7 +19,10 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  notifySessionControllerInputSteering,
+} from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -345,6 +348,13 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        if (
+          enqueued &&
+          controllerInput.steer?.timing === "after-tool" &&
+          messageInjectionDisposition !== "none"
+        ) {
+          notifySessionControllerInputSteering(controllerInput);
+        }
         const supersededPlanFollowup =
           enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {
@@ -597,6 +607,12 @@ export async function runReplyAgent(
       const executePrepared = () =>
         executePreparedReplyAgentRun({
           ...params,
+          ...(turn.queued.restoredVoicePrompt
+            ? {
+                commandBody: turn.queued.prompt,
+                transcriptCommandBody: turn.queued.transcriptPrompt,
+              }
+            : {}),
           activeSessionStore,
           admitUserTurn,
           recordPendingDelivery,

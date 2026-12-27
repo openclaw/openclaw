@@ -108,3 +108,24 @@ it("checks committed docs growth against the prepared CI base in a detached chec
   expect(main(root, [])).toBe(1);
   expect(errors).toHaveBeenCalledWith(expect.stringContaining("docs/page.md: 31 > 0"));
 });
+
+it("rejects release history outside release notes", () => {
+  const root = tempDirs.make("openclaw-docs-history-");
+  const { write } = fixtureFiles(root);
+  write("docs/page.md", "### Change history\n\nRestore an earlier edit.\n");
+  write("docs/releases/2026.1.1.md", "## Changelog\n");
+  write("config/docs-word-budget-baseline.txt", "");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "base"]]) {
+    git(root, args);
+  }
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const check = () => main(root, ["--base", "HEAD"]);
+
+  expect(check()).toBe(0);
+  for (const source of ["## History across releases\n", "| Unreleased (main) | Adds X. |\n"]) {
+    write("docs/page.md", source);
+    expect(check()).toBe(1);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining("docs/page.md"));
+  }
+});

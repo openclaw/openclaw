@@ -1,3 +1,4 @@
+import { learningEstimate } from "./conversation-progress.js";
 import { t } from "./i18n/index.js";
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
@@ -10,7 +11,8 @@ import {
   GRANOLA_SCHEDULE,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
-  runPrompt,
+  isLearningPrompt,
+  ongoingPrompt,
   scribeLabel,
   scribeSetup,
   setupPrompt,
@@ -570,6 +572,9 @@ export function openStartDialog(input: StartDialogInput) {
         : `knowledge.scribes.catalog.${scribe.id}.submit`,
     );
     effectSlot.replaceChildren(effectText(input, mode()));
+    if (mode() === "ongoing" && scribe.id === "conversations" && isLearningPrompt(prompt.value())) {
+      effectSlot.append(el("p", learningEstimate(), "knowledge-muted"));
+    }
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
       : allowed()
@@ -578,7 +583,7 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () => (mode() === "once" ? setupPrompt(setup()) : ongoingPrompt(setup())),
     refresh,
   );
   let shownMode = mode();
@@ -709,9 +714,7 @@ export function openConfirmDialog(
 export function changedLines(before: string, after: string) {
   const a = before.split("\n"),
     b = after.split("\n");
-  const common = Array.from({ length: a.length + 1 }, () =>
-    Array.from({ length: b.length + 1 }, () => 0),
-  );
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
       common[i]![j] =
@@ -720,12 +723,12 @@ export function changedLines(before: string, after: string) {
           : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
     }
   }
-  const lines: { kind: "removed" | "added"; text: string }[] = [];
+  const lines: { kind: "same" | "removed" | "added"; text: string }[] = [];
   let i = 0,
     j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) {
-      i++;
+      lines.push({ kind: "same", text: a[i++]! });
       j++;
     } else if (i < a.length && (j === b.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
       lines.push({ kind: "removed", text: a[i++]! });

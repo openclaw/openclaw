@@ -22,6 +22,7 @@ import type {
   SourceReplyDeliveryMode,
   TaskSuggestionDeliveryMode,
 } from "../auto-reply/get-reply-options.types.js";
+import { bindGroupThreadTurn } from "../auto-reply/group-thread-context.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
@@ -44,6 +45,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
 
@@ -83,6 +85,7 @@ export type McpLoopbackRequestContext = {
   pinnedWidgetAuthoring?: boolean;
   progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
@@ -167,6 +170,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
@@ -182,6 +186,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
   bundledTools?: readonly AnyAgentTool[];
   preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
@@ -286,7 +291,9 @@ export function mintMcpLoopbackClientGrant(
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
+    | "withGroupThreadTurn"
     | "skillsSnapshot"
+    | "skillEnv"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
   const sessionKey = params.context.sessionKey.trim();
@@ -312,6 +319,7 @@ export function mintMcpLoopbackClientGrant(
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
     withExecRequestTurn: bindExecRequestTurn(params.context),
+    withGroupThreadTurn: bindGroupThreadTurn(),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
@@ -359,6 +367,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   runtimeOwnerToken: string;
   admittedRunContext: AdmittedRunContext;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
 }): boolean {
   const grant = clientGrantsByToken.get(params.token);
   if (
@@ -372,6 +381,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
     ...grant,
     admittedRunContext: params.admittedRunContext,
     skillsSnapshot: params.skillsSnapshot,
+    skillEnv: params.skillEnv,
   });
   return true;
 }
@@ -535,6 +545,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
       withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+      withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
@@ -544,6 +555,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       questionAnswerAuthority?: PreparedQuestionAnswerAuthority;
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
       skillsSnapshot?: SkillSnapshot;
+      skillEnv?: SkillEnv;
       bundledTools?: readonly AnyAgentTool[];
       preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
@@ -596,6 +608,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
+    withGroupThreadTurn: grant.withGroupThreadTurn,
     withExecRequestTurn: grant.withExecRequestTurn
       ? <T>(run: () => Promise<T>): Promise<T> => {
           if (!isCurrent()) {
@@ -627,6 +640,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     questionAnswerAuthority,
     skillLibraryAuthoring: grant.skillLibraryAuthoring,
     skillsSnapshot: grant.skillsSnapshot,
+    skillEnv: grant.skillEnv,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
     resolveWorkspace: (binding) => {

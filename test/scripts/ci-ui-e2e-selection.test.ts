@@ -133,7 +133,7 @@ it.each([
   expect(files).toEqual(expected);
   const rows = JSON.parse(result.outputs.ui_e2e_matrix!) as { include: { task: string }[] };
   expect(rows.include.filter((row) => row.task === "control-ui")).toHaveLength(
-    full ? 9 : Math.min(9, Math.ceil(count / 30)),
+    full ? 10 : Math.min(10, Math.ceil(count / 30)),
   );
   expect(result.summary).toContain(`Mode: ${full ? "full" : "owners"}`);
   if (expected.length > 0) {

@@ -1,18 +1,29 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   extractToolCallsFromAssistant,
   isSyntheticMissingToolResult,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { resolveParentForkSourceTranscript } from "./session-accessor.sqlite-parent-fork.js";
+import { iterateForkLabels } from "./session-accessor.sqlite-parent-fork-read.js";
+import {
+  resolveParentForkContextSource,
+  resolveParentForkSourceTranscript,
+} from "./session-accessor.sqlite-parent-fork.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
+import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
+const MAX_CONTEXT_FORK_BYTES = 16 * 1024 * 1024;
+const MAX_THREAD_FORK_BYTES = 32 * 1024 * 1024;
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -140,6 +151,47 @@ export function planSqliteParentForkSource(
   });
 }
 
+export function readSqliteParentForkContextSource(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptReadScope,
+  options: {
+    forkFrom?: "last-completed";
+    carryCustomEntries?: boolean;
+    skipLabels?: boolean;
+  } = {},
+) {
+  try {
+    const positions = new Map<unknown, number>();
+    const readContext = createSessionTranscriptActiveContextReader(
+      {
+        compaction: true,
+        carryCustomEntries: options.carryCustomEntries,
+        forkFrom: options.forkFrom ?? "current",
+        ignoreReadFence: true,
+        maxMaterializedBytes: options.carryCustomEntries
+          ? MAX_THREAD_FORK_BYTES
+          : MAX_CONTEXT_FORK_BYTES,
+        onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
+      },
+      true,
+    );
+    const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
+      resolveParentForkContextSource(
+        readContext(projection),
+        options.carryCustomEntries && !options.skipLabels
+          ? iterateForkLabels(projection, positions)
+          : undefined,
+      ),
+    );
+    return snapshot.kind === "value" ? snapshot.value : null;
+  } catch (error) {
+    if (error instanceof SqliteJsonlReadBudgetExceededError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export function hydrateSqliteParentForkEvent(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -156,10 +208,12 @@ export function hydrateSqliteParentForkEvent(
   if (!row || !isRecord(row.event)) {
     throw new Error("Parent fork source row disappeared inside its transaction");
   }
-  const event = { ...row.event };
-  if (Object.hasOwn(planned, "parentId")) {
-    event.parentId = planned.parentId;
-  }
+  const { parentId } = planned;
+  const event = {
+    ...(parentId === null || typeof parentId === "string"
+      ? relinkSelectedTranscriptEntry(row.event, parentId)
+      : row.event),
+  };
   if (Object.hasOwn(planned, "firstKeptEntryId")) {
     event.firstKeptEntryId = planned.firstKeptEntryId;
   }

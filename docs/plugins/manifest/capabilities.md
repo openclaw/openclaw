@@ -72,11 +72,11 @@ Use `contracts` only for static capability ownership that OpenClaw can read with
 | `selectDictationOnInstall`, `downloadDictationModelOnInstall`                      | Dictation setup on install. See [Dictation on install](#dictation-on-install).                                                |
 | `tools`                                                                            | Agent tool names. Runtime `api.registerTool(...)` registrations must match this list.                                         |
 
-The keys `contracts.embeddedExtensionFactories` and `contracts.memoryEmbeddingProviders` are no longer accepted. Use `contracts.agentToolResultMiddleware` with `api.registerAgentToolResultMiddleware(...)`, and `contracts.embeddingProviders`.
+Two older keys are not accepted. Replace `contracts.embeddedExtensionFactories` with `contracts.agentToolResultMiddleware` and `api.registerAgentToolResultMiddleware(...)`, and `contracts.memoryEmbeddingProviders` with `contracts.embeddingProviders`.
 
 ### Tool-result middleware and trusted policies
 
-An installed plugin can use either only when it is explicitly enabled and declares the runtime or policy id. Undeclared policy ids are rejected before registration. Policy ids are scoped to the plugin, so two plugins may both use `workflow-budget`, but one plugin may not register the same id twice.
+An installed plugin can use either only when it is explicitly enabled and declares the runtime or policy id. Policy ids are scoped to the plugin, so two plugins may both use `workflow-budget`.
 
 ### Command runtime capabilities
 
@@ -125,13 +125,13 @@ Lease rules:
 
 ### Gateway method dispatch
 
-`contracts.gatewayMethodDispatch: ["authenticated-request"]` is for native plugin HTTP routes and RPC handlers that dispatch Gateway methods in-process. It keeps the original client and applies the target method's scopes. It is not a sandbox against malicious plugins. Do substantive or mutating work through Gateway method dispatch, and keep other handling small.
+`contracts.gatewayMethodDispatch: ["authenticated-request"]` is for native plugin HTTP routes and RPC handlers that dispatch Gateway methods in-process. It keeps the original client and applies the target method's scopes. It is not a sandbox against malicious plugins. Do substantive or mutating work through Gateway method dispatch.
 
-A route stays reachable while Gateway root-work admission is closed only if it also declares `auth: "gateway"` and `gatewayRuntimeScopeSurface: "trusted-operator"`.
+To keep a route reachable while the Gateway is not accepting new work, also declare `auth: "gateway"` and `gatewayRuntimeScopeSurface: "trusted-operator"`.
 
 ### Dictation on install
 
-`contracts.selectDictationOnInstall` takes one ID from the plugin's `contracts.realtimeTranscriptionProviders`, for example `["parakeet-local"]`. Approving a fresh, direct install that enables the plugin sets `talk.transcription.provider` for chat dictation. Live Talk, Voice Call, and voice notes keep their settings, and updates or re-enabling leave later choices alone. Selection does not mean the provider is ready.
+`contracts.selectDictationOnInstall` takes one ID from the plugin's `contracts.realtimeTranscriptionProviders`, for example `["parakeet-local"]`. Approving a fresh, direct install that enables the plugin sets `talk.transcription.provider` for chat dictation. Updates and re-enabling leave later choices alone. Selection does not mean the provider is ready.
 
 To request a one-time model and runtime download, also set `"downloadDictationModelOnInstall": ["parakeet-local"]` and use the `voice` category. Declare an optional `dictationInstallRequest` object in the config schema with three required strings: `id`, `provider`, and `version`. OpenClaw writes it with the selection.
 
@@ -145,7 +145,7 @@ The grant applies only to the approved install. A workspace plugin, a load path 
 
 ### Code Mode executors
 
-`contracts.codeModeExecutors` declares the executor supplied by the plugin's `code-mode-executor-api` artifact, which exports `codeModeExecutor` using the `openclaw/plugin-sdk/code-mode-executor-runtime` contract. Plugins currently implement `quickjs`; core owns `node`. A selected bundled executor stays available when plugins are globally disabled or an allowlist omits it, but not when its owner is denied or disabled. External executors follow the full plugin policy. See [Code Mode executors](/tools/code-mode/executors).
+`contracts.codeModeExecutors` declares the executor supplied by the plugin's `code-mode-executor-api` artifact, which exports `codeModeExecutor` using the `openclaw/plugin-sdk/code-mode-executor-runtime` contract. Plugins can implement `quickjs`; core owns `node`. See [Code Mode executors](/tools/code-mode/executors).
 
 ## Decision models reference
 
@@ -273,6 +273,6 @@ All fields are optional. Except `onStartup`, each is a `string[]`.
 
 Standalone files in `plugins.load.paths` have no manifest and behave like `onStartup: true` once enabled.
 
-Without explicit activation metadata, the planner falls back to `providers[]` and `cliBackends[]`, `channels[]`, and `commandAliases[].cliCommand` or `commandAliases[].name`. For planner steps and diagnostic reason labels such as `activation-command-hint` and `manifest-command-alias`, see the [load pipeline](/plugins/architecture-internals/load-pipeline).
+Without explicit activation metadata, OpenClaw uses `providers[]` and `cliBackends[]`, `channels[]`, and `commandAliases[].cliCommand` or `commandAliases[].name`. For diagnostic reason labels, see the [load pipeline](/plugins/architecture-internals/load-pipeline).
 
 With `activation.agentHarnessesUseProviderId: true`, an unloaded harness in `onAgentHarnesses` keeps its saved runtime for the provider with the same ID. For another provider, the route policy must list the runtime in `compatibleIds`. Once registered, the harness's `supports` method checks the selected route.

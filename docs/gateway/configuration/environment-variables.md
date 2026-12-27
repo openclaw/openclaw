@@ -55,7 +55,7 @@ Env var equivalent: `OPENCLAW_LOAD_SHELL_ENV=1`. Default `timeoutMs`: `15000`.
 Rules:
 
 - Only uppercase names matched: `[A-Z_][A-Z0-9_]*`
-- Missing/empty vars stay visibly unresolved, emit a warning, and are unavailable to consumers that require the value
+- A missing or empty variable logs a warning, and the setting that needs it is unavailable
 - Escape with `$${VAR}` to produce a literal `${VAR}` value
 - Works inside `$include` files
 - Inline substitution: `"${BASE}/v1"` → `"https://api.example.com/v1"`
@@ -95,8 +95,8 @@ Rules:
 }
 ```
 
-The `env` ref above uses the built-in `default` provider and needs no `secrets.providers.default` entry unless `secrets.defaults.env` selects another alias. The same rule applies to `store` refs and `secrets.defaults.store`. See [Secrets Management](/gateway/secrets#secretref-contract) for provider precedence and the required `file`/`exec` provider configuration.
-Supported credential paths are listed in [SecretRef Credential Surface](/reference/secretref-credential-surface).
+`env` and `store` refs work with the built-in `default` provider. `file` and `exec` refs need a provider under `secrets.providers`. See [Secrets Management](/gateway/secrets#secretref-contract) for provider setup and [SecretRef Credential Surface](/reference/secretref-credential-surface) for the fields that accept refs.
+
 </Accordion>
 
 See [Environment](/help/environment) for full precedence and sources.

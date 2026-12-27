@@ -211,13 +211,10 @@
 
 .chat-details
   .chat-details-desktop-body
-  :is(a, button, summary, .chat-pr.chat-pr--summary .chat-pr__link):is(
-    :link,
-    :visited,
-    :hover,
-    :focus,
-    :active
-  ),
+  :is(a, button, summary, .chat-pr.chat-pr--summary .chat-pr__link):is(:hover, :focus, :active),
+.chat-details
+  .chat-details-desktop-body
+  :is(a, .chat-pr.chat-pr--summary .chat-pr__link):is(:link, :visited),
 .chat-details .chat-details-desktop-body :is(a, button, summary) {
   text-decoration: none;
 }

@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.ui.OpenClawTheme
 import android.app.Application
@@ -39,7 +39,7 @@ class ChatBrowserPreviewAccessibilityTest {
     ChatBrowserTab("host", null, "openclaw", "travel", "https://example.test/travel", "Travel checklist")
 
   private val page =
-    NodeRuntime.GatewayControlPage(
+    GatewayControlPage(
       baseUrl = "https://gateway.example.test",
       tlsFingerprintSha256 = null,
       browserFocusAvailable = true,

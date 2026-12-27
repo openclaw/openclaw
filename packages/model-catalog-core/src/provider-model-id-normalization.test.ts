@@ -46,16 +46,17 @@ it.each([staticId, configuredId])("strips the native Anthropic prefix through %s
 
 it("resolves Anthropic aliases while keeping version pins", () => {
   for (const [alias, model] of Object.entries({
-    opus: "claude-opus-5-5",
+    opus: "claude-opus-5-6",
     "opus-5.5": "claude-opus-5-5",
     "opus-5.6": "claude-opus-5-6",
     "anthropic/opus-5-6": "claude-opus-5-6",
     "sonnet-5.6": "claude-sonnet-5-6",
     "sonnet-5-6": "claude-sonnet-5-6",
-    "anthropic/opus": "claude-opus-5-5",
+    "anthropic/opus": "claude-opus-5-6",
     "claude-opus-5": "claude-opus-5",
     "opus-5": "claude-opus-5",
-    sonnet: "claude-sonnet-5-5",
+    sonnet: "claude-sonnet-5-6",
+    "sonnet-5.5": "claude-sonnet-5-5",
     fable: "claude-fable-5-1",
     haiku: "claude-haiku-5-5",
     "opus-4.7": "claude-opus-4-7",
@@ -91,4 +92,15 @@ it("strips self provider model prefixes before runtime provider calls", () => {
 it("strips by the matched length when the manifest prefix differs in case and spacing", () => {
   const policies = policiesFor("openai", { stripPrefixes: [" OpenAI/ "] });
   expect(staticId("openai", "openai/gpt-4", policies)).toBe("gpt-4");
+});
+
+it("keeps the Gemini 4 Helium id a non-Google host lists", () => {
+  const policies = policiesFor("google", { aliases: { "gemini-4-helium": "gemini-helium" } });
+  expect(configuredId("google", "gemini-4-helium", policies)).toBe("gemini-helium");
+  expect(configuredId("stencil", "google/gemini-4-helium", policies)).toBe(
+    "google/gemini-4-helium",
+  );
+  expect(configuredId("stencil", "google/gemini-3-pro", policies)).toBe(
+    "google/gemini-3.1-pro-preview",
+  );
 });

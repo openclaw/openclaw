@@ -80,8 +80,6 @@ Only explicit `@`-style matches in the current message select a participant; a n
 
 In a follow-up round, eligible participants are those that gave a final reply in the previous round or were named in a sibling’s final reply. Each receives a digest of sibling finals (4,000 characters per participant, 16,000 combined) and should reply only with something new, otherwise `NO_REPLY`. The thread ends when all pass, a limit is reached, or it is canceled.
 
-Round and budget state is in memory and does not survive a Gateway restart.
-
 ### Participant labels
 
 When a qualified entry configures more than one participant, Discord, Slack, and Telegram replies begin with the participant name in bold. WhatsApp replies are not labeled.
@@ -197,7 +195,7 @@ WhatsApp audio attachments are transcribed once and shared by all agents. Agents
 
 Each agent keeps its own session key (`agent:alfred:whatsapp:group:120363...` vs `agent:baerbel:whatsapp:group:120363...`), conversation history, workspace, sandbox, tool policy, and memory files such as `IDENTITY.md` and `SOUL.md`. Local media resolves with the responding participant's media roots.
 
-On WhatsApp, the recent-message context buffer is shared per peer, so all agents see the same group context.
+On WhatsApp, all agents see the same recent group messages.
 
 ## Troubleshooting
 

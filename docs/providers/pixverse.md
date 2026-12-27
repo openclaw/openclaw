@@ -7,18 +7,18 @@ read_when:
   - You want to make PixVerse the default video provider
 ---
 
-OpenClaw provides `pixverse` as an official external plugin for hosted PixVerse video generation. The plugin registers the `pixverse` provider against the `videoGenerationProviders` contract.
+The official `pixverse` plugin generates videos with PixVerse.
 
-| Property           | Value                                                                |
-| ------------------ | -------------------------------------------------------------------- |
-| Provider id        | `pixverse`                                                           |
-| Plugin package     | `@openclaw/pixverse-provider`                                        |
-| Auth env var       | `PIXVERSE_API_KEY`                                                   |
-| Onboarding flag    | `--auth-choice pixverse-api-key`                                     |
-| Direct CLI flag    | `--pixverse-api-key <key>`                                           |
-| API                | PixVerse Platform API v2 (`video_id` submission plus result polling) |
-| Default model      | `pixverse/v6`                                                        |
-| Default API region | International                                                        |
+| Property           | Value                            |
+| ------------------ | -------------------------------- |
+| Provider id        | `pixverse`                       |
+| Plugin package     | `@openclaw/pixverse-provider`    |
+| Auth env var       | `PIXVERSE_API_KEY`               |
+| Onboarding flag    | `--auth-choice pixverse-api-key` |
+| Direct CLI flag    | `--pixverse-api-key <key>`       |
+| API                | PixVerse Platform API v2         |
+| Default model      | `pixverse/v6`                    |
+| Default API region | International                    |
 
 ## Getting started
 
@@ -37,13 +37,11 @@ OpenClaw provides `pixverse` as an official external plugin for hosted PixVerse 
     openclaw onboard --auth-choice pixverse-api-key
     ```
 
-    The wizard prompts for the International or CN endpoint (see API region
-    below) before writing `region` and `baseUrl` into the provider config.
-    Non-interactive runs (key from `--pixverse-api-key` or `PIXVERSE_API_KEY`)
-    default to International.
+    The wizard asks for the International or CN endpoint. Non-interactive runs, with the
+    key from `--pixverse-api-key` or `PIXVERSE_API_KEY`, use International.
 
-    Onboarding also sets `agents.defaults.mediaModels.video.primary` to
-    `pixverse/v6` when no default video model is configured yet.
+    If you have no default video model, onboarding sets
+    `agents.defaults.mediaModels.video.primary` to `pixverse/v6`.
 
   </Step>
   <Step title="Switch an existing default video provider (optional)">
@@ -52,20 +50,16 @@ OpenClaw provides `pixverse` as an official external plugin for hosted PixVerse 
     ```
   </Step>
   <Step title="Generate a video">
-    Ask the agent to generate a video. PixVerse will be used automatically.
+    Ask the agent to generate a video.
   </Step>
 </Steps>
 
 ## Supported modes and models
 
-The provider exposes PixVerse generation models through OpenClaw's shared video tool.
-
 | Mode           | Models               | Reference input         |
 | -------------- | -------------------- | ----------------------- |
 | Text-to-video  | `v6` (default), `c1` | None                    |
 | Image-to-video | `v6` (default), `c1` | 1 local or remote image |
-
-Local image references are uploaded to PixVerse before the image-to-video request. Remote image URLs are passed through the PixVerse image upload endpoint as `image_url`.
 
 | Option          | Supported values                                                                                                                 |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -74,13 +68,11 @@ Local image references are uploaded to PixVerse before the image-to-video reques
 | Aspect ratio    | `16:9` (default), `4:3`, `1:1`, `3:4`, `9:16`, `2:3`, `3:2`, `21:9`; text-to-video only, image-to-video follows the source image |
 | Generated audio | `audio: true`                                                                                                                    |
 
-<Note>
-PixVerse image template generation is not exposed through `image_generate`. That API is template-id driven, while OpenClaw's shared image-generation contract has no PixVerse-specific typed option bag.
-</Note>
+PixVerse does not work with `image_generate`.
 
 ## Provider options
 
-The video provider accepts these optional provider-specific keys:
+All of these are optional:
 
 | Option                               | Type   | Effect                                        |
 | ------------------------------------ | ------ | --------------------------------------------- |
@@ -91,10 +83,7 @@ The video provider accepts these optional provider-specific keys:
 | `cameraMovement` / `camera_movement` | string | PixVerse camera movement preset               |
 | `templateId` / `template_id`         | number | Activated PixVerse template id                |
 
-For template requests, `audio` does not override the template's soundtrack.
-OpenClaw omits the generated-audio switch, as required by the
-[PixVerse template API](https://docs.platform.pixverse.ai/image-to-video-generation-13016633e0)
-(checked December 20, 2026).
+For template requests, `audio` does not change the template's soundtrack.
 
 ## Configuration
 
@@ -121,10 +110,8 @@ OpenClaw omits the generated-audio switch, as required by the
     | `international` | `https://app-api.pixverse.ai/openapi/v2`      |
     | `cn`            | `https://app-api.pixverseai.cn/openapi/v2`    |
 
-    Set `models.providers.pixverse.region` manually when your key belongs to a
-    specific PixVerse platform region, or run
-    `openclaw onboard --auth-choice pixverse-api-key` to choose one in the
-    setup wizard:
+    Use the region your key belongs to. Choose it in the setup wizard, or set
+    `models.providers.pixverse.region`:
 
     ```json5
     {
@@ -143,8 +130,8 @@ OpenClaw omits the generated-audio switch, as required by the
   </Accordion>
 
   <Accordion title="Custom base URL">
-    Set `models.providers.pixverse.baseUrl` only when routing through a trusted compatible proxy.
-    `baseUrl` takes precedence over `region`.
+    Set `models.providers.pixverse.baseUrl` only for a trusted compatible proxy. It wins
+    over `region`.
 
     ```json5
     {
@@ -162,10 +149,8 @@ OpenClaw omits the generated-audio switch, as required by the
   </Accordion>
 
   <Accordion title="Task polling">
-    PixVerse returns a `video_id` from the generation request. OpenClaw polls
-    `/openapi/v2/video/result/{video_id}` every 5 seconds until the task
-    succeeds, fails, or hits the timeout (default 5 minutes; override with
-    `agents.defaults.mediaModels.video.timeoutMs`).
+    OpenClaw waits up to 5 minutes for a video. To change this, set
+    `agents.defaults.mediaModels.video.timeoutMs`.
   </Accordion>
 </AccordionGroup>
 

@@ -3,7 +3,6 @@ import path from "node:path";
 import { replaceFileAtomic, replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import JSON5 from "json5";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
-import { resolveFutureConfigActionBlock } from "./future-version-guard.js";
 import {
   enqueueConfigAuditRecord,
   captureConfigAuditAppender,
@@ -32,7 +31,7 @@ import {
   extractRestoreErrorDetails,
   readConfigHealthEntry,
 } from "./io.observe-state.js";
-import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
+import { createConfigObservationCheck } from "./io.observe-suspicious.js";
 import { hashConfigRaw, resolveGatewayMode } from "./io.read-helpers.js";
 import type { ConfigSnapshotReadMeasure, NormalizedConfigIoDeps } from "./io.read.types.js";
 import type {
@@ -260,7 +259,7 @@ function* planSuspiciousConfigRead(
   requireIdentity = false,
 ): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
-  if (resolveIsConfigReadOnly(deps.env)) {
+  if (resolveIsConfigReadOnly(deps.env) || resolveGatewayMode(parsed)) {
     return null;
   }
   const rotatingBackupPath = `${configPath}.bak`;
@@ -302,12 +301,13 @@ function* planSuspiciousConfigRead(
           stat: null,
         })
       : undefined);
-  const suspicious = resolveConfigObserveSuspiciousReasons({
+  const suspicious = (yield createConfigObservationCheck(deps, configPath, {
     ...current,
+    valid: true,
     parsed,
     lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
     lastKnownGood: backupBaseline,
-  });
+  })) as string[]; // SAFETY: Both recovery runners return the string array from the observation check.
   const suspiciousSignature = `${current.hash}:${suspicious.join(",")}`;
   if (
     suspicious.length === 0 ||
@@ -356,17 +356,6 @@ function* planSuspiciousConfigRead(
     if (
       !prepared.ok ||
       (promotedFallback && collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
-    ) {
-      continue;
-    }
-    if (
-      current.gatewayMode &&
-      prepared.candidate.config &&
-      resolveFutureConfigActionBlock({
-        action: "recover config",
-        config: prepared.candidate.config,
-        env: deps.env,
-      })
     ) {
       continue;
     }

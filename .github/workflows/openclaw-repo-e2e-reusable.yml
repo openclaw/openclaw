@@ -68,11 +68,13 @@ jobs:
   build:
     cache-mode: read
     name: Build repo E2E (${{ inputs.build_profile }})
-    runs-on: &linux_runner_xlarge >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    # The Node Gateway build fits 16 GiB. Keep its test runners independent.
+    runs-on: >-
+      ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
+      toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' &&
+      (inputs.build_profile == 'full' && inputs.test_runtime == 'node' && 'boat-large' || 'boat-xlarge') ||
+      'blacksmith-8vcpu-ubuntu-2404'), toJSON(inputs.runner_group))) }}
     timeout-minutes: 90
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -151,7 +153,11 @@ jobs:
   test:
     name: Repo E2E (${{ matrix.name }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: build
-    runs-on: *linux_runner_xlarge
+    runs-on: >-
+      ${{ fromJSON(format(inputs.runner_group != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
+      toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' ||
+      'blacksmith-8vcpu-ubuntu-2404'), toJSON(inputs.runner_group))) }}
     timeout-minutes: 90
     strategy:
       fail-fast: false

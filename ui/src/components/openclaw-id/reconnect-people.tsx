@@ -20,6 +20,7 @@ import { administratorWarning, grantableRoles } from "../../pages/access/people-
 import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { EnrollmentReview } from "./enrollment-dialog.tsx";
+import { OpenClawAddress } from "./open-claw-address.tsx";
 
 type ReviewMatch = "issued" | "inferred" | { label: string; code: string };
 type Invitation = { inviteId: string; expiresAtMs: number } & (
@@ -100,6 +101,7 @@ function reconcileInvitations(
 }
 
 export function ReconnectPeople(props: {
+  canApprove: boolean;
   people: FormerPeople;
   busy: boolean;
   review: (search: string) => void;
@@ -156,7 +158,12 @@ export function ReconnectPeople(props: {
     const clawId = props.clawId;
     const rows = [...distinguishMembers(props.people.members), ...props.people.nodes];
     const refresh = (forInvite?: string) => readInventory(clawId, rows, forInvite);
-    onSettled(() => void refresh());
+    const { canApprove } = props;
+    onSettled(() => {
+      if (canApprove) {
+        void refresh();
+      }
+    });
     return { rows, refresh };
   });
   const invite = async (person: Person, key: string, selected?: string) => {
@@ -274,31 +281,33 @@ export function ReconnectPeople(props: {
           {copied() ?? t("openclawId.remoteCopy")}
         </button>
       </div>
-      <p>{t("openclawId.remoteDeviceHelp")}</p>
-      <section class="remote-setup__approval">
-        <EnrollmentReview
-          gateway={props.gateway}
-          client={props.client}
-          current={() => props.current()}
-          onRefresh={() => void roster().refresh()}
-          emptyMessage={
-            [...results().values()].some((result) => result.review)
-              ? t("openclawId.remoteJoinPending")
-              : undefined
-          }
-        />
-      </section>
+      <Show when={props.canApprove} fallback={<OpenClawAddress hostname={props.hostname} />}>
+        <p>{t("openclawId.remoteDeviceHelp")}</p>
+        <section class="remote-setup__approval">
+          <EnrollmentReview
+            gateway={props.gateway}
+            client={props.client}
+            current={() => props.current()}
+            onRefresh={() => void roster().refresh()}
+            emptyMessage={
+              [...results().values()].some((result) => result.review)
+                ? t("openclawId.remoteJoinPending")
+                : undefined
+            }
+          />
+        </section>
+      </Show>
       <div class="remote-setup__rows" aria-live="polite">
-        <For each={props.people.ownerDevices}>
+        <For each={props.people.ownerDevices} keyed={false}>
           {(device) => (
             <div class="remote-setup__row">
               <div>
-                <strong>{device.label}</strong>
+                <strong>{device().label}</strong>
                 <small>{t("openclawId.remoteOwnerDevice")}</small>
               </div>
-              <span class={["remote-setup__state", { complete: device.state === "reconnected" }]}>
+              <span class={["remote-setup__state", { complete: device().state === "reconnected" }]}>
                 {t(
-                  device.state === "reconnected"
+                  device().state === "reconnected"
                     ? "openclawId.remoteReconnected"
                     : "openclawId.remoteWaiting",
                 )}
@@ -306,37 +315,44 @@ export function ReconnectPeople(props: {
             </div>
           )}
         </For>
-        <For each={roster().rows}>
+        <For each={roster().rows} keyed={false}>
           {(person, index) => {
-            const key = () => personKey(person, index());
-            const complete = () => person.state === "paired" || person.state === "joined";
+            const key = () => personKey(person(), index);
+            const member = () => {
+              const row = person();
+              return "accountId" in row ? row : undefined;
+            };
+            const label = () => {
+              const row = person();
+              return "accountId" in row ? row.label : row.name;
+            };
+            const complete = () => person().state === "paired" || person().state === "joined";
             const review = () => !complete() && results().get(key())?.review;
-            const actionable = () => person.state === "not_invited" || person.state === "waiting";
-            const unassigned = "accountId" in person && person.role === null;
+            const actionable = () =>
+              props.canApprove &&
+              (person().state === "not_invited" || person().state === "waiting");
+            const unassigned = () => member()?.role === null;
             const choice = () =>
-              "accountId" in person && picker()?.accountId === person.accountId
-                ? picker()
-                : undefined;
+              member() && picker()?.accountId === member()?.accountId ? picker() : undefined;
             const action = () =>
               t(
-                unassigned && !choice()
+                unassigned() && !choice()
                   ? "openclawId.remoteChooseRole"
-                  : "accountId" in person
+                  : member()
                     ? "openclawId.remoteInvite"
                     : "openclawId.remotePair",
               );
-            const share = () =>
-              t("accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun");
+            const share = () => t(member() ? "openclawId.remoteShare" : "openclawId.remoteRun");
             const accessibleName = (text: string) =>
-              "accountId" in person && person.duplicate ? `${text} · ${person.label}` : undefined;
-            const send = () => invite(person, key(), choice()?.selected);
+              member()?.duplicate ? `${text} · ${label()}` : undefined;
+            const send = () => invite(person(), key(), choice()?.selected);
             return (
               <div class="remote-setup__row">
                 <div>
-                  <strong>{"accountId" in person ? person.label : person.name}</strong>
+                  <strong>{label()}</strong>
                   <small>
-                    {"accountId" in person
-                      ? (person.role ?? t("openclawId.remoteUnassigned"))
+                    {member()
+                      ? (member()?.role ?? t("openclawId.remoteUnassigned"))
                       : t("openclawId.remoteNode")}
                   </small>
                 </div>
@@ -344,16 +360,11 @@ export function ReconnectPeople(props: {
                   when={review()}
                   fallback={
                     <span class={["remote-setup__state", { complete: complete() }]}>
-                      {t(labels[person.state])}
+                      {t(labels[person().state])}
                     </span>
                   }
                 >
-                  {(search) => (
-                    <ReviewButton
-                      label={"accountId" in person ? person.label : person.name}
-                      search={search()}
-                    />
-                  )}
+                  {(search) => <ReviewButton label={label()} search={search()} />}
                 </Show>
                 <Show when={actionable() && !review()}>
                   <Show
@@ -364,7 +375,7 @@ export function ReconnectPeople(props: {
                           {(draft) => (
                             <select
                               aria-label={t("openclawId.remoteRoleFor", {
-                                name: "accountId" in person ? person.label : person.name,
+                                name: label(),
                               })}
                               disabled={props.busy}
                               value={draft().selected}
@@ -423,7 +434,9 @@ export function ReconnectPeople(props: {
         </For>
       </div>
       <Show when={error()}>{(key) => <p role="alert">{t(key())}</p>}</Show>
-      <AutomationResetReview gateway={props.gateway} />
+      <Show when={props.canApprove}>
+        <AutomationResetReview gateway={props.gateway} />
+      </Show>
     </>
   );
 }

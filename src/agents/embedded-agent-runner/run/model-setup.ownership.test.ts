@@ -71,6 +71,57 @@ describe("model chat and native model ownership", () => {
       expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
     },
   );
+  it("applies a late native recording restriction without replacing the admitted catalog", async () => {
+    const fixture = await createFixture();
+    const { provider, modelId, preparedModelRuntime } = fixture.generation;
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const row = {
+      provider,
+      id: modelId,
+      name: "Native fixture",
+      nativeRuntime: fixture.harness.id,
+      input: ["text" as const],
+    };
+    fixture.harness.loadModelCatalog = async () => [row];
+    registerAgentHarness(fixture.harness);
+    const profileId = "openai:chat";
+    const admitted = {
+      entries: [],
+      routeVariants: [],
+      providerOutcomes: [
+        {
+          provider,
+          profileId,
+          status: "ready" as const,
+          modelAudioInput: { ...route, byModel: { [modelId]: true } },
+        },
+      ],
+    };
+    const setup = await fixture.resolve(undefined, {
+      ...preparedModelRuntime,
+      modelCatalog: admitted,
+      capturedModelCatalog: { admitted, published: admitted },
+      loadNativeModelCatalog: async () => ({ entries: [row], routeVariants: [row] }),
+    });
+    const { resolveAttemptProviderInput } = await import("../../model-input.js");
+    const attempt = (runtime: string) =>
+      resolveAttemptProviderInput(
+        { ...setup.model, ...route },
+        undefined,
+        admitted,
+        undefined,
+        profileId,
+        undefined,
+        runtime,
+      );
+    expect(attempt("codex")).toBeUndefined();
+    expect(attempt("openclaw")).toContain("audio");
+    expect(admitted.routeVariants).toEqual([]);
+  });
+
   it("preserves native catalog capabilities for a turn", async () => {
     const fixture = await createFixture();
     const row = {

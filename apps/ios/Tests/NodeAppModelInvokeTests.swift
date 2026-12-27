@@ -3428,6 +3428,60 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.voiceWake.stop()
     }
 
+    @Test @MainActor func `Gateway PTT shows the Talk bar while it records`() async throws {
+        let (talkMode, appModel) = makeTalkModel()
+        talkMode.updateGatewayConnected(true)
+        defer { appModel.voiceWake.stop() }
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-stop", command: .pttStart)).ok)
+        var control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(control.phase == .listening)
+        #expect(control.toggleMicrophone == nil)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Listening"))
+        #expect(control.endAccessibilityLabel == String(localized: "Cancel recording"))
+        #expect(control.cameraFacing == nil)
+        #expect(control.flipCamera == nil)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop", command: .pttStop)).ok)
+        let stopped = ChatProTab.talkControl(appModel: appModel)
+        #expect(!stopped.isEnabled)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Voice off"))
+        #expect(stopped.endAccessibilityLabel == nil)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            #expect(stopped.flipCamera != nil)
+        }
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-cancel", command: .pttStart)).ok)
+        #expect(ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel", command: .pttCancel)).ok)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-end", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        control.toggle("main")
+        #expect(!talkMode.isEnabled)
+        #expect(!talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop-after-end", command: .pttStop)).ok)
+
+        talkMode.updateGatewayConnected(false)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-offline", command: .pttStart)).ok == false)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        talkMode.updateGatewayConnected(true)
+        await talkMode.setMicrophoneMuted(true)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-after-mute", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(!control.isMicrophoneMuted)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel-after-mute", command: .pttCancel)).ok)
+        await talkMode.setMicrophoneMuted(false)
+        let dictation = try await talkMode.beginPushToTalk(transcriptionOnly: true)
+        #expect(talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        _ = talkMode.cancelPushToTalk(captureId: dictation.captureId)
+    }
+
     @Test @MainActor func `PTT start preserves an active voice note`() async {
         let capture = MockVoiceNoteAudioCapture()
         let recorder = OpenClawVoiceNoteRecorder(capture: capture)
@@ -7215,11 +7269,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(items[0].id != items[1].id)
     }
 
-    @Test func `watch chat preview disambiguates projected rows sharing server ID`() throws {
+    @Test func `watch chat preview skips tool results and keeps the assistant mirror`() throws {
         let rawMessages = try [
+            makeWatchChatRawMessage(role: "assistant", text: "Ready", timestamp: 100),
+            makeWatchChatRawMessage(role: "user", text: "Send the update", timestamp: 200),
+            makeWatchChatRawMessage(role: "tool", text: "Draft created", timestamp: 300),
+            makeWatchChatRawMessage(role: "tool_result", text: "Draft saved", timestamp: 400),
             makeProjectedWatchChatRawMessage(
                 role: "toolResult",
-                text: "Update sent",
+                text: #"{"sent":true}"#,
                 timestamp: 1000,
                 serverId: "shared-result"),
             makeProjectedWatchChatRawMessage(
@@ -7232,8 +7290,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         let items = OpenClawChatHistoryPresentation.makeWatchItems(from: rawMessages)
 
-        #expect(items.count == 2)
-        #expect(items[0].id != items[1].id)
+        #expect(items.map(\.text) == ["Ready", "Send the update", "Update sent"])
     }
 
     @Test func `watch chat preview keeps message I ds stable when window rolls`() throws {

@@ -135,7 +135,11 @@ it.each([
 ] as const)("disables %s tools %j in a tool-free fork", (api, tool, failure) => {
   const payload = { tools: [tool], tool_choice: "auto" };
   const apply = () =>
-    applySessionForkRequest(payload, { ownOutputLimit: false }, { api, allowedTools: [] });
+    applySessionForkRequest(
+      payload,
+      { ownOutputLimit: false },
+      { api, allowedTools: [], nativeWebSearchAllowedByToolPolicy: true },
+    );
   if (failure) {
     expect(apply).toThrow(failure);
     return;
@@ -166,6 +170,67 @@ it("replays for a fork that runs tools only when the parent lists them", () => {
   const search = { type: "web_search" };
   expect(fork([note, search])).toEqual({ ...parent([note, search]), input: own.input });
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
+});
+
+it.each([
+  [true, true, true],
+  [false, false, false],
+  [undefined, false, false],
+  [true, false, false],
+  [false, true, false],
+] as const)(
+  "keeps the current Messages search grant when reusing a prepared prefix (%s, %s)",
+  (admission, listed, expected) => {
+    const note = { name: "note", input_schema: { type: "object" } };
+    const search = { name: "web_search", type: "web_search_20250305" };
+    const question = { role: "user", content: "Question" };
+    const preparedRequest = { system: "Parent", messages: [question], tools: [note, search] };
+    const payload = {
+      system: "Current",
+      messages: [question, { role: "user", content: "Review" }],
+      tools: listed ? [note, search] : [note],
+    };
+    applySessionForkRequest(
+      payload,
+      { preparedRequest, ownOutputLimit: false },
+      {
+        api: "anthropic-messages",
+        allowedTools: ["note"],
+        nativeWebSearchAllowedByToolPolicy: admission,
+      },
+    );
+    expect(payload.tools).toEqual(expected ? [note, search] : [note]);
+    expect(payload.system).toBe(expected ? "Parent" : "Current");
+  },
+);
+
+it("keeps the fork's own search limits instead of a differently configured prefix", () => {
+  const search = { type: "web_search_20250305", name: "web_search", max_uses: 1 };
+  const note = { name: "note", input_schema: { type: "object" } };
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = { system: "Parent", messages, tools: [note, { ...search, max_uses: 2 }] };
+  const payload = { system: "Current", messages, tools: [note, search] };
+  applySessionForkRequest(
+    payload,
+    { preparedRequest, ownOutputLimit: false },
+    { api: "anthropic-messages", allowedTools: ["note"], nativeWebSearchAllowedByToolPolicy: true },
+  );
+  expect(payload).toEqual({ system: "Current", messages, tools: [note, search] });
+});
+
+it("does not reuse a Messages request after an opaque alias changes upstream", () => {
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = { model: "target-a", system: "Saved", messages };
+  const payload = { model: "target-b", system: "Fresh", messages };
+  const run = { api: "anthropic-messages" as const, allowedTools: ["note"] };
+  const fork = { preparedRequest, ownOutputLimit: false };
+  applySessionForkRequest(payload, fork, { ...run, allowedTools: [] });
+  expect(payload).toEqual({ model: "target-b", system: "Fresh", messages });
+  for (const mode of ["cachePrewarm", "cachedReply"] as const) {
+    expect(() => applySessionForkRequest(payload, { ...fork, [mode]: true }, run)).toThrow(
+      /model/i,
+    );
+  }
 });
 
 it("keeps the session's tool choice in a cache prewarm", () => {
@@ -292,6 +357,11 @@ it.each(["pinned", "live"] as const)("binds a %s fork to the original model rout
       : { liveTarget: target, livePromptCacheKey: "parent" }),
   };
   expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  const alias = { ...target, id: "public-alias", wireModelId: target.id };
+  expect(selectCompatibleSessionFork(fork, alias)).toBe(fork);
+  expect(selectCompatibleSessionFork(fork, { ...alias, wireModelId: "wire-b" })).toEqual({
+    ownOutputLimit: true,
+  });
   for (const next of [
     { ...target, baseUrl: "https://second.example/v1" },
     { ...target, api: "openai-completions" },

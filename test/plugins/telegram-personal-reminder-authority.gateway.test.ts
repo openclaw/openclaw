@@ -65,6 +65,7 @@ it.each(["group", "direct"] as const)(
             default: "member",
             definitions: {
               member: { scopes: ["operator.write"], agents: "*", sessions: { others: "view" } },
+              reminders: { scopes: ["operator.cron"], agents: "*", sessions: { others: "view" } },
               observer: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
             },
           },
@@ -103,11 +104,17 @@ it.each(["group", "direct"] as const)(
             shouldSkipUpdate: () => false,
             processMessage: async () => ({ kind: "completed" }),
           });
-          for (const messageId of [7, 8, 9]) {
-            if (messageId === 9) {
-              setUserProfileRole(profile.id, "observer");
-            }
-            const text = messageId === 7 ? "remind me" : "list and cancel my reminder";
+          for (const { messageId, role, scope: expectedScope, text } of [
+            { messageId: 7, role: "member", scope: "operator.write", text: "remind me" },
+            {
+              messageId: 8,
+              role: "reminders",
+              scope: "operator.cron",
+              text: "list and cancel my reminder",
+            },
+            { messageId: 9, role: "observer", scope: "operator.read", text: "remind me" },
+          ]) {
+            setUserProfileRole(profile.id, role);
             const gate = await authorization.authorizeInboundMessage({
               msg: {
                 message_id: messageId,
@@ -160,9 +167,7 @@ it.each(["group", "direct"] as const)(
             expect(getRequesterProfile(context)?.id).toBe(profile.id);
             const operator = prepareInternalGetReplyOptions(undefined, context)?.operatorAuthority;
             expect(operator?.profileId).toBe(profile.id);
-            expect(operator?.scopes).toEqual([
-              messageId === 9 ? "operator.read" : "operator.write",
-            ]);
+            expect(operator?.scopes).toEqual([expectedScope]);
             expect(operator?.scopes).not.toContain("operator.admin");
             expect(getRequesterProfile(context)?.operatorIsCurrent?.()).toBe(true);
             const command = await resolveCommandAuthorizationAsync({
@@ -187,7 +192,7 @@ it.each(["group", "direct"] as const)(
               sessionId: "accepted-conversation",
               replyRoute,
             });
-            if (messageId === 9) {
+            if (role === "observer") {
               // A fresh, still-linked Telegram turn must not revive the former staff scope.
               expect(personalReminder).toBeUndefined();
               continue;

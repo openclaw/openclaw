@@ -344,6 +344,8 @@ function summarizeNodeEnvironment(
     ...(invocableCommands.length > 0 ? { invocableCommands } : {}),
     ...(requiredNodeCommand ? { requiredNodeCommand } : {}),
     ...(node.issues?.length ? { issues: [...node.issues] } : {}),
+    ...(node.updateSupported ? { updateSupported: true } : {}),
+    ...(node.updateStatus ? { updateStatus: { ...node.updateStatus } } : {}),
   };
 }
 export async function listGatewayEnvironments(

@@ -203,6 +203,7 @@ private struct RootSidebarLayerPresentation: ViewModifier {
 
 private struct RootSidebarContentCard: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     @Environment(\.displayScale) private var displayScale
 
     let presentation: RootSidebarPresentation
@@ -232,7 +233,8 @@ private struct RootSidebarContentCard: ViewModifier {
             // areas while navigation chrome keeps destination content inset.
             .background(OpenClawProBackground())
             .ignoresSafeArea(.container, edges: self.isDrawerLayout ? .vertical : [])
-            .allowsHitTesting(!self.isDrawerLayout || !isPresented)
+            // The vertical bar's controls stay usable beside the open drawer; the dismissal layer covers the rest.
+            .allowsHitTesting(!self.isDrawerLayout || !isPresented || self.hasVerticalToolbar)
             .overlay {
                 // Mounted only while it draws: at zero opacity SwiftUI still exposed this full-screen layer as a
                 // blank accessibility element in front of every control, despite accessibilityHidden.
@@ -253,7 +255,7 @@ private struct RootSidebarContentCard: ViewModifier {
                 }
             }
             .shadow(color: .black.opacity(shade * 0.14), radius: 14, x: -4)
-            .offset(x: offset)
+            .modifier(RootSidebarCardOffset(offset: offset))
             // Change only geometry, never the detail's structural identity, when
             // crossing the breakpoint or toggling a persistent sidebar.
             .padding(.leading, !self.isDrawerLayout && isPresented ? self.sidebarWidth : 0)
@@ -261,6 +263,21 @@ private struct RootSidebarContentCard: ViewModifier {
             .accessibilityHidden(self.isDrawerLayout && isPresented)
             .transaction(value: isPresented, ChatScrollSignpost.sidebarDrawer)
             .animation(self.animation, value: isPresented)
+    }
+}
+
+/// Moves the card without letting the closing spring carry it past the leading edge. Off that edge the card's
+/// trailing side leaves the screen edge, and iOS briefly swaps its vertical bar for a horizontal one.
+private struct RootSidebarCardOffset: ViewModifier, Animatable {
+    nonisolated var offset: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { self.offset }
+        set { self.offset = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.offset(x: max(0, self.offset))
     }
 }
 

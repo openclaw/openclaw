@@ -903,6 +903,7 @@ export async function buildStatusReplyParts(
     groupActivation,
     resolvedThink: effectiveThinkLevel,
     requestedThink: requestedThinkLevel,
+    requestedProfileDefault: profileThinkingSelection?.requestedProfileDefault,
     resolvedFast: effectiveFastMode,
     resolvedHarness: effectiveHarness,
     resolvedVerbose: resolvedVerboseLevel,
