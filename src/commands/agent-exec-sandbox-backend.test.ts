@@ -28,14 +28,18 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["normal", "interrupted", "unsettled"] as const)(
+it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
   "retires the invocation factory according to admitted work settlement (%s)",
   async (mode) => {
     const factory = vi.fn();
     const release = vi.fn();
     const hookState: string[] = [];
+    const hookStarted = createDeferred();
+    const finishHook = createDeferred();
     const cleanup = () => {
       hookState.push(resolveStateDir());
+      hookStarted.resolve();
+      return mode === "hook-timeout" ? finishHook.promise : undefined;
     };
     acquired.mockImplementation(async () => {
       registerSandboxBackend(id, { factory, capabilities: { runtimeLifetime: "command" } });
@@ -104,7 +108,20 @@ it.each(["normal", "interrupted", "unsettled"] as const)(
       expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual(
         [["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"]],
       );
-      if (mode !== "normal") {
+      if (mode === "hook-timeout") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        allowRead.resolve();
+        await hookStarted.promise;
+        await vi.advanceTimersByTimeAsync(5_001);
+        await expect(owner).resolves.toMatchObject({
+          envelope: {
+            final: "reviewed",
+            status: "error",
+            error: { message: expect.stringContaining(`Retained state: ${runState}`) },
+          },
+        });
+        expect((await fs.stat(runState)).isDirectory()).toBe(true);
+      } else if (mode !== "normal") {
         if (mode === "unsettled") {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         }
@@ -124,6 +141,7 @@ it.each(["normal", "interrupted", "unsettled"] as const)(
         expect(release).not.toHaveBeenCalled();
       }
     } finally {
+      finishHook.resolve();
       allowRead.resolve();
       await detached;
       try {
@@ -136,7 +154,7 @@ it.each(["normal", "interrupted", "unsettled"] as const)(
       }
     }
     expect(observed).toBe(mode === "unsettled" ? null : factory);
-    expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    expect(release).toHaveBeenCalledTimes(mode === "unsettled" || mode === "hook-timeout" ? 0 : 1);
     expect(hookState).toEqual(mode === "unsettled" ? [] : [runState]);
     expect(resolveStateDir()).toBe(operator);
   },

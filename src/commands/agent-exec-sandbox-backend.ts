@@ -8,6 +8,7 @@ import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { runPluginHostLifecycleCleanup } from "../plugins/host-hook-cleanup.js";
 import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
@@ -58,19 +59,18 @@ export async function withAgentExecSandboxBackend<T>(
       }
       throw error;
     });
+    let settled = true;
     const lifetime = new AsyncDisposableStack();
-    lifetime.defer(acquired.release);
+    lifetime.defer(() => (settled ? acquired.release() : undefined));
     lifetime.defer(async () => {
       const result = await runPluginHostLifecycleCleanup({
         registry: acquired.registry,
         reason: "disable",
       });
-      throwCollectedErrors(
-        result.failures.map((failure) => failure.error),
-        "Sandbox backend cleanup failed",
-      );
+      const failures = result.failures.map((failure) => failure.error);
+      settled = !failures.some((error) => error instanceof PluginHostCleanupTimeoutError);
+      throwCollectedErrors(failures, "Sandbox backend cleanup failed");
     });
-    let settled = true;
     try {
       params.signal.throwIfAborted();
       requireSandboxBackendFactory(params.backend);
@@ -86,8 +86,6 @@ export async function withAgentExecSandboxBackend<T>(
         return await invoke();
       } finally {
         await waitForLocalBackgroundWork(params.signal).catch(params.onCleanupError);
-        // Let admitted work settle while plugin hooks still see this invocation's state.
-        // An expired grace retains ownership and prevents hooks from running in restored operator state.
         if (params.signal.aborted && getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
           await runOwnedAgentCleanup({
             runId: params.sessionId,
