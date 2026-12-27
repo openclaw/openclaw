@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { runOwnedAgentCleanup } from "../agents/run-cleanup-timeout.js";
 import {
+  createOneShotSandboxBackendFactories,
   getSandboxBackendCapabilities,
   requireSandboxBackendFactory,
-  withOneShotSandboxBackendFactories,
 } from "../agents/sandbox/backend.js";
-import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
+import { retainOneShotProcessWork } from "../cli/one-shot-exit.js";
 import { withStateDirectory } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -17,6 +18,7 @@ import {
   getActiveGatewayRootWorkCount,
   waitForGatewayRootWorkIdle,
 } from "../process/gateway-work-admission.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const log = createSubsystemLogger("agent/exec");
 
@@ -30,6 +32,7 @@ export async function withAgentExecSandboxBackend<T>(
     temporaryState: boolean;
     signal: AbortSignal;
     onCleanupError: (error: unknown) => void;
+    setRetirement: (retire: (drain: () => Promise<void>) => Promise<void>) => void;
   },
   invoke: () => Promise<T>,
 ): Promise<T> {
@@ -45,62 +48,71 @@ export async function withAgentExecSandboxBackend<T>(
       `Sandbox backend "${params.backend}" requires an installed operator plugin with the exact same manifest ID.`,
     );
   }
+  const factories = createOneShotSandboxBackendFactories();
+  const work = new AsyncWorkScope();
   const runWithBackend = async () => {
-    const acquired = await acquirePluginRegistryForInspection(
-      buildPluginRuntimeLoadOptions(context, {
-        onlyPluginIds: [owner.id],
-        runtimeSideEffects: true,
-        preferBuiltPluginArtifacts: true,
-      }),
-    ).catch((error: unknown) => {
-      if (hasRetainedPluginRuntimeCloseError(error)) {
-        params.onCleanupError(error);
-      }
-      throw error;
-    });
-    let settled = true;
-    const settle = (step: string, cleanup: () => Promise<void>) =>
-      runOwnedAgentCleanup({
-        runId: params.sessionId,
-        sessionId: params.sessionId,
-        oneShotCliRun: true,
-        settlement: "required",
-        step,
-        cleanup,
-        log,
-      });
-    try {
-      maybeThrowOnPluginLoadError(acquired.registry, true);
-      params.signal.throwIfAborted();
-      requireSandboxBackendFactory(params.backend);
-      if (
-        params.temporaryState &&
-        getSandboxBackendCapabilities(params.backend)?.runtimeLifetime !== "command"
-      ) {
-        throw new Error(
-          `Sandbox backend "${params.backend}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
-        );
-      }
-      try {
-        return await invoke();
-      } finally {
-        await waitForLocalBackgroundWork(params.signal).catch(params.onCleanupError);
-        if (params.signal.aborted && getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
-          await settle("sandbox background work", () => waitForGatewayRootWorkIdle({})).catch(
-            (error: unknown) => {
-              settled = false;
-              params.onCleanupError(error);
-            },
-          );
+    const acquired = await work
+      .run(() =>
+        acquirePluginRegistryForInspection(
+          buildPluginRuntimeLoadOptions(context, {
+            onlyPluginIds: [owner.id],
+            runtimeSideEffects: true,
+            preferBuiltPluginArtifacts: true,
+          }),
+        ),
+      )
+      .catch((error: unknown) => {
+        factories.clear();
+        if (hasRetainedPluginRuntimeCloseError(error)) {
+          params.onCleanupError(error);
         }
-      }
-    } finally {
-      if (settled) {
-        await settle("sandbox plugin retirement", acquired.release).catch(params.onCleanupError);
-      }
+        throw error;
+      });
+    // Keep detached callers and late disposers in this invocation until its state owner drains.
+    // A physically pending retirement belongs to that owner, not the outer CLI plugin work list.
+    params.setRetirement(
+      AsyncLocalStorage.bind(async (drain: () => Promise<void>) => {
+        const settle = (step: string, cleanup: () => Promise<void>) =>
+          work.run(() =>
+            runOwnedAgentCleanup({
+              runId: params.sessionId,
+              sessionId: params.sessionId,
+              oneShotCliRun: true,
+              settlement: "required",
+              step,
+              cleanup,
+              log,
+            }),
+          );
+        try {
+          await drain();
+          if (getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
+            await settle("sandbox background work", () => waitForGatewayRootWorkIdle({}));
+          }
+          await settle("sandbox plugin retirement", () =>
+            acquired.release().finally(factories.clear),
+          );
+        } catch (error) {
+          factories.clear();
+          params.onCleanupError(error);
+          if (work.hasPendingWork) {
+            retainOneShotProcessWork(() => work.hasPendingWork);
+          }
+        }
+      }),
+    );
+    maybeThrowOnPluginLoadError(acquired.registry, true);
+    params.signal.throwIfAborted();
+    requireSandboxBackendFactory(params.backend);
+    if (
+      params.temporaryState &&
+      getSandboxBackendCapabilities(params.backend)?.runtimeLifetime !== "command"
+    ) {
+      throw new Error(
+        `Sandbox backend "${params.backend}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
+      );
     }
+    return invoke();
   };
-  return withStateDirectory(params.stateDir, () =>
-    withOneShotSandboxBackendFactories(runWithBackend),
-  );
+  return withStateDirectory(params.stateDir, () => factories.run(runWithBackend));
 }

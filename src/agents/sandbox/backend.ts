@@ -75,13 +75,12 @@ function getSandboxBackendFactories(): SandboxBackendFactories {
   return scopedFactories.getStore() ?? resolveGlobalMap(SANDBOX_BACKEND_FACTORIES_STATE_KEY);
 }
 
-export async function withOneShotSandboxBackendFactories<T>(run: () => Promise<T>): Promise<T> {
+export function createOneShotSandboxBackendFactories() {
   const factories: SandboxBackendFactories = new Map();
-  try {
-    return await scopedFactories.run(factories, run);
-  } finally {
-    factories.clear();
-  }
+  return {
+    run: <T>(run: () => T) => scopedFactories.run(factories, run),
+    clear: () => factories.clear(),
+  };
 }
 
 function normalizeSandboxBackendId(id: string): SandboxBackendId {

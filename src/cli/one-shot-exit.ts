@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ChildProcess } from "node:child_process";
 import { writeSync } from "node:fs";
 import { drainProcessOutput } from "../process/output-drain.js";
@@ -7,6 +8,14 @@ import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
 import { waitForCliSignalExit } from "./signal-exit-barrier.js";
 
 let requestedExitCode: number | "process" | undefined;
+const retainedWork = new AsyncLocalStorage<{ pending?: () => boolean }>();
+
+export function retainOneShotProcessWork(pending: () => boolean): void {
+  const owner = retainedWork.getStore();
+  if (owner) {
+    owner.pending = pending;
+  }
+}
 let settledExitWatchdog:
   | {
       delayMs: number;
@@ -30,12 +39,14 @@ export async function runCliWithExitFinalization(params: {
   run: () => Promise<void>;
   onError: (error: unknown) => void | Promise<void>;
   finalize?: () => Promise<void>;
+  exitWithRetainedWork?: (code: number) => never;
   runtime?: RuntimeEnv;
 }): Promise<void> {
   const runtime = params.runtime ?? defaultRuntime;
+  const retained: { pending?: () => boolean } = {};
   let finalizationFailure: { error: unknown } | undefined;
   try {
-    await params.run();
+    await (params.exitWithRetainedWork ? retainedWork.run(retained, params.run) : params.run());
   } catch (error) {
     if (error instanceof ExitError) {
       if (!requestExitAfterOneShotOutput(runtime, error.code)) {
@@ -76,6 +87,14 @@ export async function runCliWithExitFinalization(params: {
       }
       if (signalExitCode !== undefined || requestedCode !== undefined) {
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
+      }
+      // Only the executable owns process exit. Finish independent CLI finalizers and deliver
+      // the retained-state receipt before abandoning a plugin's still-live disposal handle.
+      if (params.exitWithRetainedWork && retained.pending?.()) {
+        await new Promise<void>((resolve) => drainProcessOutput(resolve));
+        if (retained.pending()) {
+          params.exitWithRetainedWork(resolveProcessExitCode(1));
+        }
       }
       if (settledExitWatchdog !== undefined) {
         await (

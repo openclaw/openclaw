@@ -196,6 +196,7 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
   installCliUncaughtExceptionHandler();
 
   void runCliWithExitFinalization({
+    exitWithRetainedWork: (code) => process.exit(code),
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {

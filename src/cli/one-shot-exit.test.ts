@@ -15,6 +15,7 @@ import {
 import {
   exitCliAfterOutput,
   requestExitAfterOneShotOutput,
+  retainOneShotProcessWork,
   runCliWithExitFinalization,
 } from "./one-shot-exit.js";
 import {
@@ -103,6 +104,26 @@ describe("one-shot CLI completion", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupFailure);
     expect(runtime.exit).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
+  });
+
+  it("finishes normally when retained work settles during independent finalization", async () => {
+    let pending = true;
+    const exit = vi.fn((): never => {
+      throw new Error("unexpected process exit");
+    });
+    await runCliWithExitFinalization({
+      run: async () => {
+        retainOneShotProcessWork(() => pending);
+        throw new ExitError(2);
+      },
+      finalize: async () => {
+        pending = false;
+      },
+      exitWithRetainedWork: exit,
+      onError: ignoreError,
+    });
+    expect(exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
   });
 
   it("does not finalize a long-lived command until its run settles", async () => {

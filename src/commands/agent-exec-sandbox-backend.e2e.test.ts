@@ -79,8 +79,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       });
       if (api.pluginConfig?.failRegistration) {
         api.lifecycle.onDispose(() => {
-          record("registration rollback");
-          return new Promise(resolve => setTimeout(resolve, 15_000));
+          record("registration rollback " + Date.now());
+          return new Promise(resolve => setTimeout(() => { record("rollback finished"); resolve(); }, 30_000));
         });
         throw new Error("fixture registration refused");
       }
@@ -99,7 +99,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         VITEST: undefined,
         VITEST_POOL_ID: undefined,
         VITEST_WORKER_ID: undefined,
-        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: undefined,
+        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: "5000",
         OPENCLAW_STATE_DIR: state,
         OPENCLAW_CONFIG_PATH: configFile,
         TMPDIR: temp,
@@ -260,6 +260,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(requests).toEqual([[], [], [], []]);
       const previousEvents = await fs.readFile(receipt, "utf8");
       const failedRegistration = await declinedProcess(...pluginConfig({ failRegistration: true }));
+      const childExitedAt = Date.now();
       expect(JSON.parse(failedRegistration.stdout)).toMatchObject({
         status: "error",
         error: { message: expect.stringContaining("fixture registration refused") },
@@ -272,7 +273,10 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         `Retained state: ${path.join(temp, rollbackDirs[0]!)}`,
       );
       const rollbackEvents = (await fs.readFile(receipt, "utf8")).slice(previousEvents.length);
-      expect(rollbackEvents).toContain("registration rollback\n");
+      const started = rollbackEvents.match(/^registration rollback (\d+)$/m);
+      expect(started).toBeTruthy();
+      expect(childExitedAt - Number(started![1])).toBeLessThan(15_000);
+      expect(rollbackEvents).not.toContain("rollback finished");
       expect(rollbackEvents).not.toContain("provisioned");
       expect(requests).toEqual([[], [], [], []]);
     },

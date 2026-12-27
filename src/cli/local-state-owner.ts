@@ -66,17 +66,25 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined): Promise<void> {
-  await waitForGatewayRootWorkIdle({
-    signal,
-    onWaiting: (count) =>
-      process.stderr.write(
-        `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
-      ),
-  });
-  const { peekSessionMcpRuntimeManager } =
-    await import("../agents/agent-bundle-mcp-manager-cleanup.js");
-  await peekSessionMcpRuntimeManager()?.disposeAll();
+type LocalWorkRetirement = (drain: () => Promise<void>) => Promise<void>;
+
+export async function waitForLocalBackgroundWork(
+  signal: AbortSignal | undefined,
+  retire?: LocalWorkRetirement,
+): Promise<void> {
+  const drain = async () => {
+    await waitForGatewayRootWorkIdle({
+      signal,
+      onWaiting: (count) =>
+        process.stderr.write(
+          `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
+        ),
+    });
+    const { peekSessionMcpRuntimeManager } =
+      await import("../agents/agent-bundle-mcp-manager-cleanup.js");
+    await peekSessionMcpRuntimeManager()?.disposeAll();
+  };
+  await (retire ? retire(drain) : drain());
 }
 
 export async function runWithLocalStateOwner<T>(params: {
@@ -103,6 +111,7 @@ export async function runWithLocalStateOwner<T>(params: {
   assertTargetCurrent?: () => void;
   assertLocalReady?: () => Promise<void>;
   runLocal: (scope: LocalMutationScope) => Promise<T>;
+  getLocalWorkRetirement?: () => LocalWorkRetirement | undefined;
   signal?: AbortSignal;
 }): Promise<T> {
   const parent = localOwnerScope.getStore();
@@ -367,7 +376,14 @@ export async function runWithLocalStateOwner<T>(params: {
       if (params.databaseAccess === "none") {
         return refuse(new Error("Config-only repair requires exclusive offline ownership"));
       }
-      return await runLocal(hosted.assertCurrent);
+      try {
+        return await runLocal(hosted.assertCurrent);
+      } finally {
+        const retire = params.getLocalWorkRetirement?.();
+        if (retire) {
+          await waitForLocalBackgroundWork(params.signal, retire);
+        }
+      }
     }
     let lock;
     try {
@@ -468,12 +484,13 @@ export async function runWithLocalStateOwner<T>(params: {
         uncertainCleanup = hasCommandProcessCleanupError(error);
         throw error;
       } finally {
-        uncertainCleanup ||= cleanup.outcome === "uncertain";
         if (resources) {
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
+            params.getLocalWorkRetirement?.(),
           );
         }
+        uncertainCleanup ||= cleanup.outcome === "uncertain";
         await resources?.close();
         const retained = uncertainCleanup ? tryBorrowGatewayStateOwner(databasePath) : undefined;
         await lock.release();

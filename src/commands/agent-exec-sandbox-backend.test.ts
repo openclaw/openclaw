@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as mcpCleanup from "../agents/agent-bundle-mcp-manager-cleanup.js";
 import { getSandboxBackendFactory, registerSandboxBackend } from "../agents/sandbox/backend.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withStateDirectory } from "../config/state-dir.js";
@@ -33,7 +34,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
+it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout"] as const)(
   "retires the invocation factory according to admitted work settlement (%s)",
   async (mode) => {
     const factory = vi.fn();
@@ -82,6 +83,8 @@ it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
     const previous = getSandboxBackendFactory(id);
     const plugin = fileURLToPath(new URL("../../extensions/mxc", import.meta.url));
     const operator = dirs.make("exec-backend-operator-");
+    const persistent = mode === "persistent" ? dirs.make("exec-backend-state-") : undefined;
+    const drainMcp = vi.spyOn(mcpCleanup, "peekSessionMcpRuntimeManager");
     vi.stubEnv("OPENCLAW_STATE_DIR", operator);
     const config = path.join(operator, "openclaw.json");
     await fs.writeFile(
@@ -94,12 +97,16 @@ it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
     let runState = "";
     const owner = runAgentExecWithMock(
       "review",
-      { cwd: operator, config, json: true },
+      { cwd: operator, config, json: true, stateDir: persistent },
       runtime,
       async () => {
         const state = resolveStateDir();
-        expect(path.dirname(state)).toBe(path.resolve(os.tmpdir()));
-        expect(path.basename(state)).toMatch(/^openclaw-agent-exec-/);
+        if (persistent) {
+          expect(state).toBe(path.resolve(persistent));
+        } else {
+          expect(path.dirname(state)).toBe(path.resolve(os.tmpdir()));
+          expect(path.basename(state)).toMatch(/^openclaw-agent-exec-/);
+        }
         runState = state;
         detached = runWithGatewayDetachedWorkAdmission(async () => {
           entered.resolve();
@@ -143,7 +150,7 @@ it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
         expect(resolveStateDir()).toBe(operator);
         finishDisposal.resolve();
         await expect(resumedState.promise).resolves.toBe(runState);
-      } else if (mode !== "normal") {
+      } else if (mode === "interrupted" || mode === "unsettled") {
         if (mode === "unsettled") {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         }
@@ -177,6 +184,12 @@ it.each(["normal", "interrupted", "unsettled", "retirement-timeout"] as const)(
     }
     expect(observed).toBe(mode === "unsettled" ? null : factory);
     expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    expect(drainMcp).toHaveBeenCalledTimes(1);
+    if (mode !== "unsettled") {
+      expect(drainMcp.mock.invocationCallOrder[0]!).toBeLessThan(
+        release.mock.invocationCallOrder[0]!,
+      );
+    }
     expect(disposalState).toEqual(mode === "unsettled" ? [] : [runState]);
     expect(disable).not.toHaveBeenCalled();
     expect(detachedState).toBe(runState);

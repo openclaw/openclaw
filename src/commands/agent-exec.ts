@@ -103,6 +103,7 @@ export async function agentExecCommand(
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
   let sandboxCleanupError: Error | undefined;
+  let retireSandbox: ((drain: () => Promise<void>) => Promise<void>) | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -295,6 +296,9 @@ export async function agentExecCommand(
           sessionId,
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,
+          setRetirement: (retire) => {
+            retireSandbox = retire;
+          },
           onCleanupError: (error) => {
             sandboxCleanupError = toErrorObject(error, "Sandbox backend cleanup failed");
             recordAgentCleanupFailure();
@@ -346,6 +350,7 @@ export async function agentExecCommand(
             onForeignOwner: "refuse",
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
             signal: abortSignal,
+            getLocalWorkRetirement: () => retireSandbox,
             runLocal: run,
           }),
     );
@@ -385,9 +390,10 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
-  if (!cleanupError && temporaryDatabaseScope) {
+  if (temporaryDatabaseScope && (!cleanupError || retireSandbox)) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal);
+    await waitForLocalBackgroundWork(abortSignal, retireSandbox);
+    cleanupError ??= sandboxCleanupError;
   }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =

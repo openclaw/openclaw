@@ -250,7 +250,12 @@ async function runEntryMain(): Promise<void> {
       if (!tryHandleRootVersionFastPath(process.argv)) {
         const run = async (finalize?: () => Promise<void>) => {
           const { withCliProcessScope } = await import("./cli/runtime-cleanup-scope.js");
-          return withCliProcessScope(() => runMainOrRootHelp(process.argv, { finalize }));
+          return withCliProcessScope(() =>
+            runMainOrRootHelp(process.argv, {
+              finalize,
+              exitWithRetainedWork: (code) => process.exit(code),
+            }),
+          );
         };
         const managedNodeStatePath = getManagedNodeHostStatePath();
         if (managedNodeStatePath) {
@@ -369,7 +374,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
 
 export async function runMainOrRootHelp(
   argv: string[],
-  options: { finalize?: () => Promise<void> } = {},
+  options: { finalize?: () => Promise<void>; exitWithRetainedWork?: (code: number) => never } = {},
 ): Promise<void> {
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
@@ -377,6 +382,7 @@ export async function runMainOrRootHelp(
     await import("./cli/one-shot-exit.js");
   await runCliWithExitFinalization({
     finalize: options.finalize,
+    exitWithRetainedWork: options.exitWithRetainedWork,
     run: async () => {
       if (isNativeHookRelayArgv(argv) && !argv.includes("--help") && !argv.includes("-h")) {
         const { runNativeHookRelayCliFromArgv } = await import("./cli/native-hook-relay-cli.js");
