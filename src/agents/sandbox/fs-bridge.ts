@@ -45,13 +45,7 @@ import {
 import { normalizeContainerPathCore } from "./path-utils.js";
 import { resolveSandboxTmpfsMounts } from "./workspace-mounts.js";
 
-export type {
-  AdmittedDirectoryEntry,
-  CopySourceAdmission,
-  SandboxFsBridge,
-  SandboxFsStat,
-  SandboxResolvedPath,
-} from "./fs-bridge.types.js";
+export type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
 
 const readFileAsync = promisify(fs.readFile);
 
