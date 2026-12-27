@@ -167,7 +167,7 @@ const continuesAgyError = (segment: string, next: string) => {
   }
   if (AGY_BACKEND_ERROR.test(before)) {
     // The message has no fixed end, so only text that carries on an open sentence belongs to it.
-    return !/[.!?]$/.test(before) && /^[ .,:;)'"]/.test(next);
+    return !/[.!?]$/.test(before) && (segment.endsWith(" ") || /^[ .,:;)'"]/.test(next));
   }
   const body = matchAgyNotice(segment + next)?.[1];
   return (
@@ -177,6 +177,13 @@ const continuesAgyError = (segment: string, next: string) => {
       AGY_EXECUTOR_PREFIX.startsWith(body) ||
       AGY_CODED_START.test(body))
   );
+};
+const dropAgyError = (text: string) => {
+  const notice = matchAgyNotice(text);
+  const body = notice?.[1] ?? "";
+  return notice && (AGY_BACKEND_ERROR.test(body) || AGY_GENERATION_EXHAUSTED.test(body))
+    ? text.slice(0, notice.index).trimEnd()
+    : text;
 };
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -1690,7 +1697,9 @@ export async function runAcpHarnessAttempt(params: {
         assistantMessageIndex += 1;
         publishedLength = 0;
         replace = hasPublishedAssistantText;
-        const supersededText = preToolFallbackText.trimEnd();
+        const supersededText = (
+          antigravity ? dropAgyError(preToolFallbackText) : preToolFallbackText
+        ).trimEnd();
         const handoffItemId = lastCommentaryItemId;
         lastCommentaryItemId = undefined;
         if (replace && supersededText.trim()) {
@@ -1921,7 +1930,10 @@ export async function runAcpHarnessAttempt(params: {
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
-          const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
+          const finishedText = antigravity ? dropAgyError(text) : text;
+          const commentary = (
+            !segmentText || !segmentMayBeSilent ? visibleText() : finishedText
+          ).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
             preToolEmitted = true;
             if (input.onCommentaryText) {
@@ -1963,7 +1975,9 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? matchAgyNotice(text) : null;
+      // With no answer after the last tool call, the text before it becomes the reply.
+      const reply = text || preToolFallbackText;
+      const notice = antigravity ? matchAgyNotice(reply) : null;
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
@@ -1977,7 +1991,10 @@ export async function runAcpHarnessAttempt(params: {
       ) {
         return undefined;
       }
-      text = text.slice(0, notice.index).trimEnd();
+      if (!text) {
+        preToolFallbackText = "";
+      }
+      text = reply.slice(0, notice.index).trimEnd();
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
@@ -2006,6 +2023,11 @@ export async function runAcpHarnessAttempt(params: {
       }
       const [, , code, httpStatus, message] = backend;
       const status = Number(httpStatus);
+      const summary = `${params.label} backend error: ${code} (code ${httpStatus})`;
+      // Fallback reads the error text too, so another error quoted there must not set the reason.
+      const quoteStart = message.search(/\b[A-Z][A-Z_]* \(code \d{3}\)/);
+      const ownMessage =
+        quoteStart < 0 ? message : message.slice(0, quoteStart).replace(/[\s:]+$/, "");
       return {
         retry:
           mayRetry &&
@@ -2016,7 +2038,12 @@ export async function runAcpHarnessAttempt(params: {
                 text || preToolFallbackText || sawSilentSegment || reasoning || toolUpdates.size,
               ))),
         error: Object.assign(
-          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+          new Error(
+            ownMessage ? `${summary}: ${ownMessage}` : summary,
+            quoteStart < 0
+              ? undefined
+              : { cause: new Error(`${code} (code ${httpStatus}): ${message}`) },
+          ),
           { status, code },
         ),
       };
