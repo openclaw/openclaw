@@ -13,7 +13,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { DEFAULT_WORKER_PENDING_BYTES } from "../../infra/worker-task-capacity.js";
+import {
+  DEFAULT_WORKER_PENDING_BYTES,
+  getWorkerComputeCapacity,
+} from "../../infra/worker-task-capacity.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -404,6 +407,7 @@ describe("provider prompt state", () => {
       expect(worker).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
         inputBytes: 2_153_412,
         signal: undefined,
+        timeoutMs: 2_000,
       });
       expect(state.lastAttempt?.digest).toBe(prepared.digest);
       expect(entries).not.toHaveBeenCalled();
@@ -795,9 +799,13 @@ describe("provider prompt worker capacity handling", () => {
     } as Parameters<StreamFn>[2]);
   }
 
-  function overloadedError(capacityAvailable?: Promise<void>) {
+  function overloadedError(
+    capacityAvailable?: Promise<void>,
+    recheckCapacity?: () => { message: string; capacityAvailable: Promise<void> } | undefined,
+  ) {
     return new WorkerTaskError("worker task capacity reached [pool pending bytes]", "overloaded", {
       capacityAvailable,
+      recheckCapacity,
     });
   }
 
@@ -931,6 +939,60 @@ describe("provider prompt worker capacity handling", () => {
       expect(performance.now() - startedAt).toBe(0);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a recovered provider submission that is admitted while execution stays blocked", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "admitted provider execution deadline", model: model.id };
+    const capacity = createDeferred<void>();
+    const refused = createDeferred<void>();
+    let submitted = 0;
+    const timeoutMsCalls: number[] = [];
+    const worker = vi.spyOn(promptPool(), "run").mockImplementation(async (_input, options) => {
+      submitted++;
+      timeoutMsCalls.push(options.timeoutMs ?? -1);
+      if (submitted === 1) {
+        refused.resolve();
+        throw overloadedError(capacity.promise, () => undefined);
+      }
+      return await new Promise<never>((_resolve, reject) => {
+        setTimeout(
+          () => reject(new WorkerTaskError("worker task timed out", "timeout")),
+          Math.max(1, options.timeoutMs ?? 0),
+        );
+      });
+    });
+
+    try {
+      const startedAt = performance.now();
+      const pending = submitProviderPrompt(payload, { firstEventTimeoutMs: 30_000 });
+      const settled = Promise.allSettled([pending]);
+
+      await refused.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      capacity.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(submitted).toBe(2);
+      expect(timeoutMsCalls[1]).toBe(2_000);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+
+      expect(performance.now() - startedAt).toBe(2_100);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      // The inline fallback runs before the 30s first-event deadline, so a fast
+      // provider still receives the request.
+      expect(state.lastAttempt?.digest).toBe(
+        vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
+      );
+      await settled;
     } finally {
       capacity.resolve();
       worker.mockRestore();
@@ -1357,7 +1419,7 @@ describe("shared worker pool saturation integration", () => {
 
   function startBlocker() {
     const gate = createDeferred<void>();
-    const firstRefusal = createDeferred<void>();
+    const blockerController = new AbortController();
     const blockerPool = new WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>({
       workerUrl,
       sharedCompute: true,
@@ -1369,33 +1431,37 @@ describe("shared worker pool saturation integration", () => {
         await gate.promise;
         return { payload: { input: "blocker" }, encode: false };
       },
-      { inputBytes: DEFAULT_WORKER_PENDING_BYTES },
+      { inputBytes: DEFAULT_WORKER_PENDING_BYTES, signal: blockerController.signal },
     );
     expect(blockerPool.getSnapshot().pendingTasks).toBe(1);
+    expect(getWorkerComputeCapacity().getSnapshot().pendingBytes).toBe(
+      DEFAULT_WORKER_PENDING_BYTES,
+    );
     const pool = resolveGlobalSingleton<
       WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
     >(Symbol.for("openclaw.providerPromptHashPool"), () => {
       throw new Error("Expected provider prompt hash pool");
     });
-    const originalRun = pool.run.bind(pool);
-    const runSpy = vi.spyOn(pool, "run").mockImplementation((input, options) =>
-      originalRun(input, options).catch((error: unknown) => {
-        if (error instanceof WorkerTaskError && error.code === "overloaded") {
-          firstRefusal.resolve();
-        }
-        throw error;
-      }),
-    );
+    const runSpy = vi.spyOn(pool, "run");
+    let released = false;
+    const freeBudget = () => {
+      if (!released) {
+        released = true;
+        // Cancelling the blocker task releases its shared admission exactly
+        // once, without waiting for the blocker's worker thread to start.
+        blockerController.abort(new Error("release shared budget"));
+        gate.resolve();
+      }
+    };
     return {
-      firstRefusal: firstRefusal.promise,
       runSpy,
       async release() {
-        gate.resolve();
-        await task;
+        freeBudget();
+        await Promise.allSettled([task]);
         await vi.waitFor(() => expect(blockerPool.getSnapshot().pendingTasks).toBe(0));
       },
       async close() {
-        gate.resolve();
+        freeBudget();
         await Promise.allSettled([task]);
         runSpy.mockRestore();
         await blockerPool.close();
@@ -1427,7 +1493,7 @@ describe("shared worker pool saturation integration", () => {
         return value;
       });
       const settled = Promise.allSettled([pending]);
-      await blocker.firstRefusal;
+      await vi.waitFor(() => expect(workerRun).toHaveBeenCalledTimes(1));
 
       expect(done).toBe(false);
       expect(workerRun).toHaveBeenCalledTimes(1);
@@ -1468,7 +1534,7 @@ describe("shared worker pool saturation integration", () => {
         done = true;
       });
       const settled = Promise.allSettled([pending]);
-      await blocker.firstRefusal;
+      await vi.waitFor(() => expect(blocker.runSpy).toHaveBeenCalledTimes(1));
 
       expect(done).toBe(false);
       expect(vi.mocked(fingerprintMessage)).not.toHaveBeenCalled();

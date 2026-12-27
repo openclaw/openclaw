@@ -93,11 +93,16 @@ export function workerScriptName(filename: string | URL, evalSource = false): st
   if (evalSource || (filename instanceof URL && filename.protocol !== "file:")) {
     return "other";
   }
-  return (
-    workerScripts.get(
-      scriptBasename(filename instanceof URL ? fileURLToPath(filename) : filename),
-    ) ?? "other"
-  );
+  const pathname = filename instanceof URL ? filename.pathname : filename;
+  let decoded = pathname;
+  if (filename instanceof URL) {
+    try {
+      decoded = decodeURIComponent(pathname);
+    } catch {
+      // Keep the raw pathname for malformed percent-encoding.
+    }
+  }
+  return workerScripts.get(scriptBasename(decoded)) ?? "other";
 }
 
 export function withWorkerRoleName(

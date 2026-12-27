@@ -361,10 +361,30 @@ async function recordProviderPrompt(params: {
               PROVIDER_DISPATCH_RESERVE_MS,
           ),
         );
+  const preparationBudgetMs = () =>
+    Math.max(
+      1,
+      Math.min(
+        SESSION_READ_CAPACITY_WAIT_MS,
+        params.firstEventTimeoutMs === undefined
+          ? Number.POSITIVE_INFINITY
+          : params.firstEventTimeoutMs -
+              (performance.now() - params.requestStartedAt) -
+              PROVIDER_DISPATCH_RESERVE_MS,
+      ),
+    );
   const payload =
     inputBytes !== undefined
       ? await runSessionReadWithCapacityWait(
-          () => promptHashPool.run(() => task, { inputBytes, signal: params.signal }),
+          () =>
+            promptHashPool.run(() => task, {
+              inputBytes,
+              signal: params.signal,
+              // A worker admitted before compute is free must still reach the
+              // inline fallback before the first-event watchdog consumes the
+              // provider dispatch window.
+              timeoutMs: preparationBudgetMs(),
+            }),
           capacityWaitMs,
           params.signal,
         )
