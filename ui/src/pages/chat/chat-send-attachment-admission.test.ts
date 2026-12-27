@@ -2,6 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -732,7 +733,8 @@ it("preserves attachment and text submission order while payload storage is pend
     const { container } = renderComposerFixture({
       draft: host.chatMessage,
       getDraft: () => host.chatMessage,
-      onDraftChange: (text, mentions) => handleChatDraftChange(host, text, mentions),
+      onDraftChange: (text: string, mentions?: readonly HumanMention[]) =>
+        handleChatDraftChange(host, text, mentions),
       onSend: (followUpMode, action) => {
         second = handleSendChat(host, undefined, { followUpMode }, action);
         return second;
