@@ -549,6 +549,30 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "rejects admitted listings that contain names not round-trippable as UTF-8",
+    async () => {
+      const fixture = await createFixture();
+      const listingDir = path.join(fixture.workspaceDir, "listing");
+      await fs.mkdir(listingDir, { recursive: true });
+      await fs.writeFile(
+        Buffer.concat([Buffer.from(`${listingDir}/bad-`), Buffer.from([0xff])]),
+        "x",
+      );
+      await fs.writeFile(path.join(listingDir, "good.txt"), "ok");
+      const admission = fixture.bridge.copySourceAdmission;
+      if (!admission) {
+        throw new Error("remote bridge must provide copySourceAdmission");
+      }
+      await expect(
+        admission.readDirectory({
+          filePath: "listing",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "listing"),
+        }),
+      ).rejects.toThrow("cannot be represented losslessly as UTF-8");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "preserves the missing policy path for a trailing-slash remote source",
     async () => {
       const fixture = await createFixture();

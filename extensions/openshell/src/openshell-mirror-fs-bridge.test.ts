@@ -3,6 +3,7 @@ import path from "node:path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, expect, it, vi } from "vitest";
 import { OpenShellFsBridge } from "./fs-bridge.js";
+import { listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   createMirrorBackendMock,
   createOpenShellTestWorkspace as tempWorkspace,
@@ -686,4 +687,34 @@ it("classifies and traverses synthetic directories above a host symlink ancestor
       expectedPolicyPath: "/sandbox/nested/deep",
     }),
   ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
+});
+
+it("filters mirror shadow children using the stored parent entry name", async () => {
+  await seedLocal("actual/secret.txt", "hidden");
+  await seedLocal("actual/visible.txt", "visible");
+  const originalLstat = fs.lstat.bind(fs);
+  const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+    filePath: Parameters<typeof fs.lstat>[0],
+    options?: Parameters<typeof fs.lstat>[1],
+  ) => {
+    const target = String(filePath) === local("ACTUAL") ? local("actual") : filePath;
+    return options === undefined
+      ? await originalLstat(target)
+      : await originalLstat(target, options);
+  }) as typeof fs.lstat);
+  try {
+    await expect(
+      listMirrorAdmittedDirectory({
+        hostRoot: workspaceDir,
+        relativeDir: "ACTUAL",
+        rootDirectory: false,
+        directoryPath: local("actual"),
+        directoryRemotePath: "/sandbox/ACTUAL",
+        publishedRoots: ["/sandbox"],
+        shadowPaths: ["actual/secret.txt"],
+      }),
+    ).resolves.toEqual([{ name: "visible.txt", isDirectory: false, isFile: true }]);
+  } finally {
+    lstatSpy.mockRestore();
+  }
 });

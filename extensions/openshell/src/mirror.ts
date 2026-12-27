@@ -128,6 +128,24 @@ async function mirrorRemovedShadowPrefixes(
   return removed;
 }
 
+async function mirrorStoredRelativeDir(hostRoot: string, relativeDir: string): Promise<string> {
+  const parts = relativeDir.split("/").filter((part) => part && part !== ".");
+  if (parts.length === 0) {
+    return "";
+  }
+  let cursor = hostRoot;
+  const actualParts: string[] = [];
+  for (const part of parts) {
+    const entry = await mirrorResolveEntry(cursor, part);
+    if (!entry) {
+      return relativeDir;
+    }
+    actualParts.push(entry.name);
+    cursor = path.join(cursor, entry.name);
+  }
+  return actualParts.join("/");
+}
+
 export async function isMirrorPublishedPath(params: {
   hostRoot: string;
   hostPath: string;
@@ -208,9 +226,9 @@ export async function listMirrorAdmittedDirectory(params: {
   const excludeDirs = params.rootDirectory
     ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
     : NESTED_GIT_EXCLUDE_DIRS;
-  const isExcluded = createExcludeMatcher(params.hostRoot, params.relativeDir, excludeDirs);
+  const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
+  const isExcluded = createExcludeMatcher(params.hostRoot, relativeDirPosix, excludeDirs);
   const entries: MirrorAdmittedDirectoryEntry[] = [];
-  const relativeDirPosix = params.relativeDir === "." ? "" : params.relativeDir;
   const removedShadowPrefixes = params.shadowPaths
     ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
     : [];
