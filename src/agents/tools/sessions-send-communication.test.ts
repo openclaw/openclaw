@@ -767,6 +767,40 @@ describe("sessions_send communication boundary", () => {
       );
     },
   );
+  it.each(["send", "receive"] as const)(
+    "keeps the creator's %s setting from creation until the created session replaces it",
+    async (direction) => {
+      const creator = endpoint("creator", {
+        communication: { send: "always", receive: "always" },
+      });
+      const created = (saved: "never" | "ask", own?: "always" | "ask") => {
+        const session = endpoint("created", {
+          createdIndependently: true,
+          $creatorSession: {
+            sessionKey: creator.sessionKey,
+            sessionId: creator.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+            communication: { [direction]: saved },
+          },
+          ...(own ? { communication: { [direction]: own } } : {}),
+        });
+        const input = direction === "send" ? operation(session) : operation(undefined, session);
+        input.callGateway.mockClear();
+        state.approve.mockClear();
+        return input;
+      };
+      const approvers = () =>
+        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey);
+      await denied(created("never"), "by the setting it was created with.");
+      await delivered(created("ask"));
+      expect(approvers()).toEqual([creator.sessionKey]);
+      await delivered(created("never", "always"));
+      expect(approvers()).toEqual([]);
+      await delivered(created("ask", "ask"));
+      expect(approvers()).toEqual(["agent:main:created"]);
+    },
+  );
   it("does not request fresh consent during durable delivery recovery", async () => {
     const input = operation(endpoint("source", askSend));
     await denied({ ...input, allowApproval: false }, "fresh human communication approval");

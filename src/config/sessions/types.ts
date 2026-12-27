@@ -300,7 +300,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
-    $creatorSession?: SessionCreatorSource;
+    readonly $creatorSession?: Readonly<SessionCreatorSource>;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";

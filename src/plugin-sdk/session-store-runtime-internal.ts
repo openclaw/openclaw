@@ -19,6 +19,8 @@ export type SessionStoreReadParams = {
   storePath?: string;
 };
 
+export type SessionEntryWrite = Omit<SessionEntry, "$creatorSession">;
+
 export type SessionStoreEntrySummary = {
   sessionKey: string;
   entry: SessionEntry;
@@ -91,12 +93,12 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
 
 export function projectPluginSessionEntryPatch(
   patch: Partial<InternalSessionEntry>,
-): Partial<SessionEntry> {
+): Partial<SessionEntryWrite> {
   const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntryPatch(patch);
   return writable;
 }
 
-export function projectPluginSessionEntryInsert(entry: InternalSessionEntry): SessionEntry {
+export function projectPluginSessionEntryInsert(entry: InternalSessionEntry): SessionEntryWrite {
   const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntry(entry);
   return writable;
 }

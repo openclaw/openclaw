@@ -109,6 +109,8 @@ describe("plugin session writer claim projection", () => {
           await upsertSessionEntry({ ...scope, entry });
         } else if (method === "apply") {
           await applySessionEntryPatch({ ...scope, fallbackEntry: entry, patch: entry });
+          // @ts-expect-error Only the Gateway records a session's creator.
+          await applySessionEntryPatch({ ...scope, patch: { $creatorSession: undefined } });
         } else {
           await patchSessionEntry({
             ...scope,

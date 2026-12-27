@@ -129,6 +129,11 @@ export async function readSessionCommunicationLineage(
     }
     if (child.entry?.$creatorSession && !child.entry.spawnedBy) {
       child.policyDefaults = explicitOnlyDefaults;
+      const { communication: own, $creatorSession: creator } = child.entry;
+      parent.createdPolicy = {
+        send: own?.send ? undefined : creator.communication?.send,
+        receive: own?.receive ? undefined : creator.communication?.receive,
+      };
     }
     if (automationPolicy) {
       parent.policyDefaults = currentDefaults;

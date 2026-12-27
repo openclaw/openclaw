@@ -71,6 +71,7 @@ import {
   projectPluginSessionEntry,
   projectPluginSessionEntryInsert,
   projectPluginSessionEntryPatch,
+  type SessionEntryWrite,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -102,16 +103,16 @@ export type SessionStoreTranscriptEvent = SessionTranscriptEvent;
 
 type SessionStoreEntryUpdate = (
   entry: SessionEntry,
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type SessionStoreEntryPatch = (
   entry: SessionEntry,
   context: { existingEntry?: SessionEntry },
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type PatchSessionEntryParams = SessionStoreReadParams & {
   assertCommitAllowed?: () => void;
-  fallbackEntry?: SessionEntry;
+  fallbackEntry?: SessionEntryWrite;
   maintenanceConfig?: ResolvedSessionMaintenanceConfigInput;
   preserveActivity?: boolean;
   requireWriteSuccess?: boolean;
@@ -132,7 +133,7 @@ export type PrepareSessionEntryPatchParams = Omit<
 };
 
 export type ApplySessionEntryPatchParams = Omit<PrepareSessionEntryPatchParams, "prepare"> & {
-  patch: Partial<SessionEntry>;
+  patch: Partial<SessionEntryWrite>;
   expected?:
     | (Pick<SessionEntry, "sessionId"> & Partial<Pick<SessionEntry, "lifecycleRevision">>)
     | null;
@@ -147,7 +148,7 @@ type UpdateSessionStoreEntryParams = {
   requireWriteSuccess?: boolean;
 };
 
-type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntry };
+type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntryWrite };
 
 type ReadAmbientTranscriptWatermarkParams = SessionStoreReadParams & {
   key: string;
