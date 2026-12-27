@@ -7,7 +7,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { notifyListeners } from "../shared/listeners.js";
 import {
-  isStandaloneProgressCardRefresh,
+  isProgressCardRefreshOnlyClaim,
   type ReplyOperation,
   type SessionControllerMailboxClaim,
 } from "./session-controller.contracts.js";
@@ -149,7 +149,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           if (
             mailbox.replyTakeovers?.size &&
             !claim.operation &&
-            !isStandaloneProgressCardRefresh(claim) &&
+            !isProgressCardRefreshOnlyClaim(claim) &&
             input.taskTurnKind !== "direct" &&
             (claim.failedBeforeExecution || input.custody.failure !== undefined)
           ) {
