@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { expect } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
-import { acquireOwner } from "../../src/agents/sandbox/context-custody.test-support.js";
+import { acquireGatewayLock } from "../../src/infra/gateway-lock.js";
 import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
 import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -20,7 +20,11 @@ export async function setupMxcWorkspace(resources: AsyncDisposableStack, stateRo
     pinConfigDir({ OPENCLAW_STATE_DIR: previous });
   });
   expect(pinConfigDir()).toBe(stateRoot);
-  resources.use(acquireOwner(stateRoot));
+  const owner = await acquireGatewayLock({ role: "gateway", allowInTests: true, timeoutMs: 0 });
+  if (!owner) {
+    throw new Error("The MXC fixture requires an active Gateway state owner.");
+  }
+  resources.defer(owner.release);
   mxc.register(
     createTestPluginApi({
       id: "mxc",

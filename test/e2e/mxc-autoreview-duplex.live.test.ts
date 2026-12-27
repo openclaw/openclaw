@@ -188,7 +188,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     async function diagnoseGitStartup() {
       const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
       const summary: string[] = [];
-      async function probe(label: string, argv: string[], expected: RegExp) {
+      async function probe(label: string, argv: string[], expected: RegExp | string) {
         let outcome: string;
         let diagnostic: string;
         try {
@@ -197,7 +197,11 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
             signal: AbortSignal.timeout(15_000),
             maxOutputBytes: 8_192,
           });
-          outcome = expected.test(result.stdout) ? "ok" : "unexpected output";
+          const matches =
+            typeof expected === "string"
+              ? result.stdout.trim() === expected
+              : expected.test(result.stdout);
+          outcome = matches ? "ok" : "unexpected output";
           if (result.code !== 0) {
             outcome = `exit ${result.code}`;
           }
@@ -210,6 +214,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
         summary.push(`${label}=${outcome}${status ? " " + status : ""}`);
       }
       await probe("system console", ["cmd.exe", "/d", "/c", "ver"], /Windows/i);
+      const headRef = (await git("symbolic-ref", "-q", "HEAD")).stdout.trim();
       const prefix = path.resolve((await git("--exec-path")).stdout.trim(), "..", "..");
       const install = path.dirname(prefix);
       for (const [label, executable] of [
@@ -226,11 +231,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
           continue;
         }
         await probe(`${label} version`, [executable, "--version"], /^git version /u);
-        await probe(
-          `${label} HEAD`,
-          [executable, "symbolic-ref", "-q", "HEAD"],
-          /^refs\/heads\/main\s*$/u,
-        );
+        await probe(`${label} HEAD`, [executable, "symbolic-ref", "-q", "HEAD"], headRef);
       }
       return summary.join(", ");
     }
