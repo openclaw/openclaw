@@ -37,6 +37,7 @@ function canOfferOperatorMcpSignIn(
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
+  requiredState?: "requires-authorization",
 ): Promise<RequesterMcpConnect | undefined> {
   if (!canOfferOperatorMcpSignIn(context)) {
     return undefined;
@@ -67,7 +68,12 @@ async function createOperatorMcpConnect(
   const authorized = new Set(authorizedServerNames);
   const missing = new Set(
     configured
-      .filter(({ serverName }) => !authorized.has(serverName))
+      .filter(
+        ({ serverName }, index) =>
+          !authorized.has(serverName) &&
+          (requiredState === undefined ||
+            expectDefined(statuses[index], "shared MCP OAuth status").state === requiredState),
+      )
       .map(({ serverName }) => serverName),
   );
   if (missing.size === 0) {
@@ -140,6 +146,10 @@ export async function resolveMcpConnectSurface(
           }
         : undefined;
     },
+    resolveRecoveryExecute: async (serverName: string) =>
+      (await createOperatorMcpConnect(runtime, context, "requires-authorization"))?.createExecute(
+        serverName,
+      ),
     withSignIn: (tools: AnyAgentTool[]) =>
       withMcpSignInCards(tools, canOfferOperatorMcpSignIn(context)),
   };

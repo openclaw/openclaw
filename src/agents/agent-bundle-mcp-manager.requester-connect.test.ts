@@ -43,6 +43,17 @@ const request = {
     },
   },
 };
+const sharedCfg = {
+  mcp: {
+    servers: {
+      calendar: {
+        url: "https://mcp.example/rpc",
+        transport: "streamable-http" as const,
+        auth: "oauth" as const,
+      },
+    },
+  },
+};
 
 function runConnect(tools: Parameters<typeof applyCodeModeCatalog>[0]["tools"], code: string) {
   const harness = createCodeModeHarness();
@@ -97,17 +108,7 @@ describe("requester MCP connect runtime", () => {
   });
 
   it("offers a stable shared connect tool to the owner without a SenderId", async () => {
-    const cfg = {
-      mcp: {
-        servers: {
-          calendar: {
-            url: "https://mcp.example/rpc",
-            transport: "streamable-http" as const,
-            auth: "oauth" as const,
-          },
-        },
-      },
-    };
+    const cfg = sharedCfg;
     const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg };
     const acquire = () => manager.acquire(input);
     const metadata = createEmptyPluginMetadataSnapshot();
@@ -183,17 +184,7 @@ describe("requester MCP connect runtime", () => {
   });
 
   it("retries shared sign-in in an owner DM without exposing the authorization URL", async () => {
-    const cfg = {
-      mcp: {
-        servers: {
-          calendar: {
-            url: "https://mcp.example/rpc",
-            transport: "streamable-http" as const,
-            auth: "oauth" as const,
-          },
-        },
-      },
-    };
+    const cfg = sharedCfg;
     const turn = await materializeBundleMcpToolsForRun({
       ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
       operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
@@ -207,6 +198,80 @@ describe("requester MCP connect runtime", () => {
     const retried = await connect.execute("second-connect", {});
     expect(retried.details).toMatchObject({ mcpConnect: { authorizationUrl } });
     expect(JSON.stringify(retried.content)).not.toContain(authorizationUrl);
+    await turn.dispose();
+  });
+
+  it.each([
+    {
+      name: "offers sign-in for a known authorization recovery",
+      senderIsOwner: true,
+      recoveryState: "requires-authorization",
+      offersSignIn: true,
+    },
+    {
+      name: "keeps a nonrecoverable tool error",
+      senderIsOwner: true,
+      recoveryState: "authorized",
+      offersSignIn: false,
+    },
+    {
+      name: "keeps operator-only sign-in from non-owners",
+      senderIsOwner: false,
+      recoveryState: "requires-authorization",
+      offersSignIn: false,
+    },
+  ] as const)("$name", async ({ senderIsOwner, recoveryState, offersSignIn }) => {
+    const cfg = sharedCfg;
+    oauthStatus.mockResolvedValue([{ state: "authorized" }]);
+    const catalog = fixtureCatalog(
+      "calendar",
+      [{ toolName: "events", fallbackDescription: "List events" }],
+      1,
+    );
+    const runtime = makeManagerRuntime(
+      {
+        sessionId: `shared-recovery-${senderIsOwner}-${recoveryState}`,
+        workspaceDir: "/workspace",
+        cfg,
+      },
+      catalog,
+      {
+        peekCatalog: () => catalog,
+        callTool: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "Insufficient scope" }],
+          isError: true,
+        })),
+      },
+    );
+    const turn = await materializeBundleMcpToolsForRun({
+      runtime,
+      operatorConnect: { cfg, senderIsOwner, chatType: "direct" },
+    });
+    expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__events"]);
+    oauthStatus.mockResolvedValue([{ state: recoveryState }]);
+
+    const result = await turn.tools[0]!.execute("events", {});
+
+    if (offersSignIn) {
+      expect(result.content).toEqual([
+        { type: "text", text: expect.stringContaining("sign-in button for calendar") },
+      ]);
+      expect(result.details).toMatchObject({
+        status: "error",
+        mcpServer: "calendar",
+        mcpTool: "events",
+        mcpConnect: { serverName: "calendar", authorizationUrl },
+      });
+      expect(startOperatorLink).toHaveBeenCalledOnce();
+    } else {
+      expect(result.content).toEqual([{ type: "text", text: "Insufficient scope" }]);
+      expect(result.details).toMatchObject({
+        status: "error",
+        mcpServer: "calendar",
+        mcpTool: "events",
+      });
+      expect(startOperatorLink).not.toHaveBeenCalled();
+    }
     await turn.dispose();
   });
 

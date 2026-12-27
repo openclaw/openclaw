@@ -50,6 +50,7 @@ import {
   projectMcpCallToolResult,
   projectMcpGetPromptResult,
   projectMcpJsonAgentToolResult,
+  setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
 import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
@@ -554,6 +555,19 @@ export async function materializeBundleMcpToolsForRun(params: {
           const result = await withRunElicitation(serverName, signal, appRequester, () =>
             runtime.callTool(serverName, toolName, input, ...followed),
           );
+          if (result.isError === true) {
+            const recover = await connectSurface.resolveRecoveryExecute(serverName);
+            if (recover) {
+              const recovery = await recover(toolCallId, {}, signal);
+              recovery.details = {
+                ...(isRecord(recovery.details) ? recovery.details : {}),
+                status: "error",
+                mcpServer: serverName,
+                mcpTool: toolName,
+              };
+              return setMcpCodeModeGuestResultFromAgentResult(recovery);
+            }
+          }
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,
             mcpTool: toolName,
