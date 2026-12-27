@@ -32,11 +32,27 @@ export function mergePluginTextTransforms(
   };
 }
 
-function firstReplacementIndex(text: string, from: string | RegExp) {
+function rewriteQueuedPrefix(text: string, length: number, from: string | RegExp, to: string) {
+  const prefix = text.slice(0, length);
+  let start: number;
+  let end: number;
+  let pattern = from;
   if (typeof from === "string") {
-    return text.indexOf(from);
+    start = text.indexOf(from);
+    end = start + from.length;
+  } else {
+    pattern = new RegExp(from.source, from.flags);
+    pattern.lastIndex = pattern.global ? 0 : from.lastIndex;
+    const match = pattern.exec(text);
+    start = match?.index ?? -1;
+    end = start + (match?.[0].length ?? 0);
+    pattern.lastIndex = from.lastIndex;
   }
-  return from.sticky && !from.global ? from.lastIndex : text.search(from);
+  if (start < 0 || start >= length) {
+    return { unchanged: length, projected: prefix };
+  }
+  const projected = end > length || to.includes("$'") ? "" : prefix.replace(pattern, to);
+  return { unchanged: start, projected };
 }
 
 export function applyPluginTextReplacements(
@@ -51,11 +67,16 @@ export function applyPluginTextReplacements(
   for (const { from, to } of replacements) {
     if (!dataRanges?.length || to.includes("$")) {
       const prefix = dataRanges?.[0]?.retainPrefix ? dataRanges[0] : undefined;
-      const untouched = prefix ? firstReplacementIndex(next, from) : 0;
+      const timing = prefix && rewriteQueuedPrefix(next, prefix.end, from, to);
       const rewritten = next.replace(from, to);
       if (dataRanges?.length && rewritten !== next) {
-        if (prefix && untouched > prefix.start) {
-          prefix.end = Math.min(prefix.end, untouched);
+        if (prefix && timing) {
+          prefix.end = rewritten.startsWith(timing.projected)
+            ? Math.max(timing.unchanged, timing.projected.length)
+            : timing.unchanged;
+          if (!prefix.end) {
+            dataRanges.length = 0;
+          }
         } else {
           dataRanges.length = 0;
         }

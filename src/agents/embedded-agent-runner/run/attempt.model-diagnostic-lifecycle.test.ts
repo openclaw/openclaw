@@ -507,6 +507,19 @@ describe("model diagnostic lifecycle", () => {
       rewrite: { from: /(la)st/, to: "$1" },
       expected: "firstla",
     },
+    {
+      buffered: false,
+      transform: "leading dollar",
+      rewrite: { from: "USD ", to: "$$" },
+      first: "USD 5",
+      expected: "$5last",
+    },
+    {
+      buffered: false,
+      transform: "leading capture",
+      rewrite: { from: /^(fir)st/, to: "$1" },
+      expected: "firlast",
+    },
     { buffered: false, transform: "opencode", expected: "firstlast" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
