@@ -2969,7 +2969,7 @@ private fun ToolActivityDisclosure(
         (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationKey() ?: toolKey
+          val rowKey = item.rowKey(entry)
           key(rowKey) {
             val live = item.liveTools[toolKey]
             ToolActivityItem(

@@ -6,7 +6,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { isToolCallDispatcherName } from "../../agents/tool-display-call.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
-import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
   emitAgentEventIfCurrent,
   emitAgentEventForOwner,
@@ -23,6 +22,7 @@ import {
   createWorkerLiveTrajectoryRecorder,
   isDefinitiveWorkerTerminalEvent,
   prepareWorkerLiveEventData,
+  projectWorkerToolActivity,
   recordWorkerLiveTrajectoryEvent,
 } from "./live-event-projection.js";
 import {
@@ -360,7 +360,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
         });
       }
       const call = owned.openToolCalls.get(tool.toolCallId);
-      activity = projectAgentToolActivity({ ...tool, name, args: call?.args });
+      activity = projectWorkerToolActivity(tool, name, call?.args);
       if (call?.displayedByParent) {
         event.data.display = false;
         activity = { ...activity, display: false };

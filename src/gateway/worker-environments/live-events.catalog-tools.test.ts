@@ -68,6 +68,42 @@ it("keeps the catalog tool calls a dispatching call displays out of chat and nam
   }
 });
 
+it("shows the matched core command outcome on the dispatcher while its worker child stays hidden", async () => {
+  let seq = 0;
+  for (const [id, exitCode, exitReason, status] of [
+    ["openclaw:core:exec", 2, "exit", "failed"],
+    ["exec", 2, "exit", "failed"],
+    ["openclaw:core:exec", 0, "exit", "completed"],
+    ["openclaw:core:exec", 2, "manual-cancel", "completed"],
+    ["mcp:tracker:exec", 2, "exit", "completed"],
+  ] as const) {
+    const dispatcher = { name: "dispatch_action", toolCallId: `call-${seq}` };
+    const child = { name: "exec", toolCallId: `child-${seq}` };
+    const targetId = id === "exec" ? "openclaw:core:exec" : id;
+    const args = { id, args: { command: "check draft" } };
+    const result = {
+      content: [{ type: "text", text: "draft" }],
+      details: {
+        tool: { id: targetId, name: "exec", source: id.startsWith("mcp:") ? "mcp" : "openclaw" },
+        result: { details: { status: "completed", exitCode, exitReason } },
+      },
+    };
+    await ack(++seq, tool({ phase: "start", ...dispatcher, args }));
+    await ack(
+      ++seq,
+      tool({ phase: "start", ...child, parentToolCallId: dispatcher.toolCallId, args: null }),
+    );
+    await ack(++seq, tool({ phase: "result", ...child, isError: false, result: null }));
+    await ack(++seq, tool({ phase: "result", ...dispatcher, isError: false, result }));
+    expect(receiver.events.slice(-4).filter((event) => event.data.display !== false)).toMatchObject(
+      [
+        { stream: "tool", data: { toolCallId: dispatcher.toolCallId, isError: false } },
+        { stream: "item", data: { toolCallId: dispatcher.toolCallId, name: "exec", status } },
+      ],
+    );
+  }
+});
+
 it("publishes catalog tool calls that their parent call does not display", async () => {
   const result = { content: [{ type: "text", text: "ok" }] };
   const dispatcher = { name: "dispatch_action", toolCallId: "call" };

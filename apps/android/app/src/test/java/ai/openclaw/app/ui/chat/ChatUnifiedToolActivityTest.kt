@@ -33,6 +33,51 @@ class ChatUnifiedToolActivityTest {
     runs: Int = 1,
   ): ChatTimeline = prepareChatHistory(messages, "agent:main:dashboard:tools", "agent:main:main").buildTimeline(runs, calls, null)
 
+  @Test fun expandedDispatcherKeepsItsRowAcrossTheChildAndHistoryHandoffs() {
+    val args = Json.parseToJsonElement("""{"id":"exec","args":{"command":"check draft"}}""").jsonObject
+    val wrapper = second.copy(toolCallId = "dispatch", name = "dispatch_action", args = args, dispatcher = true)
+    val child = second.copy(toolCallId = "command", parentToolCallId = "dispatch", result = "draft", isComplete = true)
+    val other = wrapper.copy(runId = "parallel")
+
+    fun group(
+      calls: List<ChatPendingToolCall>,
+      history: List<ChatMessage> = emptyList(),
+    ) = timeline(listOf(user) + history, calls, runs = 2).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+
+    val start = group(listOf(wrapper))
+    val expanded = start.rowKey(start.tools.single())
+    val handedOff = group(listOf(wrapper, child, other))
+    val target = handedOff.tools.single { it.activity.toolCallId == "command" }
+    assertEquals(expanded, handedOff.rowKey(target))
+    assertEquals(child, handedOff.liveTools[target.identity])
+    assertEquals(
+      2,
+      handedOff.tools
+        .map(handedOff::rowKey)
+        .toSet()
+        .size,
+    )
+
+    fun saved(
+      id: String,
+      role: String,
+      tool: ChatToolActivity,
+    ) = ChatMessage(id, role, listOf(ChatMessageContent(type = "toolCall", toolActivity = tool)), 3, runId = "run")
+
+    val dispatch = saved("outer", "assistant", ChatToolActivity("dispatch", "exec", null, null, false, dispatcher = true))
+    val recorded = saved("inner", "custom", ChatToolActivity("command", "exec", null, "draft", false, parentToolCallId = "dispatch"))
+    val history = group(emptyList(), listOf(dispatch, recorded))
+    assertEquals(expanded, history.rowKey(history.tools.single()))
+    val ordinary = group(listOf(wrapper.copy(name = "exec", dispatcher = false), child))
+    assertEquals(
+      2,
+      ordinary.tools
+        .map(ordinary::rowKey)
+        .toSet()
+        .size,
+    )
+  }
+
   @Test fun dispatcherLiveRowsUnwrapWithoutRewritingPendingCallsOrKeys() {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
     val call = first.copy(name = "tool_call", args = args)

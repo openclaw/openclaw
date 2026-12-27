@@ -6,6 +6,47 @@ import ai.openclaw.app.chat.isToolDispatcher
 import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
+private typealias ToolKey = Pair<String, String?>
+
+internal class ChatToolLinks(
+  private val history: ChatToolLinks? = null,
+) {
+  private val dispatchers = mutableMapOf<ToolKey, ToolKey>()
+  private val parents = mutableMapOf<ToolKey, ToolKey>()
+  private val nested = mutableSetOf<ToolKey>()
+
+  fun record(
+    runId: String?,
+    id: String?,
+    dispatcher: Boolean,
+    parentId: String?,
+    presentationKey: ToolKey? = null,
+  ) {
+    if (runId == null || id == null || (!dispatcher && parentId == null)) return
+    val key = toolIdentity(runId, id)
+    if (dispatcher) dispatchers[key] = presentationKey ?: key
+    if (parentId != null) {
+      val parent = toolIdentity(runId, parentId)
+      parents[key] = parent
+      nested.add(parent)
+    }
+  }
+
+  fun hasChild(key: ToolKey): Boolean = key in nested || history?.nested?.contains(key) == true
+
+  fun expansionOwner(key: ToolKey): ToolKey? {
+    val owner = parents[key] ?: history?.parents?.get(key) ?: key
+    return dispatchers[owner] ?: history?.dispatchers?.get(owner)
+  }
+}
+
+internal fun ChatTimelineItem.ToolActivity.rowKey(entry: ChatTimelineTool): Pair<String, String?> {
+  entry.expansionOwner?.let { owner -> if (tools.count { it.expansionOwner == owner } == 1) return owner }
+  val id = entry.activity.toolCallId
+  if (id != null && tools.count { it.activity.toolCallId == id } == 1) return id to id
+  return liveTools[entry.identity]?.presentationKey() ?: entry.identity
+}
+
 internal fun ChatTimelineItem.ToolActivity.isQuietOnly(): Boolean =
   tools.all { entry ->
     val tool = entry.activity
@@ -20,14 +61,14 @@ internal fun PreparedChatHistory.projectToolActivity(
   live: List<ChatPendingToolCall>,
   parallelToolRuns: Boolean,
 ): List<ChatTimelineItem> {
-  val nestedParents =
-    live.mapNotNullTo(mutableSetOf()) { call ->
-      if (call.runId == null) null else call.parentToolCallId?.let { toolIdentity(call.runId, it) }
-    }
+  val links = if (live.isEmpty()) toolLinks else ChatToolLinks(toolLinks)
+  for (call in live) {
+    links.record(call.runId, call.toolCallId, call.dispatcher, call.parentToolCallId, if (call.dispatcher) call.presentationKey() else null)
+  }
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
   items.asReversed().filterIsInstance<ChatTimelineItem.ToolActivity>().forEach { source ->
-    val group = if (nestedParents.isEmpty()) source else source.copy(tools = source.tools.filterNot { it.activity.dispatcher && it.identity in nestedParents })
+    val group = if (live.isEmpty()) source else source.copy(tools = source.tools.filterNot { it.activity.dispatcher && links.hasChild(it.identity) })
     val previous = groups[group.disclosureKey]
     groups[group.disclosureKey] =
       if (previous == null) {
@@ -51,10 +92,7 @@ internal fun PreparedChatHistory.projectToolActivity(
 
   val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
-    if (call.dispatcher) {
-      val identity = toolIdentity(call.runId, call.toolCallId)
-      if (identity in nestedParents || identity in nestedToolParents) return@forEach
-    }
+    if (call.dispatcher && links.hasChild(toolIdentity(call.runId, call.toolCallId))) return@forEach
     val scope = call.historyScope()
     if (scope != toolScope && scope !in anchors && durable.none { it.toolScope == scope }) {
       if (scope != "root" || rootAnchor == null || call.runId == null) return@forEach
@@ -131,7 +169,14 @@ internal fun PreparedChatHistory.projectToolActivity(
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
     var liveIndex = 0
-    group.copy(tools = group.tools.map { if (it.identity in group.liveTools) byStart[liveIndex++] else it })
+    val ordered =
+      group.tools.map { entry ->
+        val row = if (entry.identity in group.liveTools) byStart[liveIndex++] else entry
+        val call = group.liveTools[row.identity]
+        val owner = links.expansionOwner(if (call == null) row.identity else toolIdentity(call.runId, call.toolCallId))
+        if (owner == null) row else row.copy(expansionOwner = owner)
+      }
+    group.copy(tools = ordered)
   }
   val emitted = mutableSetOf<String>()
   val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }

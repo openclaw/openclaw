@@ -1,7 +1,12 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { projectAgentActivityItem } from "../../agents/agent-activity-presentation.js";
 import { isDefinitiveRunLifecycle } from "../../agents/agent-run-terminal-outcome.js";
 import { capLiveExecResult, sanitizeToolResult } from "../../agents/embedded-agent-tool-results.js";
+import { isToolCallDispatcherName } from "../../agents/tool-display-call.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
+import { readToolResultDetails } from "../../agents/tool-result-error.js";
+import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
@@ -10,6 +15,38 @@ import type { WorkerTurnTranscriptSource } from "./placement-turn-claim-events.j
 const log = createSubsystemLogger("gateway/worker-trajectory");
 
 export type WorkerLiveTrajectoryRecorder = ReturnType<typeof createTrajectoryRuntimeRecorder>;
+
+export function projectWorkerToolActivity(
+  tool: Extract<WorkerLiveEventParams["event"], { kind: "tool" }>["payload"],
+  name: string,
+  args: unknown,
+) {
+  const activity = projectAgentToolActivity({ ...tool, name, args });
+  if (
+    tool.phase !== "result" ||
+    activity.status !== "completed" ||
+    !isToolCallDispatcherName(name)
+  ) {
+    return activity;
+  }
+  const command = activity.name;
+  if (command !== "exec" && command !== "bash" && command !== "process") {
+    return activity;
+  }
+  const details = readToolResultDetails(tool.result);
+  const target = asOptionalRecord(details?.tool);
+  const invocation = asOptionalRecord(args);
+  if (
+    target?.id !== `openclaw:core:${command}` ||
+    target.source !== "openclaw" ||
+    target.name !== command ||
+    !invocation ||
+    (invocation.id !== target.id && invocation.id !== command)
+  ) {
+    return activity;
+  }
+  return projectAgentActivityItem(activity, { args: invocation.args, result: details?.result });
+}
 
 export function prepareWorkerLiveEventData(
   event: WorkerLiveEventParams["event"],

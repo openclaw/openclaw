@@ -17,6 +17,7 @@ internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
   val savedResult: ChatToolActivity? = null,
+  val expansionOwner: Pair<String, String?>? = null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -114,7 +115,7 @@ internal data class ChatTimeline(
 
 internal data class PreparedChatHistory(
   val rows: List<ChatTimelineItem>,
-  val nestedToolParents: Set<Pair<String, String?>>,
+  val toolLinks: ChatToolLinks,
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val rawHistoryVersionPrefix: String,
@@ -133,19 +134,17 @@ internal fun prepareChatHistory(
   mainSessionKey: String,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
-  val nestedToolParents =
-    buildSet {
-      for (message in messages) {
-        if (message.role != "custom" || message.runId == null) continue
-        for (part in message.content) {
-          val parent = part.toolActivity?.parentToolCallId ?: continue
-          add(toolIdentity(message.runId, parent))
-        }
-      }
+  val toolLinks = ChatToolLinks()
+  for (message in messages) {
+    val runId = message.runId ?: continue
+    for (part in message.content) {
+      val tool = part.toolActivity ?: continue
+      toolLinks.record(runId, tool.toolCallId, tool.dispatcher, tool.parentToolCallId.takeIf { message.role == "custom" })
     }
+  }
   val emptyResults = mutableMapOf<String, MutableList<ChatTimelineTool>>()
   val tools =
-    projectTranscriptToolActivity(messages, nestedToolParents) { index, result ->
+    projectTranscriptToolActivity(messages, toolLinks) { index, result ->
       emptyResults.getOrPut(toolScopes[index]) { mutableListOf() }.add(result)
     }
   val rows = buildTranscriptTimeline(messages, toolScopes, tools)
@@ -181,7 +180,7 @@ internal fun prepareChatHistory(
   val latest = messages.lastOrNull()
   return PreparedChatHistory(
     rows = rows,
-    nestedToolParents = nestedToolParents,
+    toolLinks = toolLinks,
     latestUserMessageId = latestUser?.id,
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
     rawHistoryVersionPrefix =
@@ -672,7 +671,7 @@ internal fun toolIdentity(
 
 private fun projectTranscriptToolActivity(
   messages: List<ChatMessage>,
-  nestedToolParents: Set<Pair<String, String?>>,
+  toolLinks: ChatToolLinks,
   onEmptyResult: (Int, ChatTimelineTool) -> Unit,
 ): List<TranscriptMessageTools> {
   val projected = messages.map { TranscriptMessageTools() }
@@ -695,7 +694,7 @@ private fun projectTranscriptToolActivity(
     }
     message.content.forEach { content ->
       val tool = content.toolActivity?.let { raw -> raw.copy(activity = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId }, activityPrepared = message.activity != null) } ?: return@forEach
-      if (tool.dispatcher && toolIdentity(message.runId, tool.toolCallId) in nestedToolParents) return@forEach
+      if (tool.dispatcher && toolLinks.hasChild(toolIdentity(message.runId, tool.toolCallId))) return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
       if (result && tool.activity?.unpairedCall == true) return@forEach
       val candidates = if (result) tool.toolCallId?.let(calls::get) else null

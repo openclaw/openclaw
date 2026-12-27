@@ -1718,6 +1718,23 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun hiddenWorkerCommandUsesTheVisibleDispatchersPreparedFailure() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"openclaw:core:exec","args":{"command":"check draft"}}}""")
+      controller.attachedFrame("tool", """{"phase":"start","name":"exec","toolCallId":"child","display":false,"args":null}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"child","display":false,"isError":false,"result":null}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":false,"result":{"content":[{"type":"text","text":"Command exited with code 2"}],"details":{}}}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"failed"}""")
+      val row = controller.attachedRows().single()
+      assertEquals("call", row.toolCallId)
+      assertEquals("check draft", completedCommandText(row))
+      assertEquals("Command exited with code 2", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
   fun hiddenChildFramesLeaveOnlyTheDispatchersCommandAndResult() =
     runTest {
       val controller = loadSubscribedController()
