@@ -3,7 +3,12 @@ import type { Skill } from "../loading/skill-contract.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { captureSkillReadRoot, prepareSkillReadRoot, type SkillReadRoot } from "./resource-root.js";
+import {
+  captureSkillReadRoot,
+  isStandaloneSkill,
+  prepareSkillReadRoot,
+  type SkillReadRoot,
+} from "./resource-root.js";
 
 export type SkillReadResources = {
   skills: readonly Skill[];
@@ -20,7 +25,7 @@ const skillReadFacts = new WeakMap<SkillSnapshot, SkillReadFacts>();
 function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly SkillReadRoot[] = []) {
   const roots = new Map(previous.map((root) => [root.directoryPath, root]));
   for (const skill of skills) {
-    if (resolveSkillFileHost(skill) === "workspace") {
+    if (resolveSkillFileHost(skill) === "workspace" || isStandaloneSkill(skill)) {
       continue;
     }
     const baseDir = typeof skill.baseDir === "string" ? skill.baseDir.trim() : "";
@@ -79,7 +84,7 @@ function getSkillReadFacts(snapshot: SkillSnapshot): SkillReadFacts {
     } else if (path.isAbsolute(filePath)) {
       index.set(path.resolve(filePath), skill);
     }
-    if (path.isAbsolute(baseDir)) {
+    if (path.isAbsolute(baseDir) && !isStandaloneSkill(skill)) {
       index.set(path.resolve(baseDir, "SKILL.md"), skill);
     }
   }

@@ -4,7 +4,6 @@ import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { readBundleComponentPaths } from "../../plugins/bundle-manifest.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import {
@@ -28,7 +27,7 @@ const log = createSubsystemLogger("skills");
 
 export type PluginSkillContribution = Pick<
   PluginManifestRecord,
-  "id" | "origin" | "rootDir" | "bundleFormat"
+  "id" | "origin" | "rootDir" | "bundleFormat" | "bundleAgentRoots"
 > & { roots: string[] };
 
 let lastDefaultPluginSkillsPublication: {
@@ -107,6 +106,7 @@ export function capturePluginSkillContributions(params: {
     origin: record.origin,
     rootDir: record.rootDir,
     bundleFormat: record.bundleFormat,
+    bundleAgentRoots: record.bundleAgentRoots,
     roots,
   }));
 }
@@ -213,16 +213,12 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
 }
 
 function* resolveDeclaredPluginSkillRoots(
-  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir" | "bundleFormat">,
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir" | "bundleAgentRoots">,
   roots: readonly string[],
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
   const markdownRoots = new Set(
-    record.bundleFormat === "claude"
-      ? readBundleComponentPaths(record.rootDir, "claude", "agents").map((root) =>
-          path.resolve(record.rootDir, root),
-        )
-      : [],
+    (record.bundleAgentRoots ?? []).map((root) => path.resolve(record.rootDir, root)),
   );
   for (const raw of roots) {
     const trimmed = raw.trim();
@@ -248,7 +244,7 @@ function* resolveDeclaredPluginSkillRoots(
 
 type PluginSkillManifest = Pick<
   PluginManifestRecord,
-  "id" | "origin" | "rootDir" | "skills" | "bundleFormat"
+  "id" | "origin" | "rootDir" | "skills" | "bundleFormat" | "bundleAgentRoots"
 >;
 
 function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {

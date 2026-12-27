@@ -517,6 +517,7 @@ export function buildBundleManifestRecord(params: {
     settingsFiles?: string[];
     hooks: string[];
     capabilities: string[];
+    bundleAgentRoots?: string[];
     activation?: PluginManifestRecord["activation"];
   };
   nativeName?: string;
@@ -548,6 +549,7 @@ export function buildBundleManifestRecord(params: {
     format: "bundle",
     bundleFormat: params.candidate.bundleFormat,
     bundleCapabilities: params.manifest.capabilities,
+    bundleAgentRoots: params.manifest.bundleAgentRoots,
     ...(params.manifest.onboardingSkill
       ? { onboardingSkill: params.manifest.onboardingSkill }
       : {}),

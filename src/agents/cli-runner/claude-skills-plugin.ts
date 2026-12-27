@@ -3,16 +3,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/skill-library-limits.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { Skill } from "../../skills/loading/skill-contract.js";
 import { ensureWritableSkillDirectories } from "../../skills/loading/skill-directory-modes.js";
+import {
+  allowsShippedSkillHardlinks,
+  isStandaloneSkill,
+} from "../../skills/runtime/resource-root.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { cliBackendLog } from "./log.js";
 
 const CLAUDE_CLI_BACKEND_ID = "claude-cli";
 const OPENCLAW_CLAUDE_PLUGIN_NAME = "openclaw-skills";
 const NODE_SKILL_LOCATOR_PREFIX = "node://";
-const REMOTE_SKILL_FILE_NAME = "SKILL.md";
+const SKILL_FILE_NAME = "SKILL.md";
 
 function sanitizeSkillDirName(name: string, used: Set<string>): string {
   const base =
@@ -63,22 +68,39 @@ type PreparedPluginSkill = {
   skill: Skill;
   name: string;
   targetDirName: string;
-} & ({ sourceDir: string } | { instructions: string });
+} & ({ sourceFile: string } | { instructions: string });
 
 async function deliverPluginSkill(params: {
   prepared: PreparedPluginSkill;
   skillsDir: string;
 }): Promise<void> {
-  const targetDir = path.join(params.skillsDir, params.prepared.targetDirName);
-  if ("instructions" in params.prepared) {
-    await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(path.join(targetDir, REMOTE_SKILL_FILE_NAME), params.prepared.instructions, {
-      encoding: "utf-8",
-      mode: 0o600,
+  const { prepared } = params;
+  const targetDir = path.join(params.skillsDir, prepared.targetDirName);
+  if ("sourceFile" in prepared && !isStandaloneSkill(prepared.skill)) {
+    await linkOrCopySkillDir({
+      sourceDir: path.dirname(prepared.sourceFile),
+      targetDir,
     });
     return;
   }
-  await linkOrCopySkillDir({ sourceDir: params.prepared.sourceDir, targetDir });
+  let instructions: string | Buffer;
+  if ("instructions" in prepared) {
+    instructions = prepared.instructions;
+  } else {
+    const owner = await root(path.dirname(prepared.sourceFile));
+    instructions = (
+      await owner.read(path.basename(prepared.sourceFile), {
+        maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+        hardlinks: allowsShippedSkillHardlinks(prepared.skill, owner.rootReal) ? "allow" : "reject",
+        symlinks: "reject",
+      })
+    ).buffer;
+  }
+  await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(targetDir, SKILL_FILE_NAME), instructions, {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
 }
 
 export type ClaudeCliSkillsPlugin = {
@@ -132,7 +154,7 @@ export async function prepareClaudeCliSkillsPlugin(params: {
         {
           skill,
           name,
-          sourceDir: path.dirname(skillFilePath),
+          sourceFile: skillFilePath,
           targetDirName: sanitizeSkillDirName(name, usedTargetNames),
         },
       ];

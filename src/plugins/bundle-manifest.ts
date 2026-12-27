@@ -45,6 +45,7 @@ type BundlePluginManifest = {
   version?: string;
   recommendedPrompts?: string[];
   skills: string[];
+  bundleAgentRoots?: string[];
   settingsFiles?: string[];
   onboardingSkill?: string;
   hooks: string[];
@@ -167,23 +168,14 @@ function resolveBundleCommandPaths(
   return paths;
 }
 
-export function readBundleComponentPaths(
-  rootDir: string,
-  format: "claude" | "cursor",
-  component: "commands" | "agents",
-): string[] {
+export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {
   const manifest = loadBundleManifestFile({
     rootDir,
     manifestRelativePath: BUNDLE_MANIFEST_PATHS[format],
     rejectHardlinks: true,
     allowMissing: format === "claude",
   });
-  if (!manifest.ok) {
-    return [];
-  }
-  return component === "commands"
-    ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format)
-    : resolveBundleComponentPaths(manifest.raw[component], rootDir, [component]);
+  return manifest.ok ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format) : [];
 }
 
 function resolveCursorComponents(
@@ -387,7 +379,10 @@ export function loadBundleManifest(params: {
 function resolveClaudeComponents(
   raw: Record<string, unknown>,
   rootDir: string,
-): Pick<BundlePluginManifest, "skills" | "settingsFiles" | "hooks" | "capabilities"> {
+): Pick<
+  BundlePluginManifest,
+  "skills" | "bundleAgentRoots" | "settingsFiles" | "hooks" | "capabilities"
+> {
   const skillRoots = resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]);
   const commands = resolveBundleCommandPaths(raw.commands, rootDir, "claude");
   const agents = resolveBundleComponentPaths(raw.agents, rootDir, ["agents"]);
@@ -415,7 +410,7 @@ function resolveClaudeComponents(
       : []),
     ...(settingsFiles.length > 0 ? ["settings"] : []),
   ];
-  return { skills, settingsFiles, hooks, capabilities };
+  return { skills, bundleAgentRoots: agents, settingsFiles, hooks, capabilities };
 }
 
 export function detectBundleManifestFormat(rootDir: string): PluginBundleFormat | null {

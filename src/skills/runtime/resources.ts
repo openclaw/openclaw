@@ -24,10 +24,6 @@ import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugins/bundled-dir.js";
-import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
-import { isPathInside } from "../../plugins/path-safety.js";
-import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
 import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import {
   copyExplicitSkillSelectionFileHost,
@@ -58,6 +54,7 @@ import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
+import { allowsShippedSkillHardlinks, isStandaloneSkill } from "./resource-root.js";
 import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
@@ -99,20 +96,6 @@ export async function resolveExplicitSkillResource(
   return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
 }
 
-function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
-  if (resolveSkillTelemetrySource(skill) === "bundled") {
-    return true;
-  }
-  const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
-  if (
-    bundledPluginsDir &&
-    isPathInside(pluginCacheRealpathSync(bundledPluginsDir) ?? bundledPluginsDir, rootRealPath)
-  ) {
-    return true;
-  }
-  return !shouldRejectHardlinkedPluginFiles({ origin: "workspace", rootDir: rootRealPath });
-}
-
 export async function readSkillResourceFiles(
   skill: Skill,
   options: {
@@ -121,11 +104,8 @@ export async function readSkillResourceFiles(
   },
 ): Promise<SkillLibraryFile[] | null> {
   const fileName = path.basename(skill.filePath);
-  const fileOnly =
-    (skill.source === "openclaw-extra" && fileName !== "SKILL.md") ||
-    !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName);
   try {
-    if (fileOnly) {
+    if (isStandaloneSkill(skill)) {
       if (!shouldSyncSkillPath(skill.filePath)) {
         return [];
       }
@@ -274,17 +254,18 @@ export async function prepareSkillResourceDelivery(
       throw contextualizeSkillResourceError({ name: selected.name, baseDir: skillDir }, error);
     }
     library.assertCurrent();
+    const admitted = snapshot.skills.find(
+      (skill) =>
+        skill.name === loaded?.name &&
+        (fileHost === "gateway"
+          ? skill.gatewayFilePath === selected.path ||
+            (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
+          : skill.gatewayFilePath === undefined),
+    );
     if (
       !loaded ||
       loaded.filePath !== selected.path ||
-      !snapshot.skills.some(
-        (skill) =>
-          skill.name === loaded.name &&
-          (fileHost === "gateway"
-            ? skill.gatewayFilePath === selected.path ||
-              (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
-            : skill.gatewayFilePath === undefined),
-      ) ||
+      !admitted ||
       candidates.some((skill) => skill.name === loaded.name)
     ) {
       throw new Error(
@@ -292,6 +273,9 @@ export async function prepareSkillResourceDelivery(
           `root=${JSON.stringify(skillDir)} path=${JSON.stringify(selected.path)}. ` +
           "Refresh skill selection and retry.",
       );
+    }
+    if (admitted.source?.source) {
+      loaded.source = admitted.source.source;
     }
     candidates.push(loaded);
   }

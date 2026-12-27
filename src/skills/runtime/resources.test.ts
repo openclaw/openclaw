@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SkillResourceDelivery } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { readInstalledSkill } from "../../agents/installed-skill-catalog.js";
+import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -19,6 +21,7 @@ import {
   prepareSkillResourceDelivery as prepareDelivery,
   resolveExplicitSkillResource,
 } from "./resources.js";
+import { prepareSkillReadResources, resolveSkillReadIndex } from "./skill-read-index.js";
 
 const releases: (() => void | Promise<void>)[] = [];
 const temps = useAutoCleanupTempDirTracker((cleanup) =>
@@ -123,6 +126,10 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
         "\n---\nReview the code.\n",
     ],
     ["tester.md", "---\nname: tester\ndescription: Review tests\n---\nReview the tests.\n"],
+    [
+      "skill.md",
+      "---\nname: manual-agent\ndescription: Manual review\ndisable-model-invocation: true\n---\nManual instructions.\n",
+    ],
   ]);
   await fs.writeFile(path.join(directory, "SKILL.md"), markdown);
   await fs.writeFile(path.join(directory, "unrelated.bin"), Buffer.alloc(1024 * 1024 + 1));
@@ -141,12 +148,21 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
       markdown: true,
     }),
   );
-  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester"]);
+  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester", "manual-agent"]);
   const snapshot = await buildSkillSnapshot(workspace, { entries });
-  const delivery = (await prepare(snapshot))!;
+  const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: workspace });
+  expect((await readInstalledSkill(catalog, "reviewer")).content).toBe(files.get("reviewer.md"));
+  await expect(readInstalledSkill(catalog, "reviewer", undefined, "tester.md")).rejects.toThrow(
+    "instruction-only",
+  );
+  expect(prepareSkillReadResources(snapshot, [])?.hostRoots).toEqual([]);
+  expect(resolveSkillReadIndex(snapshot).has(path.join(directory, "SKILL.md"))).toBe(false);
+  const delivery = (await prepare(snapshot, [
+    { name: "manual-agent", path: path.join(directory, "skill.md") },
+  ]))!;
   const worker = await materialize(delivery);
   for (const [file, content] of files) {
-    const name = path.basename(file, ".md");
+    const name = file === "skill.md" ? "manual-agent" : path.basename(file, ".md");
     const explicit = await resolveExplicitSkillResource({ name, path: path.join(directory, file) });
     expect(explicit?.name).toBe(name);
     expect(explicit?.filePath).toBe(path.join(directory, file));

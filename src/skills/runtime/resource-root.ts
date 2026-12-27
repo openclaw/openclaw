@@ -7,7 +7,12 @@ import {
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { root as createRoot } from "@openclaw/fs-safe/root";
+import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugins/bundled-dir.js";
+import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import type { Skill } from "../loading/skill-contract.js";
+import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE } from "../skill-read-error.js";
 
 export type SkillReadRoot = Readonly<{
@@ -15,6 +20,29 @@ export type SkillReadRoot = Readonly<{
   identity: Readonly<NonNullable<Skill["resourceRootIdentity"]>>;
 }>;
 export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
+
+export function isStandaloneSkill(skill: Pick<Skill, "filePath" | "source">): boolean {
+  const fileName = typeof skill.filePath === "string" ? path.basename(skill.filePath.trim()) : "";
+  return (
+    Boolean(fileName) &&
+    ((skill.source === "openclaw-extra" && fileName !== "SKILL.md") ||
+      !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName))
+  );
+}
+
+export function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
+  if (resolveSkillTelemetrySource(skill) === "bundled") {
+    return true;
+  }
+  const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
+  if (
+    bundledPluginsDir &&
+    isPathInside(pluginCacheRealpathSync(bundledPluginsDir) ?? bundledPluginsDir, rootRealPath)
+  ) {
+    return true;
+  }
+  return !shouldRejectHardlinkedPluginFiles({ origin: "workspace", rootDir: rootRealPath });
+}
 
 export function prepareSkillReadRoot(
   directoryPath: string,

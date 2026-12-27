@@ -4,6 +4,7 @@ import {
   isSkillSecretOwnerUnavailable,
 } from "../skills/loading/config.js";
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
+import { isStandaloneSkill } from "../skills/runtime/resource-root.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { resolveSkillReadPath } from "../skills/workspace-skill-read-path.js";
@@ -101,6 +102,7 @@ export function prepareInstalledSkillCatalog(params: {
         };
       }
       const resourceRoot =
+        !isStandaloneSkill(skill) &&
         !sandbox?.enabled &&
         !reader &&
         fileHost !== "workspace" &&

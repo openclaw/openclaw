@@ -199,76 +199,96 @@ describe("resolvePluginSkillRoots", () => {
     register();
     hoisted.loadPluginRegistrySnapshot.mockReturnValue({ plugins: [] });
   });
-  it("loads flat Claude agents alongside SKILL.md layouts", async () => {
-    const files = {
-      "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
-      "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
-      "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
-      "extra/special.md": "name: special\ndescription: Special review",
-      "skills/native/SKILL.md": "name: native\ndescription: Native skill",
-      "commands/wrapped/SKILL.md": "name: wrapped-command\ndescription: Wrapped command",
-      "commands/manual.md": "name: command-only\ndescription: Manual command",
-      "skills/notes.md": "name: not-a-skill\ndescription: Supporting notes",
-      "agents/.hidden.md": "name: hidden\ndescription: Hidden file",
-    };
-    for (const [file, frontmatter] of Object.entries(files)) {
-      await fs.mkdir(path.dirname(path.join(f.p, file)), { recursive: true });
-      await fs.writeFile(
-        path.join(f.p, file),
-        "---\n" + frontmatter + "\n---\nInstructions for " + file + ".\n",
+  it.each([true, false])(
+    "loads admitted flat agents with root-first SKILL.md fallback (valid root=%s)",
+    async (validRoot) => {
+      const files = {
+        "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
+        "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
+        "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
+        "extra/special.md": "name: special\ndescription: Special review",
+        "nested-agents/SKILL.md":
+          "name: root-agent" + (validRoot ? "\ndescription: Root instructions" : ""),
+        "nested-agents/skills/SKILL.md": "name: nested-agent\ndescription: Nested instructions",
+        "nested-agents/helper.md": "name: nested-helper\ndescription: Flat sibling instructions",
+        "skills/native/SKILL.md": "name: native\ndescription: Native skill",
+        "commands/wrapped/SKILL.md": "name: wrapped-command\ndescription: Wrapped command",
+        "commands/manual.md": "name: command-only\ndescription: Manual command",
+        "skills/notes.md": "name: not-a-skill\ndescription: Supporting notes",
+        "agents/.hidden.md": "name: hidden\ndescription: Hidden file",
+      };
+      for (const [file, frontmatter] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(f.p, file)), { recursive: true });
+        await fs.writeFile(
+          path.join(f.p, file),
+          "---\n" + frontmatter + "\n---\nInstructions for " + file + ".\n",
+        );
+      }
+      await fs.mkdir(path.join(f.p, ".claude-plugin"));
+      await Promise.all(
+        Array.from({ length: 512 }, (_, index) =>
+          fs.writeFile(path.join(f.p, "agents", ".unrelated-" + index), ""),
+        ),
       );
-    }
-    await fs.mkdir(path.join(f.p, ".claude-plugin"));
-    await Promise.all(
-      Array.from({ length: 512 }, (_, index) =>
-        fs.writeFile(path.join(f.p, "agents", ".unrelated-" + index), ""),
-      ),
-    );
-    await fs.writeFile(
-      path.join(f.p, ".claude-plugin/plugin.json"),
-      JSON.stringify({ name: "helper", agents: "extra/special.md" }),
-    );
-    const bundle = loadBundleManifest({ rootDir: f.p, bundleFormat: "claude" });
-    if (!bundle.ok) {
-      throw new Error(bundle.error);
-    }
-    const plugin = makePlugin(f.p, {
-      ...bundle.manifest,
-      format: "bundle",
-      bundleCapabilities: bundle.manifest.capabilities,
-    });
-    register(plugin);
-    const expected = [
-      "code-reviewer",
-      "native",
-      "special",
-      "test-reviewer",
-      "wrapped-agent",
-      "wrapped-command",
-    ];
-    expect(inspectSkills(plugin).skills).toEqual(expected);
-    expect(
-      loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
-        .filter(
-          ({ skill }) =>
-            skill.filePath.startsWith(f.p + path.sep) || skill.filePath.startsWith(f.m + path.sep),
-        )
-        .map(({ skill }) => skill.name)
-        .toSorted(),
-    ).toEqual(expected);
-    for (const [name, file] of [
-      ["code-reviewer", "agents/reviewer.md"],
-      ["native", "skills/native/SKILL.md"],
-    ] as const) {
-      const preview = await readPluginSkill(plugin, name);
-      expect(preview.entryPath).toBe(path.basename(file));
-      expect(preview.files.map((entry) => entry.path)).toEqual([path.basename(file)]);
-      expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
-        status: "ready",
-        content: await fs.readFile(path.join(f.p, file), "utf8"),
+      await fs.writeFile(
+        path.join(f.p, ".claude-plugin/plugin.json"),
+        JSON.stringify({ name: "helper", agents: ["extra/special.md", "nested-agents"] }),
+      );
+      await fs.link(
+        path.join(f.p, ".claude-plugin/plugin.json"),
+        path.join(f.p, "manifest-hardlink.json"),
+      );
+      const bundle = loadBundleManifest({
+        rootDir: f.p,
+        bundleFormat: "claude",
+        rejectHardlinks: false,
       });
-    }
-  });
+      if (!bundle.ok) {
+        throw new Error(bundle.error);
+      }
+      const plugin = makePlugin(f.p, {
+        ...bundle.manifest,
+        format: "bundle",
+        origin: "bundled",
+        bundleCapabilities: bundle.manifest.capabilities,
+      });
+      register(plugin);
+      const expected = [
+        "code-reviewer",
+        "native",
+        ...(validRoot ? [] : ["nested-agent"]),
+        "nested-helper",
+        ...(validRoot ? ["root-agent"] : []),
+        "special",
+        "test-reviewer",
+        "wrapped-agent",
+        "wrapped-command",
+      ];
+      expect(inspectSkills(plugin).skills).toEqual(expected);
+      expect(
+        loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
+          .filter(
+            ({ skill }) =>
+              skill.filePath.startsWith(f.p + path.sep) ||
+              skill.filePath.startsWith(f.m + path.sep),
+          )
+          .map(({ skill }) => skill.name)
+          .toSorted(),
+      ).toEqual(expected);
+      for (const [name, file] of [
+        ["code-reviewer", "agents/reviewer.md"],
+        ["native", "skills/native/SKILL.md"],
+      ] as const) {
+        const preview = await readPluginSkill(plugin, name);
+        expect(preview.entryPath).toBe(path.basename(file));
+        expect(preview.files.map((entry) => entry.path)).toEqual([path.basename(file)]);
+        expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+          status: "ready",
+          content: await fs.readFile(path.join(f.p, file), "utf8"),
+        });
+      }
+    },
+  );
   it("keeps package targets stable across config changes while publishing live selection", async () => {
     const original = await write(path.join(f.s, "original"));
     f.use();
@@ -438,7 +458,12 @@ describe("resolvePluginSkillRoots", () => {
       );
     }
     register(
-      makePlugin(f.p, { bundleFormat: "claude", format: "bundle", skills: ["agents"] }),
+      makePlugin(f.p, {
+        bundleFormat: "claude",
+        format: "bundle",
+        skills: ["agents"],
+        bundleAgentRoots: ["agents"],
+      }),
       makePlugin(f.o, { id: "other", skills: ["skills/b", "skills/c"] }),
     );
     const entries = loadWorkspaceSkills(f.w, {
