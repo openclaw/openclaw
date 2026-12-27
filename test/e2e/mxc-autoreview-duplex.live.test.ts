@@ -235,7 +235,7 @@ beforeEach(async () => {
 
 async function logCaptureRoots(stage: string) {
   const counts = await inspectFixtureCaptureRoots(state.root).then(
-    ({ counts }) => counts,
+    (observation) => observation.counts,
     () => ({ status: "unavailable" }),
   );
   console.info(`[mxc-autoreview] capture generations ${stage}`, JSON.stringify(counts));
