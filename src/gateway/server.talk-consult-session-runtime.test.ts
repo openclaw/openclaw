@@ -599,6 +599,7 @@ it.each([
   "failed",
   "failed after an update",
   "failed with two questions",
+  "failed after the newest question was cancelled",
 ] as const)(
   "settles a steered follow-up with the outcome of the running task (%s)",
   async (mode) => {
@@ -717,8 +718,16 @@ it.each([
           expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
         );
       }
-      if (mode === "failed with two questions") {
+      const newestCancelled = mode === "failed after the newest question was cancelled";
+      if (mode === "failed with two questions" || newestCancelled) {
         await followUp("printer", "Which printer is online?");
+      }
+      if (newestCancelled) {
+        request?.onEvent?.({
+          direction: "server",
+          type: "tool.call.cancelled",
+          itemId: "printer",
+        });
       }
       const followUps = () => sent().filter(({ callId }) => callId !== "storage");
       expect(followUps()).toEqual([]);
@@ -737,6 +746,7 @@ it.each([
         expect(followUps().map(({ callId, text }) => [callId, text])).toEqual(expected),
       );
       if (failed) {
+        expect(followUps().every(({ continues }) => !continues)).toBe(true);
         const lastCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id !== "storage");
         expect(lastCall?.[2]?.suppressResponse).not.toBe(true);
       }

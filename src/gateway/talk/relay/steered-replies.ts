@@ -85,7 +85,10 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       );
   }
   const settleFollowUps = (result: unknown, spokenResult?: unknown) => {
-    const spokenId = spokenResult === undefined ? undefined : [...followUps].at(-1);
+    const spokenId =
+      spokenResult === undefined
+        ? undefined
+        : [...followUps].findLast((id) => !session.toolCalls.isAgentCompleted(id));
     for (const id of followUps) {
       const pending = session.activeAgentToolCalls.get(id);
       if (pending) {
