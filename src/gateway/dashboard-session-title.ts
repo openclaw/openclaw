@@ -381,16 +381,24 @@ async function generateDashboardSessionTitle(params: {
   if (!title && retryAfter) {
     const remaining =
       deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
-    const reply = retryAfter.then(() => true);
     const ready =
       remaining === undefined
-        ? await racePromiseWithAbortSignal(reply, params.abortSignal, (signal) => signal.reason)
+        ? await racePromiseWithAbortSignal(
+            retryAfter,
+            params.abortSignal,
+            (signal) => signal.reason,
+          ).then(() => true)
         : remaining > 0 &&
-          (await raceWithTimeout(reply, remaining, () => false, {
-            signal: params.abortSignal,
-            onAbort: () => false,
-            ref: false,
-          }));
+          (await raceWithTimeout(
+            retryAfter.then(() => true),
+            remaining,
+            () => false,
+            {
+              signal: params.abortSignal,
+              onAbort: () => false,
+              ref: false,
+            },
+          ));
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
     if (ready) {

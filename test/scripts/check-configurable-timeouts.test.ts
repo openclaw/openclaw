@@ -65,6 +65,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
   );
   write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
+  write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
   write(
     "src/local-options.ts",
@@ -86,6 +87,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/linux/worker.py:1 fixed timeout=3",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
+    "src/conditional.ts:1 fixed timeoutMs: 1400",
+    "src/conditional.ts:1 fixed timeoutMs: 1500",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",

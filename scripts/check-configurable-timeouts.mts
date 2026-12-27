@@ -110,6 +110,18 @@ function fixedTimeouts(source: ts.SourceFile) {
       if (initializer) {
         collectOptions(initializer, keys, seen);
       }
+    } else if (ts.isSatisfiesExpression(node)) {
+      collectOptions(node.expression, keys, seen);
+    } else if (ts.isConditionalExpression(node)) {
+      const left = new Set(keys);
+      const right = new Set(keys);
+      collectOptions(node.whenTrue, left, seen);
+      collectOptions(node.whenFalse, right, seen);
+      for (const key of left) {
+        if (right.has(key)) {
+          keys.add(key);
+        }
+      }
     } else if (ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
