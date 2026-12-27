@@ -1268,8 +1268,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.isError, forKey: .isError)
         if self.isNestedToolActivity {
             try container.encode("openclaw.nested-tool.v1", forKey: .customType)
-        } else if self.role == "custom" {
-            try container.encodeIfPresent(self.customType, forKey: .customType)
+        } else if self.role == "custom", let customType = self.customType,
+                  [
+                      "run-failed-before-reply", "openclaw.project-move", ChatWorkspaceConflict.customType,
+                      ChatTaskNotice.customType,
+                  ].contains(customType)
+        {
+            try container.encode(customType, forKey: .customType)
         }
         if self.isOwnerAborted {
             var abort = container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
