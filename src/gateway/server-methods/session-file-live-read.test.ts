@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
@@ -79,7 +80,7 @@ async function prepareFixture(root: string, sandboxed: boolean) {
   await mockStoppedWorkspaceContainer(projection);
   let paused = false;
   const commands = vi.mocked(engine.execContainer);
-  commands.mockImplementation(async (_engine, args) => {
+  commands.mockImplementation(async (selected, args) => {
     let stdout = "";
     if (args[0] === "pause") {
       paused = true;
@@ -97,7 +98,7 @@ async function prepareFixture(root: string, sandboxed: boolean) {
     } else if (args[0] === "exec" && args.at(-1) === "/proc/self/mountinfo") {
       stdout = "1 1 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /workspace rw - ext4 workspace rw\n";
     } else {
-      throw new Error(`Unexpected container command: ${args.join(" ")}`);
+      return execEmptySandboxContainerInventory(selected, args);
     }
     return { code: 0, stdout, stderr: "" };
   });
