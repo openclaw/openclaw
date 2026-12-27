@@ -45,7 +45,7 @@ type Decision = { recording: Recording; currentModel?: Choice; pending?: boolean
 
 export function recordingDecision(input: {
   present: (row: Choice) => Choice | undefined;
-  nativeOwner?: "native" | "host" | "blocked";
+  native?: "native" | "host" | "blocked";
   waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
@@ -81,7 +81,7 @@ export function recordingDecision(input: {
     defaultModel: primary,
     catalog: facts?.projector.snapshot.entries ?? result.models,
   });
-  const { waiting, operatorModelPolicy: role, nativeOwner } = input;
+  const { waiting, operatorModelPolicy: role, native } = input;
   if (role && waiting?.length) {
     const wildcards = policy.captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
     const keys = [...(visibility.allowAny ? [] : visibility.allowedKeys), ...wildcards];
@@ -90,7 +90,7 @@ export function recordingDecision(input: {
       (ref) => ref && waiting.includes(ref.provider) && visibility.allows(ref) && role.allows(ref),
     );
   }
-  if (!initial || turn?.unsupportedChat || nativeOwner === "blocked") {
+  if (!initial || turn?.unsupportedChat || native === "blocked") {
     return unavailable;
   }
   const locked = session?.modelSelectionLocked;
@@ -132,7 +132,7 @@ export function recordingDecision(input: {
     requested = permitted;
   }
   const worker = cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker";
-  if (nativeOwner === "native") {
+  if (native === "native") {
     const runtime = resolveSessionCatalogRuntime(session);
     const row = turn && findSelectedCatalogEntry({ catalog: catalog.models, ...turn });
     if (!row || !runtime) {

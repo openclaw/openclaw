@@ -157,8 +157,7 @@ describe("operator model discovery at registered reads", () => {
       base.model = { primary: auto ? "example/restricted-model" : "example/primary", fallbacks };
       const aux = source === "alternate" ? "aux/a*" : source === "user" ? "aux/b*" : "aux/a1";
       f.client.connect.caps = ["model-selection-policy"];
-      const allow = ["example/primary", "custom-choice", aux];
-      f.role.modelPolicy = { sourceAgent: "main", allow };
+      f.role.modelPolicy = { allow: ["example/primary", "custom-choice", aux] };
       if (source === "role") {
         const model = { primary: "example/custom", fallbacks: ["example/primary"] };
         expectDefined(f.cfg.agents?.entries, "agents").voice = { model };

@@ -449,8 +449,7 @@ it("retains session pins independently of viewer defaults", async (f) => {
 
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {
   clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
-  const id = "gpt-5.4";
-  const model = { id, name: id, provider: "openai" };
+  const model = { id: "gpt-5.4", name: "gpt-5.4", provider: "openai" };
   f.config.agents = { defaults: { model: "openai/gpt-5.4", models: { "openai/gpt-5.4": {} } } };
   setRuntimeConfigSnapshot(f.config);
   Object.assign(expectDefined(f.snapshot.entries[0], "host"), model);
@@ -485,7 +484,7 @@ it("shares native selection revisions with rows without borrowing host auth", as
     const read = async () => {
       const direct = await f.request({ sessionKey, view: "configured" });
       expectReply(direct, {
-        models: [expect.objectContaining({ id, provider: "openai" })],
+        models: [expect.objectContaining(model)],
         sessionModelRevision: expect.any(String),
       });
       const payload = direct.mock.calls[0]?.[1];
@@ -511,7 +510,8 @@ it("shares native selection revisions with rows without borrowing host auth", as
     let revision = initial.revision;
     for (const next of [
       { model: "native", auth: "host" },
-      { model: "native", auth: "native", modelRef: { provider: "openai", model: id } },
+      { model: "native", auth: "native", modelRef: { provider: "openai", model: "gpt-5.6-luna" } },
+      { model: "native", auth: "native", modelRef: { provider: "openai", model: model.id } },
       { model: "native", auth: "native", modelRef: { provider: "OpenAI", model: "gpt-5.4-codex" } },
       { model: "native", auth: "native", modelRef: { provider: "openai", model: "gpt-5.6-sol" } },
     ] satisfies AgentHarnessSessionRuntimeOwnership[]) {
@@ -524,16 +524,15 @@ it("shares native selection revisions with rows without borrowing host auth", as
           (await prepareChatComposerMetadata(f, { ...chat, turnModel }, vi.fn()))(f.config);
         expect(current.payload).toHaveProperty("models.0.agentRuntime.id", "codex");
         expect(current.payload).not.toHaveProperty("models.0.available");
-        const input: ["text", "image", "audio"] = ["text", "image", "audio"];
-        const route = { ...model, input, provider: "OpenAI", nativeRuntime: "catalog-native" };
+        const media = (): ["text", "image", "audio"] => ["text", "image", "audio"];
+        const route = { ...model, input: media(), nativeRuntime: "catalog-native" };
         const alt = { ...route, [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "B" };
-        f.snapshot.routeVariants.push({ ...route, id: id + "@other" }, alt);
+        f.snapshot.routeVariants.push({ ...route, id: model.id + "@other" }, alt);
         const other = (await preview()).currentModel;
         expect(other?.agentRuntime?.id).toBe("catalog-native");
         expect(other).not.toHaveProperty("input");
-        f.snapshot.routeVariants.push({ ...route, id: "gpt-5.4-codex" });
-        const expected = { ...model, input: ["text", "image", "audio"] };
-        expect((await preview()).currentModel).toMatchObject(expected);
+        f.snapshot.routeVariants.push({ ...route, provider: "OpenAI", id: "gpt-5.4-codex" });
+        expect((await preview()).currentModel).toMatchObject({ ...model, input: media() });
         const unavailable = { currentModel: null, recording: { supported: false } };
         expect(await preview(blocked)).toMatchObject(unavailable);
         f.snapshot.routeVariants.splice(-3);

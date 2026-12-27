@@ -1,6 +1,7 @@
 import type { ChatComposerMetadataResult } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
+import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot as publishedOwner } from "../../agents/prepared-model-catalog.js";
@@ -8,6 +9,7 @@ import * as runtime from "../../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveProviderModelCatalogId as catalogId } from "../../plugins/provider-model-routes.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   prepareOperatorModelPolicyPresentation,
   prepareOperatorModelPresentation,
@@ -69,7 +71,10 @@ export async function prepareSessionModelsList({
           assertCurrent,
         })
       : undefined;
-  const { modelRef: ref, auth } = runtimeOwnership ?? {};
+  const pin = !runtimeOwnership && resolveSessionPinnedHarnessId(scope?.sessionEntry);
+  const api = pin ? getRegisteredAgentHarness(pin)?.harness : undefined;
+  const noHook = !api?.resolveSessionRuntimeOwnership && !api?.resolveSessionRuntimeOwnershipAsync;
+  const { modelRef: ref, auth = noHook ? undefined : "blocked" } = runtimeOwnership ?? {};
   const model = ref && (catalogId({ provider: ref.provider, modelId: ref.model }) ?? ref.model);
   const match = ref && model && findSelectedCatalogEntry({ catalog: result.models, ...ref, model });
   const turnModel = match ? { provider: match.provider, model: match.id } : ref;
@@ -118,13 +123,13 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const allowed = ref && presentation?.modelPolicy?.allows(ref) !== false;
+      const valid = ref && presentation?.modelPolicy?.allows(ref) !== false;
       const { recording, ...selection } = recordingDecision({
         present: (m) => {
           const rows = projectSessionModelCatalog(scope ?? { agentId }, [m], currentConfig, owner);
           return (policy ? policy.catalog({ models: rows }).models : rows)[0];
         },
-        nativeOwner: owner && (allowed && !scope?.turnModel?.unsupportedChat ? auth : "blocked"),
+        native: valid && !scope?.turnModel?.unsupportedChat ? auth : auth && "blocked",
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
