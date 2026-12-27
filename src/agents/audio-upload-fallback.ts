@@ -8,12 +8,15 @@ import {
   type MediaFact,
 } from "../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
-import { audioUploadText } from "./embedded-agent-runner/run/images.media-refs.js";
+import {
+  audioUploadText,
+  resolveMediaFactLocalRef,
+} from "./embedded-agent-runner/run/images.media-refs.js";
 import type { AgentMessage } from "./runtime/index.js";
 
 const transcribedTurns = new WeakMap<
   UserTurnTranscriptRecorder,
-  { urls: (string | undefined)[]; transcripts: ReadonlyMap<string, string> }
+  { identities: (string | undefined)[]; transcripts: ReadonlyMap<string, string> }
 >();
 
 type UploadContext = {
@@ -41,10 +44,11 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   }
   const turn = scope.userTurnTranscriptRecorder;
   const prepared = turn && transcribedTurns.get(turn);
+  const identities = uploads.map((file) => resolveMediaFactLocalRef(file)?.raw);
   if (
     prepared &&
-    prepared.urls.length === uploads.length &&
-    uploads.every((file, index) => file.url === prepared.urls[index])
+    prepared.identities.length === identities.length &&
+    identities.every((identity, index) => identity === prepared.identities[index])
   ) {
     signal?.throwIfAborted();
     assertCurrent();
@@ -77,18 +81,18 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   }
   const transcripts = new Map<string, string>();
   for (const output of ctx.MediaUnderstanding ?? []) {
-    const file = ctx.media?.[output.attachmentIndex];
+    const identity = identities[output.attachmentIndex];
     if (
       output.kind === "audio.transcription" &&
-      file?.transcribed &&
-      file.url &&
+      ctx.media?.[output.attachmentIndex]?.transcribed &&
+      identity &&
       output.text.trim()
     ) {
-      transcripts.set(file.url, output.text);
+      transcripts.set(identity, output.text);
     }
   }
   if (turn && transcripts.size) {
-    transcribedTurns.set(turn, { urls: uploads.map((file) => file.url), transcripts });
+    transcribedTurns.set(turn, { identities, transcripts });
   }
   return transcripts;
 }

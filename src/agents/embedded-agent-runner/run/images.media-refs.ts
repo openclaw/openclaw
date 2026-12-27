@@ -70,15 +70,19 @@ export function audioUploadText(
   transcripts?: ReadonlyMap<string, string>,
 ): string | undefined {
   const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
-  if (!ref || ref.type !== "media-uri") {
+  if (!ref) {
     return undefined;
   }
   const transcript = transcripts?.get(ref.raw);
-  return transcript
-    ? formatAudioTranscriptForAgent(transcript)
-    : buildInboundMediaNoteProjection({
+  if (transcript) {
+    return formatAudioTranscriptForAgent(transcript);
+  }
+  // Only a managed media URI may be named to the model; a local path must stay private.
+  return ref.type === "media-uri"
+    ? buildInboundMediaNoteProjection({
         media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
-      }).text;
+      }).text
+    : "(audio omitted: uploaded audio unavailable)";
 }
 
 export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {

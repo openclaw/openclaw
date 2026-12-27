@@ -626,8 +626,13 @@ async function materializeAudioFact(
     }
     return unsupportedAudio;
   }
+  // On opted-in routes an upload that cannot be sent keeps its notice and the reply proceeds.
+  const uploadNotice = options.supportsOgg ? audioUploadText(fact) : undefined;
   if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
     if (current) {
+      if (uploadNotice) {
+        return { type: "text", text: uploadNotice };
+      }
       throw new Error(
         "The recordings exceed the audio input limit. Send fewer recordings together.",
       );
@@ -651,6 +656,9 @@ async function materializeAudioFact(
     !(isNativeAudioMime(mimeType) || (options.supportsOgg && mimeType === "audio/ogg"))
   ) {
     if (current) {
+      if (uploadNotice) {
+        return { type: "text", text: uploadNotice };
+      }
       throw new Error(
         fact.audioUpload
           ? "This upload is unavailable. Attach the original audio file again."

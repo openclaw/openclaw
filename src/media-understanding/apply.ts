@@ -1,7 +1,9 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
+import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import {
   applyAttachmentMarkerBudget,
   type AttachmentContextBlock,
@@ -21,7 +23,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { normalizeMediaFacts } from "../media/media-facts.js";
+import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
 import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { selectAttachments } from "./attachments.select.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
@@ -48,6 +50,43 @@ const EMPTY_VOICE_NOTE_PLACEHOLDER =
   "[Voice note could not be transcribed because the audio attachment was too small]";
 
 const SELF_SERVE_CONTEXT_FIELDS = ["Body", "BodyForAgent", "agentText"] as const;
+
+/**
+ * The runner caps the native audio of one turn. A batch known to exceed it stays on transcription;
+ * a size that cannot be read here is left to the runner.
+ */
+async function fitsNativeAudioLimit(
+  media: readonly MediaFact[],
+  params: Parameters<typeof createScopedMediaAttachmentCache>[1],
+): Promise<boolean> {
+  const clips = media.flatMap((fact, index) => (fact.nativeAudio ? [index] : []));
+  const cache = createScopedMediaAttachmentCache(
+    normalizeMediaAttachments({
+      media: media.map((fact) => ({ ...fact, nativeAudio: undefined })),
+    }),
+    params,
+  );
+  let remaining = MAX_AUDIO_BYTES;
+  try {
+    for (const attachmentIndex of clips) {
+      try {
+        const clip = await cache.getBuffer({
+          attachmentIndex,
+          maxBytes: remaining,
+          timeoutMs: 30_000,
+        });
+        remaining -= clip.size;
+      } catch (error) {
+        if (isMediaUnderstandingSkipError(error) && error.reason === "maxBytes") {
+          return false;
+        }
+      }
+    }
+    return true;
+  } finally {
+    await cache.cleanup();
+  }
+}
 
 export async function applyMediaUnderstanding(params: {
   ctx: MsgContext;
@@ -117,7 +156,7 @@ export async function applyMediaUnderstanding(params: {
         providerRegistry: providerRegistry(),
       }).length === 0)
   ) {
-    ctx.media = media.map((fact) =>
+    const native = media.map((fact) =>
       (fact.path || fact.url?.startsWith("media://inbound/")) &&
       !fact.nativeAudio &&
       !fact.source &&
@@ -127,6 +166,9 @@ export async function applyMediaUnderstanding(params: {
         ? { ...fact, nativeAudio: true as const, audioUpload: true as const }
         : fact,
     );
+    if (await fitsNativeAudioLimit(native, params)) {
+      ctx.media = native;
+    }
   }
   const attachments = normalizeMediaAttachments(ctx);
   const cache = createScopedMediaAttachmentCache(attachments, params);

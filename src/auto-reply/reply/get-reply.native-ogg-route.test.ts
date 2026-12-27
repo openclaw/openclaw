@@ -111,14 +111,23 @@ type Case = {
     | "locked-turn";
   file?: "note.ogg" | "note.wav";
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
+  caption?: string;
+  /** Byte size of each uploaded clip. */
+  sizes?: number[];
 };
 
 /** Returns what command and directive handling sees for one inbound upload. */
-async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio }: Case) {
+async function atDirectiveEntry(testCase: Case) {
+  const { initial, reply, via, file = "note.ogg", audio, caption = "", sizes = [4096] } = testCase;
   return await withOpenClawTestState({ label: "native-ogg-route" }, async (state) => {
-    const path = `${state.root}/${file}`;
     const { writeFile } = await import("node:fs/promises");
-    await writeFile(path, Buffer.alloc(4096, 1));
+    const paths = await Promise.all(
+      sizes.map(async (size, index) => {
+        const path = `${state.root}/${index}-${file}`;
+        await writeFile(path, Buffer.alloc(size, 1));
+        return path;
+      }),
+    );
     vi.mocked(resolveDefaultModel).mockReturnValue({
       defaultProvider: initial.provider,
       defaultModel: initial.model,
@@ -185,11 +194,14 @@ async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio 
       storePath,
     });
     const ctx = buildGetReplyCtx({
-      Body: "",
-      BodyForAgent: "",
-      RawBody: "",
-      CommandBody: "",
-      media: [{ path, contentType: file.endsWith(".ogg") ? "audio/ogg" : "audio/wav" }],
+      Body: caption,
+      BodyForAgent: caption,
+      RawBody: caption,
+      CommandBody: caption,
+      media: paths.map((path) => ({
+        path,
+        contentType: file.endsWith(".ogg") ? "audio/ogg" : "audio/wav",
+      })),
     });
     mocks.initSessionState.mockImplementation(async () => ({
       ...createGetReplySessionState(),
@@ -289,4 +301,22 @@ describe("Ogg upload with a model chosen outside channel and session overrides",
   ])("$via: $initial.provider to $reply.provider", async ({ expected, ...input }) => {
     expect(await atDirectiveEntry(input)).toEqual(expected);
   });
+});
+
+const MiB = 1024 * 1024;
+
+it.each([
+  { name: "one 17 MiB clip", sizes: [17 * MiB], native: false },
+  { name: "two 9 MiB clips", sizes: [9 * MiB, 9 * MiB], native: false },
+  { name: "two small clips", sizes: [4096, 4096], native: true },
+])("keeps $name with a caption within the native audio limit", async ({ sizes, native }) => {
+  const seen = await atDirectiveEntry({
+    initial: oggRoute,
+    reply: oggRoute,
+    via: "default",
+    caption: "look",
+    sizes,
+  });
+  expect(seen).toMatchObject({ command: "look", native });
+  expect(seen.sttCalls > 0).toBe(!native);
 });
