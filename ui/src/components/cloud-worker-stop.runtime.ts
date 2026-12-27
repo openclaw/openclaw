@@ -6,6 +6,7 @@ import {
   pauseSessionPlacementRecovery,
   readSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
+import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 
 registerSessionOrganizationEnglish();
 
@@ -27,4 +28,11 @@ export async function requestCloudWorkerStop(
     },
     { timeoutMs: null },
   );
+}
+
+export function stopCloudWorkerMessage(action: CloudWorkerStopAction): string {
+  const description = t(`${action.copyKey}Description`);
+  return action.discardsUnsaved
+    ? `${description} ${t("sessionsView.stopDiscardsUnsaved")}`
+    : description;
 }

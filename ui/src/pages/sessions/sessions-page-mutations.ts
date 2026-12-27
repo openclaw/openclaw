@@ -1,7 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  requestCloudWorkerStop,
+  stopCloudWorkerMessage,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import {
   isSameCloudWorkerStopTarget,
   resolveCloudWorkerStopAction,
@@ -376,7 +379,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       !scope ||
       !(await confirmMutation({
         title: t(`${stopAction.copyKey}Confirm`, { session }),
-        message: t(`${stopAction.copyKey}Description`),
+        message: stopCloudWorkerMessage(stopAction),
         details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,

@@ -206,9 +206,11 @@ describe("chat pane worker stop", () => {
     expect(stop?.textContent?.trim()).toBe("Stop session on device…");
     stop?.click();
     const actions = await waitForConfirmDialogActions();
-    expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "This session stops working on this device. Unsaved files are discarded.",
+    const message = document.querySelector("openclaw-modal-dialog")?.textContent;
+    expect(message).toContain(
+      "This session stops working on this device after saving workspace changes. Other sessions on the device keep running.",
     );
+    expect(message).not.toContain("Unsaved files are discarded");
     expect(actions.querySelector(".btn.danger [aria-hidden=false]")?.textContent?.trim()).toBe(
       "Stop",
     );
@@ -267,7 +269,9 @@ describe("chat pane worker stop", () => {
 
       expect(actionText).toContain("Stop");
       expect(confirmation).toContain("Stop this session on the device?");
-      expect(confirmation).toContain("Other sessions on the device keep running.");
+      expect(confirmation).toContain(
+        "Other sessions on the device keep running. Unsaved files are discarded if saving fails.",
+      );
       expect(pausesBeforeConfirmation).toBe(0);
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",

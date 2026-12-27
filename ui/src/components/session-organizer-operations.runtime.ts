@@ -22,7 +22,7 @@ import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
-import { requestCloudWorkerStop } from "./cloud-worker-stop.runtime.ts";
+import { requestCloudWorkerStop, stopCloudWorkerMessage } from "./cloud-worker-stop.runtime.ts";
 import { isSameCloudWorkerStopTarget } from "./cloud-worker-stop.ts";
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
@@ -522,7 +522,7 @@ export async function stopCloudWorker(
   }
   const confirmed = await showConfirmDialog({
     title: t(`${stopAction.copyKey}Confirm`, { session: session.label }),
-    message: t(`${stopAction.copyKey}Description`),
+    message: stopCloudWorkerMessage(stopAction),
     details: t("sessionsView.stopCloudWorkerTarget", { session: session.label }),
     confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
     danger: true,

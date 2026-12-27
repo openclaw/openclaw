@@ -74,9 +74,9 @@ export async function reclaimChatPanePlacement(params: {
   const agentId = resolveUiSessionRowAgentId(params.row, params.fallbackAgentId);
   await showSessionWorkerStopDialog({
     title: t(`sessionsView.workerStop${copyKind}Title`),
-    description: t(`sessionsView.workerStop${copyKind}Description`, {
+    description: `${t(`sessionsView.workerStop${copyKind}Description`, {
       device: params.machineName || t("sessionsView.workerStopDeviceFallback"),
-    }),
+    })}${resolveCloudWorkerStopAction(placement)?.discardsUnsaved ? ` ${t("sessionsView.stopDiscardsUnsaved")}` : ""}`,
     confirm: async () => {
       if (!params.isCurrent()) {
         params.publishError(t("sessionsView.actionUnavailable"));
