@@ -1504,7 +1504,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  onAttempt: (sentThroughEntryId: string | undefined) => void,
+  onAttempt: (throughEntryId: string, sent: boolean) => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1535,6 +1535,7 @@ async function writeEarlySummary(
       return held.notesDue === true;
     }
   }
+  onAttempt(source.entryId, false);
   using preparation = state.held.prepare(key, target, source.storePath);
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   if (!fork) {
@@ -1554,7 +1555,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onAttempt: (sent) => onAttempt(sent ? source.entryId : undefined),
+    onAttempt: (sent) => onAttempt(source.entryId, sent),
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1680,6 +1681,7 @@ export async function startEarlySummary(
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
   const idleSummary = state.idleSummaries.get(key);
+  let throughEntryId = idleSummary?.sent?.throughEntryId;
   const done = runWithGatewayIndependentRootWorkAdmission(
     async () => {
       const source = { ...candidate, dueAtMs: 0 };
@@ -1692,9 +1694,10 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, (throughEntryId) =>
-            trackSummaryRequest(early, throughEntryId),
-          )
+        ? await writeEarlySummary(cfg, source, latest, work, (entryId, sent) => {
+            throughEntryId = entryId;
+            trackSummaryRequest(early, sent ? entryId : undefined);
+          })
         : false;
     },
     "early-compaction-summary",
@@ -1716,8 +1719,22 @@ export async function startEarlySummary(
     cancel: () => cancelled.abort(),
     cancelIfReplaced: () => {
       void readCandidateSession({ ...candidate, dueAtMs: 0 }, work)
-        .then((current) => {
-          if (current?.entry.lifecycleRevision !== session.entry.lifecycleRevision) {
+        .then(async (current) => {
+          const manager =
+            current &&
+            (await SessionManager.openModelContextAsync(current.target, {
+              signal: work,
+              limits: TRANSCRIPT_LIMITS,
+            }));
+          const branch = manager?.getBranch() ?? [];
+          const covered = branch.findIndex(({ id }) => id === throughEntryId);
+          if (
+            throughEntryId &&
+            (covered < 0 ||
+              branch
+                .slice(covered + 1)
+                .some(({ type }) => type === "reset" || type === "compaction"))
+          ) {
             cancelled.abort();
             idleSummary?.cancel();
           }
@@ -1728,7 +1745,7 @@ export async function startEarlySummary(
   };
   if (idleSummary) {
     idleSummary.early = early;
-    trackSummaryRequest(early, idleSummary.sent?.throughEntryId);
+    trackSummaryRequest(early, throughEntryId);
   }
   state.early.set(key, early);
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
