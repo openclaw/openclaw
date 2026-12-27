@@ -122,6 +122,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request(Object.fromEntries(Object.entries({ timeoutMs: 3600, headers }).filter(([,value]) => value !== undefined && value !== null)));",
     ].join("\n"),
   );
+  write(
+    "src/tuples.ts",
+    [
+      'request(Object.fromEntries([...Object.entries({ timeoutMs: 3700 }), ["headers", headers]]));',
+      'request(Object.fromEntries([...Object.entries({ timeoutMs: 3800 }), ["timeoutMs", configured]]));',
+      'request(Object.fromEntries([["timeoutMs", 3900]]));',
+    ].join("\n"),
+  );
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -199,5 +207,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/sdk.ts:1 fixed timeout: 30000",
     "src/serialized.ts:1 fixed timeout: 5000",
     "src/spread.ts:1 fixed timeoutMs: 5000",
+    "src/tuples.ts:1 fixed timeoutMs: 3700",
+    "src/tuples.ts:3 fixed timeoutMs: 3900",
   ]);
 });

@@ -236,6 +236,24 @@ function fixedTimeouts(source: ts.SourceFile) {
           keys.add(key);
         }
       }
+    } else if (entries && ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements.toReversed()) {
+        if (ts.isSpreadElement(element)) {
+          collectOptions(element.expression, keys, seen, properties, include, true);
+          continue;
+        }
+        const pair = unwrapExpression(element);
+        const key = ts.isArrayLiteralExpression(pair) ? pair.elements[0] : undefined;
+        if (
+          key &&
+          ts.isStringLiteral(key) &&
+          !keys.has(key.text) &&
+          (!include || include(key.text))
+        ) {
+          keys.add(key.text);
+          properties.add(pair);
+        }
+      }
     } else if (!entries && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
@@ -288,15 +306,25 @@ function fixedTimeouts(source: ts.SourceFile) {
     }
   }
   function visit(node: ts.Node) {
-    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+    if (
+      ts.isPropertyAssignment(node) ||
+      ts.isShorthandPropertyAssignment(node) ||
+      ts.isArrayLiteralExpression(node)
+    ) {
       const advisory = !requestProperties.has(node);
       if (advisory && !otherProperties.has(node)) {
         node.forEachChild(visit);
         return;
       }
-      const name = getPropertyNameText(node.name);
+      const name = ts.isArrayLiteralExpression(node)
+        ? node.elements[0] && ts.isStringLiteral(node.elements[0])
+          ? node.elements[0].text
+          : undefined
+        : getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
-        if (ts.isPropertyAssignment(node)) {
+        if (ts.isArrayLiteralExpression(node)) {
+          check(name, node.elements[1], advisory);
+        } else if (ts.isPropertyAssignment(node)) {
           check(name, node.initializer, advisory);
         } else if (ts.isIdentifier(node.name)) {
           check(name, node.name, advisory);
