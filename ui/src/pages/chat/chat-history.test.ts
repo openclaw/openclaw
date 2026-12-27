@@ -16,6 +16,7 @@ import {
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { chatHistoryRequests, resetChatHistoryProjection } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory as emptyActiveHistory,
@@ -121,6 +122,64 @@ it("preserves prepared quiet activity through older pages", async () => {
     expected,
   );
   expect(result).not.toHaveProperty("activity");
+});
+
+it("rejects a late bundled transcript after the next account has loaded on the same client", async () => {
+  const state = createState({ messages: [] });
+  let account = "account-a";
+  Object.defineProperty(state.client!, "recoveryScope", { get: () => account });
+  type Subscription = Awaited<ReturnType<typeof state.sessions.subscribeMessages>>;
+  const held = createDeferred<Subscription>();
+  const receipt = (sessionId: string, text: string): Subscription => ({
+    key: state.sessionKey,
+    agentId: null,
+    initialHistory: {
+      ok: true,
+      payload: {
+        sessionId,
+        messages: [historyMessage("assistant", sessionId, 1, text)],
+        hasMore: false,
+      },
+    },
+  });
+  const retired = receipt("session-a", "Old account");
+  const current = receipt("session-b", "Current account");
+  const subscribe = vi
+    .spyOn(state.sessions, "subscribeMessages")
+    .mockReturnValueOnce(held.promise)
+    .mockResolvedValueOnce(current);
+  const release = vi.spyOn(state.sessions, "unsubscribeMessages").mockResolvedValue(undefined);
+  const fallback = vi.spyOn(state.client!, "request");
+  const load = () => loadChatHistory(state, { startup: true, deferBranches: true });
+  const oldAdmission = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+  const oldHistory = load();
+  expect(subscribe).toHaveBeenCalledOnce();
+
+  account = "account-b";
+  state.connectionEpoch += 1;
+  resetChatHistoryProjection(state);
+  const admission = syncSelectedSessionMessageSubscription(state, {
+    force: true,
+    initialHistory: true,
+  });
+  const opening = load();
+  expect(await admission).toBe(true);
+  await opening;
+  const expected = [historyMessage("assistant", "session-b", 1, "Current account")];
+  expect(state.chatMessages).toEqual(expected);
+  state.chatMessage = "Current draft";
+
+  held.resolve(retired);
+  expect(await oldAdmission).toBe(false);
+  await oldHistory;
+  expect(release).toHaveBeenCalledOnce();
+  expect(release.mock.calls[0]?.[0]).toBe(retired);
+  expect(state.chatSessionMessageSubscription).toBe(current);
+  expect(state.chatMessages).toEqual(expected);
+  expect(state.currentSessionId).toBe("session-b");
+  expect(state.chatMessage).toBe("Current draft");
+  expect(chatHistoryRequests(state).initialHistory).toBeUndefined();
+  expect(fallback).not.toHaveBeenCalled();
 });
 
 it.each([100, 101, 107])(

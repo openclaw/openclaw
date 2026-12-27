@@ -394,9 +394,38 @@ describe("warm boot profile validation", () => {
     expect(retireClient).not.toHaveBeenCalled();
   });
 
-  it("does not retire the live client when a profile changes within the same scope", () => {
+  it.each([false, true])(
+    "keeps the replacement cache when a legacy profile is rejected (delayed: %s)",
+    (delayed) => {
+      window.history.replaceState({}, "", "/chat");
+      const { scope } = seedBootRecord({ profileId: "legacy-profile" });
+      const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+      let profile = delayed ? undefined : { id: "current-profile" };
+      const publish = captureGatewayConnection(() => ({
+        hello: {
+          type: "hello-ok",
+          protocol: 1,
+          auth: { method: "token", recoveryScope: "current-account" },
+        },
+        selfUser: profile,
+      }));
+      const runtime = bootstrapApplication();
+      expect(runtime.warmBoot).toBe(true);
+      publish("connected");
+      if (delayed) {
+        profile = { id: "current-profile" };
+        publish("connected");
+      }
+      expect(runtime.warmBoot).toBe(false);
+      expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
+      expect(clearSnapshots).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the live client and a peer’s new profile when the recovery scope stays the same", () => {
     window.history.replaceState({}, "", "/chat");
-    const { scope } = seedBootRecord({ recoveryScope: "shared-scope", profileId: "profile-a" });
+    const record = seedBootRecord({ recoveryScope: "shared-scope", profileId: "profile-a" });
+    const { scope } = record;
     const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
     const client = createRecoveryTestClient();
     const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
@@ -414,8 +443,11 @@ describe("warm boot profile validation", () => {
     publish("connected");
     publish("reconnecting");
     profile = "profile-b";
+    const peer = JSON.stringify({ ...record, profileId: profile });
+    localStorage.setItem(BOOT_RECORD_PREFIX + scope, peer);
     publish("connected");
     publish("connected");
+    expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBe(peer);
     expect(clearSnapshots).toHaveBeenCalledTimes(1);
     expect(clearSnapshots).toHaveBeenCalledWith(
       `scope:${JSON.stringify([scope, "shared-scope"])}\u0000`,

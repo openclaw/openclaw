@@ -13,7 +13,7 @@ import {
 } from "./boot-record.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { clearWarmBootState } from "./warm-boot-retirement.ts";
+import { clearWarmBootSnapshots, clearWarmBootState } from "./warm-boot-retirement.ts";
 
 export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
@@ -23,7 +23,8 @@ export function subscribeWarmBootConnection(
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = Boolean(record);
   let confirmedProfileId = record?.profileId;
-  let retainedScope = record?.recoveryScope;
+  let profileScope = record?.recoveryScope;
+  let retainedScope = profileScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   let retiringOwner: typeof admittedOwner;
   const stopRetirement = subscribeBootRecordChanges(
@@ -80,6 +81,7 @@ export function subscribeWarmBootConnection(
       connectionRevision = gateway.connectionRevision;
       pendingBoot = false;
       confirmedProfileId = undefined;
+      profileScope = undefined;
       retainedScope = undefined;
       admittedOwner = undefined;
     }
@@ -104,25 +106,33 @@ export function subscribeWarmBootConnection(
       confirmedProfileId !== undefined &&
       profileId !== undefined &&
       confirmedProfileId !== profileId;
+    const previousScope = scopeMismatch ? retainedScope : profileScope;
     pendingBoot = false;
+    retainedScope = liveScope;
     if (scopeMismatch || profileId !== undefined) {
       confirmedProfileId = profileId;
+      profileScope = liveScope;
     }
     if (profileMismatch || scopeMismatch) {
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-      retiringOwner = retainedScope ? { recoveryScope: retainedScope } : admittedOwner;
-      if (retiringOwner) {
-        void clearWarmBootState(scope, retiringOwner);
-        if (admittedOwner && !sameBootRecordOwner(admittedOwner, retiringOwner)) {
-          retiringOwner = admittedOwner;
-          clearBootRecords(scope, retiringOwner);
+      if (previousScope) {
+        const previous = { recoveryScope: previousScope };
+        if (scopeMismatch) {
+          retiringOwner = previous;
+          void clearWarmBootState(scope, previous);
+        } else {
+          retirePendingBootRecord(scope, previous);
+          void clearWarmBootSnapshots(scope, previousScope);
         }
-        retiringOwner = undefined;
       }
+      if (admittedOwner && !admittedOwner.recoveryScope) {
+        retiringOwner = admittedOwner;
+        clearBootRecords(scope, admittedOwner);
+      }
+      retiringOwner = undefined;
       admittedOwner = undefined;
     }
-    retainedScope = liveScope;
   });
   return () => {
     stopRetirement();
