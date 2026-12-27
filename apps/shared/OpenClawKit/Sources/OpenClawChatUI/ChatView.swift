@@ -1851,7 +1851,7 @@ extension OpenClawChatView {
         guard let presenter = self.toastPresenter,
               let text = chatErrorToastText(errorText, transcriptHasContent: transcriptHasContent)
         else { return }
-        presenter.post(.failure(text))
+        presenter.post(.failure(text, retry: self.viewModel.catchUpRetry(for: errorText)))
         // Cleared so the same failure posts again next time.
         self.viewModel.errorText = nil
     }
