@@ -102,8 +102,8 @@ If a browser loses its saved keys, open the claw's address in it, choose
 **Use your recovery kit**, and sign in:
 
 - The browser keeps its name and its place under **Your devices**.
-- Its old keys and any replies in progress stop. Its background work, schedules and
-  saved publishing continue.
+- Its old keys, any replies in progress and the subagents they started stop. Its other
+  background work, schedules and saved publishing continue.
 - If you cleared its website data, it's added as a new device instead. Remove the old one.
   At your device limit, remove it first.
 
