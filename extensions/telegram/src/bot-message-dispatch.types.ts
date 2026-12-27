@@ -28,6 +28,7 @@ import type {
   LaneName,
   LaneTextDeliverer,
 } from "./lane-delivery-text-deliverer.js";
+import type { WithheldAnswer } from "./model-reasoning-compat.js";
 import type { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
 
 export type DispatchTelegramMessageParams = {
@@ -192,4 +193,5 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
      * this turn but select their own models, so none may set another's flag.
      */
     emitsReasoningInContentBySession?: Map<string, boolean>;
+    withheldAnswerBySession?: Map<string, WithheldAnswer>;
   };

@@ -51,6 +51,7 @@ import { buildTypingThreadParams } from "./bot/helpers.js";
 import { TELEGRAM_CHAT_ACTION_INTERVAL_MS } from "./chat-action-timing.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 import {
+  clearWithheldAnswer,
   resolveEmitsReasoningInContent,
   setTurnEmitsReasoningInContent,
   turnEmitsReasoningInContent,
@@ -370,7 +371,12 @@ function createTelegramDispatchReplyOptions(
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,
     reasoningPayloadsEnabled: turn.durableReasoningPayloadsEnabled,
-    onToolStart: (payload) => enqueueDraftEvent(turn, () => handleToolStart(turn, payload)),
+    onToolStart: (payload) =>
+      enqueueDraftEvent(turn, () => {
+        // Held-back text before a tool call is not the answer to buttons that come after it.
+        clearWithheldAnswer(turn);
+        return handleToolStart(turn, payload);
+      }),
     onItemEvent: (payload) => handleItemEvent(turn, payload),
     onPlanUpdate: turn.answerLane.stream
       ? (payload) => enqueueDraftEvent(turn, () => handlePlanUpdate(turn, payload))

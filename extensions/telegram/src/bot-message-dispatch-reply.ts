@@ -73,7 +73,9 @@ import {
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { applyTextToPayload, markTelegramDroppedControlFallback } from "./interactive-fallback.js";
 import {
+  recordWithheldAnswer,
   stripFlaggedModelReasoning,
+  takeWithheldAnswer,
   turnEmitsReasoningInContent,
 } from "./model-reasoning-compat.js";
 import { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
@@ -311,11 +313,20 @@ async function deliverReplyWithNormalization(
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
     );
   }
+  // Any answer final ends the held-back text, so a later final cannot repeat it.
+  const withheldAnswer =
+    info.kind === "final" &&
+    payload.isError !== true &&
+    payload.isReasoning !== true &&
+    payload.isStatusNotice !== true
+      ? takeWithheldAnswer(turn)
+      : undefined;
   if (
     info.kind === "final" &&
-    !turn.previewLifecycle.finalDelivered &&
-    !turn.answerLane.finalized &&
-    !turn.activeAnswerDraftIsToolProgressOnly &&
+    (withheldAnswer !== undefined ||
+      (!turn.previewLifecycle.finalDelivered &&
+        !turn.answerLane.finalized &&
+        !turn.activeAnswerDraftIsToolProgressOnly)) &&
     (!payload.text?.trim() || payload.presentationTextMode === "fallback") &&
     !(payload.interactive || payload.presentation?.title) &&
     (payload.presentation?.blocks ?? []).every(isMessagePresentationInteractiveBlock) &&
@@ -323,10 +334,14 @@ async function deliverReplyWithNormalization(
     resolvePayloadTelegramControls(turn, payload).buttons
   ) {
     await turn.answerLane.stream?.flush();
-    const text =
+    let text =
       turn.streamMode === "progress" || turn.answerLane.stream?.messageId() === undefined
         ? turn.activeAnswerBlockDelivery?.text
         : turn.answerLane.lastPartialText;
+    if (withheldAnswer !== undefined) {
+      heading = info.participant && formatTelegramGroupThreadReply("", info.participant);
+      text = `${heading ?? ""}${withheldAnswer}`;
+    }
     if (text) {
       payload = copyReplyPayloadMetadata(payload, {
         ...payload,
@@ -363,6 +378,18 @@ async function deliverReplyWithNormalization(
     effectivePayload.channelData?.askUser === undefined &&
     effectivePayload.interactive === undefined
   ) {
+    if (
+      info.kind === "block" &&
+      controls.buttons === undefined &&
+      payload.isReasoning !== true &&
+      payload.isStatusNotice !== true &&
+      payload.isCompactionNotice !== true &&
+      payload.presentation === undefined &&
+      payload.channelData?.execApproval === undefined
+    ) {
+      // The block's text stays hidden below, but a final with only buttons needs it.
+      recordWithheldAnswer(turn, incomingPayload, "block", info.assistantMessageIndex);
+    }
     ({ payload: effectivePayload, strippedFinalToEmpty } = stripFlaggedModelReasoning(
       effectivePayload,
       info.kind,

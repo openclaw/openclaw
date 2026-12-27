@@ -7,6 +7,7 @@ import {
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadTtsSupplement,
+  stripReplyPayloadResponsePrefix,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
@@ -38,9 +39,18 @@ export function resolveEmitsReasoningInContent(
   return row?.compat?.emitsReasoningInContent === true;
 }
 
+/** A flagged model's text that was held back, in case the final brings only controls. */
+export type WithheldAnswer = {
+  text: string;
+  responsePrefix: string;
+  source: "partial" | "block";
+  assistantMessageIndex: number | undefined;
+};
+
 type ReasoningCompatTurn = {
   emitsReasoningInContent: boolean;
   emitsReasoningInContentBySession?: Map<string, boolean>;
+  withheldAnswerBySession?: Map<string, WithheldAnswer>;
 };
 
 /**
@@ -49,6 +59,7 @@ type ReasoningCompatTurn = {
  * session; the model selection callback and its deliveries run in that session.
  */
 export function setTurnEmitsReasoningInContent(turn: ReasoningCompatTurn, value: boolean): void {
+  clearWithheldAnswer(turn);
   const sessionKey = getGroupThreadDeliverySession()?.sessionKey;
   if (sessionKey === undefined) {
     turn.emitsReasoningInContent = value;
@@ -63,6 +74,61 @@ export function turnEmitsReasoningInContent(turn: ReasoningCompatTurn): boolean 
   const scoped =
     sessionKey === undefined ? undefined : turn.emitsReasoningInContentBySession?.get(sessionKey);
   return scoped ?? turn.emitsReasoningInContent;
+}
+
+const withheldAnswerKey = () => getGroupThreadDeliverySession()?.sessionKey ?? "";
+
+/**
+ * Keeps the text the preview and block gates hold back. A partial carries its whole
+ * message, so it wins over blocks; blocks of one message add up, as tags can span them.
+ */
+export function recordWithheldAnswer(
+  turn: ReasoningCompatTurn,
+  payload: ReplyPayload,
+  source: WithheldAnswer["source"],
+  assistantMessageIndex?: number,
+): void {
+  if (!payload.text) {
+    return;
+  }
+  const answers = (turn.withheldAnswerBySession ??= new Map());
+  const key = withheldAnswerKey();
+  const previous = answers.get(key);
+  if (source === "block" && previous?.source === "partial") {
+    return;
+  }
+  const text = stripReplyPayloadResponsePrefix(payload, payload.text);
+  const responsePrefix = payload.text.slice(0, payload.text.length - text.length);
+  const delta = payload.textMode === "delta";
+  if (
+    source === "block" &&
+    previous &&
+    previous.assistantMessageIndex === assistantMessageIndex &&
+    (delta || assistantMessageIndex !== undefined)
+  ) {
+    previous.text += delta ? text : `\n${text}`;
+    return;
+  }
+  answers.set(key, { text, responsePrefix, source, assistantMessageIndex });
+}
+
+export function clearWithheldAnswer(turn: ReasoningCompatTurn): void {
+  turn.withheldAnswerBySession?.delete(withheldAnswerKey());
+}
+
+/** Returns the held-back answer once, without its tagged reasoning, closed or not. */
+export function takeWithheldAnswer(turn: ReasoningCompatTurn): string | undefined {
+  const withheld = turn.withheldAnswerBySession?.get(withheldAnswerKey());
+  clearWithheldAnswer(turn);
+  if (!withheld) {
+    return undefined;
+  }
+  const text = stripReasoningTagsFromText(withheld.text, {
+    mode: "strict",
+    trim: "both",
+    recoverUnclosed: false,
+  }).trim();
+  return text ? `${withheld.responsePrefix}${text}` : undefined;
 }
 
 /** Core attaches automatic speech only to payloads without other media, so this leaves the text. */
@@ -99,8 +165,8 @@ function hasModelCaptionedAttachment(payload: ReplyPayload): boolean {
  * or a final's speech of earlier blocks, can read reasoning aloud.
  *
  * `heading` is presentation Telegram put before the model's text (a group-thread
- * participant's name). It is kept as is and never counts as model text, so a final
- * that held only reasoning still reports empty instead of sending the name alone.
+ * participant's name). It and a configured response prefix never count as model text,
+ * so a final that held only reasoning still reports empty instead of sending them alone.
  */
 export function stripFlaggedModelReasoning(
   payload: ReplyPayload,
@@ -110,7 +176,11 @@ export function stripFlaggedModelReasoning(
   let next = payload;
   let reasoningStripped = false;
   const prefix = heading && next.text?.startsWith(heading) ? heading : "";
-  let modelText = next.text?.slice(prefix.length);
+  const prefixedText = next.text?.slice(prefix.length);
+  let modelText =
+    prefixedText === undefined ? undefined : stripReplyPayloadResponsePrefix(next, prefixedText);
+  const responsePrefix =
+    prefixedText?.slice(0, prefixedText.length - (modelText?.length ?? 0)) ?? "";
   if (modelText !== undefined) {
     const stripped = stripReasoningTagsFromText(modelText, {
       mode: "strict",
@@ -119,7 +189,8 @@ export function stripFlaggedModelReasoning(
     });
     reasoningStripped = stripped !== modelText;
     modelText = stripped;
-    next = reasoningStripped ? applyTextToPayload(next, `${prefix}${stripped}`.trimEnd()) : next;
+    const visibleText = stripped.trim() ? `${prefix}${responsePrefix}${stripped}` : prefix;
+    next = reasoningStripped ? applyTextToPayload(next, visibleText.trimEnd()) : next;
   }
   const speech = getReplyPayloadTtsSupplement(next);
   const dropSpeech =

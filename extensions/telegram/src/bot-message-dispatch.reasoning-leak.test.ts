@@ -270,6 +270,108 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     expect(sentAnyContaining("alice reply.")).toBe(true);
   });
 
+  const shortUrl = "https://example.com/short";
+  const buttonsOnly = () => ({
+    presentation: {
+      blocks: [{ type: "buttons" as const, buttons: [{ label: "Short", url: shortUrl }] }],
+    },
+  });
+  const question = "The report is ready. Which version should I send?";
+
+  it.each([
+    { name: "a partial", source: "partial", texts: [question], expected: question },
+    { name: "a block", source: "block", texts: [question], expected: question },
+    {
+      name: "a block after its reasoning",
+      source: "block",
+      texts: ["Untagged first block.", `<think>Private.</think>${question}`],
+      expected: question,
+    },
+    {
+      name: "a partial with unclosed reasoning",
+      source: "partial",
+      texts: ["<think>Private and unfinished."],
+      expected: "Choose an option.",
+    },
+    {
+      name: "a partial before a tool call",
+      source: "partial",
+      texts: ["Private plan for the tool."],
+      tool: true,
+      expected: "Choose an option.",
+    },
+  ] as const)(
+    "puts a flagged model's held-back answer above a buttons-only final ($name)",
+    async (testCase) => {
+      const { source, texts, expected } = testCase;
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          selectModel(replyOptions, "leaky");
+          for (const text of texts) {
+            if (source === "partial") {
+              await replyOptions?.onPartialReply?.({ text });
+            } else {
+              dispatcher.sendBlockReply({ text });
+              await dispatcher.waitForIdle();
+            }
+          }
+          if ("tool" in testCase) {
+            await replyOptions?.onToolStart?.({ name: "exec", phase: "start" });
+          }
+          // The text stays hidden until the final asks for it.
+          expect(messageCalls()).toEqual([]);
+          dispatcher.sendFinalReply(buttonsOnly());
+          const counts = dispatcher.getQueuedCounts();
+          return { queuedFinal: counts.final > 0, counts };
+        },
+        source === "block"
+          ? { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } }
+          : {},
+      );
+      expect(http.texts()).toEqual([expected]);
+      expect(JSON.stringify([...http.visibleMarkup.values()])).toContain(shortUrl);
+      expect(sentAnyContaining("Private")).toBe(false);
+    },
+  );
+
+  it("gives each parallel participant's buttons its own held-back answer", async () => {
+    const { cfg, context } = createParticipantTurn();
+    const recorded = { alice: createDeferred<void>(), bob: createDeferred<void>() };
+    await produce(
+      async ({ ctx, dispatcher, replyOptions }) => {
+        const name = ctx.AgentId === "alice" ? "alice" : "bob";
+        selectModel(replyOptions, "leaky");
+        dispatcher.sendBlockReply({ text: `Which file for ${name}?` });
+        await dispatcher.waitForIdle();
+        recorded[name].resolve();
+        await Promise.all([recorded.alice.promise, recorded.bob.promise]);
+        dispatcher.sendFinalReply(buttonsOnly());
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { cfg, context, telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
+    );
+    expect(sentAnyContaining("Which file for alice?")).toBe(true);
+    expect(sentAnyContaining("Which file for bob?")).toBe(true);
+    expect(sentAnyContaining("Choose an option.")).toBe(false);
+  });
+
+  it.each([
+    { text: "<think>private</think>", visible: [] },
+    { text: "<think>private</think>The reply.", visible: ["[bot] The reply."] },
+  ])("sends no configured response prefix on its own ($text)", async ({ text, visible }) => {
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        selectModel(replyOptions, "leaky");
+        dispatcher.sendFinalReply({ text });
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { cfg: { ...flaggedCfg, messages: { responsePrefix: "[bot]" } } },
+    );
+    expect(http.texts()).toEqual(visible);
+  });
+
   it("sends no heading for a participant whose flagged final is only reasoning", async () => {
     const { cfg, context } = createParticipantTurn();
     await produce(
