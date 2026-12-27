@@ -55,6 +55,20 @@ type DraftModelControlSelection = {
   fastMode?: FastMode;
 };
 
+export function isDraftModelAbsenceUnconfirmed(
+  model: string,
+  metadata: Pick<NewSessionModelMetadata, "pendingProviders" | "refreshFailed">,
+): boolean {
+  const separator = model.indexOf("/");
+  const provider = separator > 0 ? normalizeChatModelProviderId(model.slice(0, separator)) : "";
+  return Boolean(
+    metadata.refreshFailed ||
+    metadata.pendingProviders?.some(
+      (pending) => !provider || normalizeChatModelProviderId(pending) === provider,
+    ),
+  );
+}
+
 export function resolveDraftDefaultModelTarget(params: {
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];

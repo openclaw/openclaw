@@ -22,6 +22,8 @@ import {
   resolveDraftDefaultModelTarget,
   resolveDraftDevicePlacementUnsupportedReason,
   resolveDraftCloudRuntimeUnsupportedReason,
+  isDraftModelAbsenceUnconfirmed,
+  type NewSessionModelMetadata,
 } from "./model-target.ts";
 import type { NewSessionPreference } from "./preferences.ts";
 
@@ -290,6 +292,7 @@ export abstract class NewSessionModelSelection {
       "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
     >,
     persistRepair: boolean,
+    metadata: NewSessionModelMetadata,
   ) {
     if (!preference) {
       return false;
@@ -306,7 +309,10 @@ export abstract class NewSessionModelSelection {
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && persistRepair) {
+    const savedModel = preference.model?.trim();
+    const keepSavedModel =
+      !selection.model && savedModel && isDraftModelAbsenceUnconfirmed(savedModel, metadata);
+    if (selection.repaired && persistRepair && !keepSavedModel) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
     return changed;

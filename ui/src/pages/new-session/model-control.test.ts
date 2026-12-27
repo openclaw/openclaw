@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -130,6 +130,102 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["qualified", "openai/gpt-5.6-sol", { pendingProviders: ["openai"] }],
+  ["bare legacy", "gpt-5.6-sol", { pendingProviders: ["openai"] }],
+  ["failed refresh", "openai/gpt-5.6-sol", { refreshFailed: true }],
+  ["bare legacy after a failed refresh", "gpt-5.6-sol", { refreshFailed: true }],
+] as const)(
+  "keeps the saved %s selection while the catalog is incomplete",
+  async (_label, stored, incomplete) => {
+    const gatewayUrl = "ws://incomplete-catalog.example";
+    replaceBrowserPreference(gatewayUrl, "main", { model: stored, thinkingLevel: "high" });
+    onTestFinished(() => localStorage.clear());
+    const { context, request, emitCatalogChanged } = contextWith([]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    const control = managed.make(
+      () => undefined,
+      (change) => {
+        replaceBrowserPreference(gatewayUrl, "main", {
+          ...loadNewSessionPreference(gatewayUrl, "main"),
+          ...change,
+        });
+      },
+    );
+    const load = () =>
+      control.load(context, "main", true, {
+        agent: effortAgent,
+        preference: loadNewSessionPreference(gatewayUrl, "main"),
+      });
+    const complete = { models: [luna, { ...sol, thinkingLevels: levels(["low", "high"]) }] };
+    request.mockResolvedValue({ models: [luna], ...incomplete });
+    load();
+    await control.metadataRead;
+    expect(loadNewSessionPreference(gatewayUrl, "main")).toEqual({
+      model: stored,
+      thinkingLevel: "high",
+    });
+
+    request.mockResolvedValue(complete);
+    emitCatalogChanged();
+    await waitForFast(() => expect(control.modelForSubmission()).toBe("openai/gpt-5.6-sol"));
+    expect(control.thinkingLevel).toBe("high");
+  },
+);
+
+it("keeps the saved selection when a later catalog answer is incomplete", async () => {
+  const gatewayUrl = "ws://degraded-catalog.example";
+  const saved = { model: "openai/gpt-5.6-sol", thinkingLevel: "high" };
+  replaceBrowserPreference(gatewayUrl, "main", saved);
+  onTestFinished(() => localStorage.clear());
+  const { context, request, emitCatalogChanged } = contextWith([]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  const complete = { models: [luna, { ...sol, thinkingLevels: levels(["low", "high"]) }] };
+  request.mockResolvedValue(complete);
+  const control = managed.make(
+    () => undefined,
+    (change) => {
+      replaceBrowserPreference(gatewayUrl, "main", change);
+    },
+  );
+  control.load(context, "main", true, {
+    agent: effortAgent,
+    preference: loadNewSessionPreference(gatewayUrl, "main"),
+  });
+  await waitForFast(() => expect(control.modelForSubmission()).toBe(saved.model));
+
+  request.mockResolvedValue({ models: [luna], pendingProviders: ["openai"] });
+  emitCatalogChanged();
+  await waitForFast(() => expect(control.modelForSubmission()).toBe(""));
+  expect(loadNewSessionPreference(gatewayUrl, "main")).toEqual(saved);
+
+  request.mockResolvedValue(complete);
+  emitCatalogChanged();
+  await waitForFast(() => expect(control.modelForSubmission()).toBe(saved.model));
+  expect(control.thinkingLevel).toBe("high");
+});
+
+it("clears a saved selection when only an unrelated provider is still pending", async () => {
+  const gatewayUrl = "ws://unrelated-pending.example";
+  replaceBrowserPreference(gatewayUrl, "main", { model: "openai/gpt-5.6-sol" });
+  onTestFinished(() => localStorage.clear());
+  const { context, request } = contextWith([]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  request.mockResolvedValue({ models: [luna], pendingProviders: ["anthropic"] });
+  const control = managed.make(
+    () => undefined,
+    (change) => {
+      replaceBrowserPreference(gatewayUrl, "main", change);
+    },
+  );
+  control.load(context, "main", true, {
+    agent: effortAgent,
+    preference: loadNewSessionPreference(gatewayUrl, "main"),
+  });
+  await control.metadataRead;
+  expect(loadNewSessionPreference(gatewayUrl, "main")).toBeNull();
+});
 
 it("keeps last-used thinking when only another provider lists the default model ID", async () => {
   const { context, control, changed } = setup([

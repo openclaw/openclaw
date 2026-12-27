@@ -542,6 +542,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         !policy?.restricted &&
         this.modelDefaultsPolicy !== "configured" &&
         this.modelDefaultsPolicy !== null,
+      this.metadataState,
     );
     if (changed) {
       this.notify();
