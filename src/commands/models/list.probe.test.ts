@@ -124,6 +124,7 @@ it("checks the Memory embedding model with an embeddings request when its creden
     apiKey?: string;
     memoryModel?: string;
     primary?: string;
+    proxy?: boolean;
   }): OpenClawConfig => ({
     ...(params.primary ? { agents: { defaults: { model: params.primary } } } : {}),
     models: {
@@ -132,6 +133,13 @@ it("checks the Memory embedding model with an embeddings request when its creden
           baseUrl: `http://127.0.0.1:${address.port}/v1`,
           api: "openai-completions",
           ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+          ...(params.proxy
+            ? {
+                request: {
+                  proxy: { mode: "explicit-proxy" as const, url: "http://127.0.0.1:9/" },
+                },
+              }
+            : {}),
           models: [modelDefinition("bge-m3")],
         },
       },
@@ -143,7 +151,7 @@ it("checks the Memory embedding model with an embeddings request when its creden
     mocks.runner.mockClear();
     return (
       await probe.runAuthProbes({
-        ...probeInput(probeConfig, { provider: "embedding", ...options }),
+        ...probeInput(probeConfig, { provider: "embedding", timeoutMs: 30_000, ...options }),
         providers: ["embedding"],
         modelCandidates: ["embedding/bge-m3"],
       })
@@ -157,6 +165,16 @@ it("checks the Memory embedding model with an embeddings request when its creden
       ["POST /v1/embeddings no-auth"],
       0,
     ]);
+
+    for (const keepsChat of [
+      cfg({ apiKey: "configured-embedding-key", primary: "embedding/bge-m3" }),
+      cfg({ apiKey: "configured-embedding-key", proxy: true }),
+    ]) {
+      expect(await check(keepsChat, { includeDirectKeys: true })).toMatchObject([
+        { source: "models.json", status: "ok" },
+      ]);
+      expect([requests, mocks.runner.mock.calls.length]).toEqual([[], 1]);
+    }
 
     await state.writeAuthProfiles({
       version: 1,
@@ -175,11 +193,6 @@ it("checks the Memory embedding model with an embeddings request when its creden
     expect(requests).toEqual(["POST /v1/embeddings Bearer configured-embedding-key"]);
     expect(mocks.runner).toHaveBeenCalledOnce();
     expect(mocks.runner.mock.calls[0]?.[0].authProfileId).toBe("embedding:saved");
-
-    expect(await check(cfg({ primary: "embedding/bge-m3" }), {})).toMatchObject([
-      { model: "embedding/bge-m3", status: "ok" },
-    ]);
-    expect([requests, mocks.runner.mock.calls.length]).toEqual([[], 1]);
   } finally {
     server.close();
   }

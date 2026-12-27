@@ -690,8 +690,14 @@ function isEmbeddingCheckTarget(params: {
     target.onVerified ||
     target.recovery ||
     normalizeProviderId(params.selection.provider) !== model.provider ||
-    params.chatModels.has(`${model.provider}/${model.model}`) ||
-    !resolveMergedModelProviderEntry(params.cfg, model.provider)
+    params.chatModels.has(`${model.provider}/${model.model}`)
+  ) {
+    return false;
+  }
+  const entry = resolveMergedModelProviderEntry(params.cfg, model.provider);
+  if (
+    !entry ||
+    Object.keys(entry.providerConfig.request ?? {}).some((key) => key !== "allowPrivateNetwork")
   ) {
     return false;
   }
@@ -712,6 +718,8 @@ async function runEmbeddingCheck(params: {
   timeoutMs: number;
   abortSignal?: AbortSignal;
 }): Promise<number[][]> {
+  const { createEmbeddingProvider } =
+    await import("../../plugin-sdk/memory-core-bundled-runtime.js");
   const timeout = new AbortController();
   const signal = params.abortSignal
     ? AbortSignal.any([params.abortSignal, timeout.signal])
@@ -736,20 +744,17 @@ async function runEmbeddingCheck(params: {
     }
   });
   aborted.catch(() => {});
-  const creating = import("../../plugin-sdk/memory-core-bundled-runtime.js").then(
-    ({ createEmbeddingProvider }) =>
-      createEmbeddingProvider({
-        config: params.config,
-        agentDir: params.agentDir,
-        provider: params.model.provider,
-        model: params.model.model,
-        fallback: "none",
-        inputType: params.selection.inputType,
-        queryInputType: params.selection.queryInputType,
-        documentInputType: params.selection.documentInputType,
-        outputDimensionality: params.selection.outputDimensionality,
-      }),
-  );
+  const creating = createEmbeddingProvider({
+    config: params.config,
+    agentDir: params.agentDir,
+    provider: params.model.provider,
+    model: params.model.model,
+    fallback: "none",
+    inputType: params.selection.inputType,
+    queryInputType: params.selection.queryInputType,
+    documentInputType: params.selection.documentInputType,
+    outputDimensionality: params.selection.outputDimensionality,
+  });
   try {
     const created = await Promise.race([creating, aborted]).catch(async (err: unknown) => {
       void creating.then((late) => late.provider?.close?.()).catch(() => {});
