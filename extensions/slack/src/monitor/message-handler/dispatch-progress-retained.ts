@@ -102,10 +102,13 @@ export function createSlackRetainedProgress(params: {
 
   let queue: Promise<unknown> | undefined;
   const enqueue = (work: () => Promise<unknown>) => {
-    queue = (queue ?? compositor.start()).then(work).catch(report);
+    queue = (queue ?? Promise.resolve()).then(work).catch(report);
   };
   return {
-    push: (item) => enqueue(() => compositor.pushItemEvent(item)),
+    push: (item) => {
+      queue ??= compositor.start();
+      enqueue(() => compositor.pushItemEvent(item));
+    },
     retire: (failureText) =>
       enqueue(async () => {
         compositor.cancel();

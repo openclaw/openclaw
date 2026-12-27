@@ -190,7 +190,7 @@ afterEach(async () => {
 
 afterAll(() => state?.cleanup());
 
-async function seedOrigin(sessionKey: string, spawnedBy?: string) {
+async function seedOrigin(sessionKey: string, spawnedBy?: string, verboseLevel?: "on") {
   await replaceSessionEntry(
     { agentId: "main", sessionKey },
     {
@@ -200,6 +200,7 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
       sessionStartedAt: Date.now(),
       permissionMode: "full",
       ...(spawnedBy ? { spawnedBy, spawnDepth: 1 } : {}),
+      ...(verboseLevel ? { verboseLevel } : {}),
     },
   );
 }
@@ -1383,7 +1384,7 @@ test.for(["before settlement", "after a later wait"])(
 
 async function startYieldedWait(name: string, commands: string[], signal: AbortSignal) {
   const key = `agent:main:telegram:direct:${name}`;
-  await seedOrigin(key);
+  await seedOrigin(key, undefined, "on");
   const runId = `${name}-asker`;
   const identity = { agentId: "main", sessionKey: key, sessionId: key.replaceAll(":", "-"), runId };
   const release = (command: string) => path.join(state.workspaceDir, `release-${name}-${command}`);
