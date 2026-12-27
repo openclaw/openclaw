@@ -21,6 +21,8 @@ import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { resolveRequestedToolPolicy } from "../../agents/tool-policy-scope.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -191,6 +193,11 @@ async function executeAgentTurnInternalLoop(
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      scheduledToolsRestricted:
+        params.followupRun.run.scheduledAutomation &&
+        toolPolicyRestrictsTools(resolveRequestedToolPolicy(params.followupRun))
+          ? true
+          : undefined,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
       sessionEventRequesterSteerEligible:

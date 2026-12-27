@@ -34,6 +34,7 @@ export type AgentRunContext = {
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
+  scheduledToolsRestricted?: true;
   sessionEventScheduledOrigin?: true;
   sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
   sessionEventRequesterSteerEligible?: true;

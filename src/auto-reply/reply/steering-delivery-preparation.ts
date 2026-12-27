@@ -33,10 +33,10 @@ export function shouldWaitForAutomation(
   if (channel === INTERNAL_MESSAGE_CHANNEL) {
     return readAutomationDisplayState(runId) !== "ordinary" || hasScheduledReplyOwner(owner);
   }
+  const run = runId ? getAgentRunContext(runId) : undefined;
   return Boolean(
-    runId &&
     channel &&
-    getAgentRunContext(runId)?.sessionEventDelivery === false &&
+    (run?.sessionEventDelivery === false || run?.scheduledToolsRestricted) &&
     isDeliverableMessageChannel(channel),
   );
 }
