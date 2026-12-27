@@ -527,11 +527,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
         rejectedBeforePayload = true;
         return cronRunFailureOutcome(error);
       });
+      if (hadPotentialSideEffects && result.status !== "ok") {
+        result.hadPotentialSideEffects = true;
+      }
       if (result.status === "error") {
         result.triggerEval ??= firedTrigger;
-        if (hadPotentialSideEffects) {
-          result.hadPotentialSideEffects = true;
-        }
         if (
           rejectedPublication &&
           !runAbortController.signal.aborted &&
