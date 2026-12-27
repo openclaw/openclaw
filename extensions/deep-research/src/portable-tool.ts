@@ -39,7 +39,20 @@ const toolEnvelopeSchema = Type.Object(
     ok: Type.Boolean(),
     error: Type.Optional(Type.Object({ code: Type.String() }, { additionalProperties: true })),
     retrievedAt: Type.Optional(Type.String()),
-    output: Type.Optional(Type.Object({ details: Type.Unknown() }, { additionalProperties: true })),
+    output: Type.Optional(
+      Type.Object(
+        {
+          details: Type.Unknown(),
+          metadata: Type.Optional(
+            Type.Object(
+              { retryable: Type.Optional(Type.Boolean()) },
+              { additionalProperties: true },
+            ),
+          ),
+        },
+        { additionalProperties: true },
+      ),
+    ),
   },
   { additionalProperties: true },
 );
@@ -102,7 +115,11 @@ export async function executePortableResearch(
     if (!response.ok || !response.output) {
       throw new Error(`${name} unavailable under current tool policy`);
     }
-    return { details: response.output.details, retrievedAt: response.retrievedAt };
+    return {
+      details: response.output.details,
+      retryable: response.output.metadata?.retryable,
+      retrievedAt: response.retrievedAt,
+    };
   };
   const report = await runPortableResearch(
     request,
@@ -153,7 +170,12 @@ export async function executePortableResearch(
         };
       },
       search: async (query, workSignal, retry) => {
-        const { details } = await invoke("web_search", { query, count: 5 }, workSignal, retry);
+        const { details, retryable } = await invoke(
+          "web_search",
+          { query, count: 5 },
+          workSignal,
+          retry,
+        );
         if (
           details &&
           typeof details === "object" &&
@@ -161,8 +183,7 @@ export async function executePortableResearch(
           details.kind === "error" &&
           "error" in details &&
           details.error === "provider_error" &&
-          "retryable" in details &&
-          details.retryable === true
+          retryable === true
         ) {
           throw new TemporarySearchFailure();
         }

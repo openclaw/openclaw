@@ -48,15 +48,23 @@ beforeEach(() => {
   mocks.endpoint.mockReset();
 });
 
-async function expectFailure(message: string) {
+async function expectFailure(message: string, retryable = false) {
   const result = await createWebSearchTool({ config })?.execute("search-error", {
     query: "synthetic query",
   });
-  expect(result?.details).toMatchObject({
+  expect(result?.details).toEqual({
     kind: "error",
+    error: "provider_error",
+    docs: "https://docs.openclaw.ai/tools/web",
     provider: "perplexity",
     message: expect.stringContaining(message),
   });
+  expect(JSON.stringify(result?.content)).not.toContain("retryable");
+  if (retryable) {
+    expect(result).toMatchObject({ metadata: { retryable: true } });
+  } else {
+    expect(result).not.toHaveProperty("metadata.retryable");
+  }
   const serialized = JSON.stringify(result);
   expect(serialized).not.toContain(BODY);
   expect(serialized).not.toContain(API_KEY);
@@ -84,11 +92,18 @@ it.each([
     const cause = Object.assign(new Error(BODY), { name: "TimeoutError", timeoutMs });
     mocks.endpoint.mockRejectedValueOnce(cause);
 
-    const serialized = await expectFailure(message);
+    const serialized = await expectFailure(message, true);
     expect(serialized).not.toContain("configuration");
-    expect(serialized).toContain("retryable");
   },
 );
+
+it.each([408, 429, 503])("marks HTTP %i as transient only in tool metadata", async (status) => {
+  mocks.endpoint.mockImplementationOnce(
+    async (_params: unknown, run: (context: { response: Response }) => Promise<unknown>) =>
+      run({ response: new Response(BODY, { status }) }),
+  );
+  await expectFailure(`HTTP ${status}`, true);
+});
 
 it("web_search keeps connection failures distinct from deadline expiry", async () => {
   mocks.endpoint.mockRejectedValueOnce(new Error("fetch failed"));

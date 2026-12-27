@@ -142,8 +142,17 @@ it("rejects invalid, incomplete, and failed-engine responses", async () => {
   });
   fetch.mockResolvedValueOnce(new Response(stream));
   await expect(search()).rejects.toThrow("SearXNG response incomplete after 7 bytes.");
-  mockFetch(Response.json({ results: [], unresponsive_engines: [["engine", "timeout"]] }));
-  await expect(search()).rejects.toThrow("engine (timeout)");
+});
+
+it.each([
+  ["timeout", "TimeoutError"],
+  ["access denied", "Error"],
+])("preserves the failed engine reason %s", async (reason, name) => {
+  mockFetch(Response.json({ results: [], unresponsive_engines: [["engine", reason]] }));
+  await expect(search()).rejects.toMatchObject({
+    name,
+    message: expect.stringContaining(`engine (${reason})`),
+  });
 });
 
 it.each([

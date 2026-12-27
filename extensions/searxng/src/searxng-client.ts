@@ -34,19 +34,21 @@ const SEARXNG_BASE_URL_ENV_VAR = "SEARXNG_BASE_URL";
 const SEARXNG_BASE_URL_PATH = "plugins.entries.searxng.config.webSearch.baseUrl";
 const DEFAULT_TIMEOUT_SECONDS = 20;
 const MAX_RESPONSE_BYTES = 1_000_000;
-function readUnresponsiveEngines(parsed: unknown): string[] {
+function readUnresponsiveEngines(parsed: unknown) {
   const raw = asOptionalObjectRecord(parsed)?.unresponsive_engines;
   const engines: string[] = [];
+  let timedOut = false;
   for (const entry of Array.isArray(raw) ? raw : []) {
     const [engine, reason] = Array.isArray(entry) ? entry : [entry];
     if (typeof engine !== "string" || engine.length === 0) {
       continue;
     }
+    timedOut ||= reason === "timeout";
     engines.push(
       typeof reason === "string" && reason.length > 0 ? `${engine} (${reason})` : engine,
     );
   }
-  return engines;
+  return { engines, timedOut };
 }
 
 function normalizeBaseUrl(value: unknown): string | undefined {
@@ -270,11 +272,13 @@ export async function runSearxngSearch(params: {
         signal?.throwIfAborted();
       }
     }
-    const { results, unresponsiveEngines } = page;
-    if (results.length === 0 && unresponsiveEngines.length > 0) {
-      throw new Error(
-        `SearXNG returned no results and reported unresponsive engines: ${unresponsiveEngines.join(", ")}.`,
-      );
+    const {
+      results,
+      unresponsiveEngines: { engines, timedOut },
+    } = page;
+    if (results.length === 0 && engines.length > 0) {
+      const message = `SearXNG returned no results and reported unresponsive engines: ${engines.join(", ")}.`;
+      throw timedOut ? new DOMException(message, "TimeoutError") : new Error(message);
     }
 
     signal?.throwIfAborted();

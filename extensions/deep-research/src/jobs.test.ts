@@ -800,7 +800,10 @@ describe("research recovery fault injection", () => {
       .mocked(runtime.gateway.request)
       .mockResolvedValueOnce({
         ok: true,
-        output: { details: { kind: "error", error: "provider_error", retryable: true } },
+        output: {
+          details: { kind: "error", error: "provider_error" },
+          metadata: { retryable: true },
+        },
       })
       .mockResolvedValueOnce({ ok: true, output: { details: { results: [{ url }] } } })
       .mockResolvedValueOnce({ ok: true, output: { details: { url, text: quote } } });

@@ -195,12 +195,10 @@ describe("deep research tool", () => {
     "bounds search recovery to $calls calls (retryable=$retryable, budget=$searches)",
     async ({ retryable, searches, calls }) => {
       const { tool, request } = fixture();
-      request
-        .mockReset()
-        .mockResolvedValue({
-          ok: true,
-          output: { details: { kind: "error", error: "provider_error", retryable } },
-        });
+      request.mockReset().mockResolvedValue({
+        ok: true,
+        output: { details: { kind: "error", error: "provider_error" }, metadata: { retryable } },
+      });
       const result = await tool.execute("search", {
         question: "River length",
         budget: { searches },

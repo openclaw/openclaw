@@ -73,9 +73,9 @@ export class WebSearchProviderError extends Error {
     }
     return {
       provider: this.provider,
+      ...(retryable ? { retryable: true } : {}),
       result: {
         error: "provider_error",
-        ...(retryable ? { retryable: true } : {}),
         message,
         docs: "https://docs.openclaw.ai/tools/web",
       },
