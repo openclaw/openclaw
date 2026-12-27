@@ -167,7 +167,7 @@ describe("modelsAuthListCommand", () => {
         profiles: { "my-gateway:manual": createApiKeyCredential("my-gateway", "synthetic-key") },
         usageStats: { "my-gateway:manual": window },
       } satisfies AuthProfileStore);
-      const { text, json } = await withPluginMetadataSnapshotScope(
+      const { text, json } = await pluginMetadata.withPluginMetadataSnapshotScope(
         snapshot,
         async () => {
           if (disabled) {
