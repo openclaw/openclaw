@@ -299,6 +299,8 @@ class MainViewModel internal constructor(
 
   private val nodeApp = app as NodeApp
   private val runtimeRef = MutableStateFlow<NodeRuntime?>(null)
+  private var chatOnScreen = false
+  private var notificationOpening: Job? = null
   private val gatewayConfigOperationSeq = AtomicLong()
   private val gatewayConfigOperationMutex = Mutex()
 
@@ -1106,7 +1108,8 @@ class MainViewModel internal constructor(
   fun setVoiceScreenActive(active: Boolean): Unit = ensureRuntime().setVoiceScreenActive(active)
 
   internal fun setChatVisible(visible: Boolean) {
-    runtimeRef.value?.chat?.setChatVisible(visible)
+    chatOnScreen = visible
+    runtimeRef.value?.chat?.setChatVisible(visible && notificationOpening?.isActive != true)
   }
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
@@ -1214,6 +1217,9 @@ class MainViewModel internal constructor(
           return@launchGatewayConnectionOperation
         }
       }
+    }.also { opening ->
+      notificationOpening = opening
+      opening.invokeOnCompletion { viewModelScope.launch { setChatVisible(chatOnScreen) } }
     }
   }
 
@@ -1565,7 +1571,7 @@ class MainViewModel internal constructor(
   private fun launchGatewayConnectionOperation(
     quickSwitch: Boolean = false,
     action: suspend (NodeRuntime, NodeRuntime.GatewayConnectionOperation) -> Unit,
-  ) {
+  ): Job {
     val createIntent = {
       val processIntent = resumeNodeServiceForConnection()
       val sequence = gatewayConfigOperationSeq.incrementAndGet()
@@ -1575,7 +1581,7 @@ class MainViewModel internal constructor(
     // Preserve resume-before-startup for existing callers; a rejected quick switch has no service intent.
     val existingCallerIntent = if (quickSwitch) null else createIntent()
     // Publish owner-held admission before dispatch: returning Unit never means the handoff completed.
-    viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
+    return viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
       val runtime = ensureRuntime()
       val operation =
         if (quickSwitch) {

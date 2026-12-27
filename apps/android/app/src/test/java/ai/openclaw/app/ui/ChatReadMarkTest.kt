@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ConversationNotificationTarget
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
@@ -18,7 +19,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.google.mlkit.common.sdkinternal.MlKitContext
@@ -90,7 +93,7 @@ class ChatReadMarkTest {
         }
 
         "sessions.list" -> {
-          """{"sessions":[${listOf(CHAT, NEW_CHAT, startupChat).joinToString { row(it) }}]}"""
+          """{"sessions":[${listOf(CHAT, OTHER_CHAT, NEW_CHAT, startupChat).joinToString { row(it) }}]}"""
         }
 
         "chat.history" -> {
@@ -223,6 +226,46 @@ class ChatReadMarkTest {
   }
 
   @Test
+  fun answerInThePreviousChatStaysNewWhenTheNotificationOfAnotherChatIsTapped() {
+    val startupChat = runtime.chat.sessionKey.value
+    leaveApp()
+    publishUnread(startupChat)
+    publishUnread(CHAT)
+    returnThroughNotification(notificationOf(CHAT))
+    awaitMarkedRead(CHAT)
+    assertEquals(true, sessions.single { it.key == startupChat }.unread)
+  }
+
+  @Test
+  fun answersAreStillReadAfterEveryEndOfANotificationTap() {
+    val taps =
+      listOf(
+        listOf(notificationOf(OTHER_CHAT)),
+        listOf(notificationOf(CHAT)),
+        listOf(notificationOf("agent:main:gone")),
+        listOf(notificationOf(OTHER_CHAT, gatewayId = "gone")),
+        listOf(notificationOf(OTHER_CHAT), notificationOf(OTHER_CHAT, gatewayId = "gone")),
+      )
+    (taps.map { it to true } + (taps.first() to false)).forEach { (tapped, connected) ->
+      select(CHAT)
+      leaveApp()
+      if (!connected) {
+        reconnects = CompletableDeferred()
+        dropConnection()
+        composeRule.waitUntil(timeoutMillis = 5_000) { !runtime.gatewayConnectionDisplay.value.isConnected }
+      }
+      returnThroughNotification(*tapped.toTypedArray())
+      reconnects.complete(Unit)
+      open(HomeDestination.Chat)
+      select(CHAT)
+      val earlier = markedRead.size
+      publishUnread(CHAT)
+      composeRule.waitUntil("$tapped connected=$connected", 5_000) { markedRead.size > earlier }
+      assertEquals(CHAT, markedRead.last())
+    }
+  }
+
+  @Test
   fun answerInTheStartupChatIsReadOnScreen() {
     val startupChat = runtime.chat.sessionKey.value
     publishUnread(startupChat)
@@ -287,6 +330,7 @@ class ChatReadMarkTest {
     creation = CompletableDeferred()
     composeRule.runOnUiThread {
       model.startNewChat()
+      assertEquals(true, runtime.chat.isCreatingSession.value)
       model.requestHomeDestination(HomeDestination.Chat)
     }
     composeRule.waitForIdle()
@@ -334,6 +378,27 @@ class ChatReadMarkTest {
 
   private fun returnToApp() {
     model.setForeground(true)
+    composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    composeRule.waitForIdle()
+  }
+
+  private fun notificationOf(
+    key: String,
+    gatewayId: String = gateway.endpoint.stableId,
+  ) = ConversationNotificationTarget(gatewayId, "main", key, "run")
+
+  private fun returnThroughNotification(vararg targets: ConversationNotificationTarget) {
+    model.setForeground(true)
+    composeRule.runOnUiThread {
+      composeRule.activity.lifecycle.addObserver(
+        object : DefaultLifecycleObserver {
+          override fun onStart(owner: LifecycleOwner) {
+            owner.lifecycle.removeObserver(this)
+            targets.forEach(model::openConversationNotification)
+          }
+        },
+      )
+    }
     composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     composeRule.waitForIdle()
   }
@@ -386,6 +451,7 @@ class ChatReadMarkTest {
 
   private companion object {
     const val CHAT = "agent:main:work"
+    const val OTHER_CHAT = "agent:main:other"
     const val NEW_CHAT = "agent:main:dashboard:new"
   }
 }

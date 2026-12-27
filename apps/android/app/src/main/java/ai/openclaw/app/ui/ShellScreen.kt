@@ -101,7 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -200,9 +200,9 @@ fun ShellScreen(
       }
 
       val chatVisible = nav.activeTab == Tab.Chat && !sidebarDrawerState.isOpen && !commandOpen && pendingTrust == null && gatewayAddition == null
-      LifecycleStartEffect(viewModel, runtimeInitialized, chatVisible) {
+      LifecycleResumeEffect(viewModel, runtimeInitialized, chatVisible) {
         viewModel.setChatVisible(chatVisible)
-        onStopOrDispose { viewModel.setChatVisible(false) }
+        onPauseOrDispose { viewModel.setChatVisible(false) }
       }
 
       BackHandler(
