@@ -33,6 +33,7 @@ import {
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import {
+  changedSshCredentialEnvironment,
   findSshMachineWithMovedCredential,
   sameSshDestination,
 } from "../../config/ssh-machine-credentials.js";
@@ -478,12 +479,17 @@ async function commitGatewayConfigWriteOrRespond(
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
   }
+  const { config, authoredConfig } = params.snapshot;
+  const changedCredentials =
+    params.nextConfig.gateway?.nodes?.ssh && !isDeepStrictEqual(config.env, params.nextConfig.env)
+      ? changedSshCredentialEnvironment(authoredConfig ?? config, params.nextConfig)
+      : undefined;
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
-    const { config, authoredConfig } = params.snapshot;
     const previous = config.gateway?.nodes?.ssh?.[name];
     const effective = params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings;
     if (
       previous &&
+      !changedCredentials?.(name) &&
       sameSshDestination(previous, effective) &&
       [config, authoredConfig].some((saved) =>
         isDeepStrictEqual(settings, saved?.gateway?.nodes?.ssh?.[name]),

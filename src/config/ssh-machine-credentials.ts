@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { containsEnvVarReference } from "./env-substitution.js";
+import { collectConfigRuntimeEnvVars } from "./config-env-values.js";
+import { containsEnvVarReference, scanEnvTemplateTokens } from "./env-substitution.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
@@ -10,6 +11,28 @@ type SshDestination = { host: string; port: number; user: string };
 
 export function sameSshDestination(a: SshDestination, b: SshDestination): boolean {
   return a.host === b.host && a.port === b.port && a.user === b.user;
+}
+
+export function changedSshCredentialEnvironment(previous: OpenClawConfig, next: OpenClawConfig) {
+  const before = collectConfigRuntimeEnvVars(previous);
+  const after = collectConfigRuntimeEnvVars(next);
+  const changed = (id: string) => before[id] !== after[id];
+  return (name: string) => {
+    const machine = previous.gateway?.nodes?.ssh?.[name];
+    return SSH_MACHINE_CREDENTIALS.some((field) => {
+      const value = machine?.[field];
+      const ref = coerceSecretRef(value);
+      if (ref?.source === "env") {
+        return changed(ref.id);
+      }
+      return (
+        typeof value === "string" &&
+        scanEnvTemplateTokens(value).some(
+          (token) => token.kind === "substitution" && changed(token.name),
+        )
+      );
+    });
+  };
 }
 
 function retainsCredential(saved: SecretInput, next: unknown, partial: boolean): boolean {

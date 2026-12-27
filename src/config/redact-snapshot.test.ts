@@ -7,6 +7,7 @@ import { materializeRuntimeConfig } from "./materialize.js";
 import {
   REDACTED_SENTINEL,
   redactConfigSnapshot,
+  redactConfigObject,
   restoreRedactedValues as restoreRedactedValues_orig,
 } from "./redact-snapshot.js";
 import { replaceSensitiveValuesInRaw } from "./redact-snapshot.raw.js";
@@ -425,6 +426,42 @@ describe("restoreRedactedValues", () => {
       ok: false,
       error: "input not an object",
     });
+  });
+
+  it("preserves only authored SSH templates when a credential resolves to template-shaped text", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const config = (value: string) => ({
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: {
+              host: "lab.example",
+              user: "dev",
+              port: 22,
+              password: value,
+              identityData: value,
+              identityPassphrase: value,
+            },
+          },
+        },
+      },
+    });
+    const template = "${LAB_CREDENTIAL}";
+    const literal = "${EXAMPLE}";
+    const authored = config(template);
+    const resolved = config(literal);
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      parsed: authored,
+      authoredConfig: authored,
+    };
+    const result = redactConfigSnapshot(snapshot, hints);
+    expect(JSON.stringify(result)).not.toContain(literal);
+    expect(result.raw).toContain(template);
+    expect(result.parsed).toEqual(authored);
+    expect(result.config).toEqual(config(REDACTED_SENTINEL));
+    expect(redactConfigObject(resolved, hints)).toEqual(config(REDACTED_SENTINEL));
+    expect(restoreRedactedValues(result.config, resolved, hints)).toEqual(resolved);
   });
 
   it("redacts and restores saved SSH machine credentials", () => {

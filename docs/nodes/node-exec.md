@@ -149,12 +149,12 @@ Each value can be text or a [SecretRef](/gateway/secrets). This example reads bo
           identityData: {
             source: "exec",
             provider: "onepassword",
-            id: "op://Automation/Lab SSH/private key",
+            id: "op://Automation/LabSSH/privateKey",
           },
           password: {
             source: "exec",
             provider: "onepassword",
-            id: "op://Automation/Lab SSH/password",
+            id: "op://Automation/LabSSH/password",
           },
         },
       },

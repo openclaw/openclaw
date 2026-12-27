@@ -213,6 +213,41 @@ describe.each(["config.patch", "config.set", "config.apply"])(
     const config = <T extends object>(settings: T) => ({
       gateway: { nodes: { ssh: { Lab: settings } } },
     });
+    it("verifies a password rotated only through its config variable", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      const env = { vars: { LAB_ROTATED_PASSWORD: "previous" } };
+      const previous = createConfigWriteSnapshot({
+        ...config({ ...machine, password: "previous" }),
+        env,
+      });
+      const authoredConfig = {
+        ...config({ ...machine, password: "${LAB_ROTATED_PASSWORD}" }),
+        env,
+      };
+      const snapshot = {
+        ...previous.snapshot,
+        authoredConfig,
+        parsed: authoredConfig,
+        raw: JSON.stringify(authoredConfig),
+      };
+      readConfigFileSnapshotForWriteMock.mockResolvedValue({ ...previous, snapshot });
+      const change = (vars: Record<string, string>) =>
+        runWrite(method, {
+          ...(method === "config.patch" ? {} : config({ ...machine, password: REDACTED_SENTINEL })),
+          env: { vars },
+        });
+      await change({ ...env.vars, UNRELATED: "value" });
+      expect(verify).not.toHaveBeenCalled();
+      writeConfigFileMock.mockClear();
+      const { respond } = await change({ LAB_ROTATED_PASSWORD: "replacement" });
+      expect(verify.mock.calls[0]?.[0].machine.settings.password).toBe("replacement");
+      expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
+    });
+
     it("checks the host that config I/O will publish after an environment edit", async () => {
       const ssh = await import("../../agents/bash-tools.exec-ssh.js");
       using verify = vi
