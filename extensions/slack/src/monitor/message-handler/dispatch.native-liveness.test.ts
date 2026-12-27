@@ -545,6 +545,22 @@ it.each([
   );
 });
 
+it.each([
+  { native: true, progress: { nativeTaskCards: true, style: "card" }, keeps: "Image generation" },
+  { native: false, progress: { style: "compact" }, keeps: "No longer waiting" },
+])("closes a failed wait without failure text (native: $native)", async ({ keeps, ...params }) => {
+  vi.useFakeTimers();
+  const { draft, message } = await dispatchWait(params);
+  draft?.push(waitRow("failed", "Image generation"));
+  draft?.fail?.();
+  await vi.advanceTimersByTimeAsync(3_000);
+  const last = JSON.stringify(message.edit.mock.calls.at(-1));
+  expect(last).toContain(keeps);
+  expect(last).not.toContain("Waiting for results");
+  expect(message.remove).not.toHaveBeenCalled();
+  expect(message.release).toHaveBeenCalledOnce();
+});
+
 it("finishes a compact card that a reply turned into a thread", async () => {
   const { draft, message } = await dispatchWait({
     native: false,

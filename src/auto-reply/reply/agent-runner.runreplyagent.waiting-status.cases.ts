@@ -294,7 +294,7 @@ export function registerWaitingStatusCases({
     },
     { label: "a failed run", acceptedSessionSpawns: [], delivered: false },
     {
-      label: "a failed run on a card with failure text",
+      label: "a failed run on a card that closes itself",
       acceptedSessionSpawns: [],
       delivered: false,
       fail: vi.fn(),
@@ -350,9 +350,7 @@ export function registerWaitingStatusCases({
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();
         if (fail) {
-          expect(fail.mock.calls).toEqual([
-            ["Image generation failed. Send a message to try again."],
-          ]);
+          expect(fail.mock.calls).toEqual([[]]);
         }
       }
     },
