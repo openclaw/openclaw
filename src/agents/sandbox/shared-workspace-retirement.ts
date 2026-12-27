@@ -191,7 +191,9 @@ async function stopLegacy(
       }
       await withSandboxRegistryEntryLock(entry, async () => {
         assertCurrent();
-        await validateEngine(selected, signal);
+        if (engine.id === "docker") {
+          await validateEngine(selected, signal);
+        }
         const state = await containerState(engine, id, {
           strict: true,
           includePaused: true,
@@ -223,6 +225,9 @@ async function stopLegacy(
         if (policy.autoRemove) {
           throw new Error("This runtime deletes its writable layer when stopped.");
         }
+        if (engine.id === "podman" && (state.running || state.paused || policy.restart !== "no")) {
+          await validateEngine(selected, signal);
+        }
         if (runtime.kind === "browser") {
           await stopCachedBrowserBridgesForContainer(entry.containerName, assertCurrent);
         }
@@ -250,7 +255,7 @@ async function stopLegacy(
         }
         if (state.running || state.paused || policy.restart !== "no") {
           log.warn(
-            `Stopped previous shared sandbox ${entry.containerName}. Shared chats now use a fresh workspace. Previous files remain on the host. Save any files you need from the stopped runtime before ordinary sandbox pruning.`,
+            `Stopped previous shared sandbox ${entry.containerName}. Shared chats now use a separate workspace. Previous files remain on the host. Save any files you need from the stopped runtime before ordinary sandbox pruning.`,
           );
         }
       });

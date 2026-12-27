@@ -25,9 +25,10 @@ their own directories alongside it.
 
 ### Recover a previous shared workspace
 
-If shared chats previously used the sandbox root itself, they open a fresh workspace after
-the upgrade. The old files stay on the computer running OpenClaw. To restore them, copy the
-shared files you need into `shared-a4d26868`. Leave the `workspace-*` directories in place.
+If shared chats previously used the sandbox root itself, they open `shared-a4d26868` after
+the upgrade. OpenClaw creates the directory if needed. Any files already there remain visible.
+The old files stay on the computer running OpenClaw. To restore them, copy the shared files
+you need into `shared-a4d26868`. Leave the `workspace-*` directories in place.
 They hold private workspaces. Update scripts that use the old path. Older chat links may
 need to be opened from **Files** after you restore their files.
 

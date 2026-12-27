@@ -225,6 +225,33 @@ it("admits work when a previous Podman target has only private runtimes", async 
   ).toBe(true);
 });
 
+it.each([false, true])(
+  "checks a previous Podman target without changing its runtime (running=%s)",
+  async (isRunning) => {
+    const previous = { key: "socket:previous", globalArgs: ["--url", "unix:///tmp/previous.sock"] };
+    await updateRegistry({ ...legacy(), backendId: "podman", backendTarget: previous });
+    running = isRunning;
+    restart = "no";
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "docker" && args[0] === "ps") {
+        return result();
+      }
+      return original(engine, args, options);
+    });
+    if (isRunning) {
+      await expect(prepare()).rejects.toThrow(/active Podman connection changed/u);
+    } else {
+      await expect(prepare()).resolves.toBeDefined();
+    }
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.filter(([, args]) => ["update", "unpause", "stop"].includes(args[0] ?? "")),
+    ).toHaveLength(0);
+  },
+);
+
 it("admits work after engine cleanup removes current shared containers and browsers", async () => {
   listed = false;
   const current = {
