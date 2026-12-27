@@ -34,6 +34,7 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
+import { requestImagePressure } from "../embedded-agent-runner/run/request-image-pressure.js";
 import { resolveAssembledRetryTurn } from "../embedded-agent-runner/tool-result-context-guard.js";
 import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -212,6 +213,7 @@ type HarnessContextEngineAssemblyParams = Omit<
     reserveTokens: number;
     inputTokens?: number;
     systemPrompt: string;
+    model?: Parameters<typeof requestImagePressure>[0];
     tools?: Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0]["tools"];
     prompt: string;
   };
@@ -391,14 +393,16 @@ export async function prepareHarnessContextEnginePrompt(
       const { start, compacted } = resolveAssembledRetryTurn(
         assembled.messages,
         params.transcriptReadFence,
-        activeTurn,
+        needsCompactedTurn ? activeTurn : undefined,
       );
       const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
-      const turn = needsCompactedTurn && compacted ? repair(compacted) : activeTurn;
+      const turn = compacted ? repair(compacted) : activeTurn;
       let cut = 0;
       if (needsCompactedTurn && turn && history.length) {
         const { systemPrompt, prompt, contextTokens } = params.promptBudget;
+        const estimateMessage = requestImagePressure(params.promptBudget.model).message;
         const estimate = createFreshLlmBoundaryTokenEstimator({
+          estimateMessage,
           systemPrompt: prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt,
             systemPromptAddition: assembled.systemPromptAddition,
@@ -410,7 +414,7 @@ export async function prepareHarnessContextEnginePrompt(
         const remaining =
           (contextTokens ?? DEFAULT_CONTEXT_TOKENS) - estimate({ messages: turn, prompt });
         cut = selectBoundedContextStart(history, undefined, remaining, (index) => {
-          const fact = collectMessageTokenPressureFact(history[index]!, true);
+          const fact = collectMessageTokenPressureFact(history[index]!, true, estimateMessage);
           return { bytes: 0, tokens: Math.max(fact.tokens, fact.completionTokens ?? 0) };
         });
       }

@@ -249,22 +249,26 @@ export function resolveAssembledRetryTurn(
   admission: UserTurnTranscriptAdmissionReceipt | undefined,
   activeTurn: AgentMessage[] | undefined,
 ) {
-  if (!admission?.idempotencyKey || !activeTurn) {
+  if (!admission?.idempotencyKey) {
     return { start: messages.length };
   }
-  const keyed = historyLengthBeforeUser(messages, admission.idempotencyKey);
+  let keyed = historyLengthBeforeUser(messages, admission.idempotencyKey);
+  if (keyed === messages.length && admission.entryId) {
+    const anchor = messages.findLastIndex((message) => {
+      const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
+      return message.role === "user" && isRecord(entry) && entry.entryId === admission.entryId;
+    });
+    if (anchor >= 0) {
+      keyed = anchor;
+    }
+  }
   const last = messages.at(-1);
-  if (last?.role !== "toolResult" || activeTurn.at(-1)?.role !== "toolResult") {
+  if (!activeTurn || last?.role !== "toolResult" || activeTurn.at(-1)?.role !== "toolResult") {
     return { start: keyed };
   }
   const matchesLast = (message: AgentMessage) => matchesRecordedToolResult(message, last);
   const tail = activeTurn.findLastIndex(matchesLast);
-  if (
-    tail < 0 ||
-    activeTurn.findIndex(matchesLast) !== tail ||
-    activeTurn[tail + 1]?.role === "toolResult" ||
-    !isDeepStrictEqual(callArguments(activeTurn[tail - 1]), callArguments(messages.at(-2)))
-  ) {
+  if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
     return { start: keyed };
   }
 
@@ -293,8 +297,15 @@ export function resolveAssembledRetryTurn(
         }
         break;
       }
-      restoreInputs(index + 1);
       const call = activeTurn[index - 1];
+      const gap = index === tail || index + 1 !== cursor;
+      if (
+        (gap && activeTurn[index + 1]?.role === "toolResult") ||
+        !isDeepStrictEqual(callArguments(call), callArguments(messages[i - 1]))
+      ) {
+        return { start: keyed };
+      }
+      restoreInputs(index + 1);
       const resume = index === tail && tail + 1 < activeTurn.length && call?.role === "assistant";
       reversed.push(resume ? activeTurn[index]! : message);
       if (messages[i - 1]?.role === "assistant") {
@@ -302,11 +313,7 @@ export function resolveAssembledRetryTurn(
         reversed.push(resume ? call : messages[i]!);
       }
     } else if (message.role === "user") {
-      const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
-      if (
-        i === keyed ||
-        (admission.entryId && isRecord(entry) && entry.entryId === admission.entryId)
-      ) {
+      if (i === keyed) {
         index = 0;
       } else {
         while (index >= 0 && !matchesRetryInput(activeTurn[index]!, message)) {
