@@ -97,7 +97,7 @@
     {"surface":"apple-shared","key":"chat.mediaDownload","unit":"s","fallback":20,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMediaArtifactLoader.swift:50"]},
     {"surface":"apple-shared","key":"chat.mediaPreparation","unit":"ms","fallback":120000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMediaPlaybackLoader.swift:15"]},
     {"surface":"apple-shared","key":"chat.mermaidWatchdog","unit":"ms","fallback":20000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidRenderer.swift:151"]},
-    {"surface":"apple-shared","key":"chat.pendingRunWait","unit":"ms","fallback":120000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift:562"]},
+    {"surface":"apple-shared","key":"chat.pendingRunWait","unit":"ms","fallback":120000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift:567"]},
     {"surface":"apple-shared","key":"chat.progressCardRefresh","unit":"ms","fallback":120000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+ProgressCard.swift:138"]},
     {"surface":"apple-shared","key":"chat.rpc.agent.identity.get","unit":"ms","fallback":10000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatGatewayRequest.swift:110"]},
     {"surface":"apple-shared","key":"chat.rpc.agents.list","unit":"ms","fallback":15000,"locations":["apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatGatewayRequest.swift:103"]},

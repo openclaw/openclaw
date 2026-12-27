@@ -35,7 +35,7 @@ extension OpenClawChatViewModel {
             Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
-                self.invalidateModelChoices()
+                self.invalidateModelChoices(awaitingRefresh: true)
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
@@ -83,7 +83,17 @@ extension OpenClawChatViewModel {
         self.invalidateSessionMetadataReadiness()
         self.syncSessionReactions(refreshMetadata: true)
         self.cancelHistoryInvalidationRefresh()
-        self.invalidateModelChoices()
+        #if os(iOS)
+        let keepsSavedModelName = self.showsSavedModelName
+        #endif
+        self.invalidateModelChoices(awaitingRefresh: true)
+        #if os(iOS)
+        if keepsSavedModelName, let key = self.modelCatalogCacheKey, let saved = ChatModelCatalogCache.load(key) {
+            self.modelChoices = saved
+            self.isAwaitingModelCatalog = false
+            self.restoreSavedModelName()
+        }
+        #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
         switch evt {

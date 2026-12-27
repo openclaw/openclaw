@@ -132,7 +132,7 @@ export async function resolveWorktreeBase(
   );
 }
 
-async function prepareLocalDefault(
+export async function prepareLocalDefault(
   repoRoot: string,
   signal: AbortSignal | undefined,
   assertCurrent: (() => void) | undefined,
