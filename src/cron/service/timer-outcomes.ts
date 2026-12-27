@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   isBillingErrorMessage,
   isProviderRequestSizeCeilingError,
@@ -73,27 +74,33 @@ function learningLimitOutcome(
 ) {
   const { error = "", endedAt, rateLimitResetAt } = result;
   if (reason === "billing" || isBillingErrorMessage(error)) {
-    return "pause";
+    return "Paused: restore provider billing or quota before enabling learning.";
   }
+  const pause = "Paused: check the provider limit in Recent runs before enabling learning.";
   if (reason !== "rate_limit") {
-    return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? "pause" : undefined;
+    return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? pause : undefined;
   }
   const retryAfter = resolveRetryAfterMs(error, endedAt);
+  const ceiling = error
+    .replace(/tokens per (?:min|sec(?:ond)?)\b/gi, "tokens per minute")
+    .replace(/\b(limit|requested)\s*[:=]\s*/gi, "$1 ");
   if (
     result.deliveryError ||
     result.errorKind === "delivery-target" ||
     !/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(error) ||
     /(?:quota|daily|weekly|monthly|subscription|usage[_ -]limit|per day|too large)/i.test(error) ||
-    isProviderRequestSizeCeilingError(error.replace(/tokens per min\b/gi, "tokens per minute")) ||
-    (retryAfter === undefined && RETRY_AFTER_TEXT_RE.test(error)) ||
-    !Number.isFinite(retryAfter ?? 0)
+    isProviderRequestSizeCeilingError(ceiling) ||
+    (RETRY_AFTER_TEXT_RE.test(error) &&
+      (retryAfter === undefined ||
+        /\d\s*[a-z]+[ ,]+(?:and )?\d+\s*(?:ms|s|m|h|d)\w*\b/i.test(error)))
   ) {
-    return "pause";
+    return pause;
   }
-  return Math.max(
+  const due = Math.max(
     rateLimitResetAt ?? 0,
     endedAt + Math.max(errorBackoffMs(attempts), retryAfter ?? 0),
   );
+  return asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined ? pause : due;
 }
 
 function resolveCronRunScheduleOwnership(params: {
@@ -479,14 +486,14 @@ export function applyJobResult(
     } else if (
       learning &&
       runFailed &&
-      (learningLimit === "pause" || (learningLimit === undefined && previousConsecutiveErrors >= 2))
+      (typeof learningLimit === "string" ||
+        (learningLimit === undefined && previousConsecutiveErrors >= 2))
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.lastError =
-        learningLimit === "pause"
-          ? "Paused: provider limit reached. Resume when capacity is available."
-          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+        learningLimit ??
+        "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
     } else if (
       learning &&
       isJobEnabled(job) &&
