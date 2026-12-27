@@ -174,7 +174,7 @@ extension OpenClawChatViewModel {
         guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
               self.ownsLiveTelemetryRun(event.runId)
         else { return }
-        if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }
+        if !self.isApplyingRunSnapshot { self.recordLiveUpdate(for: event.runId, carriesText: false) }
         var narration = self.narration
         guard narration.receive(event, history: self.messages) else { return }
         self.narration = narration
