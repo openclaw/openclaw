@@ -133,16 +133,16 @@ export function copyWithClearedEffort(
     },
   });
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
-  // Late serializers read the original receiver. Use a data field if
-  // possible. A locked setter can ignore a clear without reporting failure.
+  // A switch may install a getter that throws before assignment. Commit
+  // the data field first and verify locked setters that ignore a clear.
   function commitEffort(): boolean {
     const field = Object.getOwnPropertyDescriptor(scalar, effort);
     if (!field) {
       return !Object.hasOwn(target, effort) || Reflect.deleteProperty(target, effort);
     }
     return (
-      target[effort] === field.value ||
       Reflect.defineProperty(target, effort, field) ||
+      target[effort] === field.value ||
       (Reflect.set(target, effort, field.value) && target[effort] === field.value)
     );
   }

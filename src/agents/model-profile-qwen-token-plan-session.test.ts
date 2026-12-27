@@ -803,20 +803,27 @@ it.each([true, false])(
   },
 );
 
-it.each([false, true])(
-  "isolates a switch-installed effort setter when serialization is %s",
-  async (serialize) => {
+it.each([
+  [false, "max"],
+  [true, "max"],
+  [true, undefined],
+] as const)(
+  "isolates a switch-installed setter with serialization %s and initial effort %s",
+  async (serialize, initial) => {
     const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
     const sent = await send((input) => {
       assert(input && typeof input === "object");
       return {
         ...input,
         set thinking(mode: unknown) {
-          let effort = "max";
+          let effort: string | undefined = initial;
           Object.defineProperty(this, "reasoning_effort", {
             enumerable: true,
             configurable: true,
-            get: () => effort,
+            get() {
+              assert(effort !== undefined, "effort read before assignment");
+              return effort;
+            },
             set(value: unknown) {
               assert(typeof value === "string");
               effort = value;
