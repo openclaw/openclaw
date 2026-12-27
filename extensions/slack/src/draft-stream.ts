@@ -269,9 +269,9 @@ export function createSlackDraftStream(params: {
       lifecycle.resetMessage("keep");
     }
     return {
-      edit: async (update: Exclude<SlackDraftStreamUpdate, string>) => {
-        const text = truncateSlackText(update.text.trimEnd(), maxChars);
-        await editPreview(message, resolveVisibleUpdate(update, text));
+      edit: async (next: Exclude<SlackDraftStreamUpdate, string>) => {
+        const text = truncateSlackText(next.text.trimEnd(), maxChars);
+        await editPreview(message, resolveVisibleUpdate(next, text));
       },
       remove: async () => {
         if (message.retained) {

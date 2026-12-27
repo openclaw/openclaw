@@ -103,8 +103,8 @@ export function createSlackRetainedProgress(params: {
   });
 
   let queue: Promise<unknown> | undefined;
-  const enqueue = (work: () => Promise<unknown>) => {
-    queue = (queue ?? Promise.resolve()).then(work).catch(report);
+  const enqueue = (step: () => Promise<unknown>) => {
+    queue = (queue ?? Promise.resolve()).then(step).catch(report);
   };
   const end = (settleMessage: () => Promise<unknown>) => {
     retired = true;

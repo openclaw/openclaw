@@ -1519,8 +1519,8 @@ test.for([
   { reason: "withheld", route: { ok: true, delivered: false } },
   { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
   { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
-])("a live card reports a $reason answer", async (params, { signal }) => {
-  const { reason, route, firstDelivered } = params;
+])("a live card reports a $reason answer", async (testCase, { signal }) => {
+  const { reason, route, firstDelivered } = testCase;
   const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   wait.finalRoute.mockResolvedValue(route);
@@ -1693,8 +1693,8 @@ test("an undelivered update does not reopen an answered request", async ({ signa
 test.for([
   { queued: "while the answer is owed", commands: ["only"], expects: "result-required" },
   { queued: "behind the answer", commands: ["first", "only"], expects: "optional" },
-])("a quiet notice queued $queued leaves the exit $expects", async (params, { signal }) => {
-  const { commands, expects } = params;
+])("a quiet notice queued $queued leaves the exit $expects", async (testCase, { signal }) => {
+  const { commands, expects } = testCase;
   const timers = vi.spyOn(globalThis, "setTimeout");
   const wait = await startYieldedWait(`quiet-${expects}`, commands, signal);
   const [check] = expectDefined(
