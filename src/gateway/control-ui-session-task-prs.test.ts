@@ -87,11 +87,22 @@ function receipt(
   row.request_digest = repositoryGitHubPublicationDigest(row);
   insertRepositoryGitHubPublicationFixture(row, () => {});
 }
-function snapshots(socket = fixture.socket): ControlUiSessionPullRequestSnapshot[] {
+function deliveries(
+  socket = fixture.socket,
+): Record<string, ControlUiSessionPullRequestSnapshot>[] {
   return socket.send.mock.calls
     .map(([raw]) => JSON.parse(String(raw)))
     .filter((frame) => frame.event === "controlUi.sessionPullRequests.changed")
-    .map((frame) => frame.payload.sessions[sessionKey]);
+    .map((frame) => frame.payload.sessions);
+}
+function snapshots(socket = fixture.socket) {
+  return deliveries(socket).map((sessions) => {
+    const snapshot = sessions[sessionKey];
+    if (!snapshot) {
+      throw new Error("Expected a snapshot for the watched session");
+    }
+    return snapshot;
+  });
 }
 const latest = () => snapshots().at(-1);
 const taskNumbers = () => latest()?.taskPullRequests?.map((pr) => pr.number);
@@ -473,6 +484,7 @@ it.each([false, true])(
     const observe = async (reader: Pick<typeof fixture, "client" | "socket">) => {
       reader.socket.send.mockClear();
       await passive(reader.client, keys);
+      expect(deliveries(reader.socket).map(Object.keys)).toEqual(saved ? [[sessionKey]] : []);
       expect(snapshots(reader.socket)).toMatchObject(
         saved ? [{ branchRead: false, taskPullRequests: [{ number: 73 }] }] : [],
       );
@@ -485,32 +497,46 @@ it.each([false, true])(
   },
 );
 
-it("clears a withdrawn badge once for a returning viewer but not a fresh reader", async () => {
-  const child = "agent:main:prior-publication";
-  await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
-  receipt(child, 73);
-  await passive();
-  expect(taskNumbers()).toEqual([73]);
-  await fixture.subscribe([]);
-  await fixture.seed(child, fixture.other.id, {
-    parentSessionKey: sessionKey,
-    visibility: "draft",
-    updatedAt: 2,
-  });
-  const fresh = fixture.addReader("fresh");
-  await passive(fresh.client);
-  expect(snapshots(fresh.socket)).toEqual([]);
-  await passive();
-  expect(snapshots()).toHaveLength(2);
-  expect(latest()).toMatchObject({
-    branchRead: false,
-    taskPullRequests: [],
-    taskPullRequestCount: 0,
-  });
-  await fixture.subscribe([]);
-  await passive();
-  expect(snapshots()).toHaveLength(2);
-});
+it.each(["pause", "replace", "pause then replace"] as const)(
+  "clears a withdrawn badge once for a returning viewer but not a fresh reader after %s",
+  async (mode) => {
+    const other = "agent:main:other-sidebar";
+    const keys = [sessionKey];
+    if (mode !== "pause") {
+      await fixture.seed(other);
+      keys.push(other);
+    }
+    const child = "agent:main:prior-publication";
+    await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
+    receipt(child, 73);
+    await passive(fixture.client, keys);
+    expect(taskNumbers()).toEqual([73]);
+    if (mode !== "replace") {
+      await fixture.subscribe([]);
+    }
+    if (mode !== "pause") {
+      await passive(fixture.client, [other]);
+    }
+    await fixture.seed(child, fixture.other.id, {
+      parentSessionKey: sessionKey,
+      visibility: "draft",
+      updatedAt: 2,
+    });
+    const fresh = fixture.addReader("fresh");
+    await passive(fresh.client);
+    expect(snapshots(fresh.socket)).toEqual([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+    expect(latest()).toMatchObject({
+      branchRead: false,
+      taskPullRequests: [],
+      taskPullRequestCount: 0,
+    });
+    await fixture.subscribe([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+  },
+);
 
 it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
   const unrelated = "agent:main:metadata-only";

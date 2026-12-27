@@ -12,7 +12,10 @@ import type {
   ControlUiSessionPullRequestSnapshot,
   ControlUiSessionPullRequestsChanged,
 } from "./control-ui-contract.js";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "./control-ui-contract.js";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS,
+} from "./control-ui-contract.js";
 import {
   enqueuePrDelivery,
   invalidatePrReader,
@@ -64,11 +67,20 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     readCurrent: ControlUiSessionPrRead;
     target: ControlUiSessionPrTarget;
     deliveredHash?: string;
-    needsSnapshot: boolean;
     refreshPending?: boolean;
   };
   const subscriptions = new Map<string, Map<string, Watched>>();
-  const pausedDeliveries = new Map<string, Set<string>>();
+  const pendingClears = new Map<string, Set<string> | "all">();
+  const rememberPendingClear = (connId: string, sessionKey: string) => {
+    const keys = pendingClears.get(connId) ?? new Set<string>();
+    if (keys !== "all") {
+      keys.add(sessionKey);
+      pendingClears.set(
+        connId,
+        keys.size > CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS ? "all" : keys,
+      );
+    }
+  };
   const replacements = new Set<Promise<unknown>>();
   type Replacement = { refreshSessionKeys?: ReadonlySet<string> };
   const replacementGenerations = new Map<string, Replacement>();
@@ -197,8 +209,10 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       invalidatePrReader(connId, deps.broadcastToConnIds);
     }
     removeMembership(previous, connId, sessionKey);
+    if (!watched.deliveredHash) {
+      rememberPendingClear(connId, sessionKey);
+    }
     watched.deliveredHash = undefined;
-    watched.needsSnapshot = true;
     watched.target = target;
     addControlUiSessionPrMembership(state, connId, sessionKey);
     const replacement = scope.track(() => loadSnapshot(target.identity)).catch(() => {});
@@ -406,8 +420,13 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             }
             continue;
           }
-          const emptyReceipts = current.taskReceiptsOnly && isEmptyPrReceiptSnapshot(snapshot);
-          if (!watched.needsSnapshot && emptyReceipts) {
+          const pendingClear = pendingClears.get(connId);
+          if (
+            current.taskReceiptsOnly &&
+            isEmptyPrReceiptSnapshot(snapshot) &&
+            pendingClear !== "all" &&
+            !pendingClear?.has(sessionKey)
+          ) {
             watched.deliveredHash = hash;
             continue;
           }
@@ -425,7 +444,15 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
           );
           if (subscriptions.get(connId)?.get(sessionKey) === watched) {
             watched.deliveredHash = hash;
-            watched.needsSnapshot = !emptyReceipts;
+            if (snapshot.taskPullRequestCount || snapshot.taskPullRequests?.length) {
+              rememberPendingClear(connId, sessionKey);
+            } else if (
+              snapshot.status === "ready" &&
+              snapshot.taskPullRequestCount === 0 &&
+              pendingClear !== "all"
+            ) {
+              pendingClear?.delete(sessionKey);
+            }
             if (refresh) {
               delete watched.refreshPending;
             }
@@ -605,13 +632,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
         const next =
           previous?.target.identity === target.identity && readCurrent === previous.readCurrent
             ? previous
-            : {
-                readCurrent,
-                target,
-                needsSnapshot: Boolean(
-                  previous || pausedDeliveries.get(normalizedConnId)?.has(key),
-                ),
-              };
+            : { readCurrent, target };
         if (next !== previous && generation.refreshSessionKeys?.has(key)) {
           next.refreshPending = true;
           if (!refreshSessionKeys.has(key)) {
@@ -636,22 +657,11 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       }
       if (subscription.size === 0) {
         if (currentReplacement) {
-          const paused = new Set<string>();
-          for (const [key, watched] of previousSubscription ?? []) {
-            if (watched.needsSnapshot) {
-              paused.add(key);
-            }
-          }
-          const retained = previousSubscription ? paused : pausedDeliveries.get(normalizedConnId);
-          unsubscribe(normalizedConnId);
-          if (retained?.size) {
-            pausedDeliveries.set(normalizedConnId, retained);
-          }
+          clearWatches(normalizedConnId);
         }
         return;
       }
       if (currentReplacement) {
-        pausedDeliveries.delete(normalizedConnId);
         subscriptions.set(normalizedConnId, subscription);
         generation.refreshSessionKeys = undefined;
         for (const [key, watched] of subscription) {
@@ -727,18 +737,21 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     return replacement;
   };
 
-  const unsubscribe = (connId: string) => {
-    const normalizedConnId = connId.trim();
-    if (!normalizedConnId) {
-      return;
-    }
+  const clearWatches = (normalizedConnId: string) => {
     replacementGenerations.delete(normalizedConnId);
-    pausedDeliveries.delete(normalizedConnId);
     removeMemberships(normalizedConnId, subscriptions.get(normalizedConnId));
     subscriptions.delete(normalizedConnId);
     if (subscriptions.size === 0) {
       pollJob?.cancel();
       pollJob = undefined;
+    }
+  };
+
+  const unsubscribe = (connId: string) => {
+    const normalizedConnId = connId.trim();
+    if (normalizedConnId) {
+      pendingClears.delete(normalizedConnId);
+      clearWatches(normalizedConnId);
     }
   };
 
@@ -753,7 +766,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     stopLineage();
     pendingLineageKeys.clear();
     subscriptions.clear();
-    pausedDeliveries.clear();
+    pendingClears.clear();
     replacementGenerations.clear();
     replacements.clear();
     for (const state of keyStates.values()) {
