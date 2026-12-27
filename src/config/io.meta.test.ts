@@ -153,6 +153,23 @@ describe("config write metadata stamping", () => {
     }
   });
 
+  it("skips the index check for a write without database access", () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
+    try {
+      const agentDir = path.join(stateDir, "agents", "main", "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite")).close();
+      const env = { OPENCLAW_STATE_DIR: stateDir };
+      const marker = (options: { databaseAccess?: "none" }) =>
+        stampConfigWriteMetadata({}, undefined, {}, env, options).meta?.migrations
+          ?.explicitMemoryProvider;
+      expect(marker({})).toBe(true);
+      expect(marker({ databaseAccess: "none" })).toBeUndefined();
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores an index built under another agent's provider choice", () => {
     const config: OpenClawConfig = {
       agents: { entries: { main: {}, work: { memory: { search: { provider: "openai" } } } } },

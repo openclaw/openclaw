@@ -292,6 +292,7 @@ export async function writeConfigFileFromContext(
     options.lastTouchedVersionOverride,
     snapshot.exists ? previousSource : null,
     deps.env,
+    { databaseAccess: options.databaseAccess },
   );
   persistCandidate = applyMergePatch(
     persistCandidate,

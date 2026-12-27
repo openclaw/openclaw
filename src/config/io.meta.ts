@@ -75,12 +75,14 @@ export function stampConfigWriteMetadata(
   version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
+  options: { databaseAccess?: "none" } = {},
 ): OpenClawConfig {
   const previousMeta = asNullableRecord(asNullableRecord(previousConfig)?.meta);
   const explicitMemoryProvider =
     asNullableRecord(previousMeta?.migrations)?.explicitMemoryProvider === true ||
     ((previousConfig === null ||
       (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)) &&
+      options.databaseAccess !== "none" &&
       !hasEarlierMemoryEmbeddingIndex(previousConfig ?? cfg, env));
   const created: OpenClawConfig =
     explicitMemoryProvider && cfg.meta?.migrations?.explicitMemoryProvider !== true
