@@ -29,10 +29,7 @@ import {
   MODEL_SNAPSHOT_CUSTOM_TYPE,
   type ModelSnapshotEntry,
 } from "./replay-model-snapshot.js";
-import {
-  createProviderReplaySessionState,
-  readLastModelSnapshot,
-} from "./replay-session-state.js";
+import { createProviderReplaySessionState, readLastModelSnapshot } from "./replay-session-state.js";
 import {
   dropReasoningFromHistory,
   dropThinkingBlocks,

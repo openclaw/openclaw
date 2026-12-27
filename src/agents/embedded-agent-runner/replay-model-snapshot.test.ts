@@ -8,7 +8,6 @@ import {
   findLastModelSnapshot,
   isSameModelSnapshot,
   MODEL_SNAPSHOT_CUSTOM_TYPE,
-  
   type ModelSnapshotEntry,
 } from "./replay-model-snapshot.js";
 

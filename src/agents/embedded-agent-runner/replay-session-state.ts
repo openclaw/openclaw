@@ -9,10 +9,7 @@ import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-
 import { withSessionManagerWriteAssertion } from "../sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 import { warnSessionPersistenceDeprecation } from "../sessions/session-persistence-deprecation.js";
-import {
-  findLastModelSnapshot,
-  type ModelSnapshotEntry,
-} from "./replay-model-snapshot.js";
+import { findLastModelSnapshot, type ModelSnapshotEntry } from "./replay-model-snapshot.js";
 
 export function createProviderReplaySessionState(sessionManager: SessionManager): {
   state: ProviderReplaySessionStateV2;

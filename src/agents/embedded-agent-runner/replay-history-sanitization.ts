@@ -641,9 +641,7 @@ export async function sanitizeGenericReplayHistory(
     pairing: (messages) =>
       sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi),
     openAI: (messages) =>
-      normalizeOpenAIResponsesToolCallIds(
-        dropOpenAIReasoning(messages, params.route),
-      ),
+      normalizeOpenAIResponsesToolCallIds(dropOpenAIReasoning(messages, params.route)),
     ids: (messages) =>
       sanitizeToolCallIdsForCloudCodeAssist(messages, policy.toolCallIdMode, {
         preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,

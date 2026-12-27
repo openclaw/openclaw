@@ -16,7 +16,10 @@ export function findLastModelSnapshot(
 ): ModelSnapshotEntry | null {
   const entry = entries.findLast(
     ({ type, customType, data }) =>
-      type === "custom" && customType === MODEL_SNAPSHOT_CUSTOM_TYPE && data && typeof data === "object",
+      type === "custom" &&
+      customType === MODEL_SNAPSHOT_CUSTOM_TYPE &&
+      data &&
+      typeof data === "object",
   );
   // SAFETY: replay history writes model-snapshot custom entries with this payload contract.
   return (entry?.data as ModelSnapshotEntry | undefined) ?? null;
