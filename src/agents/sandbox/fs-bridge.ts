@@ -9,6 +9,7 @@ import { isMissingPathError } from "../../infra/errors.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import {
   ADMITTED_DIRECTORY_PYTHON,
+  admittedDirectoryListingErrorMessage,
   buildAdmittedDirectoryShellScript,
   parseAdmittedDirectoryOutput,
 } from "./admitted-directory-listing.js";
@@ -212,9 +213,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         signal: params.signal,
       });
       if (listingResult.code !== 0) {
-        throw new Error(
-          `Cannot copy sandbox directory ${target.containerPath}: enumeration failed because the directory changed or is not readable; verify the source directory and retry.`,
-        );
+        throw new Error(admittedDirectoryListingErrorMessage(listingResult.code, params.filePath));
       }
       const entries = parseAdmittedDirectoryOutput(listingResult.stdout.toString("utf8"));
       const visibleEntries = omitOpenClawIdKeys(canonicalHostPath, entries);

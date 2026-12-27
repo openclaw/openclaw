@@ -398,7 +398,7 @@ describe("remote sandbox fs bridge", () => {
             return {
               stdout: Buffer.alloc(0),
               stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
-              code: 1,
+              code: 127,
             };
           }
           return await original(command);
@@ -415,6 +415,7 @@ describe("remote sandbox fs bridge", () => {
         error = caught as Error;
       }
       expect(error?.message).toContain("Cannot copy sandbox directory");
+      expect(error?.message).toContain("interpreter is missing");
       expect(error?.message).not.toContain("Traceback");
     },
   );

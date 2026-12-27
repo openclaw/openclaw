@@ -59,6 +59,11 @@ export type SandboxFsBridge = {
     cwd?: string;
     signal?: AbortSignal;
   }): string | Promise<string>;
+  /**
+   * Opt-in contract for canonical copy source admission. Implementers supply
+   * both methods and must honor `expectedPolicyPath` in streaming `copyFile`
+   * and buffered `readFile` reads for admitted copies.
+   */
   copySourceAdmission?: CopySourceAdmission;
   resolvePinnedMutationTarget?(params: {
     filePath: string;

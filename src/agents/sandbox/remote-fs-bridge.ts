@@ -8,6 +8,7 @@ import { FsSafeError } from "../../infra/fs-safe.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import {
   ADMITTED_DIRECTORY_PYTHON,
+  admittedDirectoryListingErrorMessage,
   buildAdmittedDirectoryShellScript,
   parseAdmittedDirectoryOutput,
 } from "./admitted-directory-listing.js";
@@ -292,7 +293,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           listingPin.mountRootPath,
           listingPin.relativeParentPath,
           canonical.canonicalPath,
-          target.containerPath,
+          params.filePath,
           params.signal,
         );
         const visibleEntries = omitOpenClawIdKeys(
@@ -344,9 +345,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       allowFailure: true,
     });
     if (result.code !== 0) {
-      throw new Error(
-        `Cannot copy sandbox directory ${displayPath}: enumeration failed because the directory changed or is not readable; verify the source directory and retry.`,
-      );
+      throw new Error(admittedDirectoryListingErrorMessage(result.code, displayPath));
     }
     return parseAdmittedDirectoryOutput(result.stdout.toString("utf8"));
   }

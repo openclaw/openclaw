@@ -178,7 +178,12 @@ describe("sandbox fs bridge anchored ops", () => {
     ).rejects.toThrow("protected entries are omitted");
   });
 
-  it("sanitizes admitted directory listing failures", async () => {
+  it.each([
+    { code: 127, reason: "interpreter is missing" },
+    { code: 41, reason: "directory changed after authorization" },
+    { code: 42, reason: "directory is not readable" },
+    { code: 1, reason: "directory listing failed" },
+  ])("sanitizes admitted directory listing failure $code", async ({ code, reason }) => {
     await fs.mkdir(path.join(workspaceDir, "nested"), { recursive: true });
     const run = mockedExecDockerRaw.getMockImplementation()!;
     mockedExecDockerRaw.mockImplementation(async (args, options) =>
@@ -186,7 +191,7 @@ describe("sandbox fs bridge anchored ops", () => {
         ? {
             stdout: Buffer.alloc(0),
             stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
-            code: 1,
+            code,
           }
         : run(args, options),
     );
@@ -199,7 +204,8 @@ describe("sandbox fs bridge anchored ops", () => {
     } catch (caught) {
       error = caught as Error;
     }
-    expect(error?.message).toContain("Cannot copy sandbox directory /workspace/nested");
+    expect(error?.message).toContain("Cannot copy sandbox directory nested");
+    expect(error?.message).toContain(reason);
     expect(error?.message).not.toContain("Traceback");
   });
 

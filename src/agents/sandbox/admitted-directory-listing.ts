@@ -5,69 +5,82 @@ import type { AdmittedDirectoryEntry } from "./fs-bridge.types.js";
 // Guest script for bound directory enumeration. Ancestors are opened with
 // O_PATH when available (or traversed with chdir on guests without O_PATH), so
 // execute-only/search-only ancestors remain traversable. The final directory is
-// opened read-only without following symlinks.
-export const ADMITTED_DIRECTORY_PYTHON = [
-  "# openclaw-admitted-directory-listing",
-  "import errno, json, os, stat, sys",
-  "root = sys.argv[1]",
-  "relative = sys.argv[2]",
-  "expected = sys.argv[3]",
-  "o_path = getattr(os, 'O_PATH', None)",
-  "dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
-  "path_flags = (o_path if o_path is not None else os.O_RDONLY) | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
-  "segments = [segment for segment in relative.split('/') if segment and segment != '.']",
-  "def list_fd(fd):",
-  "    entries = []",
-  "    for name in os.listdir(fd):",
-  "        entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)",
-  "        entries.append({",
-  "            'name': name,",
-  "            'isDirectory': stat.S_ISDIR(entry_stat.st_mode),",
-  "            'isFile': stat.S_ISREG(entry_stat.st_mode),",
-  "        })",
-  "    return entries",
-  "if o_path is not None:",
-  "    parent = None",
-  "    try:",
-  "        if segments:",
-  "            parent = os.open(root, path_flags)",
-  "            for segment in segments[:-1]:",
-  "                next_fd = os.open(segment, path_flags, dir_fd=parent)",
-  "                os.close(parent)",
-  "                parent = next_fd",
-  "            fd = os.open(segments[-1], dir_flags, dir_fd=parent)",
-  "            os.close(parent)",
-  "            parent = None",
-  "        else:",
-  "            fd = os.open(root, dir_flags)",
-  "        try:",
-  "            if os.path.exists('/proc/self/fd'):",
-  "                entered = os.path.realpath('/proc/self/fd/%d' % fd)",
-  "                if entered != expected:",
-  "                    raise OSError(errno.ENOTDIR, 'directory changed')",
-  "            entries = list_fd(fd)",
-  "        finally:",
-  "            os.close(fd)",
-  "    finally:",
-  "        if parent is not None:",
-  "            os.close(parent)",
-  "    print(json.dumps(entries))",
-  "else:",
-  "    os.chdir(root)",
-  "    for segment in segments:",
-  "        entry_stat = os.lstat(segment)",
-  "        if stat.S_ISLNK(entry_stat.st_mode) or not stat.S_ISDIR(entry_stat.st_mode):",
-  "            raise OSError(errno.ENOTDIR, 'directory changed', segment)",
-  "        os.chdir(segment)",
-  "    if os.path.realpath('.') != expected:",
-  "        raise OSError(errno.ENOTDIR, 'directory changed')",
-  "    fd = os.open('.', dir_flags)",
-  "    try:",
-  "        entries = list_fd(fd)",
-  "    finally:",
-  "        os.close(fd)",
-  "    print(json.dumps(entries))",
-].join("\n");
+// opened read-only without following symlinks. Exit codes 41/42 distinguish a
+// changed directory from an unreadable one without exposing guest stderr.
+export const ADMITTED_DIRECTORY_PYTHON = `# openclaw-admitted-directory-listing
+import errno, json, os, stat, sys
+
+root = sys.argv[1]
+relative = sys.argv[2]
+expected = sys.argv[3]
+o_path = getattr(os, "O_PATH", None)
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+path_flags = (o_path if o_path is not None else os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+segments = [segment for segment in relative.split("/") if segment and segment != "."]
+
+def list_fd(fd):
+    entries = []
+    for name in os.listdir(fd):
+        entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        entries.append({
+            "name": name,
+            "isDirectory": stat.S_ISDIR(entry_stat.st_mode),
+            "isFile": stat.S_ISREG(entry_stat.st_mode),
+        })
+    return entries
+
+def list_directory():
+    if o_path is not None:
+        parent = None
+        try:
+            if segments:
+                parent = os.open(root, path_flags)
+                for segment in segments[:-1]:
+                    next_fd = os.open(segment, path_flags, dir_fd=parent)
+                    os.close(parent)
+                    parent = next_fd
+                fd = os.open(segments[-1], dir_flags, dir_fd=parent)
+                os.close(parent)
+                parent = None
+            else:
+                fd = os.open(root, dir_flags)
+            try:
+                if os.path.exists("/proc/self/fd"):
+                    entered = os.path.realpath("/proc/self/fd/%d" % fd)
+                    if entered != expected:
+                        raise OSError(errno.ENOTDIR, "directory changed")
+                return list_fd(fd)
+            finally:
+                os.close(fd)
+        finally:
+            if parent is not None:
+                os.close(parent)
+    os.chdir(root)
+    for segment in segments:
+        entry_stat = os.lstat(segment)
+        if stat.S_ISLNK(entry_stat.st_mode) or not stat.S_ISDIR(entry_stat.st_mode):
+            raise OSError(errno.ENOTDIR, "directory changed")
+        os.chdir(segment)
+    if os.path.realpath(".") != expected:
+        raise OSError(errno.ENOTDIR, "directory changed")
+    fd = os.open(".", dir_flags)
+    try:
+        return list_fd(fd)
+    finally:
+        os.close(fd)
+
+try:
+    entries = list_directory()
+    print(json.dumps(entries))
+except OSError as error:
+    if error.errno in (errno.ENOTDIR, errno.ELOOP):
+        print("directory-changed", file=sys.stderr)
+        sys.exit(41)
+    if error.errno in (errno.EACCES, errno.EPERM):
+        print("directory-unreadable", file=sys.stderr)
+        sys.exit(42)
+    raise
+`;
 
 export function parseAdmittedDirectoryOutput(stdout: string): AdmittedDirectoryEntry[] {
   return parseDirectoryEntries(stdout, { includeFileKind: true }).map((entry) => ({
@@ -75,6 +88,19 @@ export function parseAdmittedDirectoryOutput(stdout: string): AdmittedDirectoryE
     isDirectory: entry.isDirectory,
     isFile: entry.isFile ?? !entry.isDirectory,
   }));
+}
+
+export function admittedDirectoryListingErrorMessage(code: number, sourcePath: string): string {
+  if (code === 127) {
+    return `Cannot copy sandbox directory ${sourcePath}: guest directory listing interpreter is missing (python3 is required); install python3 in the sandbox guest and retry.`;
+  }
+  if (code === 41) {
+    return `Cannot copy sandbox directory ${sourcePath}: directory changed after authorization; restart the copy from the current source path.`;
+  }
+  if (code === 42) {
+    return `Cannot copy sandbox directory ${sourcePath}: directory is not readable by the sandbox guest; check directory permissions and retry.`;
+  }
+  return `Cannot copy sandbox directory ${sourcePath}: directory listing failed; verify the source directory and retry.`;
 }
 
 export function buildAdmittedDirectoryShellScript(script: string): string {
