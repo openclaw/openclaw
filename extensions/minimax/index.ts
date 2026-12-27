@@ -175,18 +175,10 @@ function resolveMinimaxUsageOptions(
   ctx: ProviderFetchUsageSnapshotContext,
 ): { baseUrl?: string } | undefined {
   const owner = ctx.authProfileProvider?.trim().toLowerCase();
-  if (!owner) {
-    if (ctx.requiredAuthProfileId) {
-      return undefined;
-    }
-    // Provider-wide credentials keep the portal-first lookup and the usage client's CN default.
-    return {
-      baseUrl:
-        getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
-        getProviderBaseUrl(ctx.config, API_PROVIDER_ID),
-    };
+  if (!owner && ctx.requiredAuthProfileId) {
+    return undefined;
   }
-  const configured = getProviderBaseUrl(ctx.config, owner);
+  const configured = owner ? getProviderBaseUrl(ctx.config, owner) : undefined;
   if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
     return undefined;
   }
@@ -196,7 +188,13 @@ function resolveMinimaxUsageOptions(
       ? undefined
       : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
   }
-  return { baseUrl: configured };
+  // Without an account route, preserve the configured portal, then API, then the CN default.
+  return {
+    baseUrl:
+      configured ??
+      getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
+      getProviderBaseUrl(ctx.config, API_PROVIDER_ID),
+  };
 }
 
 function resolveMinimaxDynamicModel(params: {

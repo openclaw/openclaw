@@ -325,7 +325,7 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
 MiniMax uses the saved account's provider URL and checks the sign-in region
-when available. For provider-wide credentials, it checks
+when available. Otherwise, it checks
 `models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`.
 The default usage host is MiniMax CN.
 

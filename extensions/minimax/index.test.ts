@@ -680,6 +680,9 @@ describe("minimax provider hooks", () => {
 
   it.each([
     ["minimax", globalApi, cnApi, undefined, "https://api.minimax.io"],
+    ["minimax", undefined, globalApi, undefined, "https://api.minimax.io"],
+    ["minimax-portal", cnApi, undefined, globalToken, "https://api.minimax.io"],
+    ["minimax-portal", globalApi, undefined, undefined, "https://api.minimax.io"],
     ["minimax", cnApi, globalApi, undefined, "https://api.minimaxi.com"],
     ["minimax-portal", globalApi, cnApi, cnToken, "https://api.minimaxi.com"],
     ["minimax-portal", cnApi, globalApi, globalToken, "https://api.minimax.io"],
@@ -695,8 +698,8 @@ describe("minimax provider hooks", () => {
         config: {
           models: {
             providers: {
-              ...modelConfig(api, "minimax").models.providers,
-              ...modelConfig(portal).models.providers,
+              ...(api ? modelConfig(api, "minimax").models.providers : {}),
+              ...(portal ? modelConfig(portal).models.providers : {}),
             },
           },
         },

@@ -37,7 +37,11 @@ export class ModelProviderSupplementalLoader {
       providerUsageFailed: previous?.providerUsageFailed ?? data.providerUsageFailed,
     });
     this.options.setDataClient(client);
-    if (data.providerUsageFailed || data.providerUsage !== null) {
+    // A targeted sign-in refresh can carry the previous summary through unchanged.
+    if (
+      data.providerUsageFailed ||
+      (data.providerUsage !== null && data.providerUsage !== previous?.providerUsage)
+    ) {
       this.forceReload = false;
       this.options.refreshPolicy.markProviderLoaded(
         data.providerUsageFailed || data.providerUsage?.refreshing === true

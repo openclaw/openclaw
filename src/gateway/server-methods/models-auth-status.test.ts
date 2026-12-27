@@ -557,6 +557,12 @@ describe("models.authStatus", () => {
         plan: oauthCredential("anthropic"),
         admin: { type: "api_key", provider: "anthropic", key: "fixture" },
         credits: { type: "api_key", provider: "deepseek", key: "fixture" },
+        inactive: {
+          type: "api_key",
+          provider: "deepseek",
+          key: "fixture-inactive",
+          setup: { modelRef: "deepseek/chat", configJson: "{}", replacement: true },
+        },
         unsupported: oauthCredential("no-usage"),
         providerOnly: oauthCredential("legacy"),
       },
@@ -565,6 +571,9 @@ describe("models.authStatus", () => {
     await handler(options);
     const result = firstRespondCall(options)?.[1] as ModelAuthStatusResult;
     const profiles = result.providers.flatMap((provider) => provider.profiles);
+    expect(profiles.find((profile) => profile.profileId === "inactive")).toMatchObject({
+      reasonCode: "setup_inactive",
+    });
     expect(
       profiles
         .filter((profile) => profile.accountUsage)

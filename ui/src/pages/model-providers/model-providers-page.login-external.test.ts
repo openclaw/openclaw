@@ -17,6 +17,8 @@ import {
   clickLoginChoice,
   createAuthStatus,
   expandProvider,
+  focusDocument,
+  requestCount,
   startSelectedLogin,
   submitCredential,
   unmountPage,
@@ -29,13 +31,10 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
-  it("shows a second account even when the success dialog closes during config refresh", async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    const first = profile("google:first", { displayName: "First", accountUsage: true });
-    const second = profile("google:second", { displayName: "Second", accountUsage: true });
-    const google = { provider: "google", displayName: "Google" };
-    const { context, request, answer } = loginHarness({
-      providers: createAuthStatus([{ ...google, profiles: [first] }]).providers,
+  const google = { provider: "google", displayName: "Google" };
+  function googleLogin(profiles: ReturnType<typeof profile>[]) {
+    return loginHarness({
+      providers: profiles.length ? createAuthStatus([{ ...google, profiles }]).providers : [],
       capabilities: [
         {
           provider: "google",
@@ -45,6 +44,66 @@ describe("Models provider login", () => {
         },
       ],
     });
+  }
+
+  it("retries a settled empty summary after the first Google sign-in completes", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    focusDocument();
+    const { context, request, answer, setUsageStatus } = googleLogin([]);
+    const original = request.getMockImplementation()!;
+    let saved = false;
+    request.mockImplementation(async (method) => {
+      if (saved && method === "models.authStatus") {
+        return createAuthStatus(
+          [{ ...google, profiles: [profile("google:first", { accountUsage: true })] }],
+          2,
+        );
+      }
+      return original(method);
+    });
+    setUsageStatus({ updatedAt: 1, providers: [] });
+    const page = appendPage(context);
+    try {
+      await openPicker(page);
+      await selectProvider(page, "google");
+      await waitForSolid(() =>
+        expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(
+          false,
+        ),
+      );
+      await submitCredential(page);
+      await waitForSolid(() => expect(requestCount(request, "usage.status")).toBe(1));
+      vi.useFakeTimers();
+      saved = true;
+      answer.resolve({ done: true, status: "done" });
+      const summary = () =>
+        page.querySelector('[data-provider-id="google"] .provider-row__summary')?.textContent;
+      await vi.waitFor(() => expect(summary()).toBeTruthy());
+      expect(requestCount(request, "usage.status")).toBe(1);
+      setUsageStatus({
+        updatedAt: 2,
+        providers: [
+          {
+            ...google,
+            usageSource: "profile",
+            windows: [{ label: "Monthly allowance", usedPercent: 99 }],
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(summary()).toContain("1% left"));
+      expect(requestCount(request, "usage.status")).toBe(2);
+      expect(requestCount(request, "models.probe")).toBe(0);
+    } finally {
+      unmountPage(page);
+    }
+  });
+
+  it("shows a second account even when the success dialog closes during config refresh", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const first = profile("google:first", { displayName: "First", accountUsage: true });
+    const second = profile("google:second", { displayName: "Second", accountUsage: true });
+    const { context, request, answer } = googleLogin([first]);
     const original = request.getMockImplementation()!;
     let saved = false;
     request.mockImplementation(async (method, params?: { profileId?: string }) => {

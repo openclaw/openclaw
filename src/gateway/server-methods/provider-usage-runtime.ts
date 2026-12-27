@@ -134,6 +134,9 @@ export async function getProviderUsageRuntimeSnapshot(params: {
   const providerIds = descriptors.map((descriptor) => descriptor.provider);
   const accountProviders = new Map<string, UsageProviderId>();
   for (const [profileId, credential] of Object.entries(store.profiles)) {
+    if (credential.setup?.replacement) {
+      continue;
+    }
     const provider = resolveUsageProviderId(credential.provider, {
       credentialType: credential.type,
     });
