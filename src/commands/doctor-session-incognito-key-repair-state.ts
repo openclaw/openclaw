@@ -18,19 +18,19 @@ export type ReservedKeyRename = { from: string; to: string };
 const REPAIR_JOURNAL_SCOPE = "doctor-session-key-migration";
 const REPAIR_JOURNAL_KEY = "reserved-incognito-v1";
 
-type SharedStateSessionKeyColumn = {
+type SessionKeyColumn = {
   column: string;
   json: boolean;
   table: string;
 };
 
 type SharedStateSchemaDatabase = {
-  sqlite_schema: { name: string; type: string };
+  pragma_table_list: { name: string; schema: string; type: string };
 };
 
 type DynamicSharedStateDatabase = Record<string, Record<string, unknown>>;
 
-function listTuiLastSessionStateRows(database: EngineConnection) {
+function listTuiLastSessions(database: EngineConnection) {
   const db =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
   return executeSqliteQuerySync(
@@ -39,17 +39,20 @@ function listTuiLastSessionStateRows(database: EngineConnection) {
       .selectFrom("config_machine_state")
       .select(["state_key", "value_json"])
       .where("state_key", "like", "tui.lastSession.%"),
-  ).rows;
+  ).rows.map(({ state_key: stateKey, value_json: value }) => {
+    let sessionKey: unknown;
+    try {
+      sessionKey = JSON.parse(value);
+    } catch {}
+    return { stateKey, sessionKey: typeof sessionKey === "string" ? sessionKey : undefined };
+  });
 }
 
 function schemaIdentifier(value: string) {
   return sql.id(value); // kysely-allow-raw -- value comes only from admitted schema metadata.
 }
 
-// Shared state has many owner-specific session-key columns; schema discovery keeps this migration complete.
-function listSharedStateSessionKeyColumns(
-  database: EngineConnection,
-): SharedStateSessionKeyColumn[] {
+export function listSessionKeyColumns(database: EngineConnection): SessionKeyColumn[] {
   const db = getNodeSqliteKysely<SharedStateSchemaDatabase>(database);
   const tables = isPostgresSqlConnection(database)
     ? (getPostgresPhysicalFacts(database)
@@ -58,8 +61,9 @@ function listSharedStateSessionKeyColumns(
     : executeSqliteQuerySync(
         database,
         db
-          .selectFrom("sqlite_schema")
+          .selectFrom("pragma_table_list")
           .select("name")
+          .where("schema", "=", "main")
           .where("type", "=", "table")
           .where("name", "not like", "sqlite_%"),
       ).rows;
@@ -72,7 +76,7 @@ function listSharedStateSessionKeyColumns(
             .selectFrom(sql`pragma_table_info(${table})`.as("pragma_columns"))
             .select(sql`name`.as("name")),
         ).rows as Array<{ name: string }>);
-    return columns.flatMap(({ name: column }): SharedStateSessionKeyColumn[] => {
+    return columns.flatMap(({ name: column }): SessionKeyColumn[] => {
       if (column === "session_key" || column.endsWith("_session_key")) {
         return [{ table, column, json: false }];
       }
@@ -84,7 +88,7 @@ function listSharedStateSessionKeyColumns(
 function collectSharedStateSessionKeys(database: EngineConnection): Set<string> {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
   const keys = new Set<string>();
-  for (const { table, column, json } of listSharedStateSessionKeyColumns(database)) {
+  for (const { table, column, json } of listSessionKeyColumns(database)) {
     const columnId = schemaIdentifier(column);
     const rows = executeSqliteQuerySync(
       database,
@@ -99,19 +103,29 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
       } else if (json && typeof value === "string") {
         try {
           collectJsonStringValues(JSON.parse(value), keys);
-        } catch {
-          // Existing integrity checks own malformed shared-state JSON.
-        }
+        } catch {}
       }
     }
   }
-  for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
-    if (typeof sessionKey === "string") {
-      keys.add(sessionKey);
-    }
-  }
   return keys;
+}
+
+export function renameSessionKeyColumn(
+  database: EngineConnection,
+  { table, column }: Pick<SessionKeyColumn, "column" | "table">,
+  renames: ReadonlyMap<string, string>,
+): void {
+  const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
+  const columnId = schemaIdentifier(column);
+  for (const [from, to] of renames) {
+    executeSqliteQuerySync(
+      database,
+      db
+        .updateTable(sql`${schemaIdentifier(table)}`.as("session_key_table"))
+        .set(columnId, to)
+        .where(columnId, "=", from),
+    );
+  }
 }
 
 export function rewriteSharedStateSessionKeys(
@@ -119,21 +133,13 @@ export function rewriteSharedStateSessionKeys(
   renames: ReadonlyMap<string, string>,
 ): void {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
-  for (const { table, column, json } of listSharedStateSessionKeyColumns(database)) {
-    const tableId = schemaIdentifier(table);
-    const columnId = schemaIdentifier(column);
+  for (const { table, column, json } of listSessionKeyColumns(database)) {
     if (!json) {
-      for (const [from, to] of renames) {
-        executeSqliteQuerySync(
-          database,
-          db
-            .updateTable(sql`${tableId}`.as("session_key_table"))
-            .set(columnId, to)
-            .where(columnId, "=", from),
-        );
-      }
+      renameSessionKeyColumn(database, { table, column }, renames);
       continue;
     }
+    const tableId = schemaIdentifier(table);
+    const columnId = schemaIdentifier(column);
     const rows = executeSqliteQuerySync(
       database,
       db.selectFrom(sql`${tableId}`.as("session_key_table")).select(columnId.as("value")),
@@ -164,16 +170,15 @@ export function rewriteSharedStateSessionKeys(
   }
   const stateDb =
     getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "config_machine_state">>(database);
-  for (const row of listTuiLastSessionStateRows(database)) {
-    const sessionKey: unknown = JSON.parse(row.value_json);
-    const renamedKey = typeof sessionKey === "string" ? renames.get(sessionKey) : undefined;
+  for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
+    const renamedKey = sessionKey && renames.get(sessionKey);
     if (renamedKey) {
       executeSqliteQuerySync(
         database,
         stateDb
           .updateTable("config_machine_state")
           .set({ value_json: JSON.stringify(renamedKey) })
-          .where("state_key", "=", row.state_key),
+          .where("state_key", "=", stateKey),
       );
     }
   }
@@ -219,7 +224,16 @@ function readRepairJournal(database: EngineConnection): ReservedKeyRename[] {
 
 export function readReservedIncognitoKeyRepairState(database: EngineConnection) {
   const occupiedKeys = collectSharedStateSessionKeys(database);
+  const damagedTuiSessions: string[] = [];
+  for (const { stateKey, sessionKey } of listTuiLastSessions(database)) {
+    if (sessionKey === undefined) {
+      damagedTuiSessions.push(stateKey);
+    } else {
+      occupiedKeys.add(sessionKey);
+    }
+  }
   return {
+    damagedTuiSessions,
     occupiedKeys,
     reservedKeys: [...occupiedKeys].filter(isIncognitoSessionKey),
     renames: readRepairJournal(database),

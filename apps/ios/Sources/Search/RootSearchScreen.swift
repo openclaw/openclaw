@@ -11,8 +11,8 @@ struct RootSearchScreen: View {
 
     @State private var model = RootSearchModel()
     @State private var tab: RootSearchTab = .all
-    @State private var sessionKeys: [String]?
-    @State private var pageIDs: [String] = []
+    @State private var pageResults = RootSearchPageResults()
+    @Environment(\.locale) private var locale
     @FocusState private var isFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tabSelection
@@ -48,25 +48,23 @@ struct RootSearchScreen: View {
             self.model.setOffline(!connected)
         }
         .onChange(of: "\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatDeliveryAgentId ?? "")") {
-            self.model.serverScopeChanged()
+            self.model.refreshServerSearch()
         }
         .onChange(of: self.model.query, initial: true) { _, _ in
             self.tab = .all
             self.captureSessionOrder()
-            self.pageIDs = self.rankedPages.map(\.id)
         }
-        .onChange(of: self.rankedPages.map(\.id)) { _, ranked in
-            // Late catalog answers can fill vacant places, not displace a visible page.
-            let seen = Set(self.pageIDs)
-            self.pageIDs += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+        .onChange(of: self.pageInputs, initial: true) { _, inputs in
+            self.pageResults.update(query: inputs.query, base: self.basePages, catalog: self.catalogPages)
         }
-        .onChange(of: self.sidebarModel.sessions.isEmpty) { _, empty in
-            if !empty, self.sessionKeys == nil { self.captureSessionOrder() }
+        .onChange(of: self.sidebarModel.sessions) {
+            self.captureSessionOrder(keeping: self.model.sessionKeys)
+        }
+        .onChange(of: results.allSections) { _, sections in
+            if self.tab != .all, !sections.contains(self.tab) { self.tab = .all }
         }
         .task(id: self.model.serverSearchID) {
-            await self.model.runServerSearch(appModel: self.appModel) {
-                Set(self.results.sessions.map(\.key))
-            }
+            await self.model.runServerSearch(appModel: self.appModel)
         }
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.model.loadCatalog(appModel: self.appModel)
@@ -115,17 +113,18 @@ struct RootSearchScreen: View {
     private var results: Results {
         let query = self.model.normalizedQuery
         guard !query.isEmpty else { return Results() }
-        let pages = Dictionary(
-            (self.basePages + self.catalogPages).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first })
-        let sessions = self.sessionsByKey
+        let sessions = self.sidebarModel.sessionsByKey
+        let titleMatches = self.model.sessionKeys.compactMap { sessions[$0] }
+        // A title can leave the roster one render before the archive lookup starts.
+        let waitingForSessions = self.model.archivedPhase == .loading || !self.model.sessionKeys.isEmpty ||
+            (self.sidebarModel.isRefreshing && sessions.isEmpty)
         return Results(
-            pages: self.pageIDs.compactMap { pages[$0] },
+            pages: self.pageResults.pages,
             liveSessionsByKey: sessions,
-            sessions: (self.sessionKeys ?? []).compactMap { sessions[$0] },
+            sessions: titleMatches,
             archived: self.model.archived.filter { sessions[$0.key]?.isArchived != false },
-            messages: self.model.messages,
-            sessionsLoading: self.sidebarModel.isRefreshing && self.sidebarModel.sessions.isEmpty,
+            messages: Array(self.model.messages.prefix(RootSearchRanking.messageLimit)),
+            sessionsLoading: titleMatches.isEmpty && waitingForSessions,
             messagePhase: self.model.messagePhase)
     }
 
@@ -133,24 +132,38 @@ struct RootSearchScreen: View {
         self.settingsPages + self.automationPages + self.model.skills + self.model.plugins
     }
 
-    private var rankedPages: [RootSearchPage] {
-        RootSearchRanking.pages(base: self.basePages, catalog: self.catalogPages, query: self.model.normalizedQuery)
+    private struct PageInputs: Equatable {
+        var query: String
+        var locale: Locale
+        var desktopAvailable: Bool
+        var cronRevision: UInt64
+        var skills: [RootSearchPage]
+        var plugins: [RootSearchPage]
     }
 
-    private var sessionsByKey: [String: OpenClawChatSessionEntry] {
-        Dictionary(self.sidebarModel.sessions.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+    private var pageInputs: PageInputs {
+        PageInputs(
+            query: self.model.query,
+            locale: self.locale,
+            desktopAvailable: self.appModel.isDesktopObserveAvailable,
+            cronRevision: self.sidebarModel.cronJobsRevision,
+            skills: self.model.skills,
+            plugins: self.model.plugins)
     }
 
-    /// Capture the identities selected by the ranking limit, not a copy of the row content.
-    /// A later roster can rename a match, but cannot move it or evict it from the top ten.
-    private func captureSessionOrder() {
-        guard !self.sidebarModel.sessions.isEmpty else {
-            self.sessionKeys = nil
+    /// Keep visible title matches in place while a refreshed roster fills the remaining slots.
+    private func captureSessionOrder(keeping keys: [String] = []) {
+        let query = self.model.normalizedQuery
+        guard !query.isEmpty else {
+            if keys.isEmpty { self.model.sessionKeys = self.recentSessions.map(\.key) }
             return
         }
-        let rows = self.model.normalizedQuery.isEmpty ? self.recentSessions :
-            RootSearchRanking.sessions(self.searchableSessions, query: self.model.normalizedQuery)
-        self.sessionKeys = rows.map(\.key)
+        let sessions = self.searchableSessions
+        let retained = keys.isEmpty ? [] : keys.filter(Set(sessions.map(\.key)).contains)
+        let slots = RootSearchRanking.sessionLimit - retained.count
+        guard slots > 0 else { return }
+        let matches = RootSearchRanking.sessions(sessions, query: query)
+        self.model.sessionKeys = retained + matches.lazy.map(\.key).filter { !retained.contains($0) }.prefix(slots)
     }
 
     private var searchableSessions: [OpenClawChatSessionEntry] {
@@ -204,6 +217,7 @@ struct RootSearchScreen: View {
             (.accessories, String(localized: "Accessories"), "applewatch"),
             (.storage, String(localized: "Storage"), "internaldrive"),
             (.chatPreferences, String(localized: "Chat"), "bubble.left"),
+            (.coding, String(localized: "Coding"), "chevron.left.forwardslash.chevron.right"),
             (.sidebarPages, String(localized: "Sidebar"), "sidebar.left"),
             (.skills, String(localized: "Skills"), "book"),
             (.plugins, String(localized: "Plugins"), "shippingbox"),
@@ -237,8 +251,7 @@ struct RootSearchScreen: View {
     private func content(_ results: Results) -> some View {
         let query = self.model.normalizedQuery
         if query.isEmpty {
-            let sessions = self.sessionsByKey
-            let recent = (self.sessionKeys ?? []).compactMap { sessions[$0] }
+            let recent = self.sidebarModel.recentSearchSessions(keys: self.model.sessionKeys)
             if !recent.isEmpty {
                 Text(String(localized: "Recent"))
                     .font(OpenClawType.headlineBold)

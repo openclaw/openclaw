@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run only on the disposable CI macOS worker after its normal Swift test build.
+
 [[ "${CI:-}" == "true" && -n "${RUNNER_TEMP:-}" && -x /usr/bin/sandbox-exec ]]
 render_repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 render_build="$(cd "$render_repo/apps/macos/.build/debug" && pwd -P)"
@@ -21,10 +21,10 @@ printf '%s\n' 'isolated-render-canary' > "$render_canary"
 mkdir -p "$render_home/state" "$render_home/Library/Preferences" "$render_root/pngs" "$render_root/tmp"
 printf 'artifact-path=%s\n' "$render_root/pngs" >> "$GITHUB_OUTPUT"
 
-# No inherited credentials, preferences daemons, network, or operator state.
-# The compiled bundle runs directly; no package resolution or build runs here.
-# Set SwiftPM's platform search paths after sandbox-exec; protected system
-# executables otherwise remove DYLD variables before the test helper starts.
+
+
+
+
 env -i \
   PATH=/usr/bin:/bin:/usr/sbin:/sbin \
   HOME="$render_home" CFFIXED_USER_HOME="$render_home" TMPDIR="$render_root/tmp/" \

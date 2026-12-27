@@ -1,13 +1,25 @@
 import fs from "node:fs";
-import { expect, it, vi } from "vitest";
+import path from "node:path";
+import { runInNewContext } from "node:vm";
+import { afterEach, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-migration.js";
+import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import * as emptySourceRecovery from "../infra/deferred-plugin-session-empty.js";
 import type { DeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readSessionSqliteMigrationManifest } from "../infra/session-sqlite-migration-manifest.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import * as migrationReaders from "../infra/session-sqlite-migration-readers.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
+import { MANIFEST_RESTORE_SOURCE } from "../update/rollback-source.js";
+import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import * as transcriptArchives from "./doctor-session-sqlite-archive.js";
 import { withRetainedSource, expectIssue } from "./doctor-session-sqlite.fixtures.test-support.js";
 import { runDoctorSessionSqlite, type DoctorSessionSqliteReport } from "./doctor-session-sqlite.js";
@@ -17,6 +29,42 @@ import {
   expectMissing,
 } from "./doctor-session-sqlite.publication-spies.test-support.js";
 import { expectNoIssue, stateRows, writeState } from "./doctor-session-sqlite.test-support.js";
+
+const startupLog = vi.hoisted(() => [] as string[]);
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "state/upgrade"
+        ? Object.assign(logger, {
+            warn: (message: string) => startupLog.push(message),
+            info: (message: string) => startupLog.push(message),
+          })
+        : logger;
+    },
+  };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function startGateway(env: NodeJS.ProcessEnv, cfg: object) {
+  closeOpenClawAgentDatabasesForTest();
+  const configPath = env.OPENCLAW_CONFIG_PATH!;
+  if (!fs.existsSync(configPath)) {
+    fs.writeFileSync(configPath, JSON.stringify({ ...cfg, gateway: { mode: "local" } }));
+  }
+  startupLog.length = 0;
+  await withAgentDatabaseStartupAdmission(
+    () => withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true)),
+    { deferInspections: false },
+  );
+  closeOpenClawAgentDatabasesForTest();
+  return startupLog.join("\n");
+}
 
 function receipt(env: NodeJS.ProcessEnv) {
   const rows = stateRows(
@@ -28,6 +76,91 @@ function receipt(env: NodeJS.ProcessEnv) {
 
 const withReceipt = (run: Parameters<typeof withRetainedSource>[0]) =>
   withRetainedSource(run, "default", "brave");
+
+it.each(["rolled-back", "retried", "committed", "deferred-plugin"] as const)(
+  "keeps chats through a %s trial",
+  (phase) =>
+    withReceipt(async (fixture) => {
+      const { state, cfg, originals, scope, storePath, assertReady, readEvents } = fixture;
+      const { env } = state;
+      if (phase !== "deferred-plugin") {
+        await recordDeferredPluginMigrations({ env, pending: [], resolvedPluginIds: ["brave"] });
+      }
+      const prefix = resolvePrefix(env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const trial = await createTrialPending(
+        { runId: "session-import", target, previous: state.stateDir, version: "synthetic" },
+        prefix,
+      );
+      await writeTrial({ ...trial, phase: "trial" }, prefix);
+      await startGateway(env, cfg);
+      assertReady();
+      const events = readEvents("legacy-kept");
+      expect(events).toHaveLength(2);
+      for (const [file, bytes] of originals) {
+        expectFiles(bytes, file);
+      }
+
+      const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, scope).path;
+      const key = "agent:main:kept";
+      if (phase !== "committed") {
+        await closeOpenClawAgentDatabasesAsync();
+        closeOpenClawAgentDatabasesForTest();
+        runInNewContext(
+          `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+          { fs, path, trial, linked: path.resolve },
+        );
+        expectMissing(sqlitePath);
+      }
+      await writeTrial({ ...trial, phase: phase === "committed" ? phase : "rolled-back" }, prefix);
+      if (phase === "retried") {
+        const retryTarget = path.join(prefix, "releases", "retry", "openclaw");
+        fs.mkdirSync(retryTarget, { recursive: true });
+        const retry = await createTrialPending(
+          {
+            runId: "session-import-retry",
+            target: retryTarget,
+            previous: state.stateDir,
+            version: "synthetic",
+          },
+          prefix,
+        );
+        await writeTrial({ ...retry, phase: "trial" }, prefix);
+        await startGateway(env, cfg);
+        assertReady();
+        expect(readEvents("legacy-kept")).toEqual(events);
+        for (const [file, bytes] of originals) {
+          expectFiles(bytes, file);
+        }
+        await writeTrial({ ...retry, phase: "committed" }, prefix);
+      }
+      if (phase === "committed") {
+        await fixture.writeEntry(key, { label: "Renamed after updating" });
+        expect(fixture.readEntry(key)?.entry.label).toBe("Renamed after updating");
+        await closeOpenClawAgentDatabasesAsync();
+        closeOpenClawAgentDatabasesForTest();
+        fs.copyFileSync(sqlitePath, `${sqlitePath}.copy`);
+        fs.renameSync(`${sqlitePath}.copy`, sqlitePath);
+      }
+      if (phase === "deferred-plugin") {
+        const recovered = await fixture.run();
+        expect(fixture.readReceipt(recovered.targets[0]!)).toMatchObject({ pluginIds: ["brave"] });
+        expect(readEvents("legacy-kept")).toEqual(events);
+        for (const [file, bytes] of originals) {
+          expectFiles(bytes, file);
+        }
+        await recordDeferredPluginMigrations({ env, pending: [], resolvedPluginIds: ["brave"] });
+      }
+      await startGateway(env, cfg);
+      assertReady();
+      expectMissing(storePath);
+      expect(readEvents("legacy-kept")).toEqual(events);
+      if (phase === "committed") {
+        expect(fixture.readEntry(key)?.entry.label).toBe("Renamed after updating");
+      }
+    }),
+);
 
 it.each(["current", "legacy"] as const)(
   "keeps a %s receipt valid after repeated device-number changes",
@@ -181,6 +314,102 @@ it("recovers an empty unindexed original from its retained backups", () =>
     const again = await run("recover");
     expectNoIssue(again, "retained_plugin_source_conflict");
   }));
+it("defers empty-original recovery in an automatic update Doctor run, then recovers explicitly", () =>
+  withReceipt(async ({ state, cfg, storePath, run, file, readEvents }) => {
+    const source = file("legacy-kept.jsonl");
+    const index = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    delete index["agent:main:kept"];
+    fs.writeFileSync(storePath, JSON.stringify(index));
+    await run("import");
+    const bytes = fs.readFileSync(source, "utf8");
+    const originalEvents = readEvents("legacy-kept");
+    fs.writeFileSync(`${source}.bak-15767-200`, bytes);
+    fs.writeFileSync(source, "");
+    const before = receipt(state.env);
+    const quickCheck = vi.spyOn(migrationReaders, "readOnlySqliteDbStats");
+    const recovery = vi.spyOn(emptySourceRecovery, "recoverEmptyRetainedTranscript");
+    try {
+      const finalize = await runDoctorSessionSqlite({
+        cfg,
+        env: state.env,
+        allAgents: true,
+        mode: "import",
+      });
+      const issues = finalize.targets.flatMap((target) => target.issues);
+      containsObjects(issues, {
+        code: "legacy_import_deferred",
+        message: expect.stringContaining(
+          "openclaw doctor --session-sqlite recover --session-sqlite-agent main",
+        ),
+      });
+      expect(quickCheck).not.toHaveBeenCalled();
+      expect(recovery).not.toHaveBeenCalled();
+    } finally {
+      quickCheck.mockRestore();
+      recovery.mockRestore();
+    }
+    expectFiles("", source);
+    expect(receipt(state.env)).toEqual(before);
+    const recovered = await run("recover");
+    containsObjects(
+      recovered.targets.flatMap((target) => target.issues),
+      { code: "retained_empty_transcript_superseded" },
+    );
+    expectMissing(source);
+    expect(readEvents("legacy-kept")).toEqual(originalEvents);
+    expect(receipt(state.env)).not.toEqual(before);
+  }));
+async function withEmptiedRetainedSource(
+  run: (fixture: {
+    state: Parameters<Parameters<typeof withReceipt>[0]>[0]["state"];
+    cfg: object;
+    source: string;
+    originalEvents: unknown;
+    readEvents: (sessionId: string) => unknown;
+  }) => Promise<void>,
+) {
+  return withReceipt(async ({ state, cfg, storePath, run: doctor, file, readEvents }) => {
+    const source = file("legacy-kept.jsonl");
+    const index = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    delete index["agent:main:kept"];
+    fs.writeFileSync(storePath, JSON.stringify(index));
+    await doctor("import");
+    const originalEvents = readEvents("legacy-kept");
+    fs.writeFileSync(`${source}.bak-15767-200`, fs.readFileSync(source));
+    fs.writeFileSync(source, "");
+    await run({ state, cfg, source, originalEvents, readEvents });
+  });
+}
+
+it("recovers retained sources automatically at Gateway start and consumes the receipt", () =>
+  withEmptiedRetainedSource(async ({ state, cfg, source, originalEvents, readEvents }) => {
+    const before = receipt(state.env);
+    const quickCheck = vi.spyOn(migrationReaders, "readOnlySqliteDbStats");
+    const log = await startGateway(state.env, cfg);
+    expect(quickCheck).toHaveBeenCalledWith(expect.anything(), "quick");
+    expect(log).not.toContain("legacy_import_deferred");
+    expectMissing(source);
+    expect(readEvents("legacy-kept")).toEqual(originalEvents);
+    expect(receipt(state.env)).not.toEqual(before);
+  }));
+
+it("keeps retained sources at Gateway start when the agent database fails quick_check", () =>
+  withEmptiedRetainedSource(async ({ state, cfg, source }) => {
+    const before = receipt(state.env);
+    const actual = migrationReaders.readOnlySqliteDbStats;
+    vi.spyOn(migrationReaders, "readOnlySqliteDbStats").mockImplementation((target, check) => {
+      const result = actual(target, check);
+      return result.ok
+        ? { ...result, stats: { ...result.stats, integrityCheck: "row 1 missing from index" } }
+        : result;
+    });
+    const log = await startGateway(state.env, cfg);
+    expect(log).toContain("Cannot verify retained session history");
+    expect(log).toContain("openclaw doctor --session-sqlite validate");
+    expectFiles("", source);
+    expect(receipt(state.env)).toEqual(before);
+  }));
+
 it("reports missing history while superseding a foreign empty-source receipt", () =>
   withReceipt(async ({ state, storePath, scope, run, file, readEvents }) => {
     await run("import");
@@ -242,6 +471,7 @@ it("protects retained history when replacement events are reordered", () =>
       env: state.env,
       agent: "main",
       mode: "recover",
+      integrityCheck: "quick",
     });
     expectIssue(recovered, {
       code: "retained_plugin_receipt_superseded",

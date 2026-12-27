@@ -38,7 +38,7 @@ function captureContext(directory = baseDir) {
   });
 }
 
-function mint(context = captureContext(), assertCurrent?: () => void) {
+function mint(context: ReturnType<typeof captureContext>, assertCurrent?: () => void) {
   return register({
     payload,
     expiresAtMs: Date.now() + 60_000,
@@ -110,7 +110,6 @@ test.each([
     expect(currentStage).toBe(refusedStage);
     expect(storedCodes()).toEqual(before);
     observer.mockRestore();
-    // The first case rolls back lazy schema creation; retry must admit it again.
     const liveCode = shortcode ?? (await mint(context));
     await expect(redeem({ shortcode: liveCode, context })).resolves.toEqual(payload);
   },

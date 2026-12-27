@@ -13,7 +13,6 @@ import { clawhubVerdictKey, type ClawHubSkillSecurityVerdict } from "../../lib/s
 
 registerSkillsBrowserEnglish();
 
-/** A skill's own mark: its image, else its emoji, else the default skill icon. */
 export function SkillTile(props: {
   emoji?: string;
   imageUrl?: string;
@@ -59,7 +58,6 @@ export function SkillStatusChips(props: { skill: SkillStatusEntry; showBundledBa
   );
 }
 
-/** The registry reference an installed ClawHub skill was added from, as search results name it. */
 export function installedReference(skill: SkillStatusEntry): string | null {
   const link = skill.clawhub;
   if (!link?.valid) {

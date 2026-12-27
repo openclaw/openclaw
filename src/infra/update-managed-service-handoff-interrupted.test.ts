@@ -1,4 +1,3 @@
-// Register process and coordinator mocks before the boundary imports their owners.
 // oxfmt-ignore
 import { useManagedServiceHandoffLifecycleFixture } from "./update-managed-service-handoff-fixture.test-support.js";
 import { expect, it } from "vitest";
@@ -113,8 +112,6 @@ itUnix.each([
   },
 );
 
-// The updater binds its child lease to the candidate worker; losing both must not
-// strand the helper's own claim and leave the Gateway stopped.
 itUnix.each(["killed", "exits"] as const)(
   "recovers after SIGKILL when the candidate worker held the child lease (%s)",
   async (candidateWorker) => {
@@ -140,8 +137,6 @@ itUnix.each(["killed", "exits"] as const)(
   },
 );
 
-// A finalizer deadline leaves recovery pending for the helper; it must not leave the
-// Gateway stopped for a manual repair.
 itUnix.each([
   { interruptedUpdate: "after", forward: true },
   { interruptedUpdate: "prepared", forward: false },
@@ -170,7 +165,6 @@ itUnix.each([
 );
 
 itUnix("recovers past an earlier false mark that post-core repair verifies", async () => {
-  // Only the earlier run is marked; the interrupted run's repair records its receipt.
   const result = await runBoundary("systemd", {
     ledger: true,
     controlDisconnect: "transferred",

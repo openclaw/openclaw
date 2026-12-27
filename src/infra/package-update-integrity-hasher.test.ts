@@ -9,12 +9,9 @@ import {
   type WorkerOptions,
 } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   createPackageFileHasher,
   type PackageFileHasher,
@@ -91,7 +88,6 @@ function digest(bytes: string | Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Both race tests pause a real file read, and count only package-file descriptors.
 function probeReads(
   source: string | URL,
   options: WorkerOptions,
@@ -219,7 +215,7 @@ describe("package file hashing workers", () => {
       );
       const gate = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
       const { port1, port2 } = new MessageChannel();
-      const reading = createDeferred();
+      const reading = createTestCheckpoint();
       port1.once("message", () => reading.resolve());
       runtime.construct.mockImplementation((source, options) =>
         probeReads(
@@ -237,10 +233,7 @@ describe("package file hashing workers", () => {
       const results = Promise.allSettled(inputs.map(({ file, stat }) => hasher.hash(file, stat)));
       hasher.flush();
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(reading.promise, results, "worker never reached its file read"),
-          signal,
-        );
+        await reading.waitBefore(results, "worker never reached its file read", signal);
         hasher.close();
         expect(Atomics.load(gate, 1)).toBe(2);
         expect(Atomics.load(gate, 2)).toBe(1);
@@ -248,7 +241,6 @@ describe("package file hashing workers", () => {
         const settled = await results;
         await Promise.all(runtime.exits);
         expect(settled[0]).toEqual({ status: "fulfilled", value: digest("package bytes") });
-        // The active file finishes its in-flight read, then starts no further I/O.
         expect(Atomics.load(gate, 3)).toBe(1);
         for (const result of settled.slice(1)) {
           expect(result).toMatchObject({
@@ -298,7 +290,7 @@ describe("package file hashing workers", () => {
         channel.port1.once("message", () => ready[index]!.resolve());
         return probeReads(source, options, gate, channel.port2, [file]);
       });
-      const saturated = createDeferred();
+      const saturated = createTestCheckpoint();
       const releaseFallback = createDeferred();
       let peak = 0;
       const fallback = vi.fn(async (pathname: string) => {
@@ -319,25 +311,16 @@ describe("package file hashing workers", () => {
       hasher.flush();
       try {
         if (healthy) {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              Promise.all(ready.map(({ promise }) => promise)),
-              hashes,
-              "healthy workers never reached their file reads",
-            ),
+          await waitForGate(
+            Promise.all(ready.map(({ promise }) => promise)),
+            hashes,
+            "healthy workers never reached their file reads",
             signal,
           );
           expect(activeFiles()).toBe(healthy);
           releaseGate(gate, 4);
         }
-        await withinTest(
-          awaitGateBeforeSettlement(
-            saturated.promise,
-            hashes,
-            "fallback did not fill the file budget",
-          ),
-          signal,
-        );
+        await saturated.waitBefore(hashes, "fallback did not fill the file budget", signal);
         expect(fallback).toHaveBeenCalledTimes(4 - healthy);
         expect(activeFiles()).toBe(4);
         releaseGate(gate);
@@ -348,7 +331,6 @@ describe("package file hashing workers", () => {
         expect(await laterHash).toBe(digest("package bytes"));
         expect(peak).toBe(4);
         expect(activeFiles()).toBe(0);
-        // A peer failure cancels healthy workers too; every job reruns in-process.
         expect(fallback).toHaveBeenCalledTimes(jobs + 1);
         expect(runtime.construct).toHaveBeenCalledTimes(healthy + 1);
       } finally {

@@ -5,6 +5,7 @@ import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { WorktreeRepositoryError } from "./errors.js";
 import { commandError, insideGitCheckout, resolveGitRepositoryPaths, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
+import { WorktreeMetadataUnavailableError, WorktreeNotGitError } from "./repository-errors.js";
 
 export async function resolveCheckoutRootFromRealPath(
   requested: string,
@@ -36,17 +37,17 @@ export async function resolveCheckoutRootFromRealPath(
       }
     }
     if (await insideGitCheckout(requested)) {
-      throw new Error(
+      throw new WorktreeMetadataUnavailableError(
         `Git metadata is unavailable for ${requested}; checkout preserved. Restore the original repository metadata, then use git worktree repair from that repository. Do not recreate its index or delete the checkout to bypass recovery.`,
       );
     }
-    throw new WorktreeRepositoryError(`not a git checkout: ${requestedLabel}`);
+    throw new WorktreeNotGitError(`not a git checkout: ${requestedLabel}`);
   }
   const output = rootResult.stdout.replace(/\n$/, "");
   const separator = output.lastIndexOf("\n");
   const root = separator < 0 ? "" : output.slice(0, separator);
   if (!root) {
-    throw new WorktreeRepositoryError(`not a git checkout: ${requestedLabel}`);
+    throw new WorktreeNotGitError(`not a git checkout: ${requestedLabel}`);
   }
   return {
     root: await fs.realpath(normalizeGitPathForFilesystem(root)),
@@ -115,7 +116,6 @@ export function resolveRepository(repoRoot: string): Promise<ResolvedRepository>
   return withRepositoryRealPath(repoRoot, resolveRepositoryFromRealPath);
 }
 
-/** A linked checkout can record a bare primary repository as its canonical root. */
 export function resolveRegisteredRepository(repoRoot: string): Promise<ResolvedRepository> {
   return withGitProcessOperation(
     "repository.identities",

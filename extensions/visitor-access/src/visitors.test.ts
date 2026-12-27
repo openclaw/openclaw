@@ -758,7 +758,6 @@ describe("VisitorAccessService", () => {
       await fixture.service.initialize();
       const original = fixture.authorize([grant.email]);
       assert(original, "Expected an active visitor grant");
-      // Dashboard drift makes this renewal require a provider write.
       fixture.cloudflare.policy = undefined;
       fixture.cloudflare.failWrites = outcome === "rejected";
       fixture.cloudflare.loseWriteResponse = outcome === "committed but response lost";

@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { payloads } from "./attachment-payload-lifecycle.ts";
 import {
+  cloneChatAttachmentsForIndependentOwner,
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -15,6 +17,11 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
+
+// Wait for the lazy renderer before starting content and interaction checks.
+beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -75,6 +82,34 @@ it("renders multiple browser annotations as bounded, accessible cards", async ()
   }
 });
 
+it.each(["pasted", "restored"])("sends the decoded size of a %s image", async (origin) => {
+  const dataUrl = "data:image/png;base64,QQ==";
+  const metadata = { id: `${origin}-portrait`, mimeType: "image/png", fileName: "scene.png" };
+  const register = () =>
+    registerChatAttachmentPayload({ attachment: metadata, dataUrl, file: new File([], "") });
+  const attachment = origin === "pasted" ? register() : { ...metadata, dataUrl };
+  onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+  const sentImage = (attachments = [attachment]) =>
+    buildLocalUserMessage({ text: "", attachments, createdAt: 1 })?.content[0];
+  const container = renderChatView({ attachments: [attachment] });
+  const image = await waitForSolid(() =>
+    requireElement(container, ".chat-attachment-thumb img", "attachment image"),
+  );
+  Object.defineProperties(image, { naturalWidth: { value: 720 }, naturalHeight: { value: 1280 } });
+  expect(sentImage()).not.toHaveProperty("width");
+  image.dispatchEvent(new Event("load"));
+  expect(sentImage()).toMatchObject({ type: "image", width: 720, height: 1280 });
+  const retained = payloads.size;
+  const copies = cloneChatAttachmentsForIndependentOwner(
+    cloneChatAttachmentsForIndependentOwner([attachment]),
+  );
+  expect(payloads.size).toBe(retained);
+  onTestFinished(() => releaseChatAttachmentPayloads(copies));
+  expect(sentImage(copies)).toMatchObject({ type: "image", width: 720, height: 1280 });
+  register();
+  expect(sentImage()).not.toHaveProperty("width");
+});
+
 it.each([true, false])(
   "routes attachment removal to its owner (annotation=%s)",
   async (isAnnotation) => {
@@ -112,3 +147,15 @@ it.each([true, false])(
     expect(getChatAttachmentDataUrl(attachment) !== null).toBe(isAnnotation);
   },
 );
+
+it("shows plugin page context as a chip even when its title looks like pasted text", async () => {
+  const attachment = createChatWorkContextAttachment({ page: "board", title: "pasted-text-1.txt" });
+  onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+  const container = renderChatView({ attachments: [attachment] });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-selection-annotations__label")?.textContent).toBe(
+      "pasted-text-1.txt",
+    ),
+  );
+  expect(container.querySelector(".chat-attachment-text-action")).toBeNull();
+});

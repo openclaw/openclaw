@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
-import http, { type IncomingMessage } from "node:http";
 import { expect, it, vi } from "vitest";
-import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
+import type {
+  HelloOk,
+  PluginsUiDescriptorsResult,
+} from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   formatIrohEndpointKey,
@@ -24,13 +26,13 @@ import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import * as presetActivation from "./openclaw-id/member-role-presets.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { isOpenClawIdTunnelPrincipalAdmitted } from "./openclaw-id/tunnel-principal.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { expectNonAdminMemberProfileActions } from "./server.openclaw-id-role-reload.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
@@ -48,25 +50,7 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
   const memberOrigin = "http://member.test";
   const memberSigner = await generateEd25519Signer();
   const peer = formatIrohEndpointKey(memberSigner.publicKey);
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      if (req.headers.origin === memberOrigin) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey: peer,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(new Map([[memberOrigin, peer]]));
   const apply = async (config: OpenClawConfig) => {
     const application = createRuntimeConfigWriteApplication();
     await writeConfigFile(config, attachRuntimeConfigWriteApplication({}, application));
@@ -112,6 +96,9 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
       signal,
     });
     clients.push(owner);
+    const initialUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(ownerHello?.features.methods).not.toContain("openclawId.status");
+    expect(initialUi.methods).not.toContain("openclawId.status");
     const deviceToken = ownerHello?.auth.deviceToken;
     expect(deviceToken).toBeTruthy();
     await owner.stopAndWait();
@@ -161,7 +148,6 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
     const firstViewer = await connectMember();
     expect(firstViewer.hello?.auth.scopes).toEqual(["operator.sessions.read"]);
     expect(firstViewer.hello?.auth.deviceToken).toBeUndefined();
-    // The real owner RPC accepts a device signature; a member cannot sign this change.
     const changeRole = async (role: string) => {
       const { link } = await reconnect.request<{ link: { seq: number } }>("openclawId.people", {});
       const statement = await signStatement(
@@ -212,7 +198,6 @@ it("activates presets without breaking device-token reconnect, and reloads a mem
     expect(await withinTest(viewer.closed.promise, signal)).toBe(4001);
     await viewer.client.stopAndWait();
     await expect(connectMember()).rejects.toThrow();
-    // An independent named-role default must not cap administrator members.
     config.gateway!.roles!.default = "blocked";
     config.gateway!.roles!.definitions.blocked = {
       scopes: [],
@@ -359,10 +344,15 @@ it("orders delayed startup presets before live policy and reports reload-off act
       scopes: ["operator.admin"],
       signal,
     });
+    const enabledUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(enabledUi.methods).toContain("openclawId.status");
     const config = structuredClone(getRuntimeConfig());
     config.gateway!.openclawId = { enabled: false };
     config.gateway!.reload = { mode: "hybrid" };
     expect(await apply(config)).toBe("applied");
+    const disabledUi = await owner.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {});
+    expect(disabledUi.methods).toContain("plugins.uiDescriptors");
+    expect(disabledUi.methods).not.toContainEqual(expect.stringMatching(/^openclawId\./));
     const disabled = structuredClone(getRuntimeConfig());
     expect(
       await apply({

@@ -13,7 +13,6 @@ export type MachineOutputResolver = (params: MachineOutputResolverParams) => boo
 export const MACHINE_OUTPUT_JSON_OPTION_DESCRIPTION =
   "Explicit machine-output spelling (command results are JSON by default)";
 
-/** Prefer registered option roles; early discovery falls back to literal option spellings. */
 export function hasMachineOutputOption(
   argv: readonly string[],
   flag: string,

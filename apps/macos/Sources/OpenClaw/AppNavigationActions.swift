@@ -21,6 +21,7 @@ enum AppNavigationActions {
 
     static func experienceDidChange(nativeEnabled: Bool) {
         self.presentationGeneration &+= 1
+        DashboardManager.shared.updateUnreadBadgeOwner()
         let target: DashboardGatewayTarget?
         let wasVisible: Bool
         if nativeEnabled {
@@ -65,6 +66,46 @@ enum AppNavigationActions {
         self.openPrimaryWebRoute(
             DashboardRouteMap.custodianPagePath,
             search: DashboardRouteMap.custodianOnboardingSearch)
+    }
+
+    static func openFirstRunChat() {
+        struct Welcome: Decodable {
+            let sessionKey: String?
+            let agentId: String?
+        }
+        let state = AppStateStore.shared
+        let primary = state.primaryGatewaySnapshot()
+        let generation = self.presentationGeneration
+        Task {
+            let connection = GatewayConnection.shared
+            var lease: GatewayConnection.ServerLease?
+            let isCurrent: @MainActor () -> Bool = {
+                generation == self.presentationGeneration && state.isCurrentPrimaryGateway(primary) &&
+                    (lease.map(connection.serverLeaseMatchesCurrentState) ?? true)
+            }
+            do {
+                let source = try await connection.acquireServerLease()
+                lease = source
+                guard isCurrent() else { return }
+                let supportsCards = !state.nativeExperienceEnabled ||
+                    !AppDefaults.standard.bool(forKey: nativeConversationForcedKey)
+                let localMacCards = supportsCards && source.route.url.host.map(LoopbackHost.isLoopbackHost) == true
+                let data = try await connection.request(
+                    method: "openclaw.setup.welcome",
+                    params: localMacCards ? ["localMacCards": AnyCodable(true)] : [:],
+                    ifCurrentServerLease: source)
+                let welcome = try JSONDecoder().decode(Welcome.self, from: data)
+                guard isCurrent() else { return }
+                if let sessionKey = welcome.sessionKey, let agentId = welcome.agentId {
+                    self.openChat(sessionKey: sessionKey, agentID: agentId, focusComposer: true)
+                } else {
+                    self.openChat(focusComposer: true)
+                }
+            } catch {
+                guard isCurrent(), !(error is CancellationError) else { return }
+                self.openChat(focusComposer: true)
+            }
+        }
     }
 
     /// Native chat focuses its composer on open; `focusComposer` asks the web chat to match.

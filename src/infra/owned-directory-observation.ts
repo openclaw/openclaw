@@ -4,7 +4,6 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { watchDirectory, type DirectoryWatch } from "./directory-watch-host.js";
 import { isPathInside } from "./path-guards.js";
 
-// Missing event/filename means recovery or an unclassified notification, not a content write.
 type Listener = (filename?: string, event?: string) => void;
 type Directory = {
   key: string;
@@ -56,7 +55,6 @@ function scheduleFallback(changed?: Directory) {
   if (!directories.size) {
     return;
   }
-  // Only recovery scans the fleet; mutations can advance the existing timer.
   const delayMs = changed
     ? fallbackRemaining(changed)
     : Math.min(...Array.from(directories.values(), fallbackRemaining));
@@ -100,14 +98,11 @@ async function reconcile() {
       }
     }
   }
-  // A subscription can close while the filesystem check is pending.
   for (const [entry, source] of readmit) {
     if (directories.get(entry.key) !== entry || entry.source !== source) {
       readmit.delete(entry);
     }
   }
-  // Release every subscriber before reopening a shared watch, otherwise
-  // one remaining subscriber keeps the retired directory handle alive.
   for (const entry of readmit.keys()) {
     detach(entry);
   }
@@ -118,7 +113,6 @@ async function reconcile() {
     if (directories.get(entry.key) !== entry) {
       continue;
     }
-    // Native events are primary; recovery covers missed notifications.
     notify(entry);
   }
   scheduleFallback();
@@ -144,7 +138,6 @@ function notify(directory: Directory, filename?: string, event?: string) {
 }
 
 function attach(directory: Directory, candidate = directory.watchRoot) {
-  // Missing roots observe only their next ancestor segment, never its whole tree.
   directory.ancestorChild =
     candidate === directory.watchRoot
       ? undefined
@@ -170,7 +163,6 @@ function attach(directory: Directory, candidate = directory.watchRoot) {
           return;
         }
         source.admitted = true;
-        // Attach/detach replace this snapshot, including during reentrant delivery.
         const affected = source.directories;
         const renamedRoot = event === "rename" && (!filename || filename === candidateName);
         let changedPath: string | undefined;
@@ -188,12 +180,7 @@ function attach(directory: Directory, candidate = directory.watchRoot) {
             notify(entry, entry.path === candidate ? filename : undefined, event);
           }
         }
-        // A renamed directory's watcher can remain bound to its retired inode.
-        // Child-file renames do not retire the directory or its queued events.
         if (event === "rename") {
-          // An absent directory waits on its nearest ancestor. Only the next segment
-          // toward it can move that attach point; closing a native watch for other
-          // children (SQLite sidecars) can block the main thread for seconds on macOS.
           let readmit: Directory[] | undefined;
           for (const entry of affected) {
             if (
@@ -245,14 +232,12 @@ function attach(directory: Directory, candidate = directory.watchRoot) {
   });
 }
 
-/** Shared invalidation for process-owned facts; consumers retain and refresh their own state. */
 export function observeOwnedDirectory(
   directoryPath: string,
   onChange: Listener,
   options: {
     recursive?: boolean;
     reconcileIntervalMs?: number;
-    /** Ancestor that owns the native handle; events remain scoped to directoryPath. */
     watchRoot?: string;
   } = {},
 ): { close(): void; isWatching(): boolean } {
@@ -288,7 +273,6 @@ export function observeOwnedDirectory(
       }
       directories.delete(key);
       detach(selected);
-      // Closing the earliest subscriber may leave one harmless early recovery pass.
       if (!directories.size) {
         clearTimeout(fallback);
         fallback = undefined;

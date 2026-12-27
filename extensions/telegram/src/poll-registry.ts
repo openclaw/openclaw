@@ -1,6 +1,3 @@
-// Telegram only emits `poll_answer` updates for non-anonymous (public) polls, and those
-// updates do not carry the originating chat/thread. Persist the authoritative route
-// returned by sendPoll so a later vote can enter the normal inbound turn pipeline.
 import type { Chat } from "grammy/types";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
@@ -38,8 +35,6 @@ function openPollRegistryStore(env?: NodeJS.ProcessEnv) {
   );
 }
 
-// Public poll ids are globally unique, but keying by account keeps registries isolated
-// per bot account and mirrors the other Telegram keyed stores.
 export function telegramPollRegistryKey(accountId: string | undefined, pollId: string): string {
   return `${normalizeAccountId(accountId)}:${pollId}`;
 }
@@ -151,8 +146,6 @@ export async function findTelegramPollRegistryEntry(params: {
   accountId?: string;
   pollId: string;
 }): Promise<TelegramPollRegistryEntry | null> {
-  // Missing entries resolve to `undefined`; real store failures must propagate so
-  // durable Telegram ingress can release the claim and retry the poll_answer.
   const stored = await openPollRegistryStore().lookup(
     telegramPollRegistryKey(params.accountId, params.pollId),
   );
@@ -169,7 +162,5 @@ export async function retireTelegramPollRegistryEntry(params: {
   if (!entry) {
     return;
   }
-  // Keep the route beyond Telegram's 24-hour update window so a durable replay
-  // that started before the close update can still deliver its vote.
   await store.register(key, entry, { ttlMs: TELEGRAM_CLOSED_POLL_RETENTION_MS });
 }

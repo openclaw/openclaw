@@ -1,26 +1,3 @@
-/**
- * Compare response budgeting on two source revisions (not end-to-end RPC latency):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-history-response-page-measure.mjs \
- *   --base-source <baseline-module.ts> [--iterations 400] [--pairs 5] [--allocation]
- * The baseline module must export prepareChatHistoryResponsePage with its own budget owner.
- * Use an unchanged source snapshot with relative imports resolved to its checkout.
- * Run timing and allocation separately; --reverse counterbalances the initial arm.
- * An unchanged source is an A/A control only without --fullness, which compares
- * two different operations even when both modules come from the same revision.
- * Pages contain text, tool calls/results, images, activity, and transcript positions.
- * Before timing, compare full JSON responses for fit/tail/anchor/oversized cases.
- * Add --encode to include worker response encoding; --messages 300 --text-repeats 512
- * models repeated large-tool-result pages. Allocation is sampled separately from CPU.
- * Use --response-bytes 524288 for the transport page cap (default: 6 MiB).
- * Use --messages 20000 --group-size 50 --anchor to model an anchored long history.
- * Use --count-json to count measured items, their UTF-8 bytes, and sequence lookups.
- * Use --fullness to compare the discarded full-response budget check with the
- * candidate selection-only predicate. This measures the owner check, not RPC latency.
- * Example: --fullness --messages 600 --text-repeats 120 --response-bytes 524288
- *   --iterations 500 --pairs 2 (repeat with --allocation for sampled allocation).
- * Accept only equivalent responses/fullness decisions with lower CPU or allocation;
- * report absolute GC deltas separately and use matched controls before alleging harm.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -121,8 +98,6 @@ const fixtures = (values.messages ? [Number(values.messages)] : [200, 2000]).map
     },
   };
 });
-// The retired input-byte diagnostic is not part of the client response. Every
-// other field, including omission counts and all continuation fields, stays exact.
 function responseJson(result) {
   const value = structuredClone(result);
   delete value.omission?.normalizedBytes;
@@ -156,8 +131,6 @@ for (const fixture of fixtures) {
     }
   }
 }
-// Exercise lazy selection across both cursor directions, replacement-induced
-// group splits, missing anchors and sequence maps, at exact and tiny budgets.
 if (values["differential-only"]) {
   const savedNow = Date.now;
   Date.now = () => 1_700_000_000_000;
@@ -172,7 +145,6 @@ if (values["differential-only"]) {
           index % 3
         ];
         if (variant === 3 && index % 3 === 1) {
-          // The unavailable sentinel loses its sequence and splits this source group.
           message["__openclaw"].id = "i".repeat(140_000) + index;
         }
         if (variant === 4) {

@@ -171,6 +171,7 @@ function detectTokenEfficiencyRegression(): boolean {
 
 function detectJsonlReplayDrift(): boolean {
   const evaluation = evaluateJsonlReplaySummary({
+    status: "executed",
     transcripts: [
       {
         transcriptPath: "synthetic.jsonl",

@@ -5,7 +5,6 @@ import {
   resolveCommandSecretRefsViaGateway,
 } from "./command-secret-gateway.js";
 
-/** Resolve command-scoped secrets and return both raw resolved and effective config views. */
 export async function resolveCommandConfigWithSecrets(
   params: Parameters<typeof resolveCommandSecretRefsViaGateway>[0] & {
     mode?: CommandSecretResolutionMode;

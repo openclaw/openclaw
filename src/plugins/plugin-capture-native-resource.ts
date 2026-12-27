@@ -36,7 +36,6 @@ type Domain = {
   nextRoot: number;
   borrowers: number;
 };
-// One physical token owner per domain; execution resources borrow it through the existing relay.
 const domains = new Map<string, Domain>();
 
 export function createNativeWorkerResource(
@@ -101,7 +100,6 @@ export function createNativeWorkerResource(
         managedRoot: capture.outputRoot,
         release: () => capture.disposeAsync(),
       };
-      // Keep failed cleanup under the same custody as every other source root.
       owned.sources.set(command.captureId, source);
       try {
         const steps = copyPluginRecoveryFiles(copyInput, source.directory);
@@ -116,7 +114,9 @@ export function createNativeWorkerResource(
             directory: source.directory,
             managedRoot: source.managedRoot,
           },
-          copiedBytes: step.value,
+          copiedBytes: step.value.copiedBytes,
+          hashReadBytes: step.value.hashReadBytes,
+          capturedIdentities: step.value.capturedIdentities,
         };
       } catch (error) {
         try {

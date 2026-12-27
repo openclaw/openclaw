@@ -20,9 +20,8 @@ const OPERATOR_COMMANDS = [
   "openclaw mcp reload",
 ] as const;
 
-export type McpViewProps = {
+type McpViewProps = {
   linkedSetting?: string | null;
-  /** Schema editor for what is not one server's; it owns autosave status and the restart banner. */
   editor: JSX.Element;
   renderServerEditor?: McpServerEditorRenderer;
 };

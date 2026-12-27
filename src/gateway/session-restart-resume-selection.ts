@@ -1,23 +1,37 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
-import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
-import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import {
+  isAgentRunResetAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../agents/run-termination.js";
+import {
+  matchesSubagentChildSessionIdentity,
+  matchesSubagentChildSessionOwner,
+} from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
+import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  isSubagentRunLive,
   listLiveSubagentSessions,
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
+  getAgentRunContextOwnership,
   hasAgentRunContextExecutionOwner,
   isCronOwnedRestartRun,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
@@ -25,37 +39,21 @@ import { findSessionControllerOperationByRunId } from "../sessions/session-contr
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
+  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
+  hasReplyOperationExecutionStarted,
 } from "../sessions/session-controller.state.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
-import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 
-/** Capture the interrupted execution's source, never a later steering participant. */
-function captureSessionRestartOperatorSource(
-  operation: ReplyOperation,
-): QueuedOperatorRecoverySource | undefined {
-  try {
-    const requester = operation.personalToolParticipants?.resolve(undefined, {
-      allowTurnOwner: () => true,
-    });
-    if (requester) {
-      return captureQueuedOperatorRecoverySource(requester.operatorAuthority);
-    }
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    const sources =
-      claim?.operation === operation && !claim.released && !claim.releaseRequested
-        ? claim.sources
-        : [];
-    return sources.length > 1
-      ? { kind: "unavailable" }
-      : captureQueuedOperatorRecoverySource(sources[0]?.operatorAuthority);
-  } catch {
-    // A failed known source cannot fall back to the session principal.
-    return { kind: "unavailable" };
-  }
-}
+type IndependentExecution = {
+  runId: string;
+  context: NonNullable<ReturnType<typeof getAgentRunContext>>;
+  ownership: ReturnType<typeof getAgentRunContextOwnership>;
+  child: ReturnType<typeof subagentRuns.get>;
+};
 
 export type SessionIdentity = {
   agentId: string;
@@ -66,19 +64,92 @@ export type SessionIdentity = {
   sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
+  liveChild?: boolean;
   directChat?: boolean;
+  interruptedOperation?: ReplyOperation;
+  chatRecorder?: UserTurnTranscriptRecorder;
+  independentRuns?: Map<string, IndependentExecution>;
+  completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
 };
 
-/** Select live work by its execution owner before shutdown aborts those owners. */
+export function resolveRestartSelectionForWrite(
+  session: SessionIdentity,
+  entry: InternalSessionEntry,
+): SessionIdentity {
+  const operation = session.interruptedOperation;
+  if (!operation) {
+    return session;
+  }
+  if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+    const recorder = session.chatRecorder;
+    if (
+      recorder &&
+      !entry.lifecycleRunId &&
+      !entry.resumeAfterRestart &&
+      !session.liveChild &&
+      !session.independentRuns?.size &&
+      !hasReplyOperationExecutionStarted(operation) &&
+      !getOperationBackendRunIds(operation)?.size &&
+      recorder.getPendingInputMessage?.() &&
+      !recorder.isPendingInputConsumed?.() &&
+      !recorder.hasPersisted()
+    ) {
+      return { ...session, needsResume: false };
+    }
+    return session;
+  }
+  const writer = entry.activeWriterRunId;
+  const selected = writer ? session.independentRuns?.get(writer) : undefined;
+  if (
+    !writer ||
+    !selected ||
+    !matchesRestartResumeWriter(entry, Boolean(selected.child)) ||
+    getAgentRunContext(writer) !== selected.context ||
+    getAgentRunContextOwnership(writer) !== selected.ownership ||
+    !matchesSessionTranscriptRef(selected.context, session.sessionKey, entry.sessionId) ||
+    selected.context.agentId !== session.agentId ||
+    isCronOwnedRestartRun(selected.context) ||
+    !hasAgentRunContextExecutionOwner(writer) ||
+    getOperationBackendRunIds(operation)?.has(writer)
+  ) {
+    return { ...session, needsResume: false };
+  }
+  const child = selected.child;
+  if (
+    child &&
+    (!isSubagentRunLive(child) ||
+      subagentRuns.isCompletionAuthorityRetired(child) ||
+      !matchesSubagentChildSessionOwner(child, session.sessionKey, session.agentId) ||
+      !matchesSubagentChildSessionIdentity(child, entry))
+  ) {
+    return { ...session, needsResume: false };
+  }
+  return {
+    agentId: session.agentId,
+    sessionKey: session.sessionKey,
+    sessionId: session.sessionId,
+    storePath: session.storePath,
+    needsResume: session.needsResume,
+    sourceRunId: writer,
+    liveChild: Boolean(child),
+    operatorSource: child?.requesterOperatorSource,
+  };
+}
+
 export async function selectLiveRestartResumeSessions(
   cfg: OpenClawConfig,
   summary: ReturnType<typeof createRestartResumeSummary>,
 ): Promise<Map<string, SessionIdentity>> {
   const sessions = new Map<string, SessionIdentity>();
+  const independentRoots = new Set<string>();
+  const promotedChildRuns = new Map<string, Set<string>>();
   const chatRoots = new Set<string>();
-  const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
+  const inputs: Array<
+    Partial<SessionIdentity> & { sessionKey: string; independentRun?: IndependentExecution }
+  > = [];
   const add = (input: (typeof inputs)[number]) => inputs.push(input);
+  const liveChildren = [...listLiveSubagentSessions()];
   const select = async (input: (typeof inputs)[number]) => {
     const inputAgentId =
       input.agentId ??
@@ -92,8 +163,12 @@ export async function selectLiveRestartResumeSessions(
         cfg,
       ),
     };
-    const root =
-      input.parked || input.directChat
+    const liveChildRow = liveChildren.find(
+      (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
+    );
+    const liveChild = liveChildRow !== undefined || input.liveChild === true;
+    const root: Awaited<ReturnType<typeof resolveRootSubagentRequester>> =
+      input.parked || input.directChat || liveChild
         ? start
         : await resolveRootSubagentRequester(start, cfg, chatRoots);
     const { agentId, storePath } = root;
@@ -101,7 +176,7 @@ export async function selectLiveRestartResumeSessions(
       (resolveExplicitIncognitoAgentSqliteTarget(storePath, { agentId })
         ? "incognito"
         : undefined) ?? restartResumeSkipReason(root.sessionKey);
-    if (skip && !(skip === "subagent" && input.parked)) {
+    if (skip && !(skip === "subagent" && (input.parked || liveChild))) {
       summary.record(agentId, root.sessionKey, skip);
       return;
     }
@@ -110,6 +185,14 @@ export async function selectLiveRestartResumeSessions(
       chatRoots.add(key);
     }
     const existing = sessions.get(key);
+    const independentSource = root === start && input.interruptedOperation !== undefined;
+    const operatorSource =
+      liveChildRow?.operatorSource ??
+      (root === start
+        ? input.interruptedOperation && input.needsResume === false
+          ? undefined
+          : input.operatorSource
+        : root.operatorSource);
     if (!existing) {
       summary.record(agentId, root.sessionKey, "persistence-incomplete");
       sessions.set(key, {
@@ -117,11 +200,13 @@ export async function selectLiveRestartResumeSessions(
         storePath,
         sessionKey: root.sessionKey,
         sessionId: root === start ? input.sessionId : undefined,
+        sourceRunId: root === start ? input.sourceRunId : undefined,
         needsResume: input.needsResume !== false,
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
+        liveChild,
         directChat: input.directChat,
-        operatorSource: root === start ? input.operatorSource : undefined,
+        operatorSource,
       });
     } else {
       existing.scheduledAutomation ||= root === start && input.scheduledAutomation;
@@ -130,13 +215,53 @@ export async function selectLiveRestartResumeSessions(
         (existing.needsResume || (!input.parked && input.needsResume !== false));
       if (root === start) {
         existing.sessionId ??= input.sessionId;
-        existing.operatorSource ??= input.operatorSource;
+        existing.liveChild ||= liveChild;
+        existing.sourceRunId ??= input.sourceRunId;
+        existing.operatorSource ??= operatorSource;
       }
     }
+    const selected = sessions.get(key)!;
+    if (
+      root === start &&
+      input.independentRun &&
+      selected.sessionId &&
+      matchesSessionTranscriptRef(input, selected.sessionKey, selected.sessionId)
+    ) {
+      (selected.independentRuns ??= new Map()).set(
+        input.independentRun.runId,
+        input.independentRun,
+      );
+    }
+    if (
+      independentSource &&
+      isAgentRunResetAbortReason(input.interruptedOperation?.abortSignal.reason)
+    ) {
+      selected.interruptedOperation ??= input.interruptedOperation;
+    }
+    if (independentSource && input.needsResume !== false) {
+      selected.operatorSource = operatorSource;
+      selected.interruptedOperation = input.interruptedOperation;
+      selected.chatRecorder = input.chatRecorder;
+      selected.completionInput = input.completionInput;
+      independentRoots.add(key);
+    } else if (!independentRoots.has(key) && root.sourceChildRunId) {
+      const children = promotedChildRuns.get(key) ?? new Set<string>();
+      children.add(root.sourceChildRunId);
+      promotedChildRuns.set(key, children);
+      selected.operatorSource =
+        children.size === 1 ? operatorSource : { kind: "unavailable", reason: "no-source" };
+    }
   };
+  const resetRunIds = new Set<string>();
   for (const operation of activeSessionOperations()) {
+    const reset = isAgentRunResetAbortReason(operation.abortSignal.reason);
+    if (reset) {
+      for (const runId of getOperationBackendRunIds(operation) ?? []) {
+        resetRunIds.add(runId);
+      }
+    }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
-    if (operation.abortSignal.aborted && !restartAborted) {
+    if (operation.abortSignal.aborted && !restartAborted && !reset) {
       summary.record(
         operation.agentId ??
           parseAgentSessionKey(operation.key)?.agentId ??
@@ -151,18 +276,22 @@ export async function selectLiveRestartResumeSessions(
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
     const provenance = source?.inputProvenance;
-    // A new chat input owns its turn, even if the dashboard was originally a child.
-    // A steer into a delegated operation is not its originating input.
+    const chatInputRunId =
+      input?.protocolRunId &&
+      getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind === "chat-send" &&
+      (!provenance || provenance.kind === "external_user")
+        ? input.protocolRunId
+        : undefined;
+    const sourceRunId =
+      claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
+        ? chatInputRunId
+        : undefined;
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      ((input?.protocolRunId &&
-        getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-          "chat-send" &&
-        (!provenance || provenance.kind === "external_user")) ||
+      (chatInputRunId ||
         (source?.internalEventExecution &&
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart"));
-    // Cron owns interrupted occurrences, including those targeting an ordinary conversation.
     const scheduledAutomation =
       claim?.sources.some((item) => item.run.scheduledAutomation) &&
       !readReplyOperationAcceptedUserReply(operation);
@@ -172,11 +301,19 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
+      sourceRunId,
+      chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
+      interruptedOperation: operation,
+      ...(input?.continuationCaller ||
+      isSubagentCompletionSourceId(input?.sourceTurnId) ||
+      isCompletionReportInputProvenance(provenance)
+        ? { completionInput: true as const }
+        : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
-      // Completed replies can retain execution custody only to settle workspace uploads.
       needsResume:
         !scheduledAutomation &&
+        !reset &&
         (!operation.result || restartAborted) &&
         !hasCommittedReplyOperationOutcome(operation),
     });
@@ -185,12 +322,11 @@ export async function selectLiveRestartResumeSessions(
   const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
     JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
-    if (!hasAgentRunContextExecutionOwner(runId)) {
+    if (resetRunIds.has(runId) || !hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
     const run = getAgentRunContext(runId);
     if (run?.agentId && run.sessionKey && run.sessionId) {
-      // Several executions can share one incarnation. A shutdown snapshot cannot choose among them.
       const key = sourceKey(run.agentId, run.sessionKey, run.sessionId);
       liveSources.set(key, liveSources.has(key) ? null : runId);
     }
@@ -198,11 +334,20 @@ export async function selectLiveRestartResumeSessions(
       continue;
     }
     if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
-      add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
+      add({
+        sessionKey: run.sessionKey,
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        independentRun: {
+          runId,
+          context: run,
+          ownership: getAgentRunContextOwnership(runId),
+          child: subagentRuns.get(runId),
+        },
+      });
     }
   }
-  inputs.push(...listLiveSubagentSessions(), ...listYieldWaitingSessions());
-  // Register independent owners with their original custody before resolving delegated edges.
+  inputs.push(...liveChildren, ...listYieldWaitingSessions());
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),
   )) {
@@ -214,11 +359,10 @@ export async function selectLiveRestartResumeSessions(
     });
   }
   for (const session of sessions.values()) {
-    // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
     if (session.sessionId) {
       session.sourceRunId =
         liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
-        undefined;
+        session.sourceRunId;
     }
   }
   return sessions;

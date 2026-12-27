@@ -9,7 +9,6 @@ import {
   type SkillPageRef,
 } from "../../app-route-paths.ts";
 
-/** The address the person sees, with the router's internal path bridge removed. */
 export function skillsRouteLocation(location: RouteLocation): RouteLocation {
   return restoreBridgedRouteLocation(
     restoreBridgedRouteLocation(location, INTERNAL_SKILLS_PATH_PARAM),
@@ -21,7 +20,6 @@ export function skillPageForLocation(location: RouteLocation, basePath = ""): Sk
   return skillPageFromPath(skillsRouteLocation(location).pathname, basePath);
 }
 
-/** Older links name a ClawHub skill as `/skills?clawhub=<ref>`; they now open its page. */
 export function canonicalSkillsRouteLocation(
   location: RouteLocation,
   basePath = "",

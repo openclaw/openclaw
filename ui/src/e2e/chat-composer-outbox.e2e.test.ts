@@ -193,7 +193,6 @@ suite.define(() => {
         agentId: "main",
         reason: "agent.input.settled",
       });
-      // The ACK retires local delivery; the Gateway's pending input owns the queued row.
       await expect
         .poll(() =>
           page
@@ -279,7 +278,6 @@ suite.define(() => {
                 total: latest.pendingInputs.total,
                 queuedCount: latest.pendingInputs.queuedCount,
               },
-              // Exact custody receipts cover all requested inputs, independent of pagination.
               inputReceipts: latest.inputReceipts,
             },
           },
@@ -358,7 +356,6 @@ suite.define(() => {
           ...history,
           messages: [promoted],
           pendingInputs: { items: [cancelInput], total: 2, nextBefore: 21, queuedCount: 1 },
-          // Ordinary consumption deletes the pending row rather than retaining a receipt.
           inputReceipts: [{ runId: cancelRunId, state: "pending", queued: true }],
         }),
       );
@@ -395,7 +392,6 @@ suite.define(() => {
         inputReceipts: [{ runId: cancelRunId, state: "pending", queued: true }],
       };
       await gateway.setMethodResponse("chat.history", historyResponses(recentHistory));
-      // Case-based history responses are not copied into the mock's startup method.
       await gateway.setMethodResponse("chat.startup", recentHistory);
       await reconnectMockGateway(page, gateway);
       await page.locator(".chat-group.assistant").getByText(recentReply, { exact: true }).waitFor();
@@ -522,10 +518,13 @@ suite.define(() => {
       };
       await gateway.setMethodResponse("chat.history", historyResponses(stoppedHistory));
       await gateway.setMethodResponse("chat.startup", stoppedHistory);
-      await gateway.setMethodResponse("chat.abort", { aborted: true, runIds: [stopRunId] });
+      await gateway.setMethodResponse("sessions.abort", {
+        status: "aborted",
+        abortedRunId: stopRunId,
+      });
       await stop.click();
-      const stopped = await gateway.waitForRequest("chat.abort");
-      expect(stopped.params).toMatchObject({ sessionKey, runId: stopRunId });
+      const stopped = await gateway.waitForRequest("sessions.abort");
+      expect(stopped.params).toMatchObject({ key: sessionKey, userInitiated: true });
       await stop.waitFor({ state: "detached" });
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey,

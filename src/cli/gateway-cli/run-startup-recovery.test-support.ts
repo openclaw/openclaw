@@ -159,7 +159,6 @@ export function registerGatewayRunStartupRecoveryTests({
       }
       runGatewayLoop.mockImplementationOnce(async (params: GatewayLoopParams) => {
         await params.beginBoot?.(1000);
-        // Repeated in-process failures and the terminal catch share one handoff.
         await params.onRestartStartupFailure?.(failure, new AbortController().signal);
         await params.onRestartStartupFailure?.(failure, new AbortController().signal);
         throw failure;

@@ -35,6 +35,19 @@ const WIDGET_PROMPT_RATE_MAX = 10;
 const WIDGET_PROMPT_RATE_KEYS_MAX = 100;
 const widgetPromptTimestampsByKey = new Map<string, number[]>();
 
+const WIDGET_DISALLOWED_CONTROL_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0b)}${String.fromCharCode(0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
+const WIDGET_DISALLOWED_CONTROL_RE = new RegExp(`[${WIDGET_DISALLOWED_CONTROL_RANGE}]`, "gu");
+
+function normalizeWidgetPromptText(raw: string): string {
+  return raw.replace(WIDGET_DISALLOWED_CONTROL_RE, "").trim();
+}
+
+function hasWidgetCommandHeuristic(text: string): boolean {
+  return text
+    .split("\n")
+    .some((line) => line.trimStart().startsWith("/") || line.trimStart().startsWith("!"));
+}
+
 export function allowWidgetPrompt(key: string, nowMs: number): boolean {
   const cutoff = nowMs - WIDGET_PROMPT_RATE_WINDOW_MS;
   const timestamps = (widgetPromptTimestampsByKey.get(key) ?? []).filter((ts) => ts > cutoff);
@@ -68,10 +81,6 @@ export function isWidgetFrameInteractable(frame: HTMLIFrameElement): boolean {
   return active === frame;
 }
 
-/**
- * Agent-authored frames may submit only user-focused conversational text.
- * The shared event preserves pane routing and prevents privileged shortcuts.
- */
 export async function dispatchWidgetPrompt(
   frame: HTMLIFrameElement,
   raw: unknown,
@@ -79,12 +88,11 @@ export async function dispatchWidgetPrompt(
   confirmPrompt?: (text: string) => boolean | Promise<boolean>,
   isCurrent?: () => boolean,
 ): Promise<boolean> {
-  const text = typeof raw === "string" ? raw.trim() : "";
+  const text = typeof raw === "string" ? normalizeWidgetPromptText(raw) : "";
   if (
     !text ||
     text.length > WIDGET_PROMPT_MAX_CHARS ||
-    text.startsWith("/") ||
-    text.startsWith("!") ||
+    hasWidgetCommandHeuristic(text) ||
     !isWidgetFrameInteractable(frame) ||
     !allowWidgetPrompt(rateKey, Date.now())
   ) {
@@ -101,7 +109,7 @@ export async function dispatchWidgetPrompt(
     new CustomEvent<WidgetPromptEventDetail>(WIDGET_PROMPT_EVENT, {
       bubbles: true,
       composed: true,
-      detail: { text },
+      detail: { text, widgetPrompt: true },
     }),
   );
   return true;
@@ -147,7 +155,6 @@ export function buildMcpAppHostCapabilities(
 }
 
 function isSupportedMcpAppContent(block: ContentBlock): boolean {
-  // AppBridge validates wire shapes; this filter selects the advertised modalities.
   switch (block.type) {
     case "text":
       return block.text.trim().length > 0;
@@ -174,6 +181,7 @@ export async function dispatchMcpAppMessage(
   if (options !== undefined && !messageOptions) {
     return false;
   }
+  const preview = JSON.stringify(params.content);
   if (
     params.role !== "user" ||
     !params.content.length ||
@@ -182,34 +190,15 @@ export async function dispatchMcpAppMessage(
       messageOptions.target !== "active" &&
       messageOptions.target !== "new") ||
     (messageOptions?.send !== undefined && messageOptions.send !== true) ||
-    JSON.stringify(params.content).length > 8 * 1024 * 1024 ||
+    preview.length > 8 * 1024 * 1024 ||
     !isWidgetFrameInteractable(frame) ||
     !allowWidgetPrompt(binding.sessionKey + "\0" + binding.viewId, Date.now())
   ) {
     return false;
   }
-  // Commands are host actions, never an untrusted App's conversational shortcut.
-  if (/^[!/]/u.test(mcpAppMessageText(params.content).trimStart())) {
+  if (hasWidgetCommandHeuristic(normalizeWidgetPromptText(mcpAppMessageText(params.content)))) {
     return false;
   }
-  const preview = params.content
-    .map((block) => {
-      const title = block._meta?.["openai/title"];
-      if (typeof title === "string" && title.trim()) {
-        return title;
-      }
-      if (block.type === "text") {
-        return block.text;
-      }
-      if (block.type === "resource_link") {
-        return block.title ?? block.name;
-      }
-      if (block.type === "resource") {
-        return block.resource.uri;
-      }
-      return block.type;
-    })
-    .join("\n\n");
   if (!(await confirm(preview)) || isCurrent?.() === false || !isWidgetFrameInteractable(frame)) {
     return false;
   }

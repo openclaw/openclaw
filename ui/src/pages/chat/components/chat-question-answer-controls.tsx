@@ -148,7 +148,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
     adjustTextareaHeight(textarea);
     return () => disconnectTextareaOverflowObserver(textarea);
   });
-  // Keep the native textarea's measured height in sync with its committed answer.
   createEffect(
     () => ({ value: value(), getTranscriptElement: props.getTranscriptElement }),
     (next) => {
@@ -188,7 +187,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
 
 function FreeTextControl(props: FreeTextControlProps) {
   const questionId = createMemo(() => props.question.questionId);
-  // Revealing applies only to this question; a new question starts masked.
   const [revealed, setRevealed] = createSignal(() => {
     questionId();
     return false;
@@ -262,7 +260,7 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                     : undefined
                 }
               >
-                {/* Own answer is one more choice beside the options, so it takes their mark. */}
+                {}
                 {props.question.multiSelect ? (
                   <span class="chat-question-panel__option-marker" aria-hidden="true">
                     {props.selected ? "✓" : ""}

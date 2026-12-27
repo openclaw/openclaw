@@ -76,7 +76,6 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
         const snapshot = asOptionalRecord(asOptionalRecord(record)?.snapshot);
         const details = asOptionalRecord(snapshot?.details);
         const docking = asOptionalRecord(details?.docking);
-        // Only the viewport identity is known before the pane supplies its other layout facts.
         if (docking?.wide === true && matchesDockingViewport(docking.layout)) {
           entry.detailsReady = loadChatDetailsDesktopComposition().then(
             () => undefined,
@@ -88,7 +87,6 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
       .catch(() => undefined),
   };
   pending = entry;
-  // Validate once before mount; dispatch reads facts without adopting display rows.
   entry.ready = (async () => {
     try {
       const [{ readPrewarmedChatSnapshot }] = await Promise.all([

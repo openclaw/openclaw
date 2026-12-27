@@ -36,7 +36,6 @@ export type SessionMcpCatalogStore = {
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
 };
 
-// A shared catalog this old is still served, while one short-lived listing refreshes it.
 const SERVER_CATALOG_REFRESH_MS = 10 * 60_000;
 
 function createServerMcpCatalogs(): ServerMcpCatalogs {
@@ -68,13 +67,11 @@ function createServerMcpCatalogs(): ServerMcpCatalogs {
       const joined = listings.get(identity);
       if (listed) {
         if (!joined && monotonicNow() - listed.listedAt >= SERVER_CATALOG_REFRESH_MS) {
-          // Server-side tool changes reach sessions that never call; failures keep this one.
           void startListing(identity, list).catch(() => undefined);
         }
         return listed.catalog;
       }
       if (joined) {
-        // The lister reports its own failure.
         await joined.catch(() => undefined);
         return catalogs.get(identity)?.catalog ?? (await list());
       }
@@ -96,7 +93,6 @@ function matchesBinding(current: SessionMcpCatalogBinding, binding: SessionMcpCa
   );
 }
 
-/** Catalog lifetime follows sessions, independently of transport eviction. */
 export function createSessionMcpCatalogStore(
   runtimes: ReadonlyMap<string, SessionMcpRuntime>,
   now: () => number,
@@ -133,7 +129,6 @@ export function createSessionMcpCatalogStore(
   ) => {
     const entry = advertisedScopedCatalogBySessionId.get(handle.runtime.sessionId);
     const runtimeKey = [...runtimes].find(([, runtime]) => runtime === handle.runtime)?.[0];
-    // Publish only the current owner's recorded discovery, never a pre-reload result.
     if (
       entry?.configFingerprint !== handle.advertisedCatalogConfigFingerprint ||
       runtimeKey === undefined ||
@@ -172,7 +167,6 @@ export function createSessionMcpCatalogStore(
     runtime.getCatalog = async () => {
       const publication = catalogByRuntimeKey.get(runtimeKey);
       const catalog = await getCatalog();
-      // A reset, replacement or reload must not resurrect a late discovery result.
       if (
         publication &&
         runtimes.get(runtimeKey) === runtime &&
@@ -207,7 +201,6 @@ export function createSessionMcpCatalogStore(
       advertisedScopedCatalogBySessionId.set(binding.sessionId, current);
       return;
     }
-    // Scope/config changes invalidate every requester partition's remembered schema.
     for (const [key, entry] of catalogByRuntimeKey) {
       if (key !== binding.sessionId && entry.sessionId === binding.sessionId) {
         catalogByRuntimeKey.delete(key);
@@ -227,8 +220,6 @@ export function createSessionMcpCatalogStore(
     ownedRuntimeKeys: ReadonlySet<string>,
     activeSessionIds: ReadonlySet<string>,
   ) => {
-    // Both catalogs use acquisition order, including refused reuse. Runtime keys
-    // bound retired requesters even when a different partition remains live.
     const pruneMap = <T>(
       entries: Map<string, T>,
       keep: (key: string, entry: T) => boolean,

@@ -18,7 +18,7 @@ scenario:
     - Generated video output includes video MIME type with bytes or an HTTP(S) URL.
     - Missing live provider credentials produce blocked evidence rather than false passing primary coverage.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/tools/video-generation.md
     - docs/tools/media-overview.md
   codeRefs:

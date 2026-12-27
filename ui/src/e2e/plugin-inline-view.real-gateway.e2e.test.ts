@@ -23,6 +23,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { verifyGatewayServedControlUiBundle } from "./control-ui-auth-proof.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -46,8 +47,6 @@ declare global {
   }
 }
 
-// Observe the example's genuine scoped host and hydration promise without substituting
-// registration, auth, lifecycle, requests, responses, or the example's renderer.
 const browserProbe = `import example from "./control-ui.ts";
 export default {
   ...example,
@@ -100,7 +99,6 @@ const suite = createControlUiE2eSuite({
       const exampleRoot = path.resolve("examples/inline-incident");
       const buildParent = path.join(exampleRoot, ".artifacts");
       await fs.mkdir(buildParent, { recursive: true });
-      // Build beside the example's installed devDependencies, then deploy only its package/assets.
       const buildRoot = builds.make("inline-authority-", buildParent);
       for (const name of [
         "index.ts",
@@ -131,8 +129,6 @@ const suite = createControlUiE2eSuite({
         },
       });
       ensureGatewayOwnerProfile("Synthetic incident viewer", { env: owner.env });
-      // Seed an already-saved native tool result through the real transcript owner while
-      // the disposable Gateway is offline. This proof does not run a model or tool.
       replaceSessionEntrySync(
         { agentId: "main", sessionKey, env: owner.env },
         {
@@ -235,11 +231,11 @@ suite.define(() => {
           let holdNextRead = false;
           let releaseReply: (() => void) | undefined;
           const held = createDeferredCore();
-          // Forward the real transport unchanged; pause one authentic hydration reply
-          // only after the registered backend handler has produced it.
           await page.routeWebSocket(instance.url + "**", (socket) => {
             const server = socket.connectToServer();
+            const observedFrames = new ControlUiWebSocketFrames();
             socket.onMessage((message) => {
+              observedFrames.sent(message);
               const frame = requireRecord(JSON.parse(message.toString()));
               if (frame.type === "req" && typeof frame.method === "string") {
                 requests.push(frame.method);
@@ -255,7 +251,12 @@ suite.define(() => {
               server.send(message);
             });
             server.onMessage((message) => {
-              const frame = requireRecord(JSON.parse(message.toString()));
+              const observed = observedFrames.received(message);
+              if (!observed?.complete) {
+                socket.send(message);
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               if (typeof frame.id === "string" && readIds.delete(frame.id)) {
                 expect(frame.ok).toBe(true);
                 releaseReply = () => socket.send(message);
@@ -300,7 +301,6 @@ suite.define(() => {
               throw new Error("Hydration was not pending");
             }
           });
-          // Catalog refresh retires the mounted-view scope while its hydration is pending.
           await evaluateControlUiContext(page, (context) => context.plugins.refresh());
           expect(await page.evaluate(() => window.retiredInlineAuthorityProbe.signal.aborted)).toBe(
             true,
@@ -331,8 +331,6 @@ suite.define(() => {
           for (const outcome of retired.outcomes) {
             expect(outcome).toMatch(/ended|active|current|disposed/i);
           }
-          // A live read is a same-socket barrier after the retained-host attempts. It also
-          // proves the observer still sees authenticated traffic and INC-43 was not mutated.
           const afterRetirement = await page.evaluate(() =>
             window.inlineAuthorityProbe.host.request<{ acknowledged: boolean }>(
               "incident-tools.get",

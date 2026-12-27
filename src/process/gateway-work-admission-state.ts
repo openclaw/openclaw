@@ -1,4 +1,3 @@
-// Shared admission state; policy and logging stay in gateway-work-admission.ts.
 import { setMaxListeners } from "node:events";
 import type { GatewaySuspension } from "../../packages/gateway-protocol/src/schema/gateway-suspend.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -9,6 +8,7 @@ export type GatewaySuspendAdmissionPhase = GatewaySuspension["phase"];
 export type GatewayShutdownTrigger =
   | "SIGTERM"
   | "SIGINT"
+  | "SIGHUP"
   | "SIGUSR2"
   | "hosted Gateway stop"
   | "process exit"
@@ -21,7 +21,6 @@ export type GatewayRootWorkAdmission = {
   origin: string;
   references: number;
   released: boolean;
-  /** A long-lived subscription that its owner retires when restart drain begins. */
   subscription?: true;
   retiredByReset?: true;
   releaseObservers?: Set<(reason: "settled" | "reset") => void>;
@@ -76,7 +75,6 @@ function isActiveRootWork(
   admission: GatewayRootWorkAdmission,
   opts: { excludeCurrent?: boolean } | undefined,
 ): boolean {
-  // An open subscription is not pending work until drain retires it; its close then is.
   if (admission.subscription && GATEWAY_WORK_ADMISSION_STATE.restartDrainReason === undefined) {
     return false;
   }
@@ -86,7 +84,6 @@ function isActiveRootWork(
   );
 }
 
-/** Active root requests/ticks, optionally excluding the caller running prepare. */
 export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean }): number {
   let count = 0;
   for (const admission of GATEWAY_WORK_ADMISSION_STATE.activeRootWork) {
@@ -97,7 +94,6 @@ export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean 
   return count;
 }
 
-/** Bounded, deterministic root-owner inventory for shutdown diagnostics. */
 export function getActiveGatewayRootWorkHolders(opts?: { excludeCurrent?: boolean }): string[] {
   const counts = new Map<string, number>();
   for (const admission of GATEWAY_WORK_ADMISSION_STATE.activeRootWork) {

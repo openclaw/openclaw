@@ -1,3 +1,4 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
@@ -7,7 +8,14 @@ export function normalizeChatModelProviderId(provider: string): string {
   return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
 }
 
-/** Serialize a raw model ID and its provider, not an already-qualified ref. */
+export function chatModelKey(value: string | ModelCatalogEntry): string {
+  if (typeof value !== "string") {
+    return buildQualifiedChatModelValue(value.id, normalizeChatModelProviderId(value.provider));
+  }
+  const ref = parseProviderModelRef(value);
+  return ref ? `${normalizeChatModelProviderId(ref.provider)}/${ref.model}` : value.trim();
+}
+
 export function buildQualifiedChatModelValue(model: string, provider?: string | null): string {
   const trimmedModel = model.trim();
   if (!trimmedModel) {
@@ -17,7 +25,6 @@ export function buildQualifiedChatModelValue(model: string, provider?: string | 
   if (!trimmedProvider) {
     return trimmedModel;
   }
-  // OpenRouter expands bare native IDs (e.g. auto) through its manifest's prefixWhenBare.
   if (
     trimmedProvider.toLowerCase() === "openrouter" &&
     trimmedModel.toLowerCase().startsWith("openrouter/") &&
@@ -41,27 +48,17 @@ export function normalizeChatModelOverrideValue(
     : resolveUniqueCatalogValueById(trimmed, catalog) || trimmed;
 }
 
-function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-  return catalog.some(
-    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalized,
-  );
-}
-
 function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
-  const normalizedModel = model.trim().toLowerCase();
+  const normalizedModel = model.trim();
   if (!normalizedModel) {
     return "";
   }
 
   const values = catalog
-    .filter((entry) => entry.id.trim().toLowerCase() === normalizedModel)
+    .filter((entry) => entry.id.trim() === normalizedModel)
     .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider));
   const first = values[0] ?? "";
-  return values.every((value) => value.toLowerCase() === first.toLowerCase()) ? first : "";
+  return values.every((value) => chatModelKey(value) === chatModelKey(first)) ? first : "";
 }
 
 export function resolvePreferredServerChatModelValue(
@@ -90,21 +87,19 @@ export function resolvePreferredServerChatModelValue(
       : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  const normalizedModel = trimmedModel.toLowerCase();
   const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
     (entry) =>
-      entry.id.trim().toLowerCase() === normalizedModel &&
+      entry.id.trim() === trimmedModel &&
       normalizeChatModelProviderId(entry.provider) === normalizedProvider,
   );
 
-  // Session model/provider fields form one server-owned pair. Prefer the provider-qualified
-  // route only when the catalog confirms that provider owns this raw nested model id.
   if (serverProviderOwnsRawModelId) {
     return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
+  const key = chatModelKey(trimmedModel);
+  if (catalog.some((entry) => chatModelKey(entry) === key)) {
     return trimmedModel;
   }
 
@@ -113,9 +108,6 @@ export function resolvePreferredServerChatModelValue(
     return matchedCatalogValue;
   }
 
-  // Without catalog confirmation, preserve slash-containing server values as-is.
-  // Re-qualifying them here can turn an already-qualified ref under a stale
-  // provider into a nonsense double-prefix like "zai/openai/gpt-5-mini".
   return trimmedModel;
 }
 
@@ -140,7 +132,6 @@ function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
   let name = entry.name.trim();
   let alias = entry.alias?.trim();
   if (normalizeChatModelProviderId(entry.provider) === "clawrouter") {
-    // The provider group already identifies the route; keep model labels model-only.
     name = name.replace(/\s+via\s+clawrouter$/iu, "");
     alias = alias?.replace(/\s+via\s+clawrouter$/iu, "");
   }
@@ -149,8 +140,6 @@ function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
   }
   const normalizedName = name.toLowerCase();
   const normalizedAlias = alias.toLowerCase();
-  // Only omit a whole family name immediately before a trailing numeric version.
-  // Substrings and custom route/configuration labels still add information.
   const family = normalizedName.replace(/[\s-]+\d+(?:\.\d+)*$/u, "");
   if (
     normalizedAlias === normalizedName ||
@@ -159,8 +148,6 @@ function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
   ) {
     return name;
   }
-  // Aliases are selectable metadata, not a replacement for model identity.
-  // Preserve richer custom labels only when they already contain the full name.
   return normalizedAlias.includes(normalizedName) ? alias : `${name} · ${alias}`;
 }
 

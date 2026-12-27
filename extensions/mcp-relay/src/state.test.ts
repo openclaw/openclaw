@@ -37,6 +37,47 @@ it("preserves authority and rejected replacement codes across restart", async ()
   expect(restarted.getGrant("fresh")).toMatchObject(replacementAuthority);
 });
 
+it("keeps delegated code custody across restart without ending independent grants", async () => {
+  await state.issue("issuer-code", 1_000, 0);
+  await create("issuer", "issuer-code");
+  await state.issue("live-code", 1_000, 0, undefined, owner, "issuer");
+  await state.issue("kept-code", 1_000, 0, undefined, owner, "issuer");
+  await state.issue("human-code", 1_000, 0);
+
+  const restarted = f.open();
+  await restarted.initialize();
+  await expect(create("independent", "live-code", restarted)).resolves.toBe(true);
+  await restarted.revoke("issuer");
+  await expect(create("denied", "kept-code", restarted)).resolves.toBe(false);
+  await expect(create("human", "human-code", restarted)).resolves.toBe(true);
+  expect(restarted.getGrant("independent")).toMatchObject(owner);
+  await expect(
+    restarted.issue("after-revoke", 1_000, 0, undefined, owner, "issuer"),
+  ).rejects.toMatchObject({ code: "grant_revoked" });
+});
+
+it("refuses a queued redemption as soon as its issuing grant is revoked", async () => {
+  await state.issue("issuer-code", 1_000, 0);
+  await create("issuer", "issuer-code");
+  await state.issue("kept-code", 1_000, 0, undefined, owner, "issuer");
+  const entered = Promise.withResolvers<void>();
+  const persist = Promise.withResolvers<void>();
+  f.effects.beforeWrite = async () => {
+    entered.resolve();
+    await persist.promise;
+  };
+  state.authorize("issuer", 1);
+  await entered.promise;
+  const creating = create("denied", "kept-code");
+  const revoking = state.revoke("issuer");
+  persist.resolve();
+  await expect(creating).resolves.toBe(false);
+  await expect(revoking).resolves.toBe(true);
+  const restarted = f.open();
+  await restarted.initialize();
+  await expect(restarted.grants()).resolves.toEqual([]);
+});
+
 it.each(["code", "approval"] as const)("revokes pending %s on restart", async (source) => {
   if (source === "code") {
     await state.issue("pending-code-hash", 1_000, 0);

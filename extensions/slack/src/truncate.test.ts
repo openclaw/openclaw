@@ -1,4 +1,3 @@
-// Slack tests cover truncate plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   countSlackTextUtf8Bytes,
@@ -8,13 +7,8 @@ import {
 
 describe("truncateSlackText", () => {
   it("drops a surrogate-pair emoji whole when it straddles the limit", () => {
-    // "abc😀def": 😀 (U+1F600) sits at the cut point. Slicing by UTF-16 code unit
-    // would keep only its high surrogate — a lone \uD83D — before the ellipsis,
-    // which serializes to an invalid character in the Slack payload.
     const out = truncateSlackText("abc😀def", 5);
     expect(out).toBe("abc…");
-    // No dangling high surrogate (a high surrogate not followed by a low one).
-    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
   });
 
   it("keeps an emoji that fits before the cut", () => {

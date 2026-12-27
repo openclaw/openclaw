@@ -8,13 +8,11 @@ import {
 import { upsertAcpSessionMeta } from "./session-meta-write.js";
 import { writeAcpSessionMetaForMigration } from "./session-meta.js";
 
-/** Independent canonical writers use the invocation's compiled storage runtime. */
 export async function writeAcpMetadataFromProcess(params: {
   mutation:
     | {
         kind: "upsert";
         scope: { cfg: OpenClawConfig; agentId: string; sessionKey: string };
-        clear: boolean;
       }
     | {
         kind: "migration";
@@ -36,7 +34,7 @@ export async function writeAcpMetadataFromProcess(params: {
           if (!current) {
             throw new Error("Expected current metadata before independent write.");
           }
-          return mutation.clear ? null : { ...current, lastActivityAt: 200 };
+          return null;
         },
       });
     } else {

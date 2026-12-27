@@ -380,7 +380,6 @@ describe("Slack question finalization", () => {
           await options.onDeliveryResult?.(result);
         },
       };
-      // This presentation test uses method mocks rather than the real request boundary.
       delete sendOptions.assertDirectAdapterHandoff;
       const result = await sendMessageSlack(to, text, sendOptions);
       if (result.meta) {

@@ -9,6 +9,7 @@ import {
   RealtimeTalkPcmInputPump,
   RealtimeTalkPcmOutputQueue,
 } from "./audio.ts";
+import { RealtimeTalkCameraFramePublisher } from "./camera-frames.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
 import { buildGoogleLiveUrl, GOOGLE_LIVE_SETUP_TIMEOUT_MS } from "./google-live-lifecycle.ts";
 import { GoogleLiveToolOwner, type GoogleLiveFunctionCall } from "./google-live-tools.ts";
@@ -21,7 +22,7 @@ import {
   type RealtimeTalkTransportContext,
   type RealtimeTalkTransportStartResult,
 } from "./shared.ts";
-import { captureRealtimeTalkVideoFrame, type RealtimeTalkVideoFrame } from "./video.ts";
+import type { RealtimeTalkVideoFrame } from "./video.ts";
 
 type GoogleLiveMessage = {
   setupComplete?: unknown;
@@ -46,7 +47,6 @@ type GoogleLiveMessage = {
   };
 };
 
-const GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS = 1_000;
 const GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES = 512 * 1024;
 const GOOGLE_LIVE_MAX_TRANSCRIPT_BYTES = 256 * 1024;
 const utf8Encoder = new TextEncoder();
@@ -58,15 +58,13 @@ function googleLiveVideoMessage(frame: RealtimeTalkVideoFrame): unknown {
   };
 }
 
-// The provider locks this level in the ephemeral token and mirrors it in the raw setup frame.
-function usesLive4BackgroundReasoning(initialMessage: unknown): boolean {
+function usesLiveBackgroundReasoning(initialMessage: unknown): boolean {
   const setup = asOptionalObjectRecord(asOptionalObjectRecord(initialMessage)?.setup);
   const generation = asOptionalObjectRecord(setup?.generationConfig);
   const level = asOptionalObjectRecord(generation?.thinkingConfig)?.thinkingLevel;
   return level === "LOW" || level === "MEDIUM" || level === "HIGH";
 }
 
-// Owns the provider socket and media; stop closes them and callbacks reject retired sockets.
 export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly gemini31LiveModel: boolean;
   private readonly completeInputTranscripts: boolean;
@@ -86,9 +84,17 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   private active = false;
   private readonly startup = Promise.withResolvers<RealtimeTalkTransportStartResult>();
   private cameraPublished = false;
-  private videoFramesActive = false;
-  private hasSentVideoFrame = false;
-  private videoFrameTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private readonly frames = new RealtimeTalkCameraFramePublisher({
+    camera: () => this.camera,
+    maxBytes: () => GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES,
+    message: googleLiveVideoMessage,
+    send: (message) => {
+      if (!this.send(message)) {
+        throw new Error("Google Live socket is not open");
+      }
+    },
+    onError: (error) => this.reportToolResultSubmissionError(error),
+  });
   private readonly outputQueue = new RealtimeTalkPcmOutputQueue();
   private readonly toolOwner?: GoogleLiveToolOwner;
   private readonly pendingTranscripts = {
@@ -100,31 +106,30 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     private readonly session: RealtimeTalkJsonPcmWebSocketSessionResult,
     private readonly ctx: RealtimeTalkTransportContext,
   ) {
-    // Pinned 2.5 models retain their fragment and async tool-response contracts.
     const modelId = session.model?.replace(/^models\//, "") ?? "";
     this.gemini31LiveModel =
       !session.model || (modelId.startsWith("gemini-3.1-") && modelId.includes("-live"));
-    this.completeInputTranscripts = this.gemini31LiveModel || modelId.startsWith("gemini-3.8-live");
+    const supportsBackgroundReasoning = modelId === "gemini-4-live" || modelId === "gemini-live-1";
+    this.completeInputTranscripts =
+      this.gemini31LiveModel ||
+      modelId.startsWith("gemini-3.8-live") ||
+      supportsBackgroundReasoning;
     this.backgroundReasoning =
-      modelId === "gemini-4-live" && usesLive4BackgroundReasoning(session.initialMessage);
+      supportsBackgroundReasoning && usesLiveBackgroundReasoning(session.initialMessage);
     this.scheduleToolResponses =
       !this.gemini31LiveModel &&
       !this.backgroundReasoning &&
       !(modelId.startsWith("gemini-3.8-live") && modelId.includes("extended-thinking"));
-    // Live Translate interprets all speech as audio, never as a command. Don't expose
-    // camera controls to the session (including remembered consent), or install a tool handler.
     if (modelId === "gemini-4-live-translate") {
       return;
     }
     this.toolOwner = new GoogleLiveToolOwner({
-      // A completed consult is not an idle interaction while the provider is still reasoning.
       ctx: this.backgroundReasoning
         ? { ...ctx, callbacks: { ...ctx.callbacks, onStatus: undefined } }
         : ctx,
       isClosed: () => this.closed,
       failConnection: (detail) => this.failConnection(this.ws, detail),
-      isDescribeViewActive: () =>
-        this.videoFramesActive && this.hasSentVideoFrame && this.camera?.hasUsableTrack() === true,
+      isDescribeViewActive: () => this.frames.hasSentFrame(),
       sendResult: (callId, name, result) => this.sendToolResult(callId, name, result),
     });
     const camera = new RealtimeTalkCameraOwner({
@@ -145,10 +150,10 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       },
       onAcquired: () => {
         if (this.active) {
-          this.startVideoFrames();
+          this.frames.start();
         }
       },
-      onReleased: () => this.stopVideoFrames(),
+      onReleased: () => this.frames.stop(),
     });
     this.camera = camera;
     this.setVideoEnabled = (enabled) => camera.setEnabled(enabled);
@@ -237,13 +242,11 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         this.cameraPublished = true;
         this.ctx.callbacks.onVideoStream?.(this.camera.stream);
       }
-      this.startVideoFrames();
+      this.frames.start();
     } catch (error) {
       try {
         this.stop({ emitClosed: false });
-      } catch {
-        // Preserve the activation callback as the terminal cause after cleanup.
-      }
+      } catch {}
       throw error;
     }
   }
@@ -271,7 +274,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       this.inputContext = null;
       this.ws?.close();
       this.ws = null;
-      // Release capture and native resources before notifying presentation callbacks.
       this.camera?.release();
       const inputMeter = this.inputMeter;
       this.inputMeter = null;
@@ -287,8 +289,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private failConnection(ws: WebSocket | null, detail: string): void {
-    // Error and close can arrive for the same socket, or after a replacement
-    // starts. Only the current lifecycle owner may report and release resources.
     if (this.closed || !ws || this.ws !== ws) {
       return;
     }
@@ -296,15 +296,12 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       this.startup.reject(new Error(detail));
       try {
         this.stop({ emitClosed: false });
-      } catch {
-        // Preserve the startup rejection after releasing capture.
-      }
+      } catch {}
       return;
     }
     try {
       this.ctx.callbacks.onStatus?.("error", detail);
     } finally {
-      // Socket failure is terminal even when a consumer callback rejects the update.
       this.stop();
     }
   }
@@ -353,8 +350,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       this.startup.resolve("ready");
       this.clearSetupTimeout();
     }
-    // The parent session adopts the candidate after start() resolves. Provider
-    // events remain provisional until activate() publishes that ownership.
     if (!this.active) {
       return;
     }
@@ -365,8 +360,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     if (content?.inputTranscription && !this.appendTranscript("user", content.inputTranscription)) {
       return;
     }
-    // The configured output transcription owns spoken text; modelTurn text has
-    // no transcript identity and must not create a second history entry.
     if (
       content?.outputTranscription &&
       !this.appendTranscript("assistant", content.outputTranscription)
@@ -381,7 +374,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         }
       }
     }
-    // Output transcription precedes model completion/interruption.
     if (content?.generationComplete || content?.interrupted || content?.turnComplete) {
       if (!this.flushTranscript("assistant")) {
         return;
@@ -410,7 +402,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     transcript: { text?: string; finished?: boolean },
   ): boolean {
     const pending = this.pendingTranscripts[role];
-    // Live 3.1 and 3.8 send complete input utterances without a finished flag.
     const completeInput = role === "user" && this.completeInputTranscripts;
     if (transcript.text) {
       pending.byteCount += utf8Encoder.encode(transcript.text).byteLength;
@@ -485,8 +476,6 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       "error",
       "Realtime Talk playback exceeded the browser audio buffer limit",
     );
-    // Google Live exposes server-driven interruption but no client response-cancel
-    // frame, so closing the session is the only deterministic provider-side stop.
     this.stop();
   }
 
@@ -517,70 +506,5 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     const message = formatUiError(error);
     this.ctx.callbacks.onStatus?.("error", message);
-  }
-
-  private startVideoFrames(): void {
-    if (!this.camera?.video || this.videoFramesActive || this.closed) {
-      return;
-    }
-    this.videoFramesActive = true;
-    this.scheduleVideoFrame(0);
-  }
-
-  private scheduleVideoFrame(delayMs: number): void {
-    if (!this.videoFramesActive || this.closed) {
-      return;
-    }
-    this.videoFrameTimer = globalThis.setTimeout(() => {
-      this.videoFrameTimer = null;
-      void this.sendVideoFrame();
-    }, delayMs);
-  }
-
-  private async sendVideoFrame(): Promise<void> {
-    const video = this.camera?.video;
-    if (!this.camera || !video || !this.camera.hasLiveTrack()) {
-      this.stopVideoFrames();
-      return;
-    }
-    if (!this.camera.hasUsableTrack()) {
-      this.scheduleVideoFrame(GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS);
-      return;
-    }
-    try {
-      const frame = await captureRealtimeTalkVideoFrame(
-        video,
-        GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES,
-        googleLiveVideoMessage,
-      );
-      if (!this.videoFramesActive || this.closed || this.camera.video !== video) {
-        return;
-      }
-      // Keep polling through a mute that occurs while preview data becomes ready.
-      if (this.camera.hasUsableTrack()) {
-        if (!this.send(googleLiveVideoMessage(frame))) {
-          throw new Error("Google Live socket is not open");
-        }
-        this.hasSentVideoFrame = true;
-      }
-    } catch (error) {
-      if (!this.closed && this.camera.video === video) {
-        this.videoFramesActive = false;
-        this.reportToolResultSubmissionError(error);
-      }
-      return;
-    }
-    if (this.camera.video === video) {
-      this.scheduleVideoFrame(GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS);
-    }
-  }
-
-  private stopVideoFrames(): void {
-    this.videoFramesActive = false;
-    this.hasSentVideoFrame = false;
-    if (this.videoFrameTimer !== null) {
-      globalThis.clearTimeout(this.videoFrameTimer);
-      this.videoFrameTimer = null;
-    }
   }
 }

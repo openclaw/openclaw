@@ -1,4 +1,3 @@
-/** Durable malformed-cron recovery records stored in the shared SQLite database. */
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
@@ -6,7 +5,6 @@ import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../types-shar
 import { prepareMutableCronStoreKey, resolveCronStoreKeyAsync } from "./paths.js";
 import { prepareCronQuarantineRegistration } from "./quarantine.kernel.js";
 
-/** Reads quarantined cron rows without creating or migrating a state database. */
 export async function loadCronQuarantinedJobs(
   storePath: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -21,7 +19,6 @@ export async function loadCronQuarantinedJobs(
   return reply?.entries ?? [];
 }
 
-/** Await durable registration before callers archive their legacy recovery source. */
 export async function saveCronQuarantinedJobs(params: {
   storePath: string;
   entries: readonly (QuarantinedCronConfigJob | CronQuarantinedJob)[];
@@ -40,7 +37,6 @@ export async function saveCronQuarantinedJobs(params: {
   };
   await runOpenClawStateWorkerOperation(context, (scope) => {
     assertCurrent();
-    // Retirement may race dispatch; the worker commits without consulting the host.
     return scope.execute({ type: "cron.registerQuarantine", input });
   });
   assertCurrent();

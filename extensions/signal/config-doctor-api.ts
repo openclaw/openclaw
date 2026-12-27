@@ -9,11 +9,6 @@ import { repairSignalAccountKeys } from "./src/account-key-repair.js";
 import { migrateLegacySignalTransportConfigSync } from "./src/config-compat.js";
 import { hasLegacySignalTransportFields } from "./src/legacy-transport.js";
 
-// Signal's nested streaming schema is delivery-only ({chunkMode, block}); it
-// has no preview mode, so only the delivery flat aliases are legal legacy
-// input. Account merge replaces the root streaming object wholesale
-// (resolveMergedAccountConfig without a streaming deep-merge), so migration
-// seeds materialized account objects with the inherited root settings.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "signal",
   streaming: { defaultMode: "partial", deliveryOnly: true },

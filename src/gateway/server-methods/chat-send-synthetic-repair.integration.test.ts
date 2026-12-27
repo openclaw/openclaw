@@ -28,7 +28,6 @@ import { createPluginEnabledGatewayTestEnv } from "../test-helpers.env.js";
 function readStoredRows(storePath: string, sessionId: string) {
   const database = new DatabaseSync(storePath, { readOnly: true });
   try {
-    // Inspect the stored bytes, including diagnostics omitted from model context.
     return database
       .prepare(
         "SELECT seq, event_json, created_at FROM transcript_events WHERE session_id = ? ORDER BY seq",
@@ -39,7 +38,6 @@ function readStoredRows(storePath: string, sessionId: string) {
   }
 }
 
-// Routing project: gateway-database-workers; no session, handler, or transport mocks.
 it("chat.send replays synthetic repairs through session history and the registered messages transport", async () => {
   const state = await createOpenClawTestState({
     label: "chat-send-synthetic-repair",

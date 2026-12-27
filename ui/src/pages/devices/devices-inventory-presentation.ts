@@ -61,11 +61,9 @@ export function createInventoryPresentation(options: {
       const retired = lifetime.promise;
       const result = task();
       const presented = (async () => {
-        // Owner publication must settle before joining the optimistic transition.
         await Promise.resolve();
         await present(view, result, retired);
       })();
-      // Rotation consumes the original result even when presentation has retired.
       return { result, presented };
     },
   };

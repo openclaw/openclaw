@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { useIsolatedStateGuard } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import {
   ensureCodexSandboxExecServerEnvironment,
@@ -123,14 +123,18 @@ const header = (name: string, value = "synthetic-canary") => ({ name, value });
 const urlParams = (url: string) => ({ url });
 const jsonBody = (body: string) => encodeHttpBody("application/json", body);
 
-async function expectPairedNodeHttpCredentialRejection(params: {
+type PairedNodeHttpParams = {
+  method?: string;
   url?: string;
   headers?: Array<{ name: string; value: string }>;
   bodyBase64?: string;
-}): Promise<void> {
+};
+
+async function sendPairedNodeHttpRequest(params: PairedNodeHttpParams) {
   const onExecutionDisconnect = vi.fn<(error: Error) => void>();
   const { transport, client } = await registerNodeRelay(onExecutionDisconnect);
   const socket = await openSocket(execServerUrlFromClient(client));
+  onTestFinished(() => socket.terminate());
   const { promise: forwarded, resolve: resolveForwarded } = Promise.withResolvers<void>();
   transport.channel.send.mockImplementation(async () => resolveForwarded());
   const outcome = Promise.race([
@@ -144,21 +148,27 @@ async function expectPairedNodeHttpCredentialRejection(params: {
     forwarded.then(() => ({ kind: "forwarded" as const })),
   ]);
 
-  socket.send(
-    JSON.stringify({
-      id: 13,
-      method: "http/request",
-      params: {
-        method: "POST",
-        url: "https://example.test",
-        headers: [],
-        ...params,
-        requestId: "request-13",
-      },
-    }),
-  );
+  const request = JSON.stringify({
+    id: 13,
+    method: "http/request",
+    params: {
+      method: "POST",
+      url: "https://example.test",
+      headers: [],
+      ...params,
+      requestId: "request-13",
+    },
+  });
+  socket.send(request);
 
-  const result = await outcome;
+  return { result: await outcome, request, send: transport.channel.send, onExecutionDisconnect };
+}
+
+async function expectPairedNodeHttpCredentialRejection(
+  params: PairedNodeHttpParams,
+  credentialValue = "synthetic-canary",
+): Promise<void> {
+  const { result, send, onExecutionDisconnect } = await sendPairedNodeHttpRequest(params);
   expect(result.kind).toBe("rejected");
   if (result.kind !== "rejected") {
     return;
@@ -168,8 +178,8 @@ async function expectPairedNodeHttpCredentialRejection(params: {
     code: -32602,
     message: expect.stringMatching(/authenticated remote HTTP.*Gateway.*credential-free/i),
   });
-  expect(JSON.stringify(result.message)).not.toContain("synthetic-canary");
-  expect(transport.channel.send).not.toHaveBeenCalled();
+  expect(JSON.stringify(result.message)).not.toContain(credentialValue);
+  expect(send).not.toHaveBeenCalled();
   expect(onExecutionDisconnect).not.toHaveBeenCalled();
 }
 
@@ -456,6 +466,13 @@ describe("Codex paired-device exec-server relay", () => {
       expect.objectContaining({ environmentId: second?.environmentId }),
       expect.any(Object),
     );
+    const unavailableLease = new URL(execServerUrlFromClient(firstClient));
+    for (const search of ["", "?lease=missing"]) {
+      unavailableLease.search = search;
+      await expect(openSocket(unavailableLease.href)).rejects.toThrow(
+        "Unexpected server response: 401",
+      );
+    }
     const firstSocket = await openSocket(execServerUrlFromClient(firstClient));
     const secondSocket = await openSocket(execServerUrlFromClient(secondClient));
     firstSocket.send('{"id":1,"method":"environment/info"}');
@@ -465,8 +482,9 @@ describe("Codex paired-device exec-server relay", () => {
       expect(channels[1]!.channel.send).toHaveBeenCalledTimes(1);
     });
 
-    const replay = await openSocket(execServerUrlFromClient(firstClient));
-    await expect(waitForSocketClose(replay)).resolves.toEqual({ code: 1008 });
+    await expect(openSocket(execServerUrlFromClient(firstClient))).rejects.toThrow(
+      "Unexpected server response: 401",
+    );
     const firstSocketClosed = waitForSocketClose(firstSocket);
     await releaseCodexSandboxExecServerEnvironment(sandbox, first);
     expect(channels[0]!.channel.close).toHaveBeenCalledTimes(1);
@@ -578,5 +596,46 @@ describe("Codex paired-device exec-server relay", () => {
     await expect(register()).rejects.toThrow("paired-device approval denied");
     expect(client.request).not.toHaveBeenCalled();
     expect(sandboxExecServerRegistry.servers.has(sandbox.runtimeId)).toBe(false);
+  });
+});
+
+describe("Codex paired-device relay with UUID account IDs", () => {
+  const uuid = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
+  const accountId = `557058:${uuid}`;
+  const headerValue = "synthetic-plain-value";
+
+  it.each([
+    {
+      label: "a Jira assignee JSON body with an account ID",
+      params: {
+        method: "PUT",
+        url: "https://example.atlassian.net/rest/api/3/issue/SYN-1/assignee",
+        ...jsonBody(JSON.stringify({ accountId })),
+      },
+    },
+    {
+      label: "a Jira user URL with an account ID",
+      params: {
+        method: "GET",
+        url: `https://example.atlassian.net/rest/api/3/user?accountId=${accountId}`,
+      },
+    },
+    {
+      label: "the synthetic value in an ordinary header",
+      params: { headers: [header("x-synthetic-note", headerValue)] },
+    },
+  ])("forwards $label byte-for-byte", async ({ params }) => {
+    const { result, request, send } = await sendPairedNodeHttpRequest(params);
+
+    expect(result.kind).toBe("forwarded");
+    expect(send).toHaveBeenCalledOnce();
+    expect(Buffer.from(send.mock.calls[0]![0])).toEqual(Buffer.from(request));
+  });
+
+  it("rejects the same synthetic value in an Authorization header", async () => {
+    await expectPairedNodeHttpCredentialRejection(
+      { headers: [header("Authorization", headerValue)] },
+      headerValue,
+    );
   });
 });

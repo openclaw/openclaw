@@ -134,7 +134,7 @@ final class IngressTestHarness {
     var nextProfilesRead: (() -> Void)?
     var savedOrigins: [CloudflareAccessOrigin?] = []
     var probeStableID: String?
-    var probeGate: AsyncStream<Void>?
+    var probeGate: AsyncTestGate?
     var probeRequiresManagedGrant = false
     var probeStarted = false
     var pendingProbes = 0
@@ -292,9 +292,7 @@ final class IngressTestHarness {
             self.pendingProbes += 1
             self.probeDidStart?()
             defer { self.pendingProbes -= 1 }
-            for await _ in gate {
-                break
-            }
+            await gate.wait()
         }
         var fields: [String: String] = [:]
         var status = 200
@@ -959,14 +957,14 @@ struct GatewayIngressControllerTests {
         let beforeSend = IngressTestGate()
         let canceled = AsyncStream<Void>.makeStream()
         let ordinaryStarted = AsyncStream<Void>.makeStream()
-        let ordinaryGate = AsyncStream<Void>.makeStream()
+        let ordinaryGate = AsyncTestGate()
         var old: Task<GatewayIngressAuthorization?, Error>?
         var pendingOrdinary: Task<GatewayIngressAuthorization?, Error>?
         var departure: Task<Void, Error>?
         @MainActor func cleanUp() async {
             fixture.nextProfilesRead = nil
             beforeSend.release()
-            ordinaryGate.continuation.finish()
+            ordinaryGate.open()
             old?.cancel()
             pendingOrdinary?.cancel()
             departure?.cancel()
@@ -990,7 +988,7 @@ struct GatewayIngressControllerTests {
                 fixture.beforeManagedProbe = nil
                 fixture.preauthenticated = true
             } else {
-                fixture.probeGate = ordinaryGate.stream
+                fixture.probeGate = ordinaryGate
                 fixture.probeDidStart = { ordinaryStarted.continuation.finish() }
             }
             var returnedOrdinary = false
@@ -1031,7 +1029,7 @@ struct GatewayIngressControllerTests {
             }
             if stage == "probe" {
                 fixture.preauthenticated = true
-                ordinaryGate.continuation.yield()
+                ordinaryGate.open()
             } else {
                 #expect(!beforeSend.settled)
                 beforeSend.release()
@@ -1284,14 +1282,14 @@ struct GatewayIngressControllerTests {
         sibling.stableID = "discovered-sibling"
         fixture.profileRows.append(sibling)
         let ingress = fixture.controller()
-        let gate = AsyncStream<Void>.makeStream()
-        fixture.probeGate = gate.stream
+        let gate = AsyncTestGate()
+        fixture.probeGate = gate
         fixture.probeStableID = fixture.stableID
         let pending = Task { try await ingress.prepare(
             route: fixture.route,
             userInitiated: false,
             admissionCheckpoint: ingress.admissionCheckpoint()) }
-        defer { gate.continuation.finish()
+        defer { gate.open()
             pending.cancel()
         }
         try await waitForIngress { fixture.probeStarted }
@@ -1302,7 +1300,7 @@ struct GatewayIngressControllerTests {
             userInitiated: false,
             admissionCheckpoint: ingress.admissionCheckpoint()) } catch {}
         #expect(ingress.attention?.stableID == sibling.stableID)
-        gate.continuation.finish()
+        gate.open()
         _ = await pending.result
         let attention = try #require(ingress.attention)
         #expect(attention.stableID == fixture.stableID)
@@ -1705,19 +1703,19 @@ struct GatewayIngressControllerTests {
     func `forgotten admission cannot publish a late target or origin association`() async throws {
         let fixture = try IngressTestHarness()
         let ingress = fixture.controller()
-        let gate = AsyncStream<Void>.makeStream()
-        fixture.probeGate = gate.stream
+        let gate = AsyncTestGate()
+        fixture.probeGate = gate
         let pending = Task { try await ingress.prepare(
             route: fixture.route,
             userInitiated: true,
             admissionCheckpoint: ingress.admissionCheckpoint()) }
-        defer { gate.continuation.finish()
+        defer { gate.open()
             pending.cancel()
         }
         try await waitForIngress { fixture.probeStarted }
         try await ingress.forget(stableID: fixture.stableID)
         fixture.profileRows.removeAll()
-        gate.continuation.finish()
+        gate.open()
         if case .success = await pending.result {
             Issue.record("forgotten route was admitted")
         }
@@ -1952,8 +1950,8 @@ struct GatewayIngressControllerTests {
         fixture.preauthenticatedStableIDs.insert(sibling.stableID)
         let siblingRoute = GatewayIngressController.Route(
             url: fixture.route.url, stableID: sibling.stableID, tls: nil)
-        let gate = AsyncStream<Void>.makeStream()
-        fixture.probeGate = gate.stream
+        let gate = AsyncTestGate()
+        fixture.probeGate = gate
         let ingress = fixture.controller()
         let managed = Task { try await ingress.prepare(
             route: fixture.route,
@@ -1964,13 +1962,13 @@ struct GatewayIngressControllerTests {
             userInitiated: true,
             admissionCheckpoint: ingress.admissionCheckpoint()) }
         defer {
-            gate.continuation.finish()
+            gate.open()
             managed.cancel()
             ordinary.cancel()
         }
         try await waitForIngress { fixture.pendingProbes == 2 }
         await ingress.signOut(stableID: fixture.stableID)
-        gate.continuation.finish()
+        gate.open()
         await #expect(throws: CancellationError.self) { try await managed.value }
         #expect(try await ordinary.value == nil)
         #expect(fixture.browser.presented.isEmpty)
@@ -2035,8 +2033,8 @@ struct GatewayIngressControllerTests {
         let fixture = try IngressTestHarness()
         fixture.persisted = try String(data: JSONEncoder().encode(fixture.nextSession), encoding: .utf8)
         let ingress = fixture.controller()
-        let gate = AsyncStream<Void>.makeStream()
-        fixture.probeGate = gate.stream
+        let gate = AsyncTestGate()
+        fixture.probeGate = gate
         fixture.probeRequiresManagedGrant = true
         let pending = Task { try await ingress.prepare(
             route: fixture.route,
@@ -2049,7 +2047,7 @@ struct GatewayIngressControllerTests {
         } else {
             fixture.now = fixture.nextSession.expiresAt
         }
-        gate.continuation.yield()
+        gate.open()
         if forget {
             await #expect(throws: CancellationError.self) { try await pending.value }
         } else {
@@ -2395,7 +2393,7 @@ struct GatewayIngressControllerTests {
         let authentication = IngressTestGate()
         let dismissal = IngressTestGate()
         let dismissing = AsyncStream<Void>.makeStream()
-        let probe = AsyncStream<Void>.makeStream()
+        let probe = AsyncTestGate()
         let probeEntered = AsyncStream<Void>.makeStream()
         let canceled = OSAllocatedUnfairLock(initialState: false)
         var prompts = 0
@@ -2424,7 +2422,7 @@ struct GatewayIngressControllerTests {
             opening.release()
             authentication.release()
             dismissal.release()
-            probe.continuation.finish()
+            probe.open()
             first.cancel()
             peer?.cancel()
             replacement?.cancel()
@@ -2448,7 +2446,7 @@ struct GatewayIngressControllerTests {
             try await ingress.forget(stableID: fixture.stableID)
         } else {
             fixture.probeStableID = fixture.stableID
-            fixture.probeGate = probe.stream
+            fixture.probeGate = probe
             fixture.probeDidStart = { probeEntered.continuation.finish() }
             let route = GatewayIngressController.Route(
                 url: fixture.route.url.appendingPathComponent("replacement"), stableID: fixture.stableID, tls: nil)
@@ -2479,7 +2477,7 @@ struct GatewayIngressControllerTests {
         #expect(ingress.attention == nil)
         if let replacement {
             replacement.cancel()
-            probe.continuation.finish()
+            probe.open()
             await #expect(throws: CancellationError.self) { try await replacement.value }
         }
         #expect(survivor.isCurrent())
@@ -2538,7 +2536,7 @@ struct GatewayIngressControllerTests {
         let replacementSession = try fixture.session(for: other, subject: "replacement-owner")
         let oldAuthentication = IngressTestGate()
         let newAuthentication = IngressTestGate()
-        let probe = AsyncStream<Void>.makeStream()
+        let probe = AsyncTestGate()
         let probeEntered = AsyncStream<Void>.makeStream()
         let canceled = OSAllocatedUnfairLock(initialState: false)
         var applications: [CloudflareAccessApplication] = []
@@ -2562,7 +2560,7 @@ struct GatewayIngressControllerTests {
         defer {
             oldAuthentication.release()
             newAuthentication.release()
-            probe.continuation.finish()
+            probe.open()
             first.cancel()
             peer?.cancel()
             replacement?.cancel()
@@ -2575,7 +2573,7 @@ struct GatewayIngressControllerTests {
         for await _ in joined.stream {}
         fixture.applicationsByStableID[fixture.stableID] = other
         fixture.probeStableID = fixture.stableID
-        fixture.probeGate = probe.stream
+        fixture.probeGate = probe
         fixture.probeDidStart = { probeEntered.continuation.finish() }
         let route = GatewayIngressController.Route(
             url: fixture.route.url.appendingPathComponent("other-application"), stableID: fixture.stableID, tls: nil)
@@ -2586,7 +2584,7 @@ struct GatewayIngressControllerTests {
         #expect(applications == [fixture.application])
         #expect(fixture.browser.dismissed.isEmpty)
         #expect(ingress.attention?.stableID == sibling.stableID)
-        probe.continuation.finish()
+        probe.open()
         await newAuthentication.waitUntilStarted()
         #expect(canceled.withLock { $0 })
         #expect(applications == [fixture.application, other])
@@ -2620,15 +2618,15 @@ struct GatewayIngressControllerTests {
             #expect(try await ingress.prepare(
                 route: fixture.route, userInitiated: false, admissionCheckpoint: ingress.admissionCheckpoint()) == nil)
         }
-        let ordinaryProbe = AsyncStream<Void>.makeStream()
+        let ordinaryProbe = AsyncTestGate()
         let entered = AsyncStream<Void>.makeStream()
-        fixture.probeGate = ordinaryProbe.stream
+        fixture.probeGate = ordinaryProbe
         fixture.probeDidStart = { entered.continuation.finish() }
         let old = Task { try await ingress.prepare(
             route: fixture.route, userInitiated: false, admissionCheckpoint: ingress.admissionCheckpoint()) }
         var managed: Task<GatewayIngressAuthorization?, Error>?
         defer {
-            ordinaryProbe.continuation.finish()
+            ordinaryProbe.open()
             authentication.release()
             old.cancel()
             managed?.cancel()
@@ -2642,7 +2640,7 @@ struct GatewayIngressControllerTests {
         let action = try #require(ingress.attention)
         #expect(fixture.browser.presented.count == 1)
         fixture.preauthenticated = true
-        ordinaryProbe.continuation.finish()
+        ordinaryProbe.open()
         await #expect(throws: CancellationError.self) { try await old.value }
         #expect(ingress.attention?.id == action.id)
         #expect(ingress.signingIn)
@@ -3371,8 +3369,8 @@ struct GatewayIngressControllerTests {
             #expect(fixture.profileRows[0].accessOrigin == fixture.application.origin)
             fixture.nextSession = try fixture.tokens.session(subject: "renewed-sibling")
             fixture.release.continuation.finish()
-            let probe = AsyncStream<Void>.makeStream()
-            fixture.probeGate = probe.stream
+            let probe = AsyncTestGate()
+            fixture.probeGate = probe
             fixture.probeStableID = sibling.stableID
             let renewal = Task {
                 let authorization = try await ingress.prepare(
@@ -3381,13 +3379,13 @@ struct GatewayIngressControllerTests {
                 #expect(media.settled)
                 return authorization
             }
-            defer { probe.continuation.finish()
+            defer { probe.open()
                 renewal.cancel()
             }
             try await waitForIngress { fixture.pendingProbes == 1 }
             #expect(storage.deleted.isEmpty)
             #expect(fixture.browser.presented.isEmpty)
-            probe.continuation.finish()
+            probe.open()
             media.release()
             #expect(try await pending.value == nil)
             await #expect(throws: CancellationError.self) { try await download.value }
@@ -3546,9 +3544,9 @@ struct GatewayIngressControllerTests {
                 throw CancellationError()
             } onCancel: { Task { @MainActor in media.cancellationObserved = true } }
         } }
-        let probe = AsyncStream<Void>.makeStream()
+        let probe = AsyncTestGate()
         defer { media.release()
-            probe.continuation.finish()
+            probe.open()
             download.cancel()
         }
         try await waitForIngress { media.started }
@@ -3563,7 +3561,7 @@ struct GatewayIngressControllerTests {
             // for the same registration's subsequent ordinary admission to join.
             try await waitForIngress { media.cancellationObserved }
         } else {
-            fixture.probeGate = probe.stream
+            fixture.probeGate = probe
         }
         fixture.preauthenticated = true
         var admissionStarted = false
@@ -3584,7 +3582,7 @@ struct GatewayIngressControllerTests {
             if transition == "invalidated-during" {
                 await #expect(throws: GatewayExternalAuthorizationError.self) { try await old.checkResponse(challenge) }
             }
-            probe.continuation.finish()
+            probe.open()
             try await waitForIngress { media.cancellationObserved }
         }
         #expect(!admitted)
@@ -3849,14 +3847,14 @@ struct GatewayIngressControllerTests {
         let ingress = fixture.controller()
         let old = try #require(try await ingress.prepare(
             route: fixture.route, userInitiated: false, admissionCheckpoint: ingress.admissionCheckpoint()))
-        let probe = AsyncStream<Void>.makeStream()
-        fixture.probeGate = probe.stream
+        let probe = AsyncTestGate()
+        fixture.probeGate = probe
         fixture.preauthenticated = true
         let replacement = GatewayIngressController.Route(
             url: fixture.route.url.appendingPathComponent("replacement"), stableID: fixture.stableID, tls: nil)
         let pending = Task { try await ingress.prepare(
             route: replacement, userInitiated: false, admissionCheckpoint: ingress.admissionCheckpoint()) }
-        defer { probe.continuation.finish()
+        defer { probe.open()
             pending.cancel()
         }
         try await waitForIngress { fixture.probeStarted }
@@ -3864,7 +3862,7 @@ struct GatewayIngressControllerTests {
         ingress.foregrounded()
         #expect(!old.isCurrent())
         #expect(ingress.attention == nil)
-        probe.continuation.finish()
+        probe.open()
         #expect(try await pending.value == nil)
         #expect(ingress.attention == nil)
     }

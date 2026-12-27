@@ -6,6 +6,7 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import OSLog
+import Synchronization
 
 private let gatewayConnectionLogger = Logger(subsystem: "ai.openclaw", category: "gateway.connection")
 
@@ -45,11 +46,41 @@ actor GatewayConnection: Observable {
         OpenClawGatewayClientCapability.inlineWidgets,
         OpenClawGatewayClientCapability.personalSessionPins,
         OpenClawGatewayClientCapability.modelSelectionPolicy,
+        OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
         OpenClawGatewayClientCapability.ultrafast,
         OpenClawGatewayClientCapability.usageRefreshing,
     ]
 
     typealias Config = (url: URL, token: String?, password: String?)
+
+    enum OpenClawIDTransport: Sendable {
+        case native(WebSocketSessionBox)
+        case browser(OpenClawIDNodeTunnel)
+    }
+
+    struct BrowserOnly: LocalizedError {
+        fileprivate let tunnel: OpenClawIDNodeTunnel
+        let revision: UInt64?
+
+        var isConnected: Bool {
+            self.tunnel.isConnected
+        }
+
+        func probe(on connection: GatewayConnection) async throws {
+            if self.isConnected {
+                try await self.tunnel.checkLiveness()
+            } else {
+                try await self.tunnel.authenticate()
+            }
+            guard self.revision == connection.selectedEndpointRevision else {
+                throw OpenClawIDNodeTransportError.closed
+            }
+        }
+
+        var errorDescription: String? {
+            "Open the dashboard to use this OpenClaw ID connection."
+        }
+    }
 
     struct EndpointSnapshot {
         let config: Config
@@ -59,7 +90,7 @@ actor GatewayConnection: Observable {
         let revision: UInt64?
         let browserSession: GatewayBrowserSession?
         /// The OpenClaw ID operator tunnel serving this route; its generation is `routeAuthority`.
-        let openClawIDSession: WebSocketSessionBox?
+        let openClawIDTransport: OpenClawIDTransport?
 
         init(
             config: Config,
@@ -68,7 +99,7 @@ actor GatewayConnection: Observable {
             deviceAuthGatewayID: String? = nil,
             revision: UInt64? = nil,
             browserSession: GatewayBrowserSession? = nil,
-            openClawIDSession: WebSocketSessionBox? = nil)
+            openClawIDTransport: OpenClawIDTransport? = nil)
         {
             self.config = config
             self.tls = tls
@@ -76,7 +107,7 @@ actor GatewayConnection: Observable {
             self.deviceAuthGatewayID = deviceAuthGatewayID
             self.revision = revision
             self.browserSession = browserSession
-            self.openClawIDSession = openClawIDSession
+            self.openClawIDTransport = openClawIDTransport
         }
     }
 
@@ -92,6 +123,7 @@ actor GatewayConnection: Observable {
         let tls: GatewayTLSRoute?
         let deviceAuthGatewayID: String?
         let browserSession: GatewayBrowserSession?
+        let isOpenClawIDTunnel: Bool
         let activationOwnershipFingerprint: String?
 
         fileprivate init(
@@ -108,6 +140,7 @@ actor GatewayConnection: Observable {
             self.tls = endpoint.tls
             self.deviceAuthGatewayID = endpoint.deviceAuthGatewayID
             self.browserSession = endpoint.browserSession
+            self.isOpenClawIDTunnel = endpoint.openClawIDTransport != nil
             self.activationOwnershipFingerprint = GatewayConnection.activationOwnershipFingerprint(
                 config: endpoint.config,
                 browserSession: endpoint.browserSession,
@@ -163,6 +196,33 @@ actor GatewayConnection: Observable {
         let serverLease: ServerLease
         let mainSessionKey: String?
         fileprivate let currentOwner: @Sendable () -> Bool
+
+        /// Gateway events whose payload is the complete current value, so a newer
+        /// one of the same name fully replaces an older one still queued.
+        fileprivate var latestWinsEventName: String? {
+            guard case let .push(.event(frame)) = self.event else { return nil }
+            switch frame.event {
+            case "tick", "health", "presence", "voicewake.changed": return frame.event
+            default: return nil
+            }
+        }
+
+        /// Capacity counts Gateway events. Connection lifecycle and gaps are rare and
+        /// carry state consumers cannot refetch, so they are never evicted.
+        fileprivate var isGatewayEvent: Bool {
+            guard case .push(.event) = self.event else { return false }
+            return true
+        }
+
+        fileprivate func isGap(for lease: ServerLease) -> Bool {
+            guard case .push(.seqGap) = self.event else { return false }
+            return self.serverLease == lease
+        }
+
+        fileprivate var isHello: Bool {
+            guard case .push(.snapshot) = self.event else { return false }
+            return true
+        }
 
         /// Terminal chat outcomes retain route ownership; RPCs still validate the exact server lease.
         var isCurrent: Bool {
@@ -259,9 +319,11 @@ actor GatewayConnection: Observable {
     private(set) var socketGenerationState = GatewaySocketGenerationState()
 
     private struct Subscriber {
-        let continuation: AsyncStream<PushDelivery>.Continuation
+        /// Owned by the consumer's stream; releasing that stream ends the subscription.
+        weak var queue: PushSubscriberQueue?
         let matches: @Sendable (EventFrame) -> Bool
-        var droppedCount = 0
+        var coalescedCount = 0
+        var lostCount = 0
     }
 
     private var subscribers: [UUID: Subscriber] = [:]
@@ -411,6 +473,7 @@ actor GatewayConnection: Observable {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
         retryTransportFailures: Bool = true,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
@@ -428,11 +491,18 @@ actor GatewayConnection: Observable {
             generation: self.routeGeneration,
             activationBindingKey: self.configuredConnection?.activationBindingKey)
 
+        if retryRejectedConnection, await client.rejectedCredentialsAreFinal {
+            try await client.connect()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        }
         do {
             return try await client.request(method: method, params: params, timeoutMs: timeoutMs)
         } catch {
             try Task.checkCancellation()
             if GatewayCompatibilityIssue(error: error) != nil { throw error }
+            // Rejected credentials are not a transport failure: retries and local recovery would
+            // resend them into the gateway's auth rate limit.
+            if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
                    after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
@@ -588,10 +658,18 @@ actor GatewayConnection: Observable {
                 // Preserve the authoritative rejection before a later retry can
                 // replace update guidance with an unrelated transport failure.
                 if GatewayCompatibilityIssue(error: error) != nil { throw error }
+                if await self.configuredClientRejectedCredentials() { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// True while the configured channel holds a final token or password rejection. It clears
+    /// when new credentials replace the channel or an explicit connect succeeds.
+    func configuredClientRejectedCredentials() async -> Bool {
+        guard let client = self.configuredConnection?.client else { return false }
+        return await client.rejectedCredentialsAreFinal
     }
 
     /// Route-bound requests never reconfigure or retry on another endpoint.
@@ -788,8 +866,11 @@ extension GatewayConnection {
     /// socket. The read-only health preflight intentionally uses the ordinary
     /// recovery path so a fresh local Gateway can start and a remote tunnel can
     /// recover before onboarding freezes the successful physical connection.
-    func acquireServerLease() async throws -> ServerLease {
-        try await self.acquireServerLease(timeoutMs: 15000, retryTransportFailures: true)
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> ServerLease {
+        try await self.acquireServerLease(
+            timeoutMs: 15000,
+            retryTransportFailures: true,
+            retryRejectedConnection: retryRejectedConnection)
     }
 
     /// Captures the currently connected physical socket without probing or
@@ -811,6 +892,7 @@ extension GatewayConnection {
     func acquireServerLease(
         timeoutMs: Double,
         retryTransportFailures: Bool,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
@@ -819,6 +901,7 @@ extension GatewayConnection {
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
+            retryRejectedConnection: retryRejectedConnection,
             preflightRoute: preflightRoute)
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()
@@ -1015,6 +1098,13 @@ extension GatewayConnection {
         shutdownGeneration: UInt64) async throws -> GatewayChannelActor
     {
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        let operatorSession: WebSocketSessionBox?
+        switch endpoint.openClawIDTransport {
+        case let .browser(tunnel):
+            throw BrowserOnly(tunnel: tunnel, revision: endpoint.revision)
+        case let .native(session): operatorSession = session
+        case nil: operatorSession = nil
+        }
         let config = endpoint.config
         let browserSession = endpoint.browserSession
         try browserSession?.validate(for: config.url)
@@ -1040,7 +1130,7 @@ extension GatewayConnection {
             throw CancellationError()
         }
         let activationBindingKey = self.activationBindingKeyProvider()
-        let sessionBox = endpoint.openClawIDSession ??
+        let sessionBox = operatorSession ??
             self.sessionProvider(browserSession == nil ? endpoint.tls : nil) ?? browserSession.map { _ in
                 WebSocketSessionBox(session: GatewayTLSPinningSession(
                     params: GatewayTLSParams(
@@ -1227,7 +1317,7 @@ extension GatewayConnection {
             push: push,
             routeGeneration: routeGeneration ?? self.routeGeneration,
             socketGeneration: socketGeneration)
-        return self.subscribers.values.map(\.droppedCount).sorted()
+        return self.subscribers.values.map(\.lostCount).sorted()
     }
 
     func _test_handleDisconnect(
@@ -1404,51 +1494,64 @@ extension GatewayConnection {
         matching: @escaping @Sendable (EventFrame) -> Bool = { _ in true }) -> AsyncStream<PushDelivery>
     {
         let id = UUID()
-        let snapshot = self.lastSnapshot
         let connection = self
-        return AsyncStream(bufferingPolicy: .bufferingNewest(bufferingNewest)) { continuation in
-            let subscriber = Subscriber(continuation: continuation, matches: matching)
-            self.subscribers[id] = subscriber
-            if let snapshot, let delivery = self.makePushDelivery(.snapshot(snapshot)) {
-                self.yield(delivery, to: id, subscriber: subscriber)
-            }
-            #if DEBUG
-            let waiters = self.subscriberWaitersForTesting
-            self.subscriberWaitersForTesting.removeAll()
-            for waiter in waiters {
-                waiter.resume()
-            }
-            #endif
-            continuation.onTermination = { @Sendable _ in
-                Task { await connection.removeSubscriber(id) }
-            }
+        let queue = PushSubscriberQueue(capacity: bufferingNewest) {
+            Task { await connection.removeSubscriber(id) }
         }
+        self.subscribers[id] = Subscriber(queue: queue, matches: matching)
+        if let snapshot = self.lastSnapshot, let delivery = self.makePushDelivery(.snapshot(snapshot)) {
+            self.yield(delivery, to: id)
+        }
+        #if DEBUG
+        let waiters = self.subscriberWaitersForTesting
+        self.subscriberWaitersForTesting.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        #endif
+        return AsyncStream(unfolding: { await queue.next() }, onCancel: { queue.finish() })
     }
 
     private func removeSubscriber(_ id: UUID) {
         guard let subscriber = self.subscribers.removeValue(forKey: id),
-              subscriber.droppedCount > 0 else { return }
-        // At most two content-free records per subscriber: first drop and lifetime total.
-        gatewayConnectionLogger.warning("push subscriber ended; dropped=\(subscriber.droppedCount, privacy: .public)")
+              subscriber.coalescedCount > 0 || subscriber.lostCount > 0 else { return }
+        // At most two content-free records per subscriber: first loss and lifetime totals.
+        gatewayConnectionLogger.warning(
+            """
+            push subscriber ended; coalesced=\(subscriber.coalescedCount, privacy: .public) \
+            lost=\(subscriber.lostCount, privacy: .public)
+            """)
     }
 
-    private func yield(_ delivery: PushDelivery, to id: UUID, subscriber: Subscriber) {
-        switch subscriber.continuation.yield(delivery) {
-        case .dropped:
-            break
-        case .terminated:
+    private func yield(_ delivery: PushDelivery, to id: UUID) {
+        guard let queue = self.subscribers[id]?.queue else {
             self.removeSubscriber(id)
             return
-        case .enqueued:
-            return
-        @unknown default:
+        }
+        let outcome = queue.push(delivery)
+        // Accepted: while disconnected nothing can be refetched; the next hello resets the consumer.
+        if outcome.lost != nil, let gap = self.makePushDelivery(.seqGap(expected: 0, received: 0)) {
+            queue.recover(with: gap)
+        }
+        guard !outcome.terminated else {
+            self.removeSubscriber(id)
             return
         }
-        // Only overflow mutates diagnostics; ordinary delivery does no logging work.
-        if subscriber.droppedCount < Int.max { self.subscribers[id]?.droppedCount += 1 }
-        if subscriber.droppedCount == 0 {
-            gatewayConnectionLogger.warning("push subscriber buffer overflow; further drops counted until termination")
+        guard outcome.coalesced > 0 || outcome.lostCount > 0, var subscriber = self.subscribers[id] else { return }
+        subscriber.coalescedCount &+= outcome.coalesced
+        subscriber.lostCount &+= outcome.lostCount
+        if let lost = outcome.lost, subscriber.lostCount == outcome.lostCount {
+            let kind = switch lost.event {
+            case .disconnected: "disconnect"
+            case .push(.snapshot): "hello"
+            case .push(.seqGap): "sequence gap"
+            case .push(.event) where lost.latestWinsEventName != nil: "latest-wins event"
+            case .push(.event): "event"
+            }
+            gatewayConnectionLogger.warning(
+                "push subscriber overflow lost a \(kind, privacy: .public); consumer resyncs, further losses counted")
         }
+        self.subscribers[id] = subscriber
     }
 
     func makePushDelivery(_ push: GatewayPush) -> PushDelivery? {
@@ -1498,8 +1601,8 @@ extension GatewayConnection {
             currentOwner: { [weak self] in
                 self?.publicationIsCurrent(lease, connected: false) == true
             })
-        for (id, subscriber) in self.subscribers {
-            self.yield(delivery, to: id, subscriber: subscriber)
+        for id in self.subscribers.keys {
+            self.yield(delivery, to: id)
         }
     }
 
@@ -1527,7 +1630,7 @@ extension GatewayConnection {
             // Filter only server events, before buffering. Snapshots, sequence gaps,
             // and route/disconnect publications retain their delivery contracts.
             if case let .event(event) = push, !subscriber.matches(event) { continue }
-            self.yield(delivery, to: id, subscriber: subscriber)
+            self.yield(delivery, to: id)
         }
         if case .event = push, let socketGeneration = self.socketGenerationState.activeGeneration {
             for (id, continuation) in self.realtimeTalkSubscribers[socketGeneration] ?? [:] {
@@ -1702,6 +1805,7 @@ extension GatewayConnection {
         useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1733,12 +1837,140 @@ extension GatewayConnection {
             attachments: attachments,
             useTalkSettings: supportsTalkSettings,
             runTimeoutMs: runTimeoutMs,
-            requestTimeoutMs: requestTimeoutMs)
+            requestTimeoutMs: requestTimeoutMs,
+            replyToId: replyToId)
 
         let data = try await self.request(
             request,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
         return try self.decoder.decode(OpenClawChatSendResponse.self, from: data)
+    }
+}
+
+/// Push queue for one subscriber; GatewayConnection owns its overflow policy.
+/// Capacity bounds Gateway events: ordinary events are evicted first, terminal chat
+/// outcomes only when nothing else is left. Hellos, disconnects and gaps always reach
+/// the consumer (accepted: a consumer stalled across many reconnects keeps one of each
+/// per reconnect). Latest-wins events coalesce in place. An evicted event the consumer
+/// still needs becomes one sequence gap per lease; the consumer refetches through its
+/// Gateway gap handler when it reads the gap. The gap stays put as ordinary traffic
+/// continues, so recovery is reached; only a terminal outcome moves it behind itself,
+/// since the gap's refetch resets runs. Eviction and dequeue share one lock.
+final class PushSubscriberQueue: Sendable {
+    typealias Delivery = GatewayConnection.PushDelivery
+
+    struct Outcome {
+        var coalesced = 0
+        var lostCount = 0
+        /// First delivery this push lost that no queued hello supersedes.
+        var lost: Delivery?
+        var terminated = false
+    }
+
+    private struct State {
+        var items: [Delivery] = []
+        var waiter: CheckedContinuation<Delivery?, Never>?
+        var finished = false
+    }
+
+    private let capacity: Int
+    private let state = Mutex(State())
+    private let onFinish: @Sendable () -> Void
+
+    init(capacity: Int, onFinish: @escaping @Sendable () -> Void) {
+        self.capacity = max(0, capacity)
+        self.onFinish = onFinish
+    }
+
+    deinit { self.finish() }
+
+    func next() async -> Delivery? {
+        await withCheckedContinuation { continuation in
+            let ready: Delivery?? = self.state.withLock { state in
+                if !state.items.isEmpty { return .some(state.items.removeFirst()) }
+                if state.finished { return .some(nil) }
+                state.waiter = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    func finish() {
+        let (waiter, finishing) = self.state.withLock { state in
+            defer {
+                state.finished = true
+                state.items.removeAll()
+                state.waiter = nil
+            }
+            return (state.waiter, !state.finished)
+        }
+        waiter?.resume(returning: nil)
+        if finishing { self.onFinish() }
+    }
+
+    func push(_ delivery: Delivery) -> Outcome {
+        var outcome = Outcome()
+        let waiter = self.state.withLock { state -> CheckedContinuation<Delivery?, Never>? in
+            guard !state.finished else {
+                outcome.terminated = true
+                return nil
+            }
+            if let waiter = state.waiter {
+                state.waiter = nil
+                return waiter
+            }
+            if let name = delivery.latestWinsEventName {
+                let queued = state.items.count
+                state.items.removeAll { $0.latestWinsEventName == name }
+                outcome.coalesced += queued - state.items.count
+            }
+            state.items.append(delivery)
+            if delivery.push?.isTerminalChatEvent == true,
+               let gap = state.items.firstIndex(where: { $0.isGap(for: delivery.serverLease) })
+            {
+                // A terminal outcome settles its run before the recovery gap resets runs.
+                state.items.append(state.items.remove(at: gap))
+            }
+            self.evictOverCapacity(&state.items, into: &outcome)
+            return nil
+        }
+        waiter?.resume(returning: delivery)
+        return outcome
+    }
+
+    /// Queues the gap last unless one for its lease is already queued. That gap's refetch
+    /// runs when the consumer reads it, after every queued loss, so it covers them all.
+    func recover(with gap: Delivery) {
+        let waiter = self.state.withLock { state -> CheckedContinuation<Delivery?, Never>? in
+            guard !state.finished, !state.items.contains(where: { $0.isGap(for: gap.serverLease) }) else { return nil }
+            // The consumer may have drained the queue since the eviction; wake it with the gap.
+            if let waiter = state.waiter {
+                state.waiter = nil
+                return waiter
+            }
+            state.items.append(gap)
+            return nil
+        }
+        waiter?.resume(returning: gap)
+    }
+
+    private func evictOverCapacity(_ items: inout [Delivery], into outcome: inout Outcome) {
+        var counted = items.count(where: \.isGatewayEvent)
+        while counted > self.capacity,
+              let victim = items.firstIndex(where: { $0.isGatewayEvent && $0.push?.isTerminalChatEvent != true })
+              ?? items.firstIndex(where: \.isGatewayEvent)
+        {
+            counted -= 1
+            let lost = items.remove(at: victim)
+            // A queued hello from a newer lease resets the consumer and retires older-lease events.
+            if items[victim...].contains(where: { $0.isHello && $0.serverLease != lost.serverLease }) {
+                outcome.coalesced += 1
+            } else {
+                outcome.lostCount += 1
+                outcome.lost = outcome.lost ?? lost
+            }
+        }
     }
 }

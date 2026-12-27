@@ -113,7 +113,7 @@ final class IOSShareSuggestionTests: XCTestCase {
     }
 
     @MainActor
-    func testClearingTheChatCacheClearsTheShareDestinations() {
+    func testClearingTheChatCacheClearsTheShareDestinations() async {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("share-destinations-\(UUID().uuidString)", isDirectory: true)
         let store = ShareDestinationStore(directoryURL: directory)
@@ -127,8 +127,10 @@ final class IOSShareSuggestionTests: XCTestCase {
         let appModel = NodeAppModel()
         appModel.shareDestinationStore = store
 
-        appModel.clearShareDestinations()
+        await appModel.clearShareDestinations()
 
-        XCTAssertNil(store.load(gatewayStableID: "gw"))
+        let reader = ShareDestinationStore(directoryURL: directory)
+        let recent = await reader.load(gatewayStableID: "gw")
+        XCTAssertNil(recent)
     }
 }

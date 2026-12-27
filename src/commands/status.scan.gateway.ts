@@ -19,7 +19,6 @@ import {
 } from "./status.scan.bootstrap-shared.js";
 import { resolveGatewayProbeSnapshot, type GatewayProbeSnapshot } from "./status.scan.shared.js";
 
-/** The running Gateway owns fleet admission and status; local discovery is the offline fallback. */
 export async function scanStatusJsonGateway(
   opts: StatusGatewayProbeBudget & {
     all?: boolean;
@@ -65,8 +64,6 @@ export async function scanStatusJsonGateway(
         timeoutMs,
         signal,
       }).catch((error: unknown) => {
-        // A Ctrl+C cancels the pending projection read; keep the canonical abort
-        // outcome instead of recording a degraded projection error.
         signal?.throwIfAborted();
         projectionError = error instanceof Error ? error.message : String(error);
         return null;
@@ -113,7 +110,6 @@ export async function scanStatusJsonGateway(
     bootstrapPendingCount: null,
   };
   const localGateway = await isImplicitLocalGatewayTarget({ config: cfg });
-  // Update checks describe this CLI installation, not an explicitly selected remote Gateway.
   const statusConfig =
     localGateway && cliProjection?.updateChannel
       ? { ...cfg, update: { channel: cliProjection.updateChannel } }

@@ -12,8 +12,11 @@ import { flattenTranslations } from "./control-ui-i18n-sync-plan.ts";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
 const namespace = "publicReader.";
+const localeMemoryPaths = (rootDir: string) =>
+  SUPPORTED_LOCALES.filter((locale) => locale !== DEFAULT_LOCALE).map((locale) =>
+    path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl"),
+  );
 
-/** Project only verified reader keys; missing or stale keys use runtime English. */
 export function loadPublicSessionLocales(
   rootDir = process.cwd(),
   recordInput?: (file: string) => void,
@@ -46,11 +49,8 @@ export function loadPublicSessionLocales(
   return locales;
 }
 
-/** Share a complete projection within one preparation, preserving each build's input tracking. */
 export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
-  const memoryPaths = SUPPORTED_LOCALES.filter((locale) => locale !== DEFAULT_LOCALE).map(
-    (locale) => path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl"),
-  );
+  const memoryPaths = localeMemoryPaths(rootDir);
   let cached:
     | { locales: ReturnType<typeof loadPublicSessionLocales>; inputs: string[] }
     | undefined;
@@ -63,7 +63,6 @@ export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
         recordInput?.(file);
       });
       projection = { locales, inputs };
-      // Missing memories can appear before a later build; keep discovering them.
       if (memoryPaths.every((file) => inputs.includes(file))) {
         cached = projection;
       }
@@ -76,7 +75,6 @@ export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
   };
 }
 
-/** Runtime bundles carry dictionaries, never a filesystem or full UI catalog. */
 export function createPublicSessionLocalesPlugin(
   rootDir = process.cwd(),
   recordInput?: (file: string) => void,
@@ -90,6 +88,10 @@ export function createPublicSessionLocalesPlugin(
       handler(_code, id) {
         if (path.normalize(id) !== runtimePath) {
           return undefined;
+        }
+        for (const file of localeMemoryPaths(rootDir)) {
+          recordInput?.(file);
+          this.addWatchFile(file);
         }
         const locales = loadLocales((file) => {
           recordInput?.(file);

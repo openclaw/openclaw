@@ -1,6 +1,3 @@
-// Synthetic worker snapshots only: locate the residency context, count its state wrappers,
-// and delegate exclusive retained-byte calculation to the existing dominator analyzer.
-// node scripts/perf/session-actor-residency-snapshot.mjs <worker.heapsnapshot> <result.json>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";

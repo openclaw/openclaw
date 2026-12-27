@@ -50,9 +50,6 @@ type CodexPluginsManagementRuntime = {
   withContext: <T>(run: (context: CodexPluginCommandContext) => Promise<T>) => Promise<T>;
 };
 
-// Plugin lifecycle changes (enable/disable) write to openclaw.json
-// synchronously. The next message rotates the native thread onto the new
-// policy; a conversation reset or full gateway restart is not needed.
 const POLICY_REFRESH_HINT = "Takes effect on your next message.";
 const AVAILABLE_USAGE =
   "Usage: /codex plugins available [query] [--page <positive integer>]. Search text must be at most 100 characters; use -- before literal query text that contains options.";
@@ -422,9 +419,6 @@ async function installCodexPlugin(
     };
   }
 
-  // Local marketplace roots are authenticated Codex catalog output, not model
-  // input. Curated, bundled, and user-configured roots may live outside the
-  // workspace; Codex validates the exact source against its managed policy.
   let result: v2.PluginInstallResponse | undefined;
   if (!alreadyInstalled) {
     const requestParams = plugin.marketplacePath
@@ -513,10 +507,7 @@ async function installCodexPlugin(
         const pendingIds = new Set(appsNeedingAuth.map((app) => app.id));
         return codexPluginAppPageLinks(readiness).filter((app) => pendingIds.has(app.id));
       });
-    } catch {
-      // Installation already completed. A changed account or unavailable status
-      // must not undo local intent or present setup links from the old scope.
-    }
+    } catch {}
     const authRequirement =
       appsNeedingAuth.length === 1
         ? "1 app still requires"

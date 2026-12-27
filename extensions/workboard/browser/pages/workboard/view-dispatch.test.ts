@@ -6,9 +6,10 @@ import {
 } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
+import { dispatchSummaryMessage } from "./view-helpers.tsx";
 import { createWorkboardView, requireButton } from "./view.test-support.ts";
 
-it("reports readiness updates and pending planning, preserves failure counts, and redacts the first cause", async () => {
+it("reports mixed dispatch counts and redacts the first card problem", async () => {
   const card = createWorkboardCard({ status: "triage", title: "Plan release rollout" });
   const first = createWorkboardCard({
     id: "first",
@@ -21,7 +22,16 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   const client = createWorkboardTestClient((method) => {
     if (method === "workboard.cards.dispatch") {
       return {
-        started: [],
+        started: recovered
+          ? []
+          : [
+              {
+                cardId: "started",
+                title: "Prepare checklist",
+                runId: "fixture-run",
+                sessionKey: "agent:demo:subagent:fixture",
+              },
+            ],
         promoted: recovered ? [] : [first],
         blocked: [],
         reclaimed: [],
@@ -54,20 +64,15 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   state.cards = [card, { ...first, status: "scheduled" }, second];
   renderView();
   requireButton(container, "Start agents").click();
-  await waitForFast(() =>
-    expect(container.querySelector(".toast .message")?.textContent).toContain(
-      "Failed to start: 2.",
-    ),
-  );
-  const text = container.querySelector(".toast .message")?.textContent;
+  await waitForFast(() => expect(dispatchSummaryMessage(state)).toContain("Failed to start: 2."));
+  const text = dispatchSummaryMessage(state);
+  expect.soft(text).toContain("Started 1.");
   expect.soft(text).toContain("Readiness updated: 1");
   expect.soft(text).toContain("marked for planning: 1");
-  expect.soft(text).toContain("First start failure: Review release: Refused [redacted]");
+  expect.soft(text).toContain("First problem starting a card: Review release: Refused [redacted]");
   expect(text).not.toContain("fixture-secret");
   expect(text).not.toContain("Second failure");
   recovered = true;
   requireButton(container, "Start agents").click();
-  await waitForFast(() =>
-    expect(container.querySelector(".toast .message")?.textContent).toBe("No cards were started."),
-  );
+  await waitForFast(() => expect(dispatchSummaryMessage(state)).toBe("No cards were started."));
 });

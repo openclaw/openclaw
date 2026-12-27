@@ -1,4 +1,3 @@
-/** Per-registry command execution admission and retirement drain. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
@@ -31,7 +30,6 @@ export function getPluginCommandExecutionCount(registryView: PluginRegistry): nu
   return executionStates.get(registry)?.count ?? 0;
 }
 
-/** Commands cannot join process-wide cleanup from inside themselves. */
 export function isPluginCommandExecutionActiveHere(): boolean {
   return [...(executionContext.getStore() ?? [])].some((token) => token.active);
 }

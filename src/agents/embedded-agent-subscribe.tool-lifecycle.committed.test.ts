@@ -9,8 +9,6 @@ import { jsonResult } from "./tools/common.js";
 it("still ends the call when the owner's committed activity row cannot be adopted", () =>
   withSessionState("recording-committed", async ({ state, scope }) => {
     const manager = await SessionManager.openAsync(scope, state.workspaceDir);
-    // The row commits; only adopting its view fails, so the append owner raises its own
-    // committed error (session-manager-append.ts), not a hand-made one.
     vi.spyOn(
       SessionManagerAppend.prototype as unknown as {
         adoptWorkerCommittedEntry: () => Promise<never>;

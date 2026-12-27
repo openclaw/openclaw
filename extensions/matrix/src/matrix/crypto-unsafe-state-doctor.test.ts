@@ -55,7 +55,7 @@ function snapshotStore() {
 }
 function doctor() {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
   const command = new Command();
   registerMatrixDoctorCommands({
     program: command.command("doctor"),
@@ -69,8 +69,9 @@ function doctor() {
         { from: "user" },
       ),
     inspect: async () => {
+      using stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await command.parseAsync(["doctor", "inspect", "--json"], { from: "user" });
-      return JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      return JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(""));
     },
   };
 }
@@ -141,7 +142,6 @@ it("does not report an armed marker while its crypto owner is live", async () =>
 it("refuses recovery while a live owner holds the crypto store", async () => {
   await fs.writeFile(markerPath, "unsafe\n");
   const owner = await acquireMatrixCryptoStoreOwnership(snapshotPath).catch(() => null);
-  // The normal owner correctly refuses an existing marker; use the Doctor lock itself.
   expect(owner).toBeNull();
   await writeSnapshot();
   const { withMatrixCryptoStoreRecoveryLock } = await import("./sdk/crypto-store-ownership.js");

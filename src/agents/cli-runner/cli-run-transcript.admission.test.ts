@@ -17,7 +17,7 @@ import type { RunCliAgentParams } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
   append: vi.fn(),
-  open: vi.fn(),
+  write: vi.fn(),
   getTarget: vi.fn<() => SessionTranscriptRuntimeTarget | undefined>(),
   admit: vi.fn<(write: () => void | Promise<void>) => Promise<void>>(),
   owned: vi.fn(),
@@ -27,35 +27,20 @@ const mocks = vi.hoisted(() => ({
   cloneEnv: vi.fn(),
   restore: vi.fn(),
   restoreCommit: vi.fn(),
-  resolvePath: vi.fn(),
   warn: vi.fn(),
 }));
 
 vi.mock("../../config/config-env-vars.js", () => ({
   cloneEnvWithPlatformSemantics: () => mocks.cloneEnv(),
 }));
-vi.mock("../../config/sessions/paths.js", () => ({ resolveSessionStorePathCore: vi.fn() }));
 // mock-isolation: Admission fixtures control transcript paths and patch settlement independently of storage.
 vi.mock("../../config/sessions/session-accessor.js", () => ({
+  appendTranscriptMessage: mocks.write,
   patchSessionEntryCore: mocks.patch,
-  resolveSessionTranscriptDatabasePath: mocks.resolvePath,
 }));
 // mock-isolation: The retained entry fixture controls writer replacement during admission.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   withSessionEntryReadOnlyInWorker: mocks.read,
-}));
-vi.mock("../../config/sessions/session-store-owner.js", () => ({
-  resolvePersistedSessionStoreOwnerForTarget: () => ({ kind: "none" }),
-}));
-// mock-isolation: This durable admission fixture has no memory owner.
-vi.mock("../../config/sessions/session-actor-storage-acquisition.js", () => ({
-  acquireSessionActorStorage: async () => undefined,
-}));
-// mock-isolation: This durable admission fixture has no memory binding.
-vi.mock("../../config/sessions/session-actor-storage-binding.js", () => ({
-  captureSessionActorStorageOwner: () => undefined,
-  getSessionActorStorageBinding: () => undefined,
-  runWithSessionActorStorage: (_binding: unknown, consume: () => unknown) => consume(),
 }));
 vi.mock("../../config/sessions/transcript.js", () => ({
   appendExactAssistantMessageToSessionTranscript: vi.fn(),
@@ -79,19 +64,13 @@ vi.mock("../../config/sessions/transcript-write-context.js", () => ({
 vi.mock("../../config/sessions/session-cold-storage.js", () => ({
   restoreSessionColdTranscript: mocks.restore,
 }));
-vi.mock("../../config/state-dir.js", () => ({ resolveStateDir: () => "/synthetic/state" }));
-vi.mock("../../context-engine/host-compat.js", () => ({
-  buildGenericCliContextEngineHostSupport: vi.fn(),
+vi.mock(import("../../config/state-dir.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveStateDir: () => "/synthetic/state",
 }));
-vi.mock("../../infra/errors.js", () => ({ formatErrorMessage: String }));
 vi.mock("../../logging/subsystem.js", () => ({
   createSubsystemLogger: () => ({ warn: mocks.warn }),
 }));
-vi.mock("../../routing/session-key.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../routing/session-key.js")>()),
-  parseAgentSessionKey: () => ({ agentId: "logical" }),
-}));
-vi.mock("../agent-scope.js", () => ({ resolveSessionAgentId: () => "logical" }));
 // mock-isolation: Transcript admission controls persistence directly; unrelated agent-end effects stay inert.
 vi.mock("../harness/agent-end-side-effects.js", () => ({
   awaitAgentEndSideEffects: vi.fn(),
@@ -101,14 +80,9 @@ vi.mock("../harness/context-engine-lifecycle.js", () => ({
   finalizeHarnessContextEngineTurn: vi.fn(),
   runHarnessContextEngineMaintenance: vi.fn(),
 }));
-vi.mock("../harness/hook-helpers.js", () => ({ runAgentHarnessBeforeMessageWriteHook: vi.fn() }));
-vi.mock("../stream-message-shared.js", () => ({
-  buildAssistantMessage: vi.fn(),
-  buildUsageWithNoCost: vi.fn(),
-}));
+// mock-isolation: A supplied manager only records its target and append; storage stays out.
 vi.mock("../sessions/session-manager.js", () => ({
   SessionManager: {
-    openAsync: mocks.open,
     inMemory: () => ({
       getSessionTarget: mocks.getTarget,
       appendMessageAsync: mocks.append,
@@ -150,7 +124,6 @@ beforeEach(() => {
   mocks.cloneEnv.mockReturnValue(capturedEnv);
   mocks.restore.mockImplementation(async (_scope, assertCurrent?: () => void) => assertCurrent?.());
   mocks.getTarget.mockReturnValue(target);
-  mocks.open.mockImplementation(async () => SessionManager.inMemory());
   mocks.admit.mockImplementation(async (write) => write());
   mocks.patch.mockImplementation(
     async (_target, _update, options: NonNullable<Parameters<typeof patchSessionEntryCore>[2]>) => {
@@ -161,7 +134,6 @@ beforeEach(() => {
       return entry;
     },
   );
-  mocks.resolvePath.mockReturnValue(source.path);
 });
 
 function run(branch: "native" | "supplied") {
@@ -226,7 +198,7 @@ async function during(
 }
 
 function expectNoWrite() {
-  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.write).not.toHaveBeenCalled();
   expect(mocks.append).not.toHaveBeenCalled();
 }
 
@@ -240,12 +212,20 @@ it.each(["native", "supplied"] as const)(
   "waits for %s admission before appending",
   async (branch) => {
     const params = await during(branch, expectNoWrite);
-    expect(mocks.append).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        role: "user",
-        content: [{ type: "text", text: "Policy block" }],
-      }),
-    );
+    const message = expect.objectContaining({
+      role: "user",
+      content: [{ type: "text", text: "Policy block" }],
+    });
+    if (branch === "native") {
+      expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+        { ...target, env: capturedEnv },
+        { message },
+      );
+      expect(mocks.append).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.append).toHaveBeenCalledExactlyOnceWith(message);
+      expect(mocks.write).not.toHaveBeenCalled();
+    }
     expect(params.onUserMessagePersisted).not.toHaveBeenCalled();
   },
 );
@@ -279,7 +259,7 @@ it.each(["native", "supplied"] as const)(
         throw new Error("Retired source");
       });
     });
-    expect(mocks.append).not.toHaveBeenCalled();
+    expectNoWrite();
   },
 );
 
@@ -300,8 +280,10 @@ it("keeps the native target captured before the caller changes its request", asy
       storePath: "/synthetic/successor",
     };
   });
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith({ ...target, env: capturedEnv });
-  expect(mocks.append).toHaveBeenCalledOnce();
+  expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+    { ...target, env: capturedEnv },
+    { message: expect.objectContaining({ role: "user" }) },
+  );
 });
 
 it.each(["retired ownership", "changed ambient environment"])(
@@ -325,8 +307,10 @@ it.each(["retired ownership", "changed ambient environment"])(
     if (retired) {
       expectNoWrite();
     } else {
-      expect(mocks.open).toHaveBeenCalledExactlyOnceWith({ ...target, env: capturedEnv });
-      expect(mocks.append).toHaveBeenCalledOnce();
+      expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+        { ...target, env: capturedEnv },
+        { message: expect.objectContaining({ role: "user" }) },
+      );
     }
   },
 );
@@ -340,7 +324,7 @@ it.each(["current", "lifecycle", "writer"] as const)(
     });
     await run("native").result;
     if (claim === "current") {
-      expect(mocks.append).toHaveBeenCalledOnce();
+      expect(mocks.write).toHaveBeenCalledOnce();
       expect(mocks.warn).not.toHaveBeenCalled();
     } else {
       expectNoWrite();

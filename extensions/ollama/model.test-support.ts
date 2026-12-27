@@ -26,6 +26,11 @@ export function dynamicContext(modelId: string, config: Record<string, unknown> 
     config,
     provider: "ollama",
     modelId,
-    modelRegistry: { find: vi.fn(() => null) },
+    modelRegistry: {
+      find: vi.fn(() => undefined),
+      getAll: vi.fn(() => []),
+      getAvailable: vi.fn(() => []),
+      hasConfiguredAuth: vi.fn(() => false),
+    },
   };
 }

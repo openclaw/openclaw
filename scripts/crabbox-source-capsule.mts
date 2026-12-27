@@ -57,8 +57,6 @@ function sourceGitEnvironment() {
     ...process.env,
     GIT_OPTIONAL_LOCKS: "0",
   };
-  // Repository routing belongs to the selected checkout. Keep Git configuration
-  // here: the invoking user's global excludes are part of source selection.
   for (const key of [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -104,8 +102,6 @@ function sourceStat(root: string, path: string) {
       return { kind: "missing" } as const;
     }
     if (!info.isDirectory() || info.isSymbolicLink()) {
-      // An indexed directory can be replaced by a file or symlink. Its old
-      // descendants are deleted source, never paths into the new link's target.
       return { kind: "replaced" } as const;
     }
   }
@@ -129,8 +125,6 @@ function hasUnverifiedGitPreparation(
       killSignal: "SIGKILL",
       maxBuffer: 64 * 1024,
     });
-  // Configuration reads do not invoke these callbacks. Their successful parent
-  // command would not prove that any callback descendants had stopped.
   const callbacks = probe([
     "--null",
     "--name-only",
@@ -153,7 +147,6 @@ function hasUnverifiedGitPreparation(
   ) {
     return true;
   }
-  // Git renders these driver names identically to inactive attribute states.
   if (names.some((name) => /^filter\.(unset|unspecified)\./u.test(name))) {
     return true;
   }
@@ -164,8 +157,6 @@ function hasUnverifiedGitPreparation(
     }
   }
   if (names.includes("core.fsmonitor")) {
-    // Typed config reads reject an overridden callback path before reaching the
-    // effective local false. Inspect that last value without interpreting older ones.
     const effective = probe(["--null", "--get", "core.fsmonitor"]);
     const disabled =
       !effective.error && effective.status === 0 && effective.stdout.equals(Buffer.from("false\0"));
@@ -180,8 +171,6 @@ function hasUnverifiedGitPreparation(
   if (!names.some((name) => name.startsWith("filter."))) {
     return false;
   }
-  // Installed drivers such as Git LFS cannot run without an active path
-  // attribute. Ask Git in this context, including its global attributes.
   const paths = [...sourcePaths];
   const attributes = spawnSync("git", ["-C", directory, "check-attr", "-z", "--stdin", "filter"], {
     env,
@@ -269,8 +258,6 @@ export function prepareCrabboxSourceCapsule(options: {
       owned.add(capsulePath(path));
     }
   }
-  // Freeze invoking Git's eligibility before moving to a different Git/config
-  // context. This includes staged ignored additions and excludes untracked secrets.
   const eligiblePaths = git(repoRoot, [
     "ls-files",
     "--cached",
@@ -281,8 +268,6 @@ export function prepareCrabboxSourceCapsule(options: {
     .split("\0")
     .filter(Boolean);
   const eligible = new Set(eligiblePaths.map(capsulePath));
-  // Retention and copying record the source observations they actually consume.
-  // Eligibility stays captured even if the checkout is edited while copying.
   const observed = new Map<string, string>();
   mkdirSync(options.syncRoot, { recursive: true });
   const witness = captureSourceWitness(repoRoot, sourceSha);
@@ -300,7 +285,6 @@ export function prepareCrabboxSourceCapsule(options: {
     if (mirror) {
       const context = {
         gitVersion: git(repoRoot, ["--version"]).trim(),
-        // Ref identity bounds reuse; the full current witness still seals this command below.
         witness: witness ? JSON.stringify({ gitDir: witness.gitDir, ref: witness.ref }) : "",
       };
       try {
@@ -371,8 +355,6 @@ export function prepareCrabboxSourceCapsule(options: {
       git(directory, ["init", "--quiet", "--template="], privateEnv);
     }
     if (mirror) {
-      // Prevent callback writers instead of weakening the preparation hold.
-      // Local config also applies when native Git strips command-scoped config.
       git(directory, ["config", "core.hooksPath", "/dev/null"], privateEnv);
       git(directory, ["config", "core.fsmonitor", "false"], privateEnv);
     }
@@ -384,15 +366,11 @@ export function prepareCrabboxSourceCapsule(options: {
     ]).trim();
     writeFileSync(join(directory, ".git", "objects", "info", "alternates"), `${objectDir}\n`);
     git(directory, ["update-ref", "--no-deref", "HEAD", sourceSha], privateEnv);
-    // Ordinary Testbox payloads import committed source through the bundle.
-    // Their native upload needs only dirty files; check gates retain the base.
     git(
       directory,
       ["update-ref", "refs/heads/main", options.syncMainFromSource ? sourceSha : baseSha],
       privateEnv,
     );
-    // Git expands ~/ paths; relative excludesFile paths are relative to the source
-    // checkout. Keep this policy reference local, including an explicit empty override.
     const excludesFile = spawnSync(
       "git",
       ["-C", repoRoot, "config", "--path", "--null", "--get", "core.excludesFile"],
@@ -422,8 +400,6 @@ export function prepareCrabboxSourceCapsule(options: {
       ],
       privateEnv,
     );
-    // Original tracking, not the eventual raw candidate index, controls Crabbox's
-    // tracked-source exceptions. Untracked candidates must remain untracked here.
     if (warm) {
       rmSync(join(directory, ".git", "index"));
       copyFileSync(
@@ -450,7 +426,6 @@ export function prepareCrabboxSourceCapsule(options: {
       }
     }
     if (!warm && trackingChanges.length === 0) {
-      // Empty tracking still needs an index for the retained selection snapshot.
       git(directory, ["read-tree", "--empty"], privateEnv);
     }
     updateIndex(trackingChanges);
@@ -494,7 +469,6 @@ export function prepareCrabboxSourceCapsule(options: {
         }
       }
     }
-    // Remove old namespaces before adding new ones (file <-> directory changes).
     for (const [path, previous] of cache?.files ?? []) {
       if (!eligible.has(path)) {
         removeFrozen(path);
@@ -532,8 +506,6 @@ export function prepareCrabboxSourceCapsule(options: {
         { cause: error },
       );
     }
-    // Old namespaces are already removed; freeze-phase parents only accumulate.
-    // Deletion probes below prune parents and must not reuse this admission.
     const frozenParents = new Set<string>();
     function mkdirFrozenParent(destination: string) {
       const parent = dirname(destination);
@@ -573,7 +545,6 @@ export function prepareCrabboxSourceCapsule(options: {
     function copySource(path: string) {
       const previous = cache?.files.get(path);
       if (retained.has(path) && previous) {
-        // The initial source observation selects reuse for this invocation.
         frozen.set(path, {
           mode: previous.mode,
           blobPath: join(directory, path),
@@ -604,7 +575,6 @@ export function prepareCrabboxSourceCapsule(options: {
       const fd = openSync(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const opened = fstatSync(fd);
-        // Bind the descriptor to the admitted file before copying any bytes.
         if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
           throw new Error(`source capsule file identity changed: ${JSON.stringify(path)}`);
         }
@@ -628,7 +598,6 @@ export function prepareCrabboxSourceCapsule(options: {
                 { cause: error },
               );
             }
-            // Without callbacks, helper-failed can only mean a write made no progress.
             if (
               (error as NodeJS.ErrnoException)?.syscall === "write" ||
               (error instanceof FsSafeError && error.code === "helper-failed")
@@ -670,8 +639,6 @@ export function prepareCrabboxSourceCapsule(options: {
       }
     }
     if (sparse.length) {
-      // Batch directly to a private file: a sparse checkout can omit most of the
-      // repository. Neither per-blob subprocesses nor one huge stdout buffer scales.
       const stream = join(temporary, "sparse-blobs");
       const output = openSync(stream, "wx", 0o600);
       try {
@@ -771,13 +738,9 @@ export function prepareCrabboxSourceCapsule(options: {
       }
       let policyPath = repositoryPolicyPath(original);
       if (!policyPath) {
-        // Crabbox also treats an external alias resolving into this repository
-        // as repository configuration. Relocation must not elevate its trust.
         try {
           policyPath = repositoryPolicyPath(realpathSync(original));
-        } catch {
-          // Missing explicit configuration is permitted by Crabbox.
-        }
+        } catch {}
       }
       if (policyPath) {
         runtimePolicies.push(policyPath);
@@ -789,11 +752,8 @@ export function prepareCrabboxSourceCapsule(options: {
     } else {
       runtimePolicies.push("crabbox.yaml", ".crabbox.yaml");
     }
-    // Policy files may be Git-ignored. They affect selection but never become
-    // transport candidates merely because selection needs to read them.
     for (const path of [...runtimePolicies, ".crabboxignore"]) {
       const kind = frozen.has(path) ? "present" : copySource(path);
-      // A replaced policy must not become an absent file and lose its exclusions.
       if (kind !== "missing" && !["100644", "100755"].includes(frozen.get(path)?.mode ?? "")) {
         throw new Error(
           `source capsule cannot relocate non-regular repository policy ${JSON.stringify(path)}; use a regular policy file before uploading`,
@@ -813,8 +773,6 @@ export function prepareCrabboxSourceCapsule(options: {
     }
     function selectSource() {
       checkPreparation(selectionEnv);
-      // Current native Git discovery strips command-scoped Git configuration;
-      // older supported CLIs retain it. Both preparation contexts must be safe.
       checkPreparation(nativeGitEnv);
       let planValue: unknown;
       try {
@@ -845,7 +803,6 @@ export function prepareCrabboxSourceCapsule(options: {
         "localGitSeed" in planValue &&
         planValue.localGitSeed != null
       ) {
-        // Its additional Git workspaces are outside this constructor's closure proof.
         holdPreparation();
       }
       const selected = new Set(parsed.data.topFiles.map((entry) => capsulePath(entry.path)));
@@ -877,8 +834,6 @@ export function prepareCrabboxSourceCapsule(options: {
           maxBuffer: 64 * 1024 * 1024,
         },
       );
-      // Dirty files legitimately need update; their existing tracked identity
-      // must not be changed merely to seed stat data for policy selection.
       if (result.error || (result.status !== 0 && result.status !== 1)) {
         throw new Error("source capsule could not refresh its Git index");
       }
@@ -889,8 +844,6 @@ export function prepareCrabboxSourceCapsule(options: {
       ),
     );
     if (cache) {
-      // Deletion probes temporarily unstage missing entries. Save original
-      // tracking first so a later restored ignored file keeps its tracked status.
       copyFileSync(
         join(directory, ".git", "index"),
         join(directory, ".git", "mirror-selection-index"),
@@ -902,9 +855,6 @@ export function prepareCrabboxSourceCapsule(options: {
         directories.add(parent);
       }
     }
-    // Ask the same policy owner about absent source using empty tracked placeholders.
-    // These never enter the source tree. Separate overlapping historical file paths
-    // (a -> a/b) so no probe follows a source symlink or shadows another deletion.
     const groups: Set<string>[] = [];
     for (const path of [...owned].toSorted()) {
       if (frozen.has(path) || directories.has(path)) {
@@ -915,7 +865,7 @@ export function prepareCrabboxSourceCapsule(options: {
         parents.push(parent);
       }
       if (parents.some((parent) => frozen.has(parent))) {
-        continue; // The selected ancestor replaces this namespace without following it.
+        continue;
       }
       let group = groups.find((entries) => parents.every((parent) => !entries.has(parent)));
       if (!group) {
@@ -987,8 +937,6 @@ export function prepareCrabboxSourceCapsule(options: {
         removeFrozen(path);
       }
     }
-    // Hash frozen bytes without attributes or filters. Link blob inputs contain
-    // readlink bytes, never the referent's contents; only selected blobs enter Git.
     const unhashed = paths.filter((path) => !frozen.get(path)!.blob);
     const newHashes = unhashed.length
       ? git(
@@ -1071,18 +1019,15 @@ export function prepareCrabboxSourceCapsule(options: {
     );
     refreshIndex([...paths.filter((path) => !warm || !retained.has(path)), bundleFile]);
     if (options.seedFromBase) {
-      // Boat seeds this disposable checkout from the base; the sealed capsule
-      // still carries the original source identity and exact candidate bytes.
       git(directory, ["update-ref", "--no-deref", "HEAD", baseSha], privateEnv);
     }
+    git(directory, ["write-tree"], privateEnv);
     if (cache) {
       copyFileSync(
         join(directory, ".git", "index"),
         join(directory, ".git", "mirror-candidate-index"),
       );
     }
-    // Preparation-only copies are no longer needed after the transport bundle
-    // is sealed. Keep recovery metadata outside the recursively removed payload.
     rmSync(linkBlobs, { recursive: true, force: true });
     rmSync(join(temporary, "sparse-blobs"), { force: true });
     rmSync(shallow, { force: true });

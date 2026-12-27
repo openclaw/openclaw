@@ -13,7 +13,6 @@ import { templateDraftUnavailableReason } from "./draft-navigation.ts";
 
 registerEnglishCatalog(registerTemplateCreatorEnglish);
 
-/** The durable descriptor selects a private resource, never supplies bytes or permission. */
 export function TemplateCreatorInlineReview(props: {
   context: ApplicationContext;
   payload: unknown;

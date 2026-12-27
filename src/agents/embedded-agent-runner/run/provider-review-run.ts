@@ -22,7 +22,6 @@ import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state
 import { resolveEmbeddedRunAttemptTerminalOutcome } from "./terminal-outcome.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Owns review admission, one physical attempt, and refusal recording for the logical run. */
 export function createProviderReviewRun(input: {
   run: PreparedEmbeddedRunInput;
   runtime: Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
@@ -214,8 +213,7 @@ export function createProviderReviewRun(input: {
             : params.abortSignal?.aborted && params.abortSignal.reason instanceof Error
               ? params.abortSignal.reason
               : classification === "cancellation"
-                ? // The provider continuation cancelled itself; no OpenClaw signal carries a cause.
-                  createAgentRunDirectAbortError("external_signal")
+                ? createAgentRunDirectAbortError("external_signal")
                 : classification === "timeout"
                   ? new FailoverError(outcome.error ?? "Provider continuation timed out", {
                       reason: "timeout",

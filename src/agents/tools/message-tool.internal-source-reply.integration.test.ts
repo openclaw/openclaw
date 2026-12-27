@@ -1,5 +1,3 @@
-// Integration coverage for real cron message authority and targetless WebChat
-// replies through the internal source-reply sink and embedded-run payload projection.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -48,7 +46,6 @@ import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { withCronMessageRun } from "./message-tool.cron.test-support.js";
 
-// Internal WebChat sends have no external channels to discover.
 const INTERNAL_SOURCE_CATALOG = {
   version: 0,
   channels: [],
@@ -586,7 +583,6 @@ describe("WebChat message tool internal source reply", () => {
           message: "Implementation plan attached.",
           media: report,
         });
-        // Reload the persisted display record after the mutable source has disappeared.
         await fs.rm(report);
         const assistants = (await loadTranscriptEvents(scope))
           .map(readTranscriptEventMessage)
@@ -938,7 +934,6 @@ describe("WebChat message tool internal source reply", () => {
                 );
               }
               if (outcome === "conflicting-writer") {
-                // Another writer wins after the source-reply owner's initial lookup.
                 await append({
                   ...params,
                   eventId: "winning-message",
@@ -972,7 +967,6 @@ describe("WebChat message tool internal source reply", () => {
                       withTranscriptWrite: (run) =>
                         lifecycle.withTranscriptWrite(async () => {
                           const result = await run();
-                          // This is an actual nested lifecycle failure after the transcript commits.
                           void lifecycle
                             .withTranscriptWrite(() => {
                               throw new Error("nested drain failed");

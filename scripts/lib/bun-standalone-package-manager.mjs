@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-/** npm is a disk program, including its bundled dependencies and their package topology. */
 export function planStandalonePackageManager(runtimeRoot) {
   const require = createRequire(path.join(runtimeRoot, "package.json"));
   const manifestPath = require.resolve("npm/package.json");

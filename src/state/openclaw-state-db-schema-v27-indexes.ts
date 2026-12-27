@@ -1,6 +1,5 @@
 import type { EngineConnection } from "../infra/sql-connection.js";
 
-/** Exact historical indexes used by source admission and the PostgreSQL generator. */
 export function withLegacyStateWriteIndexes(schema: string): string {
   return `${schema.replace(
     /ON state_leases\(owner\);/u,
@@ -13,7 +12,6 @@ CREATE INDEX IF NOT EXISTS idx_acp_replay_events_session_seq
 `;
 }
 
-// Canonical schema installation creates the narrowed lease-owner index in this transaction.
 export const STATE_WRITE_INDEX_RETIREMENT_V27_SQL = `
   DROP INDEX IF EXISTS idx_acp_replay_events_session_seq;
   DROP INDEX IF EXISTS idx_skill_usage_key;

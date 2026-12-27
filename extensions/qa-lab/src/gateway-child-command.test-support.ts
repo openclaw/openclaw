@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import type { createQaGatewayChild } from "./gateway-child.js";
 import type { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-// Auth bootstrap drains piped input; capture-only Gateways must not wait on their lifeline.
 const drainAuthStdin =
   'if (process.env.OPENCLAW_CLI === "1" && process.argv.includes("paste-api-key")) process.stdin.resume();';
 

@@ -1,4 +1,3 @@
-/** Wire metadata for OpenAI MCP Plugin Extensions; never a tool grant. */
 import { z } from "zod";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 
@@ -84,7 +83,6 @@ export type McpAppIcon = SchemaContract<z.infer<typeof mcpAppIconSchema>>;
 export type McpAppIdentity = {
   label: string;
   icons?: McpAppIcon[];
-  /** An installed plugin with portable identity artwork. */
   pluginId?: string;
 };
 type McpAppEntrypoint = SchemaContract<z.infer<typeof mcpAppEntrypointSchema>>;
@@ -105,7 +103,6 @@ export type McpAppDiscoveredEntrypoint = {
 };
 export type McpAppDiscoveredServer = {
   serverName: string;
-  /** Verified plugin attribution, absent for unowned configured servers. */
   pluginId?: string;
   marketplace?: string;
   label: string;

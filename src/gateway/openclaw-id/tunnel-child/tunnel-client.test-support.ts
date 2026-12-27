@@ -1,5 +1,3 @@
-// Minimal openclaw/tunnel/1 client for tests: dials the tunnel child directly
-// (no relay) with the same binding and speaks HEAD + DATA / WS frames.
 import { randomBytes } from "node:crypto";
 import {
   decodeWsMessage,
@@ -30,7 +28,6 @@ type ClientConnection = {
   closed(): Promise<{ code?: number; reason: string; kind: string }>;
 };
 
-/** A test device: its own endpoint key W and a direct connection to the claw. */
 export async function createTunnelTestClient(binding: IrohBinding) {
   const endpoint = (await binding.bind({
     secretKey: randomBytes(32),
@@ -46,7 +43,6 @@ export async function createTunnelTestClient(binding: IrohBinding) {
       );
       return {
         conn,
-        /** One HTTP exchange; resolves with the response head and full body. */
         async http(method: string, path: string, headers: HeaderPair[], body?: Buffer) {
           const { send, recv } = await conn.openBi();
           await writeFrame(send, encodeHead({ kind: "http", method, path, headers }));
@@ -68,7 +64,6 @@ export async function createTunnelTestClient(binding: IrohBinding) {
           }
           return { head, body: Buffer.concat(chunks) };
         },
-        /** Opens a WebSocket stream; returns helpers to send and receive messages. */
         async ws(path: string, headers: HeaderPair[]) {
           const { send, recv } = await conn.openBi();
           await writeFrame(send, encodeHead({ kind: "ws", path, headers, protocols: [] }));
@@ -84,7 +79,6 @@ export async function createTunnelTestClient(binding: IrohBinding) {
             },
           };
         },
-        /** Opens a stream and sends raw bytes (protocol violation tests). */
         async raw(bytes: Uint8Array) {
           const { send, recv } = await conn.openBi();
           await send.write(bytes);

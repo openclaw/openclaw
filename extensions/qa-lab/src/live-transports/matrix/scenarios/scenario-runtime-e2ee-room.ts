@@ -65,8 +65,6 @@ export function buildRoomKeyBackupUnavailableFaultRule(
       (request.method === "GET" || request.method === "POST") &&
       request.path === MATRIX_QA_ROOM_KEY_BACKUP_VERSION_ENDPOINT &&
       request.bearerToken === accessToken,
-    // A missing backup alone is recoverable: the SDK creates and activates one.
-    // Reject creation too so both bootstrap paths exercise an unavailable backup.
     response: (request) =>
       request.method === "POST"
         ? {

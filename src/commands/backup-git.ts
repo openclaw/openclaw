@@ -87,8 +87,6 @@ async function resolveCreateDatabases(options: BackupGitCreateOptions) {
       identity: { role: "global" },
     });
   }
-  // Config owns both the current roster and each agent root; durable registry
-  // rows can retain stale paths after an agent moves or is removed.
   for (const { agentId, databasePath } of agents) {
     assertNotUpdateCapturePath(databasePath, resolveStateDir());
     databases.push({ path: databasePath, identity: { role: "agent", agentId } });
@@ -157,8 +155,6 @@ export async function backupGitCreateCommand(runtime: RuntimeEnv, options: Backu
         push: options.push,
       }),
     );
-    // A completed local backup remains successful even when requested remote replication fails;
-    // pushFailed records that durable degradation without discarding the recoverable local commit.
     await recordBackupOutcomeBestEffort(runtime, {
       kind: "git",
       archivePath: repositoryPath,
@@ -177,7 +173,6 @@ export async function backupGitCreateCommand(runtime: RuntimeEnv, options: Backu
       runtime.log(terminalText`Git backup committed: ${result.commit}`);
     }
     if (result.pushWarning) {
-      // Keep escaped line breaks outside URL query values during console redaction.
       const warning = result.pushWarning.split("\n").join(" \\n ");
       runtime.error(terminalText`Warning: Git backup committed, but push failed: ${warning}`);
     }
@@ -219,6 +214,13 @@ export async function backupGitLogCommand(
   return entries;
 }
 
+function resolveGitBackupRef(ref: string | undefined): string | undefined {
+  if (ref !== undefined && !ref.trim()) {
+    throwExpectedCliError("--ref must not be blank");
+  }
+  return ref;
+}
+
 export async function backupGitVerifyCommand(
   runtime: RuntimeEnv,
   options: BackupGitScopeOptions & { repository?: string; ref?: string; json?: boolean },
@@ -226,7 +228,7 @@ export async function backupGitVerifyCommand(
   const result = await verifyGitBackupRef({
     repositoryPath: resolveRequiredBackupPath(options.repository, "--repository"),
     identity: resolveOneIdentity(options),
-    ref: options.ref,
+    ref: resolveGitBackupRef(options.ref),
   });
   if (options.json) {
     writeRuntimeJson(runtime, result);
@@ -253,7 +255,7 @@ export async function backupGitRestoreCommand(
   const result = await restoreGitBackupRef({
     repositoryPath: resolveRequiredBackupPath(options.repository, "--repository"),
     identity: resolveOneIdentity(options),
-    ref: options.ref,
+    ref: resolveGitBackupRef(options.ref),
     targetPath: resolveRequiredBackupPath(options.target, "--target"),
   });
   if (options.json) {

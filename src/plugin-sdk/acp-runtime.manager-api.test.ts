@@ -1,4 +1,3 @@
-/** Reset custody remains core-internal without removing supported plugin operations. */
 import { afterEach, expect, it, vi } from "vitest";
 import { withPluginRuntimePluginScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getAcpSessionManager, testing } from "./acp-runtime.js";

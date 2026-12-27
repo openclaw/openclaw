@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 
 it.each(["install-cli.sh", "install.sh"])(
-  "%s resolves release tags without leaking credentials or losing history",
+  "%s installs selected Git versions without stale forwarding, leaked credentials, or lost history",
   (installer) => {
     const result = spawnSync(
       "/bin/bash",

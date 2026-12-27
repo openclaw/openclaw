@@ -16,7 +16,6 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = createTempDirTracker();
 const DSN_ENV = "OPENCLAW_TEST_TOOLS_SERVE_DSN";
 const prefix = `tools_serve_${process.pid}_${Date.now().toString(36)}`;
-// An allowlist makes the agent a Template consent candidate, which reads shared state.
 const ALLOWED = ["memory_search", "memory_get", "automations"];
 
 afterAll(async () => {
@@ -92,7 +91,6 @@ async function bootstrapPostgresState(env: NodeJS.ProcessEnv) {
   expect(code, stderr()).toBe(0);
 }
 
-/** Spawn the serve as the acpx bridge hands it to an ACP agent, then list its tools. */
 async function listServeTools(
   entry: "pluginToolsServe" | "openclawToolsServe",
   env: NodeJS.ProcessEnv,
@@ -134,8 +132,6 @@ async function listServeTools(
 }
 
 describe.skipIf(!connection)("tool MCP serves select the configured database engine", () => {
-  // Source runs cannot load bundled plugins natively, so the SQLite control defines the
-  // plugin tool list; the built-in automations tool needs no plugin.
   it.each(["pluginToolsServe", "openclawToolsServe"] as const)(
     "%s serves an allowlisted agent the same tools from PostgreSQL as from SQLite",
     async (entry) => {

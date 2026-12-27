@@ -4,6 +4,7 @@ import {
   resolveClosestAspectRatio,
   resolveClosestResolution,
   resolveClosestSize,
+  resolveMediaGeometryOverrides,
 } from "./normalization.js";
 
 type GeometryCase = {
@@ -32,4 +33,41 @@ it.each`
 it("clamps durations to the closest supported max", () => {
   expect(normalizeDurationToClosestMax(12, 8)).toBe(8);
   expect(normalizeDurationToClosestMax(6, 8)).toBe(6);
+});
+
+it.each([
+  { ratio: "9:16", applied: "9:16", normalization: {}, ignored: "size" },
+  {
+    ratio: "10:17",
+    applied: "9:16",
+    normalization: { aspectRatio: { requested: "10:17", applied: "9:16" } },
+    ignored: "size",
+  },
+  { ratio: "adaptive", applied: "adaptive", normalization: {}, ignored: "size" },
+  {
+    ratio: "invalid",
+    applied: "16:9",
+    normalization: { aspectRatio: { applied: "16:9", derivedFrom: "size" } },
+    ignored: "aspectRatio",
+  },
+  {
+    ratio: undefined,
+    applied: "16:9",
+    normalization: { aspectRatio: { applied: "16:9", derivedFrom: "size" } },
+    ignored: undefined,
+  },
+])("attributes $ratio on a ratio-only route", ({ ratio, applied, normalization, ignored }) => {
+  const size = "1280x720";
+  const result = resolveMediaGeometryOverrides({
+    size,
+    aspectRatio: ratio,
+    capabilities: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16", "adaptive"] },
+    reportUnrecognizedOverrides: true,
+  });
+  expect(result.size).toBeUndefined();
+  expect(result.aspectRatio).toBe(applied);
+  expect(result.normalization).toEqual(normalization);
+  expect(result.ignoredOverrides).toEqual(
+    ignored ? [{ key: ignored, value: ignored === "size" ? size : ratio }] : [],
+  );
 });

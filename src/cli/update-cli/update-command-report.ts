@@ -1,4 +1,3 @@
-/** Interactive, explicit consent flow for one final update failure report. */
 import { isCancel } from "@clack/prompts";
 import { confirm, select } from "../../commands/configure.shared.js";
 import { resolveStateDir } from "../../config/paths.js";
@@ -10,6 +9,7 @@ import {
   type PreparedUpdateFailureReport,
 } from "../../infra/update-failure-report.js";
 import { getUpdateRun } from "../../infra/update-run-ledger.js";
+import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
 type UpdateFailureAction = "triage" | "report" | "status" | "browser" | "dismiss";
@@ -32,13 +32,13 @@ function renderSubmissionResult(
   return [result.message];
 }
 
-/** Offers report as a distinct interactive action; callers retain triage ownership. */
-export async function runInteractiveUpdateFailureAction(params: {
-  attemptId: string;
-  env: NodeJS.ProcessEnv;
-  rollbackCompleted?: boolean;
-  runtime: Pick<RuntimeEnv, "error" | "log">;
-}): Promise<"triage" | "handled"> {
+export async function runInteractiveUpdateFailureAction(
+  params: ({ attemptId: string } | { run: UpdateRunRecord }) & {
+    env: NodeJS.ProcessEnv;
+    rollbackCompleted?: boolean;
+    runtime: Pick<RuntimeEnv, "error" | "log">;
+  },
+): Promise<"triage" | "handled"> {
   let prepared: PreparedUpdateFailureReport | undefined;
   let browserAvailable = false;
   let reportPending = false;
@@ -66,7 +66,8 @@ export async function runInteractiveUpdateFailureAction(params: {
     }
     try {
       if (!prepared) {
-        const run = getUpdateRun(params.attemptId, { env: params.env });
+        const run =
+          "run" in params ? params.run : getUpdateRun(params.attemptId, { env: params.env });
         if (!run) {
           throw new Error("This failed update attempt is unavailable.");
         }
@@ -87,7 +88,6 @@ export async function runInteractiveUpdateFailureAction(params: {
         params.runtime.log("Update failure report cancelled.");
         return "handled";
       }
-      // A lost upload response must not retain an earlier browser-retry choice.
       browserAvailable = false;
       const submitted = await submitUpdateFailureReport(
         prepared,

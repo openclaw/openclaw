@@ -52,7 +52,6 @@ describe("CI runtime job inventory", () => {
         resolveCiTestRuntimeInventory(ownerConfig, inventory, {}, "bun-all", execution, inventory),
       ).toEqual(before);
 
-      // Project only the measurement; retain each original runtime, engine and argument envelope.
       const projected = inventory.slice(0, 1);
       expect(
         resolveCiTestRuntimeInventory(ownerConfig, projected, {}, "bun-all", execution, inventory),
@@ -94,7 +93,6 @@ describe("CI runtime job inventory", () => {
     const cases = (["bun-all", "dual-all"] as const).flatMap((policy) =>
       selections.map((selection) => ({ selection, policy })),
     );
-    // With no effective inventory, the real general planner supplies the baseline.
     volume.mockReturnValue(undefined);
     const baseline = cases.map(({ selection, policy }) =>
       resolveCiTestRuntimeSelections(selection, policy),

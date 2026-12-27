@@ -23,6 +23,12 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import {
+  preparePendingAgentDatabase,
+  recordAgentDatabaseAdmissions,
+  type AgentDatabaseAdmissionRefusal,
+} from "../state/agent-database-admission.js";
+import * as stateDatabasePaths from "../state/openclaw-state-db.paths.js";
+import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
@@ -148,6 +154,35 @@ export function registerGatewayCronContextTests({
     };
     return caller;
   }
+  it("checks live agent admission without resolving the Gateway state path again", async () => {
+    const cfg = createMultiAgentConfig("cron-availability-state");
+    using resolveStatePath = vi.spyOn(stateDatabasePaths, "resolveOpenClawStateSqlitePath");
+    await withCronService(cfg, async (service) => {
+      const { env, isAgentAvailable } = getCronState(service).deps;
+      const check = (agentId: string) => isAgentAvailable?.(agentId, { deletionBlocked: false });
+      resolveStatePath.mockClear();
+      for (let i = 0; i < 20; i++) {
+        expect(check("primary")).toBe(true);
+        expect(check("ops")).toBe(true);
+      }
+      expect(resolveStatePath).not.toHaveBeenCalled();
+
+      const pending: AgentDatabaseAdmissionRefusal = {
+        agentId: "ops",
+        code: "agent-database-inspection-pending",
+        paths: [],
+        reason: "Synthetic inspection",
+        repairHint: "Wait for preparation",
+      };
+      recordAgentDatabaseAdmissions([pending], { env });
+      expect(check("ops")).toBe(false);
+      await preparePendingAgentDatabase(pending, { env, assertCurrent() {} }, async () => {
+        expect(check("ops")).toBe(true);
+      });
+      expect(check("ops")).toBe(true);
+    });
+  });
+
   it.each(["next-heartbeat", "now"] as const)(
     "routes global-scope main Cron jobs through ordinary sessions (%s)",
     async (wakeMode) => {

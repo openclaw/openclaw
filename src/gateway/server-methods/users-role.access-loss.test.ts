@@ -44,17 +44,13 @@ it.each([
   ["viewer", "writer", false],
   ["invitedRead", "invitedSend", false],
   ["invitedSend", "writer", false],
-  // Invited tool limits apply to the next request, in either direction.
   ["invitedSend", "invitedSendExec", false],
   ["invitedSend", "invitedUncapped", false],
   ["invitedUncapped", "invitedRead", true],
-  // Without a ceiling a member's stored level is ignored; any ceiling applies it, so a member
-  // stored at read drops to read.
   ["invitedUncapped", "invitedSend", true],
   ["viewer", "viewer", false],
   ["viewer", "none", true],
   ["invitedSend", "invitedRead", true],
-  // Outside two invited roles, gaining or losing a ceiling changes what membership grants.
   ["invitedSend", "viewer", true],
   ["viewer", "reader", true],
   ["invitedSend", "viewerSend", false],
@@ -68,8 +64,31 @@ it.each([
 });
 
 it("compares the effective role, including a GitHub-login assignment", () => {
-  // Unassigned Carol is a writer through her GitHub login; an explicit viewer role narrows her.
   expect(loses(null, "viewer", "carol")).toBe(true);
-  // Clearing an explicit writer back to the same GitHub-login writer changes nothing.
   expect(loses("writer", null, "carol")).toBe(false);
+});
+
+it("compares both sides of membership enforcement, including unchanged assignments", () => {
+  const catalog = {
+    gateway: {
+      roles: {
+        definitions: {
+          reader: role({ others: "view" }, ["operator.read"]),
+          admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
+        },
+      },
+    },
+  } satisfies OpenClawConfig;
+  const transition = (previousRole: string | null, nextRole: string, before = false) =>
+    roleChangeLosesAccess(
+      catalog,
+      { profileId: "member", previousRole, role: nextRole },
+      undefined,
+      { before, after: true },
+    );
+  expect(transition(null, "reader")).toBe(true);
+  expect(transition("reader", "reader")).toBe(true);
+  expect(transition("reader", "reader", true)).toBe(false);
+  expect(transition(null, "admin")).toBe(false);
+  expect(transition("missing", "admin", true)).toBe(false);
 });

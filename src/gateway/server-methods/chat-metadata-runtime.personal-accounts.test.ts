@@ -54,11 +54,9 @@ describe("gateway chat metadata personal accounts", () => {
       };
       const shared = { accountSelection: { kind: "automatic" } };
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
-      // The retired owner's replacement has not published, so reads use the retained list.
       current = false;
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
       connectChatMetadataAccount(alice.id);
-      // Personal accounts need their own projection, not the retained shared list.
       expect(await harness.runtime.readModelsList(request)).toBeUndefined();
     });
   });

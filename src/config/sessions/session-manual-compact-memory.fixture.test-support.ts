@@ -10,8 +10,6 @@ import { createTranscriptEventInserter } from "./transcript-payload.js";
 const seeded = process.argv[2];
 assert(seeded, "expected a fixture-ready marker path");
 
-// The accessor uses the real broker and its production 512 MiB worker cap.
-// Compressible rows keep disk use tiny while decoding to 256 MiB of user data.
 await withOpenClawTestState({ scenario: "minimal" }, async () => {
   const f = createSessionCompoundWorkerFixture();
   const payload = "x".repeat(512 * 1024);

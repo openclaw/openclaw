@@ -57,6 +57,7 @@ describe("Memory observation lifecycle", () => {
   function owner({
     images = false,
     extraPaths = [],
+    excludePaths = [],
     onChange = vi.fn<() => void | Promise<void>>(),
     ...options
   }: Partial<
@@ -64,6 +65,7 @@ describe("Memory observation lifecycle", () => {
   > & {
     onChange?: ReturnType<typeof vi.fn<() => void | Promise<void>>>;
     extraPaths?: MemoryFileWatcherOptions["settings"]["extraPaths"];
+    excludePaths?: string[];
     images?: boolean;
   } = {}) {
     const onDirty = vi.fn();
@@ -74,6 +76,7 @@ describe("Memory observation lifecycle", () => {
       agentId: "main",
       settings: {
         extraPaths,
+        excludePaths,
         multimodal: {
           enabled: images,
           modalities: images ? ["image"] : [],
@@ -220,6 +223,27 @@ describe("Memory observation lifecycle", () => {
     expect(entry.options.exclude?.(image)).toBe(true);
   });
 
+  it("rebaselines shared exclusions when a differently scoped agent joins and leaves", async () => {
+    const archive = path.join(state.workspaceDir, "memory", "archive", "2025");
+    await fs.mkdir(archive, { recursive: true });
+    await start({ excludePaths: ["memory/archive/**"] });
+    const entry = observer.observations[0]!;
+    const report = {
+      path: path.relative(entry.root.rootDir, path.join(archive, "old.md")),
+      kind: "file" as const,
+    };
+    expect(entry.options.exclude?.(report)).toBe(true);
+
+    const including = await start({ agentId: "including" });
+    expect(observer.observations).toHaveLength(1);
+    expect(entry.setScopes).toHaveBeenCalledOnce();
+    expect(entry.options.exclude?.(report)).toBe(false);
+
+    await including.watcher.close();
+    expect(entry.setScopes).toHaveBeenCalledTimes(2);
+    expect(entry.options.exclude?.(report)).toBe(true);
+  });
+
   it("does not share a replaced root with an agent admitted to the new directory", async () => {
     const parent = state.path("shared");
     const notes = path.join(parent, "notes");
@@ -258,7 +282,6 @@ describe("Memory observation lifecycle", () => {
         expect(calls(healthy.onUnavailable, shared.close)).toEqual([0, 0]);
       }
 
-      // Cleanup may enter the owner again; that must not restart ordinary observation.
       const recovered = notification === "unavailable" ? createdWhen() : undefined;
       await vi.advanceTimersByTimeAsync(20_000);
       await recovered;
@@ -599,7 +622,6 @@ describe("Memory observation lifecycle", () => {
     expect(onDirty).toHaveBeenCalledTimes(MEMORY_WATCH_MAX_PATHS + 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(onChange).toHaveBeenCalledOnce();
-    // The emptied queue still owns a follow-up invalidation, followed by the reentrant event.
     expect(onDirty).toHaveBeenCalledTimes(MEMORY_WATCH_MAX_PATHS + 3);
     release.resolve();
     await vi.advanceTimersByTimeAsync(1);
@@ -636,7 +658,6 @@ describe("Memory observation lifecycle", () => {
     vi.stubEnv("CHOKIDAR_USEPOLLING", "true");
     const planning = vi.spyOn(MemoryWatchPolicy.prototype, "observations");
     await start();
-    // Keep admission real, then reuse its unchanged plan to isolate retry timing.
     const groups = await planning.mock.results[0]!.value;
     planning.mockResolvedValue(groups);
     const fail = () =>

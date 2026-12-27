@@ -13,7 +13,13 @@ import type { PairedDevice, PendingDevice } from "../../lib/nodes/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { PendingDecisions } from "./entry-actions.tsx";
-import { CommandFact, DeviceFact, DeviceIdentityFacts, MetaLine } from "./view-shared.tsx";
+import {
+  CommandFact,
+  DeviceFact,
+  DeviceIdentityFacts,
+  MetaLine,
+  PermissionFact,
+} from "./view-shared.tsx";
 import type { DevicesProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerDevicesEnglish);
@@ -53,7 +59,6 @@ function lookupPairedDevice(
   if (requestPublicKey && pairedPublicKey && requestPublicKey !== pairedPublicKey) {
     return undefined;
   }
-  // Keyless records still supply access context, but cannot lend a trusted alias.
   return {
     paired,
     alias:
@@ -87,7 +92,6 @@ const PENDING_APPROVAL_LABELS: Record<PendingDeviceApprovalKind, string> = {
   "new-pairing": "devices.inventory.newPairing",
 };
 
-/** A decision shows what it needs in the open: who asks, why, and for what. */
 function PendingRow(props: {
   name: string;
   note: readonly string[];
@@ -151,7 +155,6 @@ function PendingDevice(props: {
   );
 }
 
-/** Node approvals are the same decision as device requests, so they sit beside them. */
 export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }) {
   const name = () => normalizeOptionalString(props.node.displayName) || props.node.nodeId;
   return (
@@ -181,6 +184,7 @@ export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }
         </DeviceFact>
       </Show>
       <CommandFact values={props.node.pendingDeclaredCommands ?? []} />
+      <PermissionFact permissions={props.node.pendingDeclaredPermissions} />
       <DeviceIdentityFacts id={props.node.nodeId} />
     </PendingRow>
   );

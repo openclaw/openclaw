@@ -149,7 +149,6 @@ async function runChannelStatusHook<T>(params: {
   const timeoutMs = params.timeoutMs;
   const warningPrefix = `${params.channelId}${params.accountId === undefined ? "" : `:${params.accountId}`} ${params.step}`;
   try {
-    // Plugin hooks can be slow or fail independently; keep the remaining status usable.
     const pending: Promise<ChannelStatusResult<T>> = Promise.resolve()
       .then(params.run)
       .then((value): ChannelStatusResult<T> => ({ ok: true, value }));
@@ -245,7 +244,6 @@ export const channelsHandlers: GatewayRequestHandlers = {
     const selectedPlugins = requestedChannel
       ? plugins.filter((plugin) => plugin.id === requestedChannel)
       : plugins;
-    // Preserve registry-defined UI order while stabilizing keyed status maps for prompt-cache input.
     const statusPlugins = selectedPlugins.toSorted((left, right) =>
       left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
     );
@@ -257,9 +255,19 @@ export const channelsHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const inventories = probe
+      ? undefined
+      : new Map<ChannelPlugin, { accountIds: ReadonlySet<string>; defaultAccountId: string }>();
     const runtime = context.getRuntimeSnapshot({
       channelId: requestedChannel,
       inspectAccounts: false,
+      onAccountInventory: inventories
+        ? (plugin, config, accountIds, defaultAccountId) => {
+            if (config === cfg) {
+              inventories.set(plugin, { accountIds, defaultAccountId });
+            }
+          }
+        : undefined,
     });
     const statusWarnings: string[] = [];
 
@@ -314,7 +322,6 @@ export const channelsHandlers: GatewayRequestHandlers = {
         if (!enabled || !plugin.status?.[`${step}Account`]) {
           continue;
         }
-        // Recheck configuration for each hook, including after an awaited probe.
         remainingBudget();
         if (plugin.config.isConfigured && !(await plugin.config.isConfigured(account, cfg))) {
           continue;
@@ -377,19 +384,21 @@ export const channelsHandlers: GatewayRequestHandlers = {
           resolvedAccounts: {},
         };
       }
-      const configuredAccountIds = plugin.config.listAccountIds(cfg);
-      const configuredAccountIdSet = new Set(configuredAccountIds);
+      let inventory = inventories?.get(plugin);
+      if (!inventory) {
+        const accountIds = plugin.config.listAccountIds(cfg);
+        inventory = {
+          accountIds: new Set(accountIds),
+          defaultAccountId: resolveChannelDefaultAccountId({ plugin, cfg, accountIds }),
+        };
+      }
+      const { accountIds: configuredAccountIdSet, defaultAccountId } = inventory;
       const accountIds = [
         ...new Set([
-          ...configuredAccountIds,
+          ...configuredAccountIdSet,
           ...Object.keys(runtime.channelAccounts[channelId] ?? {}),
         ]),
       ];
-      const defaultAccountId = resolveChannelDefaultAccountId({
-        plugin,
-        cfg,
-        accountIds: configuredAccountIds,
-      });
       const resolvedAccounts: Record<string, unknown> = {};
       const { results } = await runTasksWithConcurrency({
         tasks: accountIds.map(
@@ -503,7 +512,6 @@ export const channelsHandlers: GatewayRequestHandlers = {
         if (!probe) {
           return await build(false);
         }
-        // Include credential resolution and snapshot hooks in the same channel budget.
         const result = await runChannelStatusHook({
           step: "status",
           channelId: plugin.id,

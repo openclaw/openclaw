@@ -2,7 +2,6 @@ import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeo
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { DecisionProviderHost } from "./provider-host.js";
 
-/** Abort before dependent consumers drain. Services subsequently join actual physical settlement. */
 export function prepareDecisionProviderReload(
   registry: PluginRegistry,
   changedPluginIds: ReadonlySet<string>,
@@ -19,7 +18,6 @@ export function prepareDecisionProviderReload(
   }
   return {
     async rollback(signal: AbortSignal) {
-      // Timeout only observes settlement: no detached continuation may reopen admission.
       await withPluginHostCleanupTimeout("decision reload rollback", () =>
         Promise.all(paused.map((pause) => pause.settled)),
       );

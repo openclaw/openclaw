@@ -259,7 +259,6 @@ export function resolveClawRouterImageHttpContext(
 
 export function assertClawRouterImageResponseOk(response: Response, operation: string): void {
   if (!response.ok) {
-    // Do not echo arbitrary service error bodies (which can contain credentials/content).
     throw new Error(
       operation +
         " failed (HTTP " +
@@ -374,7 +373,6 @@ export async function listClawRouterImageModelCatalog(
   if (!auth.apiKey) {
     return [];
   }
-  // No static/failure fallback and no retained authorization cache.
   return fetchClawRouterImageModels({
     context: resolveClawRouterImageHttpContext({ cfg: ctx.config }, auth.apiKey),
     timeoutMs: () => ctx.timeoutMs ?? 10_000,

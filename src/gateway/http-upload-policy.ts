@@ -7,7 +7,6 @@ import {
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "./upload-policy.js";
 
-/** Recheck the current client-upload policy before HTTP media preparation and dispatch. */
 export function rejectDisabledGatewayUpload(res: ServerResponse, hasMedia: boolean): boolean {
   if (!hasMedia || areGatewayUploadsEnabled(getRuntimeConfig())) {
     return false;

@@ -113,7 +113,6 @@ export function mutateSqliteSessionAtMessage(
   preconditions?: SessionMessageCutPreconditions,
 ): Promise<SessionMessageCutResult>;
 
-/** Gateway-owned source predicates are checked beside the transaction's fresh session row. */
 export async function mutateSqliteSessionAtMessage(
   params: SessionMessageCutMutationParams,
   mode: SessionTranscriptMutationMode,
@@ -185,7 +184,6 @@ export async function mutateSqliteSessionAtMessage(
               {
                 beforeCommit(receipt) {
                   if (mode === "fork" && receipt.value.status === "created") {
-                    // The actor rechecks authority after this observer's await, before install.
                     forkVisibility = receipt.value.entry.visibility;
                   }
                   const entry = receipt.changes.find((change) => change.sessionKey === sourceKey)
@@ -222,8 +220,6 @@ export async function mutateSqliteSessionAtMessage(
               sessionId: entry.sessionId,
               lifecycleRevision: entry.lifecycleRevision,
             };
-            // A memory-resident transcript is already whole in the actor's state,
-            // so its own reader validates the cut before the workspace retires.
             const events = await withSessionTranscriptHydrationCaller("history-mutation", () =>
               loadSessionTranscriptEvents({
                 ...memoryScope,
@@ -316,8 +312,6 @@ export async function mutateSqliteSessionAtMessage(
       selection?.release();
     }
   }
-  // This route runs without agent-database execution: inside a worker thread, or
-  // for a store the execution owner does not serve. Both own their handle here.
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   const preparedEntry = readSessionEntryRow(database, sourceKey)?.entry;
   const preparedExpectedState =
@@ -355,8 +349,6 @@ export async function mutateSqliteSessionAtMessage(
           { ...intent, mode, expectedState: preparedExpectedState },
           preconditions?.sourceRepositoryWorkspaceId,
         );
-      // A lagging projection is reconciled through its owner before this answer is
-      // trusted, so an invalid selection refuses while the workspace is intact.
       const refused = inPlaceSessionMessageCutPreflightNeedsWrite(database, preparedEntry.sessionId)
         ? runSqliteImmediateTransactionSync(database.db, refuse, {
             databaseLabel: "agent sessions",
@@ -471,8 +463,6 @@ export function mutateSqliteSessionAtMessageInTransaction(
       projection,
     );
   }
-  // Fork still copies its prefix, so it streams the retained rows one at a time
-  // instead of materializing the transcript in the shared worker heap.
   const source = currentEntry?.sessionId
     ? readSessionMessageCut(database, currentEntry.sessionId, params.entryId)
     : undefined;

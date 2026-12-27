@@ -1,29 +1,29 @@
 /* OpenClaw source: "OpenClaw uses Bluetooth to securely set up a nearby ESP device when you choose device setup." */
 "NSBluetoothAlwaysUsageDescription" = "OpenClaw menggunakan Bluetooth untuk menyiapkan perangkat ESP di sekitar dengan aman saat Anda memilih penyiapan perangkat.";
-/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access." */
-"NSCalendarsFullAccessUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menampilkan acara dan konteks penjadwalan saat Anda mengaktifkan akses kalender.";
-/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access." */
-"NSCalendarsUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menampilkan acara dan konteks penjadwalan saat Anda mengaktifkan akses kalender.";
-/* OpenClaw source: "OpenClaw uses your calendars to add events when you enable calendar access." */
-"NSCalendarsWriteOnlyAccessUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menambahkan acara saat Anda mengaktifkan akses kalender.";
+/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSCalendarsFullAccessUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menampilkan acara dan konteks penjadwalan saat Anda mengaktifkan akses kalender. Saat asisten Anda menggunakan detail acara, OpenClaw mengirimkannya melalui Gateway yang telah Anda pasangkan ke penyedia AI yang telah Anda konfigurasikan.";
+/* OpenClaw source: "OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSCalendarsUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menampilkan acara dan konteks penjadwalan saat Anda mengaktifkan akses kalender. Saat asisten Anda menggunakan detail acara, OpenClaw mengirimkannya melalui Gateway yang telah Anda pasangkan ke penyedia AI yang telah Anda konfigurasikan.";
+/* OpenClaw source: "OpenClaw uses your calendars to add events when you enable calendar access. When your assistant adds an event, OpenClaw sends its details through your paired Gateway to your configured AI provider." */
+"NSCalendarsWriteOnlyAccessUsageDescription" = "OpenClaw menggunakan kalender Anda untuk menambahkan acara saat Anda mengaktifkan akses kalender. Saat asisten Anda menambahkan acara, OpenClaw mengirimkan detailnya melalui Gateway yang dipasangkan dengan perangkat Anda ke penyedia AI yang telah Anda konfigurasikan.";
 /* OpenClaw source: "OpenClaw uses the camera when you scan a Gateway or device setup QR code or ask your paired Gateway or assistant to capture a photo or short video from this iPhone, for example to connect to your Gateway or show your assistant a document, device screen, or workspace." */
 "NSCameraUsageDescription" = "OpenClaw menggunakan kamera saat Anda memindai kode QR penyiapan Gateway atau perangkat, atau meminta Gateway atau asisten yang dipasangkan untuk mengambil foto atau video singkat dari iPhone ini, misalnya untuk terhubung ke Gateway Anda atau menunjukkan dokumen, layar perangkat, atau ruang kerja kepada asisten Anda.";
-/* OpenClaw source: "OpenClaw uses your contacts so you can search and reference people while using the assistant." */
-"NSContactsUsageDescription" = "OpenClaw menggunakan kontak Anda agar Anda dapat mencari dan merujuk orang saat menggunakan asisten.";
+/* OpenClaw source: "OpenClaw uses your contacts so you can search and reference people while using the assistant. When your assistant uses contact details, OpenClaw sends them through your paired Gateway to your configured AI provider." */
+"NSContactsUsageDescription" = "OpenClaw menggunakan kontak Anda agar Anda dapat mencari dan merujuk orang saat menggunakan asisten. Saat asisten Anda menggunakan detail kontak, OpenClaw mengirimkannya melalui Gateway yang dipasangkan ke penyedia AI yang telah Anda konfigurasikan.";
 /* OpenClaw source: "OpenClaw reads your steps, sleep, resting heart rate, and workouts from the Apple Health app to create summaries you request and send them through your Gateway to your configured AI provider." */
 "NSHealthShareUsageDescription" = "OpenClaw membaca data langkah, tidur, detak jantung istirahat, dan olahraga Anda dari aplikasi Apple Health untuk membuat ringkasan yang Anda minta dan mengirimkannya melalui Gateway Anda ke penyedia AI yang telah Anda konfigurasi.";
 /* OpenClaw source: "OpenClaw does not write to the Apple Health app. It uses read-only data to create summaries you request and send them through your Gateway to your configured AI provider." */
 "NSHealthUpdateUsageDescription" = "OpenClaw tidak menulis data ke aplikasi Apple Health. OpenClaw menggunakan data hanya-baca untuk membuat ringkasan yang Anda minta dan mengirimkannya melalui Gateway Anda ke penyedia AI yang telah Anda konfigurasikan.";
 /* OpenClaw source: "OpenClaw discovers and connects to your OpenClaw gateway on the local network." */
 "NSLocalNetworkUsageDescription" = "OpenClaw menemukan dan terhubung ke gateway OpenClaw Anda di jaringan lokal.";
-/* OpenClaw source: "OpenClaw can share your location in the background when you enable Always." */
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "OpenClaw dapat membagikan lokasi Anda di latar belakang saat Anda mengaktifkan Selalu.";
-/* OpenClaw source: "OpenClaw uses your location when you allow location sharing." */
-"NSLocationWhenInUseUsageDescription" = "OpenClaw menggunakan lokasi Anda saat Anda mengizinkan berbagi lokasi.";
+/* OpenClaw source: "OpenClaw can share your location in the background when you enable Always. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "OpenClaw dapat membagikan lokasi Anda di latar belakang saat Anda mengaktifkan Always. Saat asisten Anda menggunakan lokasi Anda, OpenClaw mengirimkannya melalui Gateway yang telah dipasangkan ke penyedia AI yang Anda konfigurasikan.";
+/* OpenClaw source: "OpenClaw uses your location when you allow location sharing. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSLocationWhenInUseUsageDescription" = "OpenClaw menggunakan lokasi Anda saat Anda mengizinkan berbagi lokasi. Saat asisten Anda menggunakan lokasi Anda, OpenClaw mengirimkannya melalui Gateway yang dipasangkan dengan perangkat Anda ke penyedia AI yang telah Anda konfigurasikan.";
 /* OpenClaw source: "OpenClaw uses the microphone for realtime chat, voice wake, push-to-talk, and voice notes." */
 "NSMicrophoneUsageDescription" = "OpenClaw menggunakan mikrofon untuk obrolan waktu nyata, aktivasi suara, tekan-untuk-bicara, dan catatan suara.";
-/* OpenClaw source: "OpenClaw may use motion data to support device-aware interactions and automations." */
-"NSMotionUsageDescription" = "OpenClaw dapat menggunakan data gerakan untuk mendukung interaksi dan otomatisasi yang mempertimbangkan kondisi perangkat.";
+/* OpenClaw source: "OpenClaw may use motion data to support device-aware interactions and automations. When your assistant uses motion data, OpenClaw sends it through your paired Gateway to your configured AI provider." */
+"NSMotionUsageDescription" = "OpenClaw dapat menggunakan data gerakan untuk mendukung interaksi dan otomatisasi yang menyesuaikan dengan kondisi perangkat. Saat asisten Anda menggunakan data gerakan, OpenClaw mengirimkannya melalui Gateway yang dipasangkan dengan perangkat Anda ke penyedia AI yang telah Anda konfigurasikan.";
 /* OpenClaw source: "OpenClaw lets your assistant read photos you allow and lets you choose photos to share." */
 "NSPhotoLibraryUsageDescription" = "OpenClaw memungkinkan asisten Anda membaca foto yang Anda izinkan dan memungkinkan Anda memilih foto untuk dibagikan.";
 /* OpenClaw source: "OpenClaw uses your reminders to list, add, and complete tasks when you enable reminders access." */

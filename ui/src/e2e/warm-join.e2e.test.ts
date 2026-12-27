@@ -30,8 +30,6 @@ type Surface = {
   routeError: boolean;
 };
 
-// This samples the new document's visible DOM. Compositor old-page continuity
-// is covered separately by the calibrated real-clock warm-reload filmstrip.
 function installVisibleSurfaceProbe() {
   const samples: Surface[] = [];
   const read = (): Surface => {
@@ -171,7 +169,6 @@ async function prepareWarmPage(page: Page) {
   expect(
     saved?.snapshot.details?.subagents?.counts.reduce((total, count) => total + count.count, 0),
   ).toBe(18);
-  // Live owner publications persist the boot record after the snapshot save settles.
   await expect
     .poll(
       () =>
@@ -202,6 +199,31 @@ function expectComplete(surface: Surface) {
 }
 
 suite.define(() => {
+  it("shows the cached chat before Details on a fresh navigation", async () => {
+    await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
+      await prepareWarmPage(page);
+      const details = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
+      );
+      try {
+        await page.goto(page.url(), { waitUntil: "domcontentloaded" });
+        await details.request;
+        await page.clock.runFor(300);
+        await page.locator(".chat-virtual-row .chat-text").first().waitFor();
+        expect(await readSurface(page)).toMatchObject({ transcript: true, details: false });
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Keep this draft while Details loads");
+        await releaseModule(page, details);
+        await page.clock.runFor(300);
+        expectComplete(await readSurface(page));
+        expect(await composer.inputValue()).toBe("Keep this draft while Details loads");
+      } finally {
+        details.release();
+      }
+    });
+  });
+
   it("reveals cached sidebar, transcript and Details together after independent commits", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
       await prepareWarmPage(page);
@@ -218,7 +240,6 @@ suite.define(() => {
         await Promise.all([pane.request, sidebar.request]);
         await releaseModule(page, pane);
         await page.clock.runFor(100);
-        // Pane work must continue while the independent sidebar module is held.
         await page.locator(".chat-virtual-row").first().waitFor({ state: "attached" });
         expect(await readSurface(page)).toEqual({
           skeleton: false,

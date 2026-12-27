@@ -47,7 +47,6 @@ describe("appendRawStream", () => {
     payload.ts = 2;
     expect(syncMkdir).not.toHaveBeenCalled();
     await withinTest(mkdir.mock.results[0]?.value, signal);
-    // The real append owns both the write and handle close; keep its completion promise.
     await withinTest(append.mock.results[0]!.value, signal);
     expect(fs.readFileSync(target, "utf8")).toBe('{"event":"test","ts":1}\n');
   });

@@ -63,7 +63,6 @@ describe("controller watchdog and actual followup delivery custody", () => {
         sessionId,
         ageMs: Date.now(),
       });
-      // Cold placement recovery must reach Stop before advancing its cleanup clock.
       await cancelled.promise;
       await vi.advanceTimersByTimeAsync(60_000 - 1);
       expect(cancel).toHaveBeenCalledOnce();

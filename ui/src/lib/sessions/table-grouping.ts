@@ -18,7 +18,6 @@ export const SESSION_GROUP_MODES = [
 
 export type SessionsGroupBy = (typeof SESSION_GROUP_MODES)[number];
 
-/** Group id for rows without a value in the active mode (category-less, key-less, etc.). */
 export const UNGROUPED_ID = "";
 
 const DATE_BUCKET_ORDER = ["today", "yesterday", "week", "older", UNGROUPED_ID] as const;
@@ -34,7 +33,6 @@ export function normalizeSessionsGroupBy(raw: unknown): SessionsGroupBy {
 
 function createDateGroupResolver(now: number): (row: GatewaySessionRow) => string {
   const today = new Date(now);
-  // Calendar midnights can be 23 or 25 hours apart across daylight-saving changes.
   const startOfDay = (daysAgo: number) =>
     new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
   const startOfToday = startOfDay(0);
@@ -65,19 +63,12 @@ function resolveSessionGroupId(row: GatewaySessionRow, mode: SessionsGroupBy): s
     case "kind":
       return resolveSessionDisplayKind(row);
     case "agent":
-      // parseSessionKeyParts only matches channel-style keys; plain agent
-      // sessions like "agent:main:main" need the agent:<id>:<rest> parser.
       return parseAgentSessionKey(row.key)?.agentId ?? UNGROUPED_ID;
     default:
       return UNGROUPED_ID;
   }
 }
 
-/**
- * Partition sorted rows into ordered groups; row order within groups is preserved.
- * Category mode also emits empty groups for `knownCategories` so they stay drop targets,
- * and always emits the trailing ungrouped bucket.
- */
 export function groupSessionRows(params: {
   rows: readonly GatewaySessionRow[];
   mode: SessionsGroupBy;

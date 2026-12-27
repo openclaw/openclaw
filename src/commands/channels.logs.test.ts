@@ -1,4 +1,3 @@
-// Channels logs tests cover gateway log path resolution and channel log tailing.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -106,6 +105,12 @@ describe("channelsLogsCommand", () => {
   });
 
   it.each([
+    {
+      label: "channel auto-reply module",
+      channel: "telegram",
+      shadow: { module: "telegram-auto-reply-archive" },
+      match: { module: "telegram-auto-reply" },
+    },
     {
       label: "nested channel runtime module",
       channel: "discord",

@@ -71,7 +71,6 @@ it("does not share the client turn's turnAdoptionLifecycle with the system retry
 });
 
 it("expires the client turn's skill authoring grant instead of rebinding it", async () => {
-  // chat.send mints a personal grant that refuses a second run; carrying it over killed the retry.
   const parent = createMockFollowupRun({ prompt: "user question" });
   parent.run.skillLibraryAuthoring = {
     target: "personal",
@@ -123,7 +122,6 @@ it("carries a steered person's reply obligation into the retry's own operation",
   if (recovery.kind !== "retry") {
     throw new Error(`expected retry recovery, received ${recovery.kind}`);
   }
-  // The retry is admitted as a new operation, which must still owe the person an answer.
   const { replyOperation: retryOperation } = createMockReplyOperation();
   recovery.run.run.onOperationAdmitted?.(retryOperation);
   expect(readReplyOperationAcceptedUserReply(retryOperation)).toBe("result-required");

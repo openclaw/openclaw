@@ -83,7 +83,6 @@ it.for([
     const auth = await loadPreparedModelRuntimeAuth(snapshot, {
       providerIds: [PROVIDER_ID],
     });
-    // The foreground read can return starter rows while cold discovery continues.
     await expect
       .poll(() => snapshot.readFullModelCatalog?.()?.entries, { timeout: 30_000 })
       .toContainEqual(catalogEntry(`plugin-generation-${version}`));
@@ -303,7 +302,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
       failures.push(event.phase);
     }
   });
-  // Broker startup retries use real timers before the admission watchdog's clock is frozen.
   const warmCapture = await captureResources.createPluginCaptureOwner(
     captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
   );
@@ -328,7 +326,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
     settled<T>(work: PromiseLike<T>) {
       return withinTest(work, signal);
     },
-    /** Host sleep: the clock jumps, then each overdue timer fires once at the resumed time. */
     async freeze(ms: number) {
       const resumedAt = performance.now() + ms;
       clock.mockImplementation(() => resumedAt);
@@ -386,7 +383,6 @@ it("keeps stalled native admission terminal after parent auth failure", async ({
   await fixture.settled(exited);
   expect(fixture.failures).toHaveLength(1);
   await expect(fixture.refresh().completed).rejects.toBe(failure);
-  // A later parent-probe error must not recover the terminally stalled shared pool.
   fixture.failAuth();
   await expect(fixture.settled(auth.completed)).rejects.toThrow("fixture parent auth failed");
   await vi.advanceTimersByTimeAsync(PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS * 2);
@@ -407,7 +403,6 @@ it("does not count host sleep toward the native admission stall", async ({ signa
     "Native capture did not enter",
   );
   await checkpoint();
-  // Two sleeps longer than the stall budget, one second apart.
   await fixture.freeze(PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS + 4_000);
   await vi.advanceTimersByTimeAsync(1_000);
   await fixture.freeze(PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS + 4_000);

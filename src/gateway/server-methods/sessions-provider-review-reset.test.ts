@@ -10,8 +10,6 @@ import { performGatewaySessionReset } from "../session-reset-service.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-// #210847: the reviewed native thread cannot be resumed, so acknowledgment fails.
-// The owner must still be able to reset the session to a fresh lifecycle.
 it("lets an owner reset a session paused on a provider review", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setActivePluginRegistry(createEmptyPluginRegistry());

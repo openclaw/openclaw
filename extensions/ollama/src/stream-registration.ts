@@ -13,6 +13,7 @@ export function createLazyConfiguredOllamaStreamFn(params: {
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
+  allowCloudProviderHint?: boolean;
 }): StreamFn {
   const streamFnPromise = loadOllamaStreamRuntime().then((runtime) =>
     runtime.createConfiguredOllamaStreamFn(params),

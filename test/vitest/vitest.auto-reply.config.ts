@@ -1,4 +1,3 @@
-// Vitest auto reply config wires the auto reply test shard.
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

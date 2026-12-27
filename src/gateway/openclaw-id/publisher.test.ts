@@ -133,7 +133,6 @@ describe("isRetryableDiscoveryError", () => {
 });
 
 describe("publishClaw after a re-bind", () => {
-  // A registered claw re-bound to binding_seq 2, with Discovery still at binding 1.
   async function rebound() {
     const claw = await linkedClaw();
     await claw.authority.recordDiscovery({
@@ -227,7 +226,6 @@ describe("publishClaw after a re-bind", () => {
 });
 
 describe("publishClaw on a machine Discovery has moved past", () => {
-  // Discovery refuses our binding 1 and names the one it publishes.
   async function refusedWith(code: "stale_binding" | "conflict", signer?: "other root") {
     const claw = await linkedClaw();
     await claw.authority.recordDiscovery({

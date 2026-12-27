@@ -4,7 +4,6 @@ import { resolveInstalledPluginIndexStateDatabaseOptions } from "./installed-plu
 import { getPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import type { PluginSourceAdmissionPublication } from "./plugin-source-admission.types.js";
 
-/** Deferred publication retains its original store and authority through settlement. */
 export function createPluginSourceAdmissionPublisher(
   options: { env?: NodeJS.ProcessEnv; stateDir?: string } = {},
 ): ((publication: PluginSourceAdmissionPublication) => Promise<boolean>) | undefined {
@@ -21,7 +20,6 @@ export function createPluginSourceAdmissionPublisher(
       resolveInstalledPluginIndexStateDatabaseOptions(options),
     );
   } catch (error) {
-    // Persistence remains advisory; a later retry cannot acquire replacement authority.
     return async () => {
       throw error;
     };

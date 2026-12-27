@@ -178,6 +178,7 @@ function parseArgs(argv) {
     } else if (arg === "--pre-send") args.preSend.push(value(arg));
     else if (arg === "--scenario") args.scenarioPath = value(arg);
     else if (arg === "--source-gateway") args.sourceGateway = true;
+    else if (arg === "--dual-stack-api") args.dualStackApi = true;
     else if (arg === "--gateway-ready-timeout-ms") {
       const ms = Number(value(arg));
       if (!Number.isInteger(ms) || ms <= 0) {
@@ -269,6 +270,8 @@ function printHelp() {
 Runtime:
   --source-gateway     run core and the Telegram plugin from TypeScript source; other
                        plugins use built output when present (rebuild to refresh)
+  --dual-stack-api     serve the Test Bot API adapter as localhost on ::1 and 127.0.0.1,
+                       so telegramApiReject "family" can fault one transport route
   --gateway-ready-timeout-ms N
                        Gateway startup budget (default 45000 built, 900000 source);
                        raise it on a heavily loaded host
@@ -1092,7 +1095,9 @@ async function drive(args, repoRoot, creds) {
   let telegramProxy;
   try {
     leaseHealth.assertHealthy();
-    telegramProxy = scope.ownProxy(await startTelegramTestApiProxy({ leaseHealth }));
+    telegramProxy = scope.ownProxy(
+      await startTelegramTestApiProxy({ leaseHealth, dualStackLoopback: args.dualStackApi }),
+    );
     leaseHealth.assertHealthy();
     return await driveWithTelegramProxy(
       args,
@@ -1561,6 +1566,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
             } else if (action.type === "telegramApiReject") {
               creds.telegramProxy.rejectNextRequest({
                 method: action.method,
+                family: action.family,
                 skip: action.skip,
                 bodyIncludes: action.bodyIncludes,
                 times: action.times,
