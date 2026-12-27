@@ -1878,7 +1878,7 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
         assert(source && typeof source === "object" && "chat_template_kwargs" in source);
         const args = source.chat_template_kwargs;
         assert(args && typeof args === "object");
-        source.chat_template_kwargs = { formatting: { compact: false } };
+        source.chat_template_kwargs = { formatting: { compact: false }, language: "fr" };
         const copy = { ...source, thinking: { type: "disabled" } };
         Object.defineProperty(args, "mode", { enumerable: true, get: () => copy.thinking.type });
         const metadata = new WeakMap([[args, "original"]]);
@@ -1903,6 +1903,9 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
           owner: "original",
         },
       });
+      if (key !== "extra_body") {
+        expect(sent).toHaveProperty("chat_template_kwargs.language", "fr");
+      }
       expect(reads).toBe(1);
       expect(await send(stream)).toMatchObject({ chat_template_kwargs: template });
     }
@@ -2465,6 +2468,33 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    const shared = await send(stream, (source) => {
+      assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+      const args = source.chat_template_kwargs;
+      assert(args && typeof args === "object");
+      Object.assign(args, { language: "fr" });
+      return { ...source };
+    });
+    expect(shared).toHaveProperty("chat_template_kwargs.language", "fr");
+    expect(template.language).toBe("en");
+    expect(await send(stream)).toEqual(original);
+    if (key !== "extra_body") {
+      let reads = 0;
+      const custom = await send(stream, (source) => {
+        assert(source && typeof source === "object");
+        return {
+          ...source,
+          chat_template_kwargs: {
+            get language() {
+              reads++;
+              return "fr";
+            },
+          },
+        };
+      });
+      expect(custom).toHaveProperty("chat_template_kwargs.language", "en");
+      expect(reads).toBe(1);
+    }
     for (const lock of [false, true]) {
       const missing = await send(stream, (source) => {
         assert(source && typeof source === "object" && "chat_template_kwargs" in source);

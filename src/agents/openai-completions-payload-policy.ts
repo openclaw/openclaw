@@ -189,21 +189,29 @@ function copiedControl(
   return next;
 }
 
-// Only data copies can retain a configured clear. Running a switch on an
-// accessor can install a serializer or update private state. Let the normal
-// provider patch handle those objects on their original receiver.
+// Accessors and custom serializers need the original merge and receiver.
+// Only ordinary records can take the data-copy path.
+function isDataRecord(copy: object): boolean {
+  return (
+    isDataContainer(copy) &&
+    Reflect.ownKeys(copy).every((key) => {
+      const field = Object.getOwnPropertyDescriptor(copy, key);
+      return field && "value" in field;
+    })
+  );
+}
+
 function retainsCopiedClear(copy: Record<string, unknown>): boolean {
-  if (!isDataContainer(copy)) {
+  if (!isDataRecord(copy)) {
     return false;
   }
   const effort = Object.getOwnPropertyDescriptor(copy, "reasoning_effort");
-  if (!effort?.enumerable || !effort.writable || !effort.configurable || effort.value !== null) {
-    return false;
-  }
-  return Reflect.ownKeys(copy).every((key) => {
-    const field = Object.getOwnPropertyDescriptor(copy, key);
-    return field && "value" in field;
-  });
+  return (
+    effort?.enumerable === true &&
+    effort.writable === true &&
+    effort.configurable === true &&
+    effort.value === null
+  );
 }
 
 function captureCopiedEdits(
@@ -255,36 +263,59 @@ function captureCopiedEdits(
     if (!mergedTemplate) {
       return;
     }
+    // Keep scalar edits on the issued template. A detached replacement
+    // must still yield to configured scalars and provider-owned switches.
     const settings = structuredClone(configured);
-    if (input && retainsConfiguredKeys(configured, input)) {
-      for (const [key, option] of Object.entries(configured)) {
-        const returned: unknown = Object.getOwnPropertyDescriptor(input, key)?.value;
-        if (option && typeof option === "object" && completeCopiedValue(option, returned)) {
-          settings[key] = structuredClone(returned);
+    if (input) {
+      const complete = retainsConfiguredKeys(configured, input);
+      for (const key of Object.keys(input)) {
+        const field = Object.getOwnPropertyDescriptor(input, key);
+        if (!field || !("value" in field)) {
+          continue;
+        }
+        const option: unknown = Object.getOwnPropertyDescriptor(configured, key)?.value;
+        const shared =
+          input === mergedTemplate && key !== "enable_thinking" && key !== "reasoning_effort";
+        // Only standalone templates use spread precedence. extra_body
+        // replaces the template, including unrelated replacement fields.
+        const extra = !body.chat_template_kwargs && !Object.hasOwn(configured, key);
+        if (
+          (extra || (complete && (shared || (option && typeof option === "object")))) &&
+          completeCopiedValue(option, field.value)
+        ) {
+          Object.defineProperty(settings, key, {
+            value: structuredClone(field.value),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
         }
       }
     }
-    // Keep getters on the issued receiver. A sealed writable field can
-    // still accept a value, but redefining its flags would throw.
-    const fields = Object.getOwnPropertyDescriptors(mergedTemplate);
-    for (const [key, value] of Object.entries(settings)) {
+    // Update writable sealed keys by value. If any field cannot be added,
+    // project the complete record and keep getters on their issued receiver.
+    const pending = Object.getOwnPropertyDescriptors(settings);
+    for (const [key, value] of Object.entries(pending)) {
       const field = Object.getOwnPropertyDescriptor(mergedTemplate, key);
-      if (field && !("value" in field)) {
-        continue;
-      }
-      const update = field?.writable
-        ? { value }
-        : { value, writable: true, enumerable: true, configurable: true };
       if (
-        !Reflect.defineProperty(mergedTemplate, key, update) &&
-        Object.values(fields).every((item) => "value" in item)
+        (field && !("value" in field)) ||
+        Reflect.defineProperty(
+          mergedTemplate,
+          key,
+          field?.writable ? { value: value.value } : value,
+        )
       ) {
-        merged.chat_template_kwargs = Object.defineProperties(
-          {},
-          { ...fields, ...Object.getOwnPropertyDescriptors(settings) },
-        );
-        break;
+        delete pending[key];
       }
+    }
+    if (Object.keys(pending).length) {
+      const fields = Object.getOwnPropertyDescriptors(mergedTemplate);
+      for (const field of Object.values(fields)) {
+        if (field.get) {
+          field.get = field.get.bind(mergedTemplate);
+        }
+      }
+      merged.chat_template_kwargs = Object.defineProperties({}, { ...fields, ...pending });
     }
   };
 }
@@ -297,36 +328,20 @@ function createCopiedClearPolicy(
   if (body?.reasoning_effort !== null || !options?.onPayload) {
     return undefined;
   }
-  const controls = new WeakMap<
-    object,
-    { body: Record<string, unknown>; template: typeof template }
-  >();
+  type RequestControls = {
+    body: Record<string, unknown>;
+    template: typeof template;
+    issuedTemplate?: Record<string, unknown>;
+  };
+  const controls = new WeakMap<object, RequestControls>();
   const copies = new WeakMap<object, (() => void) | null>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const state = { copies, thinking, enabled: false };
   return {
-    // The standalone merge normally spreads both records. Preserve a live
-    // template until provider validation instead of evaluating its getters here.
-    liveTemplate(payload: object, existing: object, issued: Record<string, unknown>) {
-      if (copies.has(payload) && isDataContainer(existing)) {
-        if (existing === issued) {
-          return issued;
-        }
-        const fields = Object.getOwnPropertyDescriptors(issued);
-        if (Object.values(fields).some((field) => field.get)) {
-          for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(existing))) {
-            if (field.enumerable && "value" in field && !Object.hasOwn(issued, key)) {
-              Reflect.defineProperty(issued, key, field);
-            }
-          }
-          return issued;
-        }
-      }
-      return undefined;
-    },
+    isCopy: (payload: object) => copies.has(payload),
     // Keep the issued controls local to both merges. Validated copies
     // recover their edits once, just before the first provider patch.
-    controlsFor(payload: Record<string, unknown>) {
+    controlsFor(payload: Record<string, unknown>): RequestControls | undefined {
       if (!state.enabled) {
         return undefined;
       }
@@ -424,11 +439,22 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         const local = policy?.controlsFor(payload);
         const template = local?.template ?? configuredChatTemplateKwargs;
         if (template) {
-          const existing = payload.chat_template_kwargs;
-          payload.chat_template_kwargs =
-            existing && typeof existing === "object" && !Array.isArray(existing)
-              ? (policy?.liveTemplate(payload, existing, template) ?? { ...existing, ...template })
-              : template;
+          const existing = asOptionalRecord(payload.chat_template_kwargs);
+          // A second spread snapshots live getters on the issued receiver.
+          // A detached custom record still owns its original spread behavior.
+          const issued = local?.issuedTemplate;
+          const merged =
+            issued &&
+            policy?.isCopy(payload) &&
+            (!existing || existing === issued || isDataRecord(existing))
+              ? issued
+              : existing
+                ? { ...existing, ...template }
+                : template;
+          payload.chat_template_kwargs = merged;
+          if (local) {
+            local.issuedTemplate = merged;
+          }
         }
         if (extraBody) {
           const clobberedManagedKeys = Object.keys(extraBody).filter(

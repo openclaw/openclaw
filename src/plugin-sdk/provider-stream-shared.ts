@@ -951,10 +951,7 @@ export {
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 export { streamWithPayloadPatch };
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */
-export {
-  enableCopiedClear,
-  wrapProviderPayloadHook,
-} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */
 export { mapAssistantMessageStream };
 export { createToolStreamWrapper } from "../llm/providers/stream-wrappers/zai.js";

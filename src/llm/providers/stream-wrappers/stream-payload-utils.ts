@@ -10,7 +10,9 @@ export function wrapProviderPayloadHook(
   after: (payload: unknown, result: unknown, model: Parameters<PayloadHook>[1]) => unknown,
   before?: (payload: unknown, model: Parameters<PayloadHook>[1]) => void,
   inputObserver = false,
+  copiedClearOptions?: Parameters<StreamFn>[2],
 ): PayloadHook {
+  enableCopiedClear(copiedClearOptions);
   const hook: PayloadHook = (payload, model) => {
     before?.(payload, model);
     const result = onPayload?.(payload, model);
@@ -33,7 +35,7 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
 
 // Opt in before the transport calls the outer payload policy. The policy
 // must leave other providers' merge order and replacement fields alone.
-export function enableCopiedClear(options: Parameters<StreamFn>[2]) {
+function enableCopiedClear(options: Parameters<StreamFn>[2]) {
   const patchOptions: PatchOptions | undefined = options;
   const state = patchOptions?.[copiedPayloadOverrides];
   if (state) {
@@ -116,7 +118,6 @@ export function streamWithPayloadPatch(
   const patchOptions: PatchOptions | undefined = copyPolicy.preserveCopiedClear
     ? options
     : undefined;
-  enableCopiedClear(patchOptions);
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
@@ -154,6 +155,8 @@ export function streamWithPayloadPatch(
             patchPayload(input);
           }
         },
+        false,
+        patchOptions,
       ),
       originalOnPayload,
     ),

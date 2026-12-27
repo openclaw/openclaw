@@ -11,7 +11,6 @@ import {
   resolveProviderEndpoint,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  enableCopiedClear,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
@@ -511,9 +510,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         defaultLevel,
         ctx.extraParams,
       );
-      if (selection.prepareCopiedClear) {
-        enableCopiedClear(options);
-      }
       return underlying(model, context, {
         ...options,
         onPayload: wrapProviderPayloadHook(
@@ -617,6 +613,8 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               patchQwenThinkingPayload(payloadObj, selection, tokenPlanContract);
             }
           },
+          false,
+          selection.prepareCopiedClear ? options : undefined,
         ),
       });
     };
