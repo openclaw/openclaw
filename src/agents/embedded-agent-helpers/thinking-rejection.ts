@@ -373,20 +373,9 @@ function rejectedInputKind(raw: string, text: string) {
   return { kind: !specific && generic ? "request" : "value", status } as const;
 }
 
-// The SDK stores a shorter body preview beside the full diagnostic. A
-// matching preview can end inside the rejected value, hiding the closing quote.
-function withoutRepeatedPreview(detail: string, raw: string) {
-  const marker = "... [truncated]";
-  if (detail.length <= marker.length || !detail.endsWith(marker)) {
-    return detail;
-  }
-  const prefix = detail.slice(0, -marker.length);
-  const message = stripRetryTiming(extractErrorHttpStatus(raw)?.rest ?? raw);
-  if (message.startsWith(prefix)) {
-    return "";
-  }
-  // Only the last string can be clipped. Preserve independent fields and
-  // reject lookalikes inside nested objects by validating the closed prefix.
+// A matching diagnostic may be clipped mid-string. Check a complete
+// preceding record so unrelated nested hints cannot stand in for this field.
+function withoutMatchingField(prefix: string, message: string) {
   for (const key of ["message", "detail", "body"]) {
     const body = JSON.stringify({ [key]: message });
     if (body.startsWith(prefix)) {
@@ -397,6 +386,36 @@ function withoutRepeatedPreview(detail: string, raw: string) {
       const preceding = prefix.slice(0, field) + "}";
       if (isRecord(safeParseJson(preceding))) {
         return preceding;
+      }
+    }
+  }
+  return undefined;
+}
+
+function withoutRepeatedPreview(detail: string, raw: string) {
+  const marker = "... [truncated]";
+  if (detail.length <= marker.length || !detail.endsWith(marker)) {
+    return detail;
+  }
+  const prefix = detail.slice(0, -marker.length);
+  const message = stripRetryTiming(extractErrorHttpStatus(raw)?.rest ?? raw);
+  if (message.startsWith(prefix)) {
+    return "";
+  }
+  const direct = withoutMatchingField(prefix, message);
+  if (direct !== undefined) {
+    return direct;
+  }
+  // The SDK may retain a provider error envelope. Only descend through
+  // that exact key and keep complete siblings at both levels.
+  const nested = prefix.lastIndexOf('"error":{');
+  if (nested > 0 && prefix.startsWith("{")) {
+    const start = nested + '"error":'.length;
+    const kept = withoutMatchingField(prefix.slice(start), message);
+    if (kept !== undefined) {
+      const parent = prefix.slice(0, start) + (kept || "{}") + "}";
+      if (isRecord(safeParseJson(parent))) {
+        return parent;
       }
     }
   }

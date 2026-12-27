@@ -869,6 +869,63 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["message", "body", "detail"])(
+    "filters a repeated clipped %s inside the SDK error without losing a service hint",
+    (key) => {
+      const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
+      const quota = "too many concurrent requests";
+      for (const hint of [undefined, "invalid value", quota]) {
+        const error = APIError.generate(
+          400,
+          { error: { message, error: { [key]: message, ...(hint ? { a: hint } : {}) } } },
+          undefined,
+          new Headers(),
+        );
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(error)),
+        );
+        expect(signal.details?.[0]).toContain('"error":{');
+        expect(signal.details?.[0]).toContain("... [truncated]");
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: hint === quota ? "rate_limit" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(hint === quota);
+      }
+    },
+  );
+
+  it.each([400, 422, 503])(
+    "uses the selected attempt's own rejection when there are no details behind HTTP %s",
+    (status) => {
+      const rejected = 'Invalid request: "ultra". Supported values are: low.';
+      const previous = { status: 422, details: { param: "mode", message: rejected } };
+      const unavailable = "503 upstream returned an empty response";
+      for (const [diagnostic, retry] of [
+        [{ message: rejected }, false],
+        [{ message: unavailable }, true],
+        [{ message: rejected, details: unavailable }, true],
+      ] as const) {
+        const last = { status: 503, param: "mode", ...diagnostic };
+        const errorBody = JSON.stringify({ attempts: [previous, last] });
+        const errorMessage = status + " " + errorBody;
+        const errorType = "invalid_request_error";
+        const assistant = makeAssistantMessageFixture({
+          errorBody,
+          errorMessage,
+          errorType,
+          stopReason: "error",
+        });
+        for (const signal of [
+          { status, message: errorMessage, errorType },
+          buildAssistantFailoverSignal(assistant),
+        ]) {
+          const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+          expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+          expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+        }
+      }
+    },
+  );
+
   it.each([undefined, "invalid_request_error"])(
     "does not borrow an earlier rejection for a field on a later 503 (%s)",
     (errorType) => {

@@ -215,7 +215,11 @@ export function apiErrorInfo(
         Boolean(
           field || readStringField(payload, "param") || readStringField(selectedAttempt, "param"),
         ) &&
-        (!selectedAttempt || !rejectedAttempt || rejectedAttempt(payload)),
+        // Proxies may put the rejection directly on the attempt. When
+        // present, details describe the upstream failure and take precedence.
+        (!selectedAttempt ||
+          !rejectedAttempt ||
+          rejectedAttempt(selectedAttempt.details == null ? selectedAttempt : payload)),
     }),
     ...(param === undefined ? {} : { param }),
     message: nested
