@@ -47,7 +47,7 @@ struct ChatUserSendPresentationTests {
         #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == expected)
         // The run ending and the canonical transcript arriving are separate events.
         model.updateActiveSessionRunWithoutChatSnapshot(false)
-        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == expected)
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .sending)
         await transport.state.update { $0.staleHistoryRows = nil }
         model.refresh()
         await model.bootstrapTask?.value
