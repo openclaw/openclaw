@@ -947,6 +947,27 @@ test("scope reports only authorized cold transcripts without restoring them", as
   });
 });
 
+test("scoped search keeps another chat's cold count through unrelated archives", async () => {
+  await withColdSearchState(async (cfg, owner) => {
+    const others = [await seed("main", "first", owner), await seed("main", "second", owner)];
+    const read = transcriptSearch.searchSessionTranscripts;
+    let calls = 0;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      const page = await read(...args);
+      const sessionKey = expectDefined(others[calls++], "bounded search attempt");
+      await upsertSessionEntryCore({ agentId: "main", sessionKey }, { archivedAt: Date.now() });
+      return page;
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      scope: {},
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload).toEqual({ results: [], sessions: [], archivedTranscriptsExcluded: 1 });
+    expect(calls).toBe(1);
+  });
+});
+
 test("scoped search drops the cold count when its only contributing chat is archived", async () => {
   await withColdSearchState(async (cfg, owner) => {
     const read = transcriptSearch.searchSessionTranscripts;
@@ -1278,7 +1299,7 @@ test.each([
         expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
         expect(result.payload?.sessions?.map((row) => row.key)).toEqual([visible]);
         expect(result.payload?.truncated).toBe(truncated || undefined);
-        expect(result.payload).not.toHaveProperty("truncationSessionKey");
+        expect(result.payload).not.toHaveProperty("metadataSessionKeys");
         expect(calls).toBe(1);
       }
     });

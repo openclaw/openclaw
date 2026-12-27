@@ -189,8 +189,11 @@ function* readSessionTranscriptSearch(
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
+  const recentWindow = params.recentWindow === true && params.order !== "recent";
+  const metadataSessionKeys: string[] | undefined =
+    recentWindow && params.sessionKeys && !filtered ? [] : undefined;
   let archivedTranscriptsExcluded = 0;
-  if (filtered) {
+  if (filtered || metadataSessionKeys) {
     const flush = function* (
       batch: Array<{ session_key: string; count: number }>,
     ): Generator<string[], number, boolean[]> {
@@ -212,7 +215,12 @@ function* readSessionTranscriptSearch(
         eb.fn.countAll<number | string>().as("count"),
       ])
       .groupBy("window.session_key");
-    if (postgres) {
+    if (metadataSessionKeys) {
+      for (const row of executeSqliteQuerySync(database.db, groupedCold).rows) {
+        metadataSessionKeys.push(row.session_key);
+        archivedTranscriptsExcluded += Number(row.count);
+      }
+    } else if (postgres) {
       let afterSessionKey: string | undefined;
       for (;;) {
         const page = executeSqliteQuerySync(
@@ -252,7 +260,6 @@ function* readSessionTranscriptSearch(
       )?.count ?? 0,
     );
   }
-  const recentWindow = params.recentWindow === true && params.order !== "recent";
   const substringClauses = new Map<string, (typeof fullQuery.clauses)[number]>();
   let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
@@ -754,16 +761,19 @@ function* readSessionTranscriptSearch(
   const pageHits = recentWindow
     ? takeSessionSpreadSearchHits(hits, limit, (hit) => hit.sessionKey)
     : hits.slice(0, limit);
-  const lookahead =
-    recentWindow && params.sessionKeys && !scanTruncated && hits.length > limit
-      ? hits.find((hit) => !pageHits.includes(hit))
-      : undefined;
+  if (metadataSessionKeys && hits.length > limit) {
+    for (const hit of hits) {
+      if (!pageHits.includes(hit)) {
+        metadataSessionKeys.push(hit.sessionKey);
+      }
+    }
+  }
   success = true;
   return {
     found: true,
     hits: pageHits,
     truncated: hits.length > limit || scanTruncated,
-    ...(lookahead && { truncationSessionKey: lookahead.sessionKey }),
+    ...(metadataSessionKeys && !scanTruncated && { metadataSessionKeys }),
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
 }

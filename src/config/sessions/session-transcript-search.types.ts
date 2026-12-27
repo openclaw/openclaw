@@ -6,7 +6,7 @@ export type SessionTranscriptSearchResult = {
   hits: SessionsSearchHit[];
   indexing: boolean;
   truncated: boolean;
-  truncationSessionKey?: string;
+  metadataSessionKeys?: string[];
   archivedTranscriptsExcluded?: number;
 };
 
