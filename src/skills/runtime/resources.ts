@@ -20,7 +20,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { isMissingPathError, readErrorCause } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
-import { root } from "../../infra/fs-safe.js";
+import { FsSafeError, root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -60,6 +60,7 @@ import {
   isStandaloneSkill,
   openSkillReadRoot,
   prepareSkillReadRoot,
+  resolveAdmittedSkillInstructionPath,
 } from "./resource-root.js";
 import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
@@ -146,6 +147,22 @@ export async function readSkillResourceFiles(
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
+    if (isStandaloneSkill(skill) && error instanceof FsSafeError && error.code === "too-large") {
+      if (options.allowMissingRoot) {
+        log.warn("Skipping optional skill instructions that exceed the worker file limit.", {
+          skill: skill.name,
+          path: skill.filePath,
+          maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+        });
+        return null;
+      }
+      throw new SkillLibraryError(
+        "INVALID_BUNDLE",
+        "Skill instructions exceed the 1 MiB worker file limit. Reduce the instruction file to 1 MiB or less and retry.",
+        undefined,
+        { cause: error },
+      );
+    }
     const missingPath = isMissingDiscoveredSkillRoot(
       error,
       isStandaloneSkill(skill) && skill.resourceRootIdentity !== undefined,
@@ -176,7 +193,8 @@ const localSkillResourceReader: SkillResourceSourceReader = {
 function matchesExplicitSelection(skill: Skill, selection: ExplicitSkillSelection): boolean {
   const selectionHost = resolveExplicitSkillSelectionFileHost(selection);
   return (
-    skill.filePath === selection.path &&
+    (skill.filePath === selection.path ||
+      resolveAdmittedSkillInstructionPath(skill) === selection.path) &&
     (selectionHost === undefined || resolveSkillFileHost(skill) === selectionHost)
   );
 }

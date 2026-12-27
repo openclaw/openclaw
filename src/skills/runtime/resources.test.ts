@@ -323,6 +323,46 @@ it("keeps an oversized skill catalog usable with whole instructions and a delive
   expect(await read(beta.filePath)).toContain(markdown);
   expect(await read(beta.filePath)).toContain("Supporting files were omitted");
   expect(existsSync(path.join(beta.baseDir, "reference-3.txt"))).toBe(false);
+
+  const agentsDir = path.join(workspace, "agents");
+  const oversized = `${markdown}${"x".repeat(1100 * 1024)}`;
+  await fs.mkdir(agentsDir);
+  await fs.writeFile(path.join(agentsDir, "healthy.md"), markdown);
+  const oversizedFile = path.join(agentsDir, "oversized.md");
+  await fs.writeFile(oversizedFile, oversized);
+  const config = {
+    skills: { limits: { maxSkillFileBytes: 2 * 1024 * 1024, maxSkillsInPrompt: 1 } },
+  };
+  const flatSnapshot = await buildSkillSnapshot(workspace, {
+    config,
+    entries: loadSkillRootRecords({
+      dir: agentsDir,
+      source: "openclaw-extra",
+      markdown: true,
+      config,
+    }),
+  });
+  expect(flatSnapshot.resolvedSkills?.map((skill) => skill.name)).toEqual(["healthy"]);
+  expect(flatSnapshot.discoverySkills?.map((skill) => skill.name)).toEqual([
+    "healthy",
+    "oversized",
+  ]);
+  const flatDelivery = await prepare(flatSnapshot);
+  expect(flatDelivery?.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+  const flatWorker = await materialize(flatDelivery!);
+  expect(await read(flatWorker.snapshot.resolvedSkills[0]!.filePath)).toBe(markdown);
+  await expect(
+    prepare(flatSnapshot, [{ name: "oversized", path: oversizedFile }]),
+  ).rejects.toMatchObject(invalidBundle(/skill="oversized".*1 MiB.*Reduce.*retry/s));
+
+  const directory = path.join(workspace, "skills", "alpha");
+  await fs.writeFile(path.join(directory, "SKILL.md"), oversized);
+  for (const selections of [[], [selected("alpha", directory)]]) {
+    await expect(prepare(snapshot, selections)).rejects.toMatchObject({
+      ...invalidBundle(/skill="alpha"/),
+      cause: { code: "INVALID_BUNDLE", cause: { code: "too-large" } },
+    });
+  }
 });
 
 it("reserves delivery slots for prompted and explicit skills before additional discovery", async () => {

@@ -27,6 +27,18 @@ export function isStandaloneSkill(skill: Pick<Skill, "resourceScope">): boolean 
   return skill.resourceScope === "file";
 }
 
+export function resolveAdmittedSkillInstructionPath(
+  skill: Pick<Skill, "filePath" | "fileHost" | "resourceScope" | "resourceRootIdentity">,
+): string | undefined {
+  const identity = skill.resourceRootIdentity;
+  return isStandaloneSkill(skill) &&
+    skill.fileHost !== "workspace" &&
+    identity &&
+    !("error" in identity)
+    ? path.join(identity.realPath, path.basename(skill.filePath))
+    : undefined;
+}
+
 export function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
   if (resolveSkillTelemetrySource(skill) === "bundled") {
     return true;

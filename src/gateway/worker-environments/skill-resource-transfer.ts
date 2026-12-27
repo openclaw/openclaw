@@ -4,12 +4,15 @@ import {
   prepareSkillBundle,
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
 } from "../../skills/library/bundle.js";
-import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import { createSyntheticSourceInfo, type Skill } from "../../skills/loading/skill-contract.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
+import { resolveSkillTelemetrySource } from "../../skills/loading/source.js";
+import { resolveAdmittedSkillInstructionPath } from "../../skills/runtime/resource-root.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
-import type { SkillSnapshot } from "../../skills/types.js";
+import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import { resolveSkillReadPath } from "../../skills/workspace-skill-read-path.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -189,20 +192,19 @@ export async function transferSkillResources(params: {
     Math.floor((NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES - bytes) / 4) * 3;
   try {
     check();
-    const deliveredSourcePaths = new Set(
-      delivery.skills
-        .map((skill) => skill.sourcePath)
-        .filter((sourcePath): sourcePath is string => sourcePath !== undefined),
+    const deliveredSourcePaths = new Map(
+      delivery.skills.map((skill) => [skill.name, skill.sourcePath]),
     );
+    const wasDelivered = (skill: Skill) => {
+      const sourcePath = deliveredSourcePaths.get(skill.name);
+      return skill.filePath === sourcePath || resolveSkillReadPath(skill) === sourcePath;
+    };
     const resolvedSkills = (params.snapshot.resolvedSkills ?? []).filter(
-      (skill) => skill.filePath.startsWith("node://") || deliveredSourcePaths.has(skill.filePath),
+      (skill) => skill.filePath.startsWith("node://") || wasDelivered(skill),
     );
     const skippedSkillNames = new Set(
       (params.snapshot.resolvedSkills ?? [])
-        .filter(
-          (skill) =>
-            !skill.filePath.startsWith("node://") && !deliveredSourcePaths.has(skill.filePath),
-        )
+        .filter((skill) => !skill.filePath.startsWith("node://") && !wasDelivered(skill))
         .map((skill) => skill.name),
     );
     const retainedSkillNames = new Set([
@@ -214,6 +216,7 @@ export async function transferSkillResources(params: {
     );
     const deliveredSkills: NonNullable<SkillSnapshot["resolvedSkills"]> = [];
     const mounts: Array<{ hostPath: string; containerPath: string }> = [];
+    const skillUsagePaths: SkillUsagePath[] = [];
     for (const [index, skill] of delivery.skills.entries()) {
       const bundle = prepareSkillBundle(skill.files);
       for (const file of bundle.files) {
@@ -249,22 +252,46 @@ export async function transferSkillResources(params: {
         } while (offset < file.bytes.length);
       }
       const selectedIndex = resolvedSkills.findIndex(
-        (candidate) => candidate.filePath === skill.sourcePath,
+        (candidate) => candidate.name === skill.name && wasDelivered(candidate),
       );
       const selected = resolvedSkills[selectedIndex];
+      const sourceSkill =
+        selected ??
+        params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
+      const source =
+        sourceSkill ??
+        params.snapshot.skills.find((candidate) => candidate.name === skill.name)?.source;
+      const sourceFile = source?.filePath ?? skill.sourcePath;
       const sourceBase =
-        selected?.baseDir ?? (skill.sourcePath ? path.dirname(skill.sourcePath) : undefined);
-      if (!sourceBase) {
+        sourceSkill?.baseDir ?? (sourceFile ? path.dirname(sourceFile) : undefined);
+      if (!sourceBase || !sourceFile) {
         throw new Error("Resource source path missing.");
       }
       const remoteBase = `${params.remoteWorkspaceDir.replaceAll("\\", "/")}/${directory}/${index}`;
       mounts.push({ hostPath: sourceBase, containerPath: remoteBase });
       const filePath = `${remoteBase}/SKILL.md`;
-      const sourceSkill =
-        selected ??
-        params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
+      const sourceReadPath = resolveSkillReadPath({
+        ...source,
+        name: skill.name,
+        filePath: sourceFile,
+      });
+      const usage: SkillUsagePath = {
+        skillName: skill.name,
+        skillSource: resolveSkillTelemetrySource(sourceSkill ?? {}),
+        skillFile: sourceFile,
+        readPath: filePath,
+        fileHost: source?.fileHost,
+        resourceScope: source?.resourceScope,
+        ...(sourceReadPath !== sourceFile ? { sourceReadPath } : {}),
+      };
+      skillUsagePaths.push(usage);
+      const canonicalSourceFile = sourceSkill && resolveAdmittedSkillInstructionPath(sourceSkill);
+      if (canonicalSourceFile && canonicalSourceFile !== sourceFile) {
+        skillUsagePaths.push({ ...usage, skillFile: canonicalSourceFile });
+      }
       const delivered = clearSkillFileHost({
         ...sourceSkill,
+        resourceScope: source?.resourceScope,
         name: skill.name,
         description: skill.description,
         disableModelInvocation: sourceSkill?.disableModelInvocation ?? skill.modelVisible === false,
@@ -306,6 +333,7 @@ export async function transferSkillResources(params: {
       source: params.snapshot,
       snapshot,
       mounts,
+      skillUsagePaths,
       assertCurrent: check,
       cleanup,
     };

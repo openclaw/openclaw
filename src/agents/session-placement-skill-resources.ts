@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillSnapshot, SkillUsagePath } from "../skills/types.js";
 
 type ResourceContext = {
   source: SkillSnapshot;
   snapshot: SkillSnapshot;
   mounts: Array<{ hostPath: string; containerPath: string }>;
+  skillUsagePaths?: SkillUsagePath[];
   assertCurrent: () => void;
 };
 const resources = resolveGlobalSingleton(
