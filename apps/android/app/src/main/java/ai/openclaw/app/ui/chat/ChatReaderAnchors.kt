@@ -377,7 +377,7 @@ internal class ChatCodeReaderHandoff(
   private fun ChatMessage.belongsToRun() = role == "assistant" && !isSyntheticDisplay && runId == this@ChatCodeReaderHandoff.runId
 
   var liveText: String? = null
-  private val earlier by lazy(LazyThreadSafetyMode.NONE) { messages.mapTo(mutableSetOf()) { it.entryId ?: it.id } }
+  private val earlier by lazy(LazyThreadSafetyMode.NONE) { messages.flatMapTo(mutableSetOf()) { listOfNotNull(it.id, it.entryId) } }
   var destination: String? = null
     private set
 
@@ -399,7 +399,7 @@ internal class ChatCodeReaderHandoff(
     // A run can deliver commentary before its answer, including the very same fences.
     val message =
       messages.singleOrNull { candidate ->
-        candidate.belongsToRun() && (candidate.entryId ?: candidate.id) !in earlier &&
+        candidate.belongsToRun() && candidate.id !in earlier && candidate.entryId !in earlier &&
           visibleContent(candidate).firstOrNull { it.type == "text" && it.toolActivity == null && !it.text.isNullOrBlank() }?.text?.startsWith(text) == true
       }
     return message?.let { it.entryId ?: it.id }

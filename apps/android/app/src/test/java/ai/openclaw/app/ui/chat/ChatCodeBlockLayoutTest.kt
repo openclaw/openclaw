@@ -112,15 +112,18 @@ class ChatCodeBlockLayoutTest {
     val history = mutableStateOf(listOf(older))
     val row = mutableStateOf<ChatTimelineItem?>(live)
     val concurrentHistory = mutableStateOf<ChatTimelineItem.Message?>(null)
-    val sealed = mutableStateOf<ChatMessage?>(null)
+    val sealed = mutableStateOf<List<ChatMessage>>(emptyList())
     show(height = 2400.dp) {
       val rows = listOfNotNull(row.value, concurrentHistory.value)
       val owner = ChatComposerOwner("gateway", "main", session.value)
       val identity = ChatController.ChatRunOwner(owner, run.value)
+      val notes = sealed.value.associate { it.id to ChatController.StreamingNote(null, it, it.id) }
       val stream =
-        sealed.value?.let {
-          ChatController.StreamingAssistant(identity, "", notes = mapOf("call" to ChatController.StreamingNote(null, it, "call")))
-        } ?: if (live in rows) ChatController.StreamingAssistant(identity, text, cli = run.value == "cli") else null
+        if (live in rows || notes.isNotEmpty()) {
+          ChatController.StreamingAssistant(identity, if (live in rows) text else "", notes = notes, cli = run.value.startsWith("cli"))
+        } else {
+          null
+        }
       val forRow = key(session.value) { rememberChatCodeReaderForRow(history.value, stream, owner, if (stream == null) 0 else 2, ChatMessage::content) }
       LazyColumn {
         rows.forEach { item ->
@@ -250,14 +253,14 @@ class ChatCodeBlockLayoutTest {
     composeRule.runOnIdle {
       val part = message("cli-note", text.trim()).copy(runId = "cli", phase = "commentary", entryId = null)
       history.value += part
-      sealed.value = part
+      sealed.value = listOf(part)
       row.value = ChatTimelineItem.Message(part)
     }
     assertEquals("Tool start keeps the second fence scrolled", listOf(0f, 420f), offsets())
     read(1, 120f)
     val position = offsets()
     composeRule.runOnIdle {
-      val note = checkNotNull(sealed.value)
+      val note = sealed.value.single()
       val saved = note.copy(id = "saved", entryId = "entry")
       val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call", "edit", null, null, false))
       val tool = saved.copy(id = "tool", entryId = "tool", content = listOf(call))
@@ -266,10 +269,28 @@ class ChatCodeBlockLayoutTest {
     }
     assertEquals("Saved history keeps the newer position in only the second fence", position, offsets())
     composeRule.runOnIdle {
-      sealed.value = null
+      sealed.value = emptyList()
       row.value = ChatTimelineItem.Message(withStreamingNotes(history.value, emptyList()).first())
     }
     assertEquals("Run completion retains the saved fence position", position, offsets())
+
+    val first = message("first", text.trim()).copy(runId = "cli-repeat", phase = "commentary", entryId = null)
+    composeRule.runOnIdle {
+      run.value = "cli-repeat"
+      history.value = listOf(first)
+      sealed.value = history.value
+      row.value = live
+    }
+    read(1, 320f)
+    composeRule.runOnIdle { history.value = listOf(first.copy(entryId = "saved-first")) }
+    assertEquals(listOf(0f, 320f), offsets())
+    composeRule.runOnIdle {
+      val second = first.copy(id = "second")
+      history.value += second
+      sealed.value += second
+      row.value = ChatTimelineItem.Message(second)
+    }
+    assertEquals("Only the second note inherits the live scroll", listOf(0f, 320f), offsets())
   }
 
   @Test

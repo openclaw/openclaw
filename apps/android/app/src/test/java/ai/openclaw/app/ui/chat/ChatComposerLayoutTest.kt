@@ -1140,7 +1140,9 @@ class ChatComposerLayoutTest {
       inFlightRunId = run.takeUnless { rekey },
       sendReply = acknowledgement,
       historyReply = { history ->
-        if (!finished.get()) {
+        if (toolStart) {
+          JsonObject(history + ("defaults" to Json.parseToJsonElement("""{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}}""")))
+        } else if (!finished.get()) {
           history
         } else {
           releaseHistory.await()
@@ -1209,6 +1211,11 @@ class ChatComposerLayoutTest {
             controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"tool","data":{"name":"edit","toolCallId":"edit-1","phase":"start"}}""")
           }
           composeRule.waitForIdle()
+          val stream = checkNotNull(model.chatStreamingAssistant.value)
+          val note = stream.visibleNotes.single().message
+          assertEquals(run, note.runId)
+          assertEquals(reply, note.content.single().text)
+          assertEquals(if (overlap) "Another reply." else "", stream.text)
           composeRule.onAllNodesWithText(marker, useUnmergedTree = true).assertCountEquals(1)
           assertEquals("Keep the same passage in the note", reading.top.value, passage().top.value, 1f / composeRule.density.density)
           return@withReaderHistory
