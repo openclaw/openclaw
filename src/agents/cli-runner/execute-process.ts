@@ -57,6 +57,7 @@ import {
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { withCliExitUsage } from "./exit-usage.js";
+import { isBundledClaudeCliBackend } from "./helpers.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
 import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
@@ -424,7 +425,11 @@ export async function executeCliProcess(params: {
     });
   const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
   const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
-  if (!onLaunch) {
+  const signalOnActivation =
+    !onLaunch &&
+    params.useManagedClaudeLiveSession &&
+    isBundledClaudeCliBackend(context.backendResolved);
+  if (!onLaunch && !signalOnActivation) {
     signalSpawn();
   }
   const interruptedOutput = () => {
@@ -551,8 +556,11 @@ export async function executeCliProcess(params: {
           ? {
               liveSession: {
                 requiredGeneration: requiredLiveGeneration,
-                onProcessReused: () => {
-                  reusedLiveProcess = true;
+                onProcessActivated: (reused) => {
+                  reusedLiveProcess = reused;
+                  if (signalOnActivation) {
+                    signalSpawn();
+                  }
                 },
               },
             }

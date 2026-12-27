@@ -149,8 +149,6 @@ Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-
 On a macOS or Linux Gateway and in its Docker and Podman sandboxes, OpenClaw adds a Git wrapper to the agent's `PATH`. It avoids slow downloads in
 partial clones and makes heavy commands in a shared clone take turns. It is not a security boundary. For a second checkout, use `git worktree add`.
 
-What you may notice:
-
 - **A commit seems to be missing.** `git cat-file -e/-t`, `git rev-parse --verify`, and `git merge-base --is-ancestor` check only local
   objects. Run `git fetch origin <sha> --negotiation-tip=origin/main`, then check with `git rev-parse --verify <sha>^{commit}`.
 - **A history command stops because files are missing.** Put `--` before paths and use a narrower path. You can also set `--since`, or a
@@ -173,20 +171,20 @@ What you may notice:
 
 ### Commands exec rejects
 
-In every mode, including `full`, `exec` rejects commands that it cannot check:
+Every mode, including `full`, rejects commands that `exec` cannot check:
 
 - **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
   accepts CRLF.
 - **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
-- **All commands**, if the command parser cannot load. Restart OpenClaw. If that does not help, reinstall or update it.
+- **All commands**, if the command parser cannot load. Restart OpenClaw. If that fails, reinstall or update it.
 
 ### Long-running work and output
 
-- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
-  characters of output. If there is more, the message includes `Full output: <path>`.
+- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, duration, and last 2,000
+  characters of output, plus `Full output: <path>` if there is more. That turn waits up to 10 minutes if all Claude CLI sessions are busy.
 - Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
-  [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
-- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
+  [30 days without activity](/tools#large-tool-results). Files of running commands stay. Sandboxes and nodes have no output file.
+- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect results with `process poll`. To skip only
   successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
 - Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
   report the end of a command.
@@ -196,7 +194,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 
 | Key                                   | Type                                               | Default                  | Description                                                                                                                  |
 | ------------------------------------- | -------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it. See [Parameters](#parameters).                                      |
+| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it.                                                                     |
 | `tools.exec.host`                     | string                                             | `auto`                   | `auto`, `sandbox`, `gateway`, or `node`. `auto` resolves to `sandbox` when a sandbox runtime is active, otherwise `gateway`. |
 | `tools.exec.mode`                     | string                                             | host-derived             | Saved execution mode. See [Modes](#modes).                                                                                   |
 | `tools.exec.reviewer.model`           | string                                             | configured agent primary | Provider/model for `mode=auto` review.                                                                                       |
