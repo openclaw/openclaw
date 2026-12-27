@@ -331,7 +331,7 @@ class ChatReadMarkTest {
 
   private fun reminder(markedUnreadAt: Long?): String = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
 
-  private fun row(key: String): String = """{"key":"$key","agentId":"${key.split(":")[1]}","lastActivityAt":100,"unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
+  private fun row(key: String): String = """{"key":"$key","agentId":"main","lastActivityAt":100,"unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
 
   private fun assertNothingMarkedRead() {
     runBlocking { gateway.awaitWire() }
