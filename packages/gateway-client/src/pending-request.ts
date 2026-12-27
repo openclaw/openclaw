@@ -309,7 +309,8 @@ export class GatewayPendingRequests {
         // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
         // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
         const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
-        const send = (startInitialHistoryWindow = false) => {
+        let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && separate;
+        const send = () => {
           if (
             !isPending() ||
             signal?.aborted ||
@@ -333,7 +334,8 @@ export class GatewayPendingRequests {
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
-            if (startInitialHistoryWindow) {
+            if (startOnSend) {
+              startOnSend = false;
               armTimeout();
             }
             if (!isPending() || pending.expireIfDue?.(this.deadlineNow())) {
@@ -369,9 +371,9 @@ export class GatewayPendingRequests {
           pending.resend = send;
         }
         if (deferUntilHello === true) {
-          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
+          pending.afterHello = send;
         } else {
-          send(!deferUntilHello && separate);
+          send();
         }
       } catch (error) {
         failSend(error);

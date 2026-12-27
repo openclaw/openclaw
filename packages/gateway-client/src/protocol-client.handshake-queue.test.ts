@@ -211,26 +211,33 @@ function receiveAfter(ms: number, skew = 0) {
     return parse(text);
   });
 }
-it.each([5, 9, 10, 11])("times queued and ready replies by receipt (%i ms)", async (ms) => {
+it.each([5, 9, 10, 11])("times replies from dispatch to receipt (%i ms)", async (ms) => {
   const { client, connection } = startProtocolHarness({ connectTimeoutMs: 200 });
   connection.handlers.open();
   const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
   const request = () => client.request("sessions.messages.subscribe", { key: "main" }, options);
   const held = request();
+  const parked = client.request("sessions.list", {}, options);
   await vi.advanceTimersByTimeAsync(90);
   receive(connection, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
   await vi.advanceTimersByTimeAsync(150);
-  receiveHello(connection);
+  const snapshot = { suspension: { phase: "draining" } };
+  respond(connection, lastFrame(connection).id, { type: "hello-ok", snapshot });
   await vi.advanceTimersByTimeAsync(0);
   const expected = { code: "CLIENT_TIMEOUT", requestSent: true };
-  for (const queued of [true, false]) {
-    const result = queued ? held : request();
+  const check = async (result: Promise<unknown>) => {
     receiveAfter(ms, ms === 5 ? 1_000 : ms === 11 ? -1_000 : 0);
     respond(connection, lastFrame(connection).id, "history");
     await (ms < 10
       ? expect(result).resolves.toBe("history")
       : expect(result).rejects.toMatchObject(expected));
-  }
+  };
+  await check(held);
+  await check(request());
+  const payload = { phase: "accepting" };
+  receive(connection, { type: "event", event: "gateway.suspension", payload });
+  expect(lastFrame(connection).method).toBe("sessions.list");
+  await check(parked);
 });
 it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const late = startCursorWindow(pipeline, 20, null);
