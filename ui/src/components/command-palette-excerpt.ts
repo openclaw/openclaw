@@ -10,7 +10,7 @@ import {
   tokenizeTranscriptSearchText,
 } from "../../../src/shared/session-search-text.ts";
 import { clampText } from "../lib/format.ts";
-import { matchesWord } from "./command-palette-session-search.ts";
+import { findRecoveredWords } from "./command-palette-session-search.ts";
 
 const EXCERPT_MAX_CHARS = 160;
 const EXCERPT_CONTEXT_CHARS = 24;
@@ -30,7 +30,7 @@ function matchedEnd(text: string, word: TextRange, typedLength: number) {
     if (length >= typedLength) {
       break;
     }
-    length += tokenizeTranscriptSearchText(letter)[0]!.term.length;
+    length += (tokenizeTranscriptSearchText(letter)[0]?.term ?? letter).length;
     end += letter.length;
   }
   return end;
@@ -40,16 +40,14 @@ function clauseMatches(text: string, query: string, recovered: boolean): TextRan
   if (!query.trim() || query.length > SEARCH_QUERY_MAX_CHARS) {
     return [];
   }
-  const tokens = tokenizeTranscriptSearchText(text);
   if (recovered) {
     return [...new Set(normalizeSessionSearchText(query).split(" "))].map((term) =>
-      tokens
-        .filter(({ start, end }) =>
-          matchesWord(normalizeSessionSearchText(text.slice(start, end)), term),
-        )
-        .map(({ start, end }) => [{ start, end }]),
+      findRecoveredWords(text, term).map((word) => [
+        { start: word.start, end: matchedEnd(text, word, term.length + 1) },
+      ]),
     );
   }
+  const tokens = tokenizeTranscriptSearchText(text);
   const phrases = new Map(
     transcriptSearchPhrases(query, "prefix")
       .filter((phrase) => phrase.terms.length > 0)

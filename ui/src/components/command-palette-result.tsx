@@ -34,13 +34,9 @@ const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
-const LEFTOVER_CODE_END =
-  /^(… ?[^`]*[^\s`([{|])`(?!`)(?=[^`]*(?:$|(?:(?<=[\s([{|])`|`(?=\w))(?![.,;:!?)\]|*_]*(?:\s|$))))/u;
-
-function closeCutMarkup(text: string) {
+function closeCutLinks(text: string) {
   return text
-    .replace(LEFTOVER_CODE_END, "$1")
-    .replace(/^(… ?)(?=[^[\]]*\]\()/u, "$1[")
+    .replace(/^(… ?)(?=[^[\]`]*\]\()/u, "$1[")
     .replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
 }
 
@@ -117,7 +113,7 @@ function renderSnippet(
 
 type AddressPlacement = "beside" | "after";
 
-function renderMessage(text: string, query: string, recovered?: boolean) {
+function renderWithAddresses(text: string, query: string, recovered?: boolean) {
   const addresses: { start: number; end: number; suffix: string }[] = [];
   const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
     addresses.push({ start, end, suffix: ` (${address})` });
@@ -189,6 +185,18 @@ function renderMessage(text: string, query: string, recovered?: boolean) {
     parts: [...beside.parts, highlightMatch(after, query)],
     plain: beside.plain + after,
   };
+}
+
+function renderMessage(snippet: string, query: string, recovered?: boolean) {
+  const text = closeCutLinks(snippet);
+  const rendered = renderWithAddresses(text, query, recovered);
+  const missing = missingClauses(rendered.plain, query, recovered).length;
+  const withoutCodeEnd = text.replace(/^(… ?[^`]*[^\s`([{|])`(?!`)/u, "$1");
+  if (!missing || withoutCodeEnd === text) {
+    return rendered;
+  }
+  const repaired = renderWithAddresses(withoutCodeEnd, query, recovered);
+  return missingClauses(repaired.plain, query, recovered).length < missing ? repaired : rendered;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
@@ -291,11 +299,7 @@ export function CommandPaletteResult(props: {
     props.item.description
       ? session()
         ? (props.item.messageHit
-            ? renderMessage(
-                closeCutMarkup(props.item.description),
-                props.query,
-                props.item.messageRecovered,
-              )
+            ? renderMessage(props.item.description, props.query, props.item.messageRecovered)
             : renderSnippet(props.item.description, props.query)
           ).parts
         : highlightMatch(props.item.description, props.query)
@@ -307,7 +311,7 @@ export function CommandPaletteResult(props: {
       return [{ content: description(), missing: 0 }];
     }
     const text = renderMessage(
-      closeCutMarkup(hit.snippet.replace(/\s+/gu, " ").trim()),
+      hit.snippet.replace(/\s+/gu, " ").trim(),
       props.query,
       recovered,
     ).plain;

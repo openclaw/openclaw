@@ -170,7 +170,8 @@ it.each([
     "… Command:` restic --help ` prints every flag before you …",
     "… Command:restic --help prints every flag before you …",
   ],
-  ["restic", "… doctor --fix` and `./restic …", "… doctor --fix and `./restic …"],
+  ["and restic", "… doctor --fix` and `./restic …", "… doctor --fix and `./restic …"],
+  ["restic", "… Config sample: x:`restic`x is valid.", "… Config sample: x:resticx is valid."],
   ["restic", "… 使用`restic`备份到服务器。", "… 使用restic备份到服务器。"],
   [
     "rows",

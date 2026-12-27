@@ -56,6 +56,18 @@ it.each([
     "courty dep",
     "courtyard deposit due",
   ],
+  [
+    "a whole word after the same word joined by a plus sign",
+    `Rotation pre+telemetrized. ${filler}rotation of the nightly and weekly telemetrized backups`,
+    "rotation telemetrizde",
+    "rotation … telemetrized backups",
+  ],
+  [
+    "partial words around a long setting value",
+    `${filler}MODE=${"x".repeat(180)} before the backup runs`,
+    "mod backu",
+    "backup runs",
+  ],
 ])("finds %s only for recovered hits", (_name, text, query, expected) => {
   expect(cropExcerpt(text, query, true)?.text).toContain(expected);
   expect(cropExcerpt(text, query)?.missing).toBe(1);

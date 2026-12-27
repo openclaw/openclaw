@@ -53,7 +53,7 @@ type TranscriptPage = SessionsSearchResult & {
   recovered?: boolean;
 };
 
-export function matchesWord(word: string, term: string) {
+function matchesWord(word: string, term: string) {
   if (word.startsWith(term)) {
     return true;
   }
@@ -72,6 +72,15 @@ export function matchesWord(word: string, term: string) {
   return (
     word.slice(i + 1) === term.slice(i + 1) ||
     (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
+  );
+}
+
+export function findRecoveredWords(text: string, term: string) {
+  return Array.from(text.matchAll(/[^\p{P}\s]+/gu), ({ index, 0: word }) => ({
+    start: index,
+    end: index + word.length,
+  })).filter(({ start, end }) =>
+    matchesWord(normalizeSessionSearchText(text.slice(start, end)), term),
   );
 }
 
@@ -98,10 +107,7 @@ export async function searchPaletteWords(
     ...prefixes.map(messages),
   ]);
   const pages = responses.filter((page) => page !== null);
-  const matches = (text: string, term: string) =>
-    normalizeSessionSearchText(text)
-      .split(" ")
-      .some((word) => matchesWord(word, term));
+  const matches = (text: string, term: string) => findRecoveredWords(text, term).length > 0;
   const visibleRows =
     listed?.sessions.filter((row) =>
       terms.every((term) => matches(resolveSessionDisplayName(row.key, row), term)),
