@@ -189,11 +189,13 @@ function limitSectionRows(
   let ordinarySlots = visibleLimit - rows.filter((row) => row.pinned).length;
   let ordinaryRetainedSlots = visibleLimit;
   let hiddenIncognitoCount = 0;
+  let defaultRowCount = 0;
   let routeShaped = false;
   let routeHidRow = false;
   const visible = rows.filter((row) => {
-    const shown =
-      required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
+    const shownByDefault = required(row) || optionalSlots-- > 0;
+    const shown = shownByDefault || (sticky?.has(row.key) && retainedSlots-- > 0);
+    defaultRowCount += Number(shownByDefault);
     const ordinary =
       row.pinned || ordinarySlots-- > 0 || (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
     if (!shown && row.incognito) {
@@ -203,7 +205,7 @@ function limitSectionRows(
     routeHidRow ||= !shown && ordinary === true;
     return shown;
   });
-  return { rows: visible, hiddenIncognitoCount, routeShaped, routeHidRow };
+  return { rows: visible, defaultRowCount, hiddenIncognitoCount, routeShaped, routeHidRow };
 }
 
 function requiredBy(route: SidebarRouteSelection) {
@@ -804,11 +806,14 @@ export class SidebarSessionProjection {
       if (visibleLimit === null) {
         return section;
       }
-      const page = (window?: ReadonlySet<string>) =>
-        limitSectionRows(section.rows, visibleLimit, window, requiredBy(route));
-      const { rows, ...shape } = page(previousWindows.get(section.id));
+      const { rows, ...shape } = limitSectionRows(
+        section.rows,
+        visibleLimit,
+        previousWindows.get(section.id),
+        requiredBy(route),
+      );
       routeHidRow ||= shape.routeHidRow;
-      if (rows.length > page().rows.length) {
+      if (rows.length > shape.defaultRowCount) {
         visitedPages.add(section.id);
       }
       // A draw before the first route is known fixes no window.
