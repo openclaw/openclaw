@@ -19,9 +19,12 @@ import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
+  getSandboxBenchmarkDistribution,
   getSandboxEngineOperation,
+  getSandboxPreparedEngineRegressions,
   readSandboxEngineCommands,
   readSandboxUpgradeBuildInfo,
+  withSandboxChatEngineActivity,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -1167,7 +1170,12 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     postReadyHealthMs: postReadyRequests.map((request) => request.ms),
     preparedFilesMs,
     preparedHealthMs: preparedHealthOverlap.map((request) => request.ms),
-    preparedFiles: { intervals: preparedFilesIntervals, healthRecords: preparedHealthOverlap },
+    preparedFiles: {
+      intervals: preparedFilesIntervals.map((interval) =>
+        withSandboxChatEngineActivity(interval, preparedRecords),
+      ),
+      healthRecords: preparedHealthOverlap,
+    },
     migrationOverlap: { operations: migrationCommands, requests: overlap },
     filesCutover: {
       startedAtMs: firstFilesStartedAtMs,
@@ -1183,17 +1191,10 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   await cleanupSample();
 }
 const distribution = (measurements) => {
-  const sorted = measurements.toSorted((left, right) => left - right);
-  if (sorted.length === 0) {
+  if (measurements.length === 0) {
     return null;
   }
-  return {
-    n: sorted.length,
-    min: sorted[0],
-    median: sorted[Math.floor(sorted.length / 2)],
-    p95: sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)],
-    max: sorted.at(-1),
-  };
+  return { n: measurements.length, ...getSandboxBenchmarkDistribution(measurements) };
 };
 const runFailures = [];
 try {
@@ -1283,6 +1284,23 @@ try {
   }
   const regressions = [];
   const introduced = [];
+  for (const before of samples.filter((row) => row.arm === "before" && !row.interrupt)) {
+    const after = samples.find((row) => row.arm === "after" && row.index === before.index);
+    regressions.push(
+      ...getSandboxPreparedEngineRegressions(
+        [before.preparedCommands],
+        [after.preparedCommands],
+        before.index,
+        "prepared",
+      ),
+      ...getSandboxPreparedEngineRegressions(
+        before.preparedFiles.intervals.map((request) => request.counts),
+        after.preparedFiles.intervals.map((request) => request.counts),
+        before.index,
+        "preparedFiles",
+      ),
+    );
+  }
   for (const metric of Object.keys(summary.before ?? {})) {
     if (typeof summary.before[metric]?.median !== "number" || !summary.after?.[metric]) {
       continue;
@@ -1294,7 +1312,7 @@ try {
         introduced.push({ metric, percentile, before, after });
       }
       const preparedCalls = metric.startsWith("prepared") && metric.endsWith("Calls");
-      if (after > before && (preparedCalls || (before > 0 && after >= before * 1.2))) {
+      if (!preparedCalls && before > 0 && after >= before * 1.2) {
         regressions.push({ metric, percentile, before, after });
       }
     }

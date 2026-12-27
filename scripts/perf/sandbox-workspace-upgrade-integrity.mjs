@@ -7,6 +7,34 @@ import { setTimeout as delay } from "node:timers/promises";
 export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
 export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
 
+export function getSandboxBenchmarkDistribution(measurements) {
+  const sorted = measurements.toSorted((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return {
+    min: sorted[0],
+    median:
+      sorted.length && sorted.length % 2 === 0
+        ? (sorted[middle - 1] + sorted[middle]) / 2
+        : sorted[middle],
+    p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
+    max: sorted.at(-1),
+  };
+}
+
+export function getSandboxPreparedEngineRegressions(before, after, sample, phase) {
+  assert.equal(after.length, before.length, `Unmatched ${phase} requests in sample ${sample}`);
+  const regressions = [];
+  for (const [request, counts] of after.entries()) {
+    for (const [operation, count] of Object.entries(counts)) {
+      const baseline = before[request][operation] ?? 0;
+      if (count > baseline) {
+        regressions.push({ sample, phase, request, operation, before: baseline, after: count });
+      }
+    }
+  }
+  return regressions;
+}
+
 export function readSandboxUpgradeBuildInfo(file, run) {
   const info = JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
   assert(

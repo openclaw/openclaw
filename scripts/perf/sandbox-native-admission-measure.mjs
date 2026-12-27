@@ -22,9 +22,11 @@ import {
 } from "./sandbox-benchmark-docker.mjs";
 import {
   assertSandboxUpgradeRegistration,
+  getSandboxBenchmarkDistribution as stats,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
+  getSandboxPreparedEngineRegressions,
   readSandboxEngineCommands,
   readSandboxUpgradeBuildInfo,
   SANDBOX_IDLE_STOP_MS,
@@ -700,15 +702,6 @@ async function assertPreserved(saved, retainedIds = []) {
   );
   return rows;
 }
-const stats = (xs) => {
-  const a = xs.toSorted((x, y) => x - y);
-  return {
-    min: a[0],
-    median: a[Math.floor(a.length / 2)],
-    p95: a[Math.ceil(a.length * 0.95) - 1],
-    max: a.at(-1),
-  };
-};
 const failures = [];
 try {
   await fs.mkdir(path.join(data, "state"), { recursive: true });
@@ -1372,6 +1365,19 @@ for line in sys.stdin:
   }
   const regressions = [];
   const introduced = [];
+  for (const before of samples.filter((row) => row.arm === "before")) {
+    const after = samples.find((row) => row.arm === "after" && row.sample === before.sample);
+    for (const phase of ["warmFiles", "warm"]) {
+      regressions.push(
+        ...getSandboxPreparedEngineRegressions(
+          before[phase].map((request) => request.counts),
+          after[phase].map((request) => request.counts),
+          before.sample,
+          phase,
+        ),
+      );
+    }
+  }
   for (const metric of Object.keys(summary.before ?? {})) {
     for (const quantile of ["median", "p95"]) {
       const baseline = summary.before[metric][quantile];
@@ -1381,7 +1387,7 @@ for line in sys.stdin:
       }
       const warmCalls =
         metric === "warmInspects" || (metric.startsWith("warm") && metric.endsWith("Calls"));
-      if (candidate > baseline && (warmCalls || (baseline > 0 && candidate >= baseline * 1.2))) {
+      if (!warmCalls && baseline > 0 && candidate >= baseline * 1.2) {
         regressions.push({
           metric,
           quantile,

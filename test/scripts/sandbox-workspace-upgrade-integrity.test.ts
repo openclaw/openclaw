@@ -13,9 +13,11 @@ import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
+  getSandboxBenchmarkDistribution,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
+  getSandboxPreparedEngineRegressions,
   readSandboxEngineCommands,
   SANDBOX_IDLE_STOP_MS,
   waitForSandboxBenchmarkProcess,
@@ -25,6 +27,31 @@ import { runNodeScript } from "../helpers/run-node-script.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
+
+it("uses the midpoint median for even benchmark samples", () => {
+  expect(getSandboxBenchmarkDistribution([500, 100, 100, 100])).toEqual({
+    min: 100,
+    median: 100,
+    p95: 500,
+    max: 500,
+  });
+  expect(getSandboxBenchmarkDistribution([500, 100, 130, 100]).median).toBe(115);
+  expect(getSandboxBenchmarkDistribution([130, 100, 500]).median).toBe(130);
+  expect(getSandboxBenchmarkDistribution([]).median).toBeUndefined();
+});
+
+it("flags an isolated prepared engine call in its matched request", () => {
+  const before = Array.from({ length: 21 }, () => ({ inspect: 1, exec: 2 }));
+  const after = before.map((counts) => ({ ...counts }));
+  after[0].inspect = 0;
+  after[20].inspect = 2;
+  expect(getSandboxPreparedEngineRegressions(before, after, 6, "warm")).toEqual([
+    { sample: 6, phase: "warm", request: 20, operation: "inspect", before: 1, after: 2 },
+  ]);
+  expect(getSandboxPreparedEngineRegressions([{}], [{ ps: 1 }], 0, "prepared")).toEqual([
+    { sample: 0, phase: "prepared", request: 0, operation: "ps", before: 0, after: 1 },
+  ]);
+});
 
 it("retries transient startup probes and reports a terminal child exit", async () => {
   for (const readyAfterExit of [false, true]) {
