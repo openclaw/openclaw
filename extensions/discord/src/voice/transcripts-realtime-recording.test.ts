@@ -220,6 +220,35 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("does not attach a later batch to an already received response", async () => {
+    const f = await fixture("bidi");
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockResolvedValueOnce(unavailable).mockImplementationOnce(async () => {
+      await batch.promise;
+      return unavailable;
+    });
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
+    provider.onTranscript?.("assistant", "First answer.", true);
+    const previous = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    try {
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+      await receiving;
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      provider.onTranscript?.("user", "Next?", true);
+      await vi.waitFor(() => expect(texts()).toEqual(["First answer."]));
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() => expect(texts()).toEqual(["First answer.", "Next?"]));
+  });
+
   it("discards an old connection's delayed answer after new capture audio", async () => {
     const f = await fixture("bidi");
     await startTranscripts(f.manager, f.sink);

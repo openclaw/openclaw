@@ -666,6 +666,8 @@ export class DiscordRealtimeSpeakerSession {
 
   private recordAssistantFinal(text: string): void {
     const input = this.responseStartedAt === undefined ? this.latestInput : this.responseInput;
+    const throughInput = this.latestInput;
+    const acceptedWrite = input?.participantWrite;
     const capture = this.recordingOrigin;
     const trimmed = text.trim();
     if (this.assistantIsClosed || !this.outputEnabled || !trimmed || !capture?.isCurrent()) {
@@ -701,8 +703,10 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      if (input?.participantWrite) {
-        await input.participantWrite;
+      // A final covering a later batch cannot be a prerequisite for this reply.
+      const write = throughInput === this.latestInput ? input?.participantWrite : acceptedWrite;
+      if (write) {
+        await write;
       }
       if (capture.isCurrent()) {
         await publishRecordingUtterance(
