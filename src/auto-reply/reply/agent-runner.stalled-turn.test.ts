@@ -268,6 +268,29 @@ describe("runReplyAgent stalled turn continuation", () => {
     closeOpenClawAgentDatabasesForTest();
   });
 
+  it("keeps the failed-run notice when settlement throws after a delivered reply", async () => {
+    executeAgentTurnMock.mockImplementationOnce(
+      async ({
+        replyOperation,
+        opts,
+      }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+        replyOperation?.markSourceReplyDelivered();
+        opts?.onAgentRunTerminalOutcome?.("failed");
+        throw new Error("settlement failed");
+      },
+    );
+    const { operation, run } = await createStalledRun();
+    try {
+      await expect(run).resolves.toMatchObject({
+        isError: true,
+        text: "OpenClaw couldn’t finish this reply.",
+      });
+      expect(operation.sourceReplyDelivered).toBe(true);
+    } finally {
+      operation.complete();
+    }
+  });
+
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const bridgeStarted = createTestCheckpoint();

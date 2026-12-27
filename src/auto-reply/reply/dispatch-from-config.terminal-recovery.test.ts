@@ -285,10 +285,8 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     await waitForDiagnosticEventsDrained();
     expect(warningEvents).toHaveLength(1);
     expect(JSON.stringify(warningEvents)).not.toContain("preserved-after-redaction");
-    expect(JSON.parse(warning)["1"]).toMatchObject({
-      runId,
-      error: { message: expect.stringContaining("preserved-after-redaction") },
-    });
+    expect(JSON.parse(warning)["1"]).toMatchObject({ runId, errorCategory: "Error" });
+    expect(warning.includes("preserved-after-redaction")).toBe(detail);
     expect(warning).not.toContain(secret);
     expect(warning).not.toContain("x".repeat(64));
   });
@@ -356,24 +354,30 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       if (fails) {
         const warning = expectDefined(warnings[0], "reply resolver warning");
         expect(warning).toContain('"failureKind":"timeout"');
-        expect(warning).toContain("settlement timed out");
+        expect(warning).not.toContain("settlement timed out");
         expect(JSON.parse(warning)["1"]).not.toHaveProperty("runId");
       }
     },
   );
 
-  it.each(["automatic", "message_tool_only"] as const)(
-    "logs a post-run failure without a second notice after a source reply (%s)",
-    async (mode) => {
+  it.each([
+    { mode: "automatic", runFailed: false },
+    { mode: "message_tool_only", runFailed: false },
+    { mode: "automatic", runFailed: true },
+  ] as const)(
+    "settles an error after a source reply ($mode, run failed=$runFailed)",
+    async ({ mode, runFailed }) => {
       const secret = "sk-ant-abcdefghijklmnopqrstuvwxyz";
       const params = createVisibleDispatchParams(
         async (sessionCtx, options) => {
           const replyOperation = expectDefined(options?.replyOperation, "reply operation");
           replyOperation.markSourceReplyDelivered();
-          if (mode === "message_tool_only") {
-            await options?.onObservedReplyDelivery?.();
+          options?.onAgentRunTerminalOutcome?.("failed");
+          if (runFailed) {
+            replyOperation.fail("run_failed", new Error("provider failed"));
           }
           return handleReplyAgentRunError(new Error(`post-run failure: ${secret}`), {
+            onObservedReplyDelivery: options?.onObservedReplyDelivery,
             replyOperation,
             sessionCtx,
             userTurnAccepted: true,
@@ -386,12 +390,11 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         { replyOptions: { sourceReplyDeliveryMode: mode } },
       );
       const result = await dispatchReplyFromConfig(params);
-      expect.soft(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect.soft(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(runFailed ? 1 : 0);
       expect.soft(readAgentRunTerminalOutcome(result)).toBe("failed");
       const warnings = await resolverWarnings();
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("post-run failure:");
-      expect(warnings[0]).not.toContain(secret);
+      expect(warnings).toHaveLength(runFailed ? 0 : 1);
+      expect(warnings.join("\n")).not.toContain("post-run failure:");
     },
   );
 

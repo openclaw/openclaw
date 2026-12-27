@@ -1,5 +1,3 @@
-import { formatErrorMessage as formatErrorWithRedactor } from "@openclaw/normalization-core/error-coercion";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
@@ -9,16 +7,8 @@ import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { logVerbose } from "../../globals.js";
-import {
-  diagnosticErrorCategory,
-  diagnosticErrorFailureKind,
-  diagnosticHttpStatusCode,
-} from "../../infra/diagnostic-error-metadata.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { isFileLogLevelEnabled } from "../../logging/logger.js";
-import { redactToolPayloadText } from "../../logging/redact.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
@@ -30,7 +20,10 @@ import {
   markReplyPayloadForSourceSuppressionDelivery,
   readAskUserQuestionId,
 } from "../reply-payload.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  buildTerminalAgentRunFailureReplyPayload,
+  reportReplyFailure,
+} from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import { createDispatchBlockReplyHandler } from "./dispatch-from-config.block-reply.js";
@@ -48,8 +41,6 @@ import { bindPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-cont
 import { waitForReplyDispatcherIdle } from "./reply-dispatcher.js";
 import { REPLY_OPERATION_RUN_STATE } from "./reply-operation-run-state.js";
 import { readReplySourceInput, readReplySourcePreparationRetry } from "./reply-source-binding.js";
-
-const log = createSubsystemLogger("auto-reply/dispatch");
 
 export async function executeDispatch(state: PrepareDispatchExecutionReadyState) {
   const {
@@ -552,20 +543,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     ) {
       throw error;
     }
-    const cause = truncateUtf16Safe(
-      formatErrorWithRedactor(error, { redact: redactToolPayloadText }),
-      2_048,
-    );
-    if (isFileLogLevelEnabled("debug")) {
-      replyResolverError = cause;
-    }
-    log.warn("reply resolver failed", {
+    replyResolverError = reportReplyFailure(error, {
       runId: params.replyOptions?.runId,
-      error: { message: cause },
       visibleReplyDelivered,
-      errorCategory: diagnosticErrorCategory(error),
-      failureKind: diagnosticErrorFailureKind(error),
-      httpStatus: diagnosticHttpStatusCode(error),
     });
     if (sourceReplyDelivered && !didDeliverVisiblePartialReply) {
       await state.markObservedReplyDelivery().catch((err: unknown) => {

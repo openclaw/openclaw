@@ -663,6 +663,8 @@ export async function runReplyAgent(
       const result = await handleReplyAgentRunError(error, {
         config: cfg,
         resolveVisibleReplyDelivery,
+        runId: turn.runId,
+        onObservedReplyDelivery: runOpts.onObservedReplyDelivery,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
         replyExpectation,
         replyOperation,

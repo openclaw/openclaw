@@ -86,6 +86,30 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "keeps an error after a delivered reply inside the resolver (run failed=%s)",
+  async (runFailed) => {
+    const replyOperation = createTestReplyOperation({
+      sessionKey: "agent:main:delivered-error",
+      sessionId: "delivered-error",
+    });
+    onTestFinished(() => replyOperation.complete());
+    replyOperation.markSourceReplyDelivered();
+    if (runFailed) {
+      replyOperation.fail("run_failed", new Error("provider failed"));
+    }
+    const reply = await runError(new Error("settlement failed"), {
+      replyOperation,
+      userTurnAccepted: true,
+    });
+    if (runFailed) {
+      expect(reply).toMatchObject({ isError: true });
+    } else {
+      expect(reply).toBeUndefined();
+    }
+  },
+);
+
 it.each([
   { name: "string message topic", messageThreadId: "99", threadId: "99" },
   { name: "session identity fallback", threadId: "12345:99" },

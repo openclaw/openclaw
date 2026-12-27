@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { formatErrorMessage as formatErrorWithRedactor } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
@@ -62,12 +63,20 @@ import {
 } from "../../agents/reply-completion.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  diagnosticErrorCategory,
+  diagnosticErrorFailureKind,
+  diagnosticHttpStatusCode,
+} from "../../infra/diagnostic-error-metadata.js";
+import {
   collectErrorGraphCandidates,
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { isFileLogLevelEnabled } from "../../logging/logger.js";
+import { redactToolPayloadText } from "../../logging/redact.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -550,6 +559,25 @@ export function resolveAgentRunFailure(params: {
   return source?.kind === "internal_system" && source.sourceTool === "session_state"
     ? { text: "", suppressErrorNotice: true }
     : { text: "" };
+}
+
+const log = createSubsystemLogger("auto-reply/dispatch");
+
+export function reportReplyFailure(
+  error: unknown,
+  params: { runId?: string; visibleReplyDelivered: boolean },
+): string | undefined {
+  const cause = isFileLogLevelEnabled("debug")
+    ? truncateUtf16Safe(formatErrorWithRedactor(error, { redact: redactToolPayloadText }), 2_048)
+    : undefined;
+  log.warn("reply resolver failed", {
+    ...params,
+    ...(cause ? { error: { message: cause } } : {}),
+    errorCategory: diagnosticErrorCategory(error),
+    failureKind: diagnosticErrorFailureKind(error),
+    httpStatus: diagnosticHttpStatusCode(error),
+  });
+  return cause;
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {

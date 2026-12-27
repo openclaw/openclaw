@@ -48,6 +48,7 @@ import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
+  reportReplyFailure,
 } from "./agent-runner-failure-reply.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
@@ -340,6 +341,8 @@ export async function handleReplyAgentRunError(
   context: {
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     replyExpectation: ReplyExpectation;
+    runId?: string;
+    onObservedReplyDelivery?: () => Promise<void> | void;
     userTurnAccepted?: boolean;
     replyOperation: ReplyOperation;
     resolvedVerboseLevel: VerboseLevel;
@@ -387,11 +390,14 @@ export async function handleReplyAgentRunError(
     return returnWithQueuedFollowupDrain(knownFailurePayload);
   }
   const visibleReplyDelivered = await resolveVisibleReplyDelivery();
-  if (
-    (visibleReplyDelivered || (context.userTurnAccepted && !replyOperation.sourceReplyDelivered)) &&
-    !replyOperation.abortSignal.aborted
-  ) {
+  if ((visibleReplyDelivered || context.userTurnAccepted) && !replyOperation.abortSignal.aborted) {
+    const runFailed = replyOperation.result?.kind === "failed";
     replyOperation.fail("run_failed", error);
+    if (replyOperation.sourceReplyDelivered && !visibleReplyDelivered && !runFailed) {
+      reportReplyFailure(error, { runId: context.runId, visibleReplyDelivered: true });
+      await context.onObservedReplyDelivery?.();
+      return returnWithQueuedFollowupDrain(undefined);
+    }
     return returnWithQueuedFollowupDrain(
       buildTerminalAgentRunFailureReplyPayload({ replyExpectation, visibleReplyDelivered }),
     );

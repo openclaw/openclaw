@@ -143,14 +143,12 @@ export async function executePreparedReplyAgentRun(
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
-  const executionOpts = onAgentRunTerminalOutcome
-    ? {
-        ...context.opts,
-        onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
-          terminalOutcome = combineAgentRunTerminalOutcomes(terminalOutcome, outcome);
-        },
-      }
-    : context.opts;
+  const executionOpts = {
+    ...context.opts,
+    onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
+      terminalOutcome = combineAgentRunTerminalOutcomes(terminalOutcome, outcome);
+    },
+  };
   const activitySummaryCompletion =
     context.sessionKey && context.storePath
       ? getGatewayContextResolver(
@@ -170,7 +168,9 @@ export async function executePreparedReplyAgentRun(
       executionOpts,
     );
   } catch (error) {
-    if (terminalOutcome === "completed") {
+    if (terminalOutcome === "failed") {
+      context.replyOperation.fail("run_failed", error);
+    } else if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
     }
     throw error;
