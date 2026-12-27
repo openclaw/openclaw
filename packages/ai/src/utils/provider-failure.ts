@@ -186,35 +186,38 @@ export function retryDetailKeys(response: boolean) {
 // Quota text and retry delays must agree about where that response begins.
 function diagnosticBody(text: string, hasHttpStatus: boolean) {
   const message = hasHttpStatus ? text.replace(RETRY_REASON_PREFIX_RE, "") : text;
-  return message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
+  const plain = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
+  const body = plain.replace(
+    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*/i,
+    "",
+  );
+  if (body === plain || !/^(?:event:|data:|id:|retry:|:)/.test(body)) {
+    return body;
+  }
+  // Interactions can include keepalives around a single SSE error.
+  // Skip metadata but never combine data from separate events.
+  const data: string[] = [];
+  let closed = false;
+  for (const line of body.split(/\r\n|\r|\n/)) {
+    if (!line) {
+      closed ||= data.length > 0;
+    } else if (line.startsWith("data:")) {
+      if (closed) {
+        return "";
+      }
+      data.push(line.slice(5));
+    } else if (!/^(?:id:|retry:|:|event:[ \t]*error[ \t]*$)/.test(line)) {
+      return "";
+    }
+  }
+  return data.join("\n").trim();
 }
 
 // SDKs can serialize an array of errors. Only retry diagnostics use the
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
   const status = extractErrorHttpStatus(text, "rejection");
-  // Interactions reports a failed HTTP response as a message, sometimes
-  // carrying an SSE error frame. Unwrap the transport prefix only. An
-  // arbitrary JSON fragment in a rejected value cannot supply a delay.
-  const message = diagnosticBody(status?.rest ?? text, Boolean(status));
-  let body = message.replace(
-    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*/i,
-    "",
-  );
-  if (body !== message && /^(?:event:|data:|id:|retry:|:)/.test(body)) {
-    // As in the Interactions stream, consecutive data lines form one
-    // event. Ignore stream IDs and reconnect metadata. A blank line or a
-    // different event type must still stop us from combining diagnostics.
-    const lines = body.split(/\r\n|\r|\n/);
-    if (lines.some((line) => !/^(?:data:|id:|retry:|:|event:[ \t]*error[ \t]*$)/.test(line))) {
-      return undefined;
-    }
-    body = lines
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5))
-      .join("\n")
-      .trim();
-  }
+  const body = diagnosticBody(status?.rest ?? text, Boolean(status));
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;

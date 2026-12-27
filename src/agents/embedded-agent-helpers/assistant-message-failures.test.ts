@@ -123,6 +123,30 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     expect(signalFor(error).retryAfterMs).toBe(6_000);
   });
 
+  it.each([
+    [
+      { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }] },
+      12_000,
+    ],
+    [{ message: "Please retry after 6 seconds." }, 6_000],
+    [{ message: "Too many requests" }, undefined],
+  ] as const)("ignores a stale wait in a streamed API error (%j)", (current, expected) => {
+    const attempts = [{ message: "Retry in 75 seconds." }, { status: 429, ...current }];
+    const data = JSON.stringify({ error: { code: 429, message: "Too many requests", attempts } });
+    const text = "Google Interactions API error HTTP 429: : ping\n\nevent: error\ndata: " + data;
+    const error = Object.assign(new Error(text), { status: 429 });
+    expect(resolveRetryAfterMs(text, Date.now(), error)).toBe(expected);
+    expect(signal(message({ errorMessage: text })).retryAfterMs).toBe(expected);
+
+    // The host redacts a raw event before storing its message. Only a typed
+    // service minimum travels separately and survives without the prose.
+    const projection = projectProviderError(error);
+    const minimum = "details" in current ? expected : undefined;
+    expect(projection.retryAfterMs).toBe(minimum);
+    expect(projection.errorMessage).not.toContain("75 seconds.");
+    expect(signal(message(projection)).retryAfterMs).toBe(minimum);
+  });
+
   it("keeps Gemini RetryInfo that body truncation would cut off, in any key order", () => {
     const body = JSON.stringify({
       error: {

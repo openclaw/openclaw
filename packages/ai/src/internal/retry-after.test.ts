@@ -171,6 +171,8 @@ describe("provider error retry authority", () => {
     expect(googleDelay(frame + "event: error" + newline + "data: " + split)).toBe(75);
     const metadata = ["id: 42", "retry: 100", "event: error", "data: " + split].join(newline);
     expect(googleDelay(frame + metadata)).toBe(75);
+    const keepalive = [": ping", "", metadata, "", ": pong"].join(newline);
+    expect(googleDelay(frame + keepalive)).toBe(75);
     expect(googleDelay(frame + metadata.replace("event: error", "event: update"))).toBeUndefined();
     expect(googleDelay(frame + "event: update" + newline + "data: " + data)).toBeUndefined();
     expect(googleDelay(frame + "data: {}" + newline + newline + "data: " + data)).toBeUndefined();
