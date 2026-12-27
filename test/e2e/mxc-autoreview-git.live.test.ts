@@ -32,7 +32,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
       throw new Error("Expected the live MXC sandbox");
     }
     resources.defer(() => sandbox[Symbol.dispose]?.());
-    const { git } = await seedGitWorkspace(sandbox.workspaceDir);
+    const { git } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
     const prefix = path.resolve((await git("--exec-path")).stdout.trim(), "..", "..");
     const native = path.join(prefix, "bin", "git.exe");
     const version = (await promisify(execFile)(native, ["--version"])).stdout.trim();
@@ -61,7 +61,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
     }
     console.info(version, rows.join(", "));
     const cases = rows.map((row) => row.split(" ")[0]);
-    expect(cases.filter((tag) => tag !== "inherited-plain-cwd")).toEqual([
+    expect(cases.filter((tag) => !tag?.endsWith("-plain-cwd"))).toEqual([
       "inherited",
       "nul-nul",
       "file-nul",

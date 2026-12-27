@@ -8,6 +8,7 @@ import mxc from "../../extensions/mxc/index.js";
 import { acquireOwner } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
 import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 export const base =
   "function discount(total) {\n  // inclusive threshold\n  return total >= 100;\n}\n";
@@ -41,7 +42,10 @@ export function sandboxConfig(stateRoot: string) {
   } as const;
 }
 
-export async function seedGitWorkspace(cwd: string) {
+export async function seedGitWorkspace(cwd: string, stateRoot: string) {
+  const empty = path.join(stateRoot, "fixture-gitconfig");
+  await fs.writeFile(empty, "", { flag: "wx", mode: 0o600 });
+  const env = { ...createNestedGitEnv(), GIT_CONFIG_GLOBAL: empty };
   const git = (...args: string[]) =>
     promisify(execFile)(
       "git",
@@ -54,7 +58,7 @@ export async function seedGitWorkspace(cwd: string) {
         "commit.gpgSign=false",
         ...args,
       ],
-      { cwd },
+      { cwd, env },
     );
   await git("init", "--template=", "-b", "main");
   await fs.mkdir(path.join(cwd, ".git", "info"), { recursive: true });

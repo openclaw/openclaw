@@ -178,7 +178,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       skillsSnapshot: snapshot,
     });
     const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
-    const { git, source } = await seedGitWorkspace(sandbox.workspaceDir);
+    const { git, source } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
 
     async function diagnoseGitStartup() {
       const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;

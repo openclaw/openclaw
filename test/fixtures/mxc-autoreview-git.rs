@@ -105,19 +105,16 @@ fn run() -> io::Result<()> {
         .map(PathBuf::from)
         .or_else(env::home_dir)
         .filter(|p| external(p, &root));
-    if !report(Command::new(&git).current_dir(&root), "inherited")? {
+    let canonical_ok = report(Command::new(&git).current_dir(&root), "inherited")?;
+    if !canonical_ok {
         report(Command::new(&git).current_dir(&cwd), "inherited-plain-cwd")?;
     }
 
     let nul = Path::new("NUL");
-    for (case, global, grafts) in [
-        ("nul-nul", nul, nul),
-        ("file-nul", empty.as_path(), nul),
-        ("nul-file", nul, empty.as_path()),
-        ("file-file", empty.as_path(), empty.as_path()),
-    ] {
+    let hardened = |dir: &Path, global: &Path, grafts: &Path| {
         let mut command = Command::new(&git);
-        command.current_dir(&root).env_clear().env("PATH", &path);
+        command.current_dir(dir).env_clear().env("PATH", &path);
+
         for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR"] {
             if let Some(value) = env::var_os(key) {
                 command.env(key, value);
@@ -135,7 +132,18 @@ fn run() -> io::Result<()> {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_ALLOW_PROTOCOL", "")
             .env("LC_ALL", "C");
-        report(&mut command, case)?;
+        command
+    };
+    for (case, global, grafts) in [
+        ("nul-nul", nul, nul),
+        ("file-nul", empty.as_path(), nul),
+        ("nul-file", nul, empty.as_path()),
+        ("file-file", empty.as_path(), empty.as_path()),
+    ] {
+        report(&mut hardened(&root, global, grafts), case)?;
+    }
+    if !canonical_ok {
+        report(&mut hardened(&cwd, nul, nul), "nul-nul-plain-cwd")?;
     }
     Ok(())
 }
