@@ -534,6 +534,24 @@ it("omits workspace shadow paths from mirror copy sources and listings", async (
   ).rejects.toThrow("boundary checks failed");
 });
 
+it("removes host entries that block workspace shadow ancestors", async () => {
+  await seedLocal(".openclaw", "blocking-host-file");
+  await seedLocal("visible.txt", "visible");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: "visible.txt", isDirectory: false, isFile: true }]);
+  await expect(bridge.statCopySource({ filePath: "/sandbox/.openclaw" })).resolves.toBeNull();
+  await expect(
+    bridge.readFile({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).rejects.toThrow("boundary checks failed");
+});
+
 it("rejects unpublished mirror copy sources", async () => {
   await seedLocal(".git/config", "secret");
   await seedLocal("hooks/post-checkout", "secret");

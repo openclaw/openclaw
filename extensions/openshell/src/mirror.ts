@@ -58,6 +58,30 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
     : undefined;
 }
 
+async function mirrorRemovedShadowPrefixes(
+  hostRoot: string,
+  shadowPaths: readonly string[],
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const shadow of shadowPaths) {
+    const parts = shadow.split("/").filter(Boolean);
+    let cursor = hostRoot;
+    for (const [index, part] of parts.entries()) {
+      const next = path.join(cursor, part);
+      const stats = await lstatIfExists(next, "ENOENT");
+      if (!stats) {
+        break;
+      }
+      if (index === parts.length - 1 || stats.isSymbolicLink() || !stats.isDirectory()) {
+        removed.push(parts.slice(0, index + 1).join("/"));
+        break;
+      }
+      cursor = next;
+    }
+  }
+  return removed;
+}
+
 export async function isMirrorPublishedPath(params: {
   hostRoot: string;
   hostPath: string;
@@ -68,10 +92,12 @@ export async function isMirrorPublishedPath(params: {
     return false;
   }
   const relativePosix = relative.split(path.sep).join("/");
+  const removedShadowPrefixes = params.shadowPaths
+    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+    : [];
   if (
-    params.shadowPaths?.some(
-      (shadow) =>
-        relativePosix === shadow || (shadow !== "" && relativePosix.startsWith(`${shadow}/`)),
+    removedShadowPrefixes.some(
+      (prefix) => relativePosix === prefix || relativePosix.startsWith(`${prefix}/`),
     )
   ) {
     return false;
@@ -133,6 +159,9 @@ export async function listMirrorAdmittedDirectory(params: {
   const isExcluded = createExcludeMatcher(params.hostRoot, params.relativeDir, excludeDirs);
   const entries: MirrorAdmittedDirectoryEntry[] = [];
   const relativeDirPosix = params.relativeDir === "." ? "" : params.relativeDir;
+  const removedShadowPrefixes = params.shadowPaths
+    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+    : [];
   if (!params.hostDirectoryMissing) {
     for (const name of (await fs.readdir(params.directoryPath)).toSorted()) {
       if (await isExcluded(name)) {
@@ -140,10 +169,8 @@ export async function listMirrorAdmittedDirectory(params: {
       }
       const childRelativePosix = relativeDirPosix ? `${relativeDirPosix}/${name}` : name;
       if (
-        params.shadowPaths?.some(
-          (shadow) =>
-            childRelativePosix === shadow ||
-            (shadow !== "" && childRelativePosix.startsWith(`${shadow}/`)),
+        removedShadowPrefixes.some(
+          (prefix) => childRelativePosix === prefix || childRelativePosix.startsWith(`${prefix}/`),
         )
       ) {
         continue;
