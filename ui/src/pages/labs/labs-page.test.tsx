@@ -211,7 +211,7 @@ describe("LabsPage", () => {
   });
 
   it.each([
-    [new Error("Unknown method"), "Check that ONNX"],
+    [new Error("Unknown method"), "Install, update or enable ONNX"],
     [
       new GatewayProtocolRequestTimeoutError({
         method: "onnx.embeddings.status",
@@ -230,6 +230,11 @@ describe("LabsPage", () => {
       const { page, runtimeConfig } = await mountPage({}, request);
       changeToggle(labToggle(page, "Local embeddings"), true);
       await waitForSolid(() => expect(page.textContent).toContain(message));
+      if (!(error instanceof GatewayProtocolRequestTimeoutError)) {
+        expect(page.querySelector('[role="alert"] a')?.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/plugins/onnx#local-embeddings",
+        );
+      }
       expect(runtimeConfig.patch).not.toHaveBeenCalled();
     },
   );
@@ -256,6 +261,10 @@ describe("LabsPage", () => {
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+      runtimeConfig.state.configSnapshot = { hash: "off", sourceConfig: {} };
+      runtimeConfig.state.configNeedsApply = true;
+      runtimeConfig.notify();
+      await waitForSolid(() => expect(page.textContent).toContain("to turn off Local embeddings"));
     } finally {
       vi.useRealTimers();
     }

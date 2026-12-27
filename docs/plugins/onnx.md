@@ -18,7 +18,9 @@ examples, and provider-neutral plugin API.
 
 Turn on **Settings → Labs → Local embeddings** to prepare a model for comparing text by meaning. OpenClaw installs or enables ONNX and downloads [hs-embed-1](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) on the computer running OpenClaw. The model and tokenizer need about 187 MB in addition to the plugin.
 
-**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The check runs in a separate process that exits as soon as it finishes. It briefly uses extra memory alongside any decision models you have loaded. Turning the switch off stops preparation and keeps downloaded files for reuse. The plugin stays available for decision models.
+**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The check runs in a separate process that exits as soon as it finishes. It briefly uses extra memory alongside any decision models you have loaded. Turning the switch off stops preparation when the change takes effect. If automatic reload is off, select **Apply changes** or restart OpenClaw to start or stop preparation. Downloaded files stay available for reuse. The plugin stays available for decision models.
+
+If ONNX is missing or disabled, install or enable it in **Plugins**. If an older ONNX plugin only supports classifiers, stop the Gateway, run `openclaw plugins update onnx` for a managed install, then start the Gateway again. For a linked plugin, update its source instead. Once the matching plugin is active, retry **Local embeddings** in Labs.
 
 If preparation fails, check disk space, access to Hugging Face and the [ONNX requirements](#setup). Turn the switch off and on again to retry.
 

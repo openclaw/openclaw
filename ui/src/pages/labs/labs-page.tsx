@@ -28,7 +28,6 @@ import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
 import { isRetryableGatewayReadError } from "../../lib/gateway-errors.ts";
 import {
   loadPluginCatalog,
@@ -47,6 +46,12 @@ import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs
 
 registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
+
+class EmbeddingSetupError extends Error {
+  constructor(readonly reason: "unavailable" | "retry" | "restart") {
+    super(reason);
+  }
+}
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
   const method = "onnx.embeddings.status";
@@ -189,10 +194,10 @@ export function LabsPage() {
               return;
             }
             if (result.restartRequired) {
-              throw new UserFacingError(t("labsPage.localEmbeddings.restart"));
+              throw new EmbeddingSetupError("restart");
             }
             if (refreshError || !result.plugin.enabled) {
-              throw new UserFacingError(t("labsPage.localEmbeddings.unavailable"));
+              throw new EmbeddingSetupError("unavailable");
             }
           }
           const status = await readEmbeddingStatus(client);
@@ -200,10 +205,10 @@ export function LabsPage() {
             return;
           }
           if (status === undefined) {
-            throw new UserFacingError(t("labsPage.localEmbeddings.retry"));
+            throw new EmbeddingSetupError("retry");
           }
           if (status === null) {
-            throw new UserFacingError(t("labsPage.localEmbeddings.unavailable"));
+            throw new EmbeddingSetupError("unavailable");
           }
         }
         let reported = false;
@@ -269,13 +274,19 @@ export function LabsPage() {
   }
   const epoch = createMemo(() => page.epoch);
   const generation = createMemo(() => page.snapshot?.pluginCapabilities?.generation);
-  function EmbeddingStatus() {
-    const [serviceState, setServiceState] = createSignal<string | undefined>("preparing");
+  const needsApply = createMemo(() => {
+    const { configNeedsApply, configApplyPromptHeld } = config.read().state;
+    return configNeedsApply && !configApplyPromptHeld;
+  });
+  function EmbeddingStatus(props: { enabled: boolean }) {
+    const [serviceState, setServiceState] = createSignal<string>();
     const status = createMemo(() => {
       const state = serviceState();
-      if (state === "off") {
-        const { configNeedsApply, configApplyPromptHeld } = config.read().state;
-        return configNeedsApply && !configApplyPromptHeld ? "apply" : "preparing";
+      if (!props.enabled) {
+        return state && state !== "off" && state !== "unavailable" ? "applyOff" : "description";
+      }
+      if (!state || state === "off") {
+        return state === "off" && needsApply() ? "apply" : "preparing";
       }
       return state === "ready" ||
         state === "failed" ||
@@ -294,54 +305,68 @@ export function LabsPage() {
       pending = true;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
-      if (page.isCurrent(scope) && response !== undefined) {
-        setServiceState(response?.state);
+      if (page.isCurrent(scope) && (response !== undefined || !props.enabled)) {
+        setServiceState(response?.state ?? "unavailable");
       }
     }
     useVisiblePoll(1_000, () => void refresh(), {
       enabled: () =>
         page.connected &&
-        status() === "preparing" &&
+        (serviceState() === undefined || status() === "preparing") &&
         currentPending()?.featureId !== "localEmbeddings",
       immediate: true,
     });
     return (
       <span role="status">
-        {t(`labsPage.localEmbeddings.${status()}`)}
-        {status() === "damaged" || status() === "runtime" ? (
+        <EmbeddingMessage state={status()} />
+      </span>
+    );
+  }
+  function EmbeddingMessage(props: { state: string }) {
+    return (
+      <>
+        {t(`labsPage.localEmbeddings.${props.state}`)}
+        {props.state === "damaged" || props.state === "runtime" || props.state === "unavailable" ? (
           <>
             {" "}
             <LearnMoreLink
               url={
-                status() === "runtime"
+                props.state === "runtime"
                   ? "https://docs.openclaw.ai/plugins/onnx#setup"
                   : "https://docs.openclaw.ai/plugins/onnx#local-embeddings"
               }
             />
           </>
         ) : null}
-      </span>
+      </>
     );
   }
   function FeatureRow(props: { feature: LabFeature }) {
     const featureState = () => resolveLabFeatureState(editableConfig(), props.feature);
-    const embeddingsEnabled = createMemo(
-      () => props.feature.id === "localEmbeddings" && featureState().enabled,
-    );
-    const embeddingStatus = createMemo(() => {
-      if (!embeddingsEnabled()) {
-        return null;
-      }
-      epoch();
-      generation();
-      return <EmbeddingStatus />;
-    });
     const checked = () => {
       const current = currentPending();
       return current?.featureId === props.feature.id && typeof current.value === "boolean"
         ? current.value
         : featureState().enabled;
     };
+    const embeddingMode = createMemo(() => {
+      if (props.feature.id !== "localEmbeddings") {
+        return null;
+      }
+      if (checked() !== featureState().enabled) {
+        return checked() ? "saving" : null;
+      }
+      return checked() ? "enabled" : needsApply() ? "disabling" : null;
+    });
+    const embeddingStatus = createMemo(() => {
+      const mode = embeddingMode();
+      if (!mode || mode === "saving") {
+        return mode ? t("labsPage.localEmbeddings.preparing") : null;
+      }
+      epoch();
+      generation();
+      return <EmbeddingStatus enabled={mode === "enabled"} />;
+    });
     return (
       <>
         {props.feature.id === "decisionAssistance" && !decisionPreferenceKnown() ? (
@@ -401,9 +426,7 @@ export function LabsPage() {
             onChange={(enabled) => setFeatureEnabled(props.feature, enabled)}
             description={
               <>
-                {props.feature.id === "localEmbeddings" && checked()
-                  ? (embeddingStatus() ?? t("labsPage.localEmbeddings.preparing"))
-                  : props.feature.description()}
+                {embeddingStatus() ?? props.feature.description()}
                 {props.feature.id === "decisionAssistance" && featureState().enabled ? (
                   <>
                     <br />
@@ -434,7 +457,11 @@ export function LabsPage() {
     );
   }
   function saveFailure(error: unknown) {
-    return error instanceof UserFacingError ? error.message : <ErrorDetails error={error} />;
+    return error instanceof EmbeddingSetupError ? (
+      <EmbeddingMessage state={error.reason} />
+    ) : (
+      <ErrorDetails error={error} />
+    );
   }
   function SaveOutcome() {
     const complete = createMemo(() => receipt().completion.then(() => true));

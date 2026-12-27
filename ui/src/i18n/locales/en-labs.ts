@@ -18,11 +18,12 @@ const enLabs = {
     },
     localEmbeddings: {
       title: "Local embeddings",
-      unavailable: "Check that ONNX is installed, up to date and enabled in Plugins.",
+      unavailable: "Install, update or enable ONNX, then try again.",
       description:
         "Install the ONNX plugin and download a 187 MB model on the computer running OpenClaw.",
       preparing: "Preparing the model…",
       apply: "Select “Apply changes” or restart OpenClaw to start preparing the model.",
+      applyOff: "Select “Apply changes” or restart OpenClaw to turn off Local embeddings.",
       retry: "Couldn’t check ONNX. Try turning on Local embeddings again.",
       runtime: "ONNX couldn’t start. Check the installation requirements.",
       ready: "Model ready.",
