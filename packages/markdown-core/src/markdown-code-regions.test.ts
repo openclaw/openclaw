@@ -17,6 +17,27 @@ describe("range-only Markdown ownership", () => {
     ).toEqual(["`shown`", "`linked`"]);
   });
 
+  it("can include resolved image description code without changing the default", () => {
+    const text = "`shown` ![`alt`](/image) [`linked`](/link) ![`ref`][id]\n\n[id]: /image";
+    const options = { includeImageDescriptionCode: true };
+    expect(
+      findMarkdownCodeRegions(text, options).map(({ start, end }) => text.slice(start, end)),
+    ).toEqual(["`shown`", "`alt`", "`linked`", "`ref`"]);
+    expect(findMarkdownCodeRegions(text).map(({ start, end }) => text.slice(start, end))).toEqual([
+      "`shown`",
+      "`linked`",
+    ]);
+  });
+
+  it("can include link resource regions without changing the default", () => {
+    const text = '[a]($x) <https://example.test/$y>\n\n[id]: /i "$z"';
+    const options = { includeLinkResourceRegions: true };
+    expect(
+      findMarkdownCodeRegions(text, options).map(({ start, end }) => text.slice(start, end)),
+    ).toEqual(["($x)", "<https://example.test/$y>", '[id]: /i "$z"']);
+    expect(findMarkdownCodeRegions(text)).toEqual([]);
+  });
+
   it("can prevent a backtick from opening inline code without preventing a close", () => {
     const text = "a`b\r\nUse `example\r\nc`d";
     const options = { ignoreInlineCode: (start: number) => start === text.indexOf("`") };

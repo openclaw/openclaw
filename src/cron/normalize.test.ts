@@ -9,6 +9,7 @@ import {
   normalizeCronJobPatch,
 } from "./normalize.js";
 import { mergeCronPayload } from "./service/payload-merge.js";
+import { stampSkillReferenceSemantics } from "./skill-reference-semantics.js";
 import type { CronPayload } from "./types.js";
 
 type UnknownRecord = Record<string, unknown>;
@@ -499,4 +500,30 @@ it.each(payloads)("omits a cleared timeout when replacing the payload with $kind
     throw new Error("expected normalized payload patch");
   }
   expect(mergeCronPayload({ kind: "systemEvent", text: "before" }, patch.payload)).toEqual(payload);
+});
+
+it("authored create/patch cannot carry the skill semantics marker; stored load keeps it", () => {
+  const authored = { ...AGENT_JOB, skillReferenceSemantics: stampSkillReferenceSemantics("hello") };
+  expect(normalizeCronJobCreate(authored)).not.toHaveProperty("skillReferenceSemantics");
+  expect(
+    normalizeCronJobPatch({ skillReferenceSemantics: stampSkillReferenceSemantics("hello") }),
+  ).not.toHaveProperty("skillReferenceSemantics");
+  expect(normalizeCronJobInput(authored, { applyDefaults: true })).toMatchObject({
+    skillReferenceSemantics: stampSkillReferenceSemantics("hello"),
+  });
+});
+
+it("stored load drops a marker bound to a different message", () => {
+  const stale = {
+    ...AGENT_JOB,
+    payload: { kind: "agentTurn", message: "replaced on an older Gateway" },
+    skillReferenceSemantics: stampSkillReferenceSemantics("hello"),
+  };
+  expect(normalizeCronJobInput(stale, { applyDefaults: true })).not.toHaveProperty(
+    "skillReferenceSemantics",
+  );
+  const legacy = { ...AGENT_JOB, skillReferenceSemantics: "explicit-v1" };
+  expect(normalizeCronJobInput(legacy, { applyDefaults: true })).not.toHaveProperty(
+    "skillReferenceSemantics",
+  );
 });

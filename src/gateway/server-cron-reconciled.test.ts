@@ -51,7 +51,9 @@ describe("gateway cron reconciliation lifecycle", () => {
       config,
       abortSignal: expect.objectContaining({ aborted: false }),
     });
-    expect(ctx?.getCron?.()).toBe(cron);
+    const capturedHandle = ctx?.getCron?.();
+    expect(capturedHandle).toBeDefined();
+    expect(ctx?.getCron?.()).toBe(capturedHandle);
     expect(ctx?.abortSignal).toBeInstanceOf(AbortSignal);
   });
 

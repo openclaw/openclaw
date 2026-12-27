@@ -102,6 +102,7 @@ export type ExecuteJobCoreOptions = {
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
   assertRunCurrent?: () => Promise<void>;
   streamBatch?: string;
+  savedMessage?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
 };

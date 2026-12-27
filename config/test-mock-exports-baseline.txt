@@ -1005,7 +1005,6 @@
 ["src/agents/agent-command.live-model-switch.test.ts","../sessions/model-overrides.js","325cd6b2bb3d6c27d4db3552b8d65192565cea25e9e8cf932baa56cb3426667c",1]
 ["src/agents/agent-command.live-model-switch.test.ts","../sessions/send-policy.js","6815454b431cf7e8e0ff1427a6816803368dc803e6f581cc869ef8670f1baf6c",1]
 ["src/agents/agent-command.live-model-switch.test.ts","../skills/discovery/agent-filter.js","a4974b4850e21bb2f1f3548cb723f3cfb17de3cedc733240d96fa1f1d5a2bb52",1]
-["src/agents/agent-command.live-model-switch.test.ts","../skills/discovery/chat-commands.runtime.js","fde3ccad59af2a6258e79cd1cab7c91799e929416c9bba1bff7bfc4cf997c960",1]
 ["src/agents/agent-command.live-model-switch.test.ts","../skills/runtime/remote.js","43528989ad79513593ae8b9989c55d6e14ae3d50fa1178c2db41083c1386f88b",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./agent-runtime-config.js","1acaa426a1983e51bdbd595d3567f4701533fab96b73dbd7fcbd8338ab43d7cf",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./auth-profiles/session-override.js","b0366bd14cdb95f0b6e423bde52d936132f2921b21c4a14252585d9bd6d55e27",1]

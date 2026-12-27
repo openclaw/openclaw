@@ -73,8 +73,8 @@ vi.mock("../infra/agent-events.js", () => agentEventMocks);
 vi.mock("../skills/discovery/chat-commands.runtime.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../skills/discovery/chat-commands.runtime.js")>();
-  skillExpansionMock.mockImplementation(actual.expandExplicitSkillReferences);
-  return { ...actual, expandExplicitSkillReferences: skillExpansionMock };
+  skillExpansionMock.mockImplementation(actual.expandExplicitSkillReferencesForAgent);
+  return { ...actual, expandExplicitSkillReferencesForAgent: skillExpansionMock };
 });
 vi.mock("../infra/agent-run-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/agent-run-registry.js")>();
@@ -508,7 +508,15 @@ it("rejects a disallowed skill reference before placing a configured ACP agent's
     const { initializeSession, runTurn, configuredAcpTarget } = await setupConfiguredAcpAgent();
     const error =
       'Skill "hidden" is not available for this agent. Update the skill allowlist or choose an allowed skill.';
-    skillExpansionMock.mockReturnValueOnce({ body: "use $hidden", error, skills: [] });
+    const { expandExplicitSkillReferences } =
+      await import("../skills/discovery/chat-commands.runtime.js");
+    skillExpansionMock.mockImplementationOnce(async ({ text }: { text: string }) =>
+      expandExplicitSkillReferences({
+        text,
+        skillCommands: [],
+        allSkillCommands: [{ name: "hidden", skillName: "hidden", description: "Hidden" }],
+      }),
+    );
 
     await expect(
       runCommand({ sessionKey: "agent:coder:main", message: "use $hidden", configuredAcpTarget }),

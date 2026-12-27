@@ -31,6 +31,7 @@ export type RunCronAgentTurnParams = {
   trigger?: "cron" | "event";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
+  savedMessage?: string;
   /** Deliver the reply without agent-attached media; only Gateway-managed media such as TTS audio is sent. */
   dropReplyMedia?: true;
   abortSignal?: AbortSignal;

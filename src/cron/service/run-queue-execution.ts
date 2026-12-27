@@ -202,6 +202,11 @@ export async function launchCronRun(
   if (manual && executionJob.state.restartRetryConsumed) {
     executionJob.state.restartRetryConsumed = true;
   }
+  const payloadReplaced = Boolean(options.event || options.onExit?.payload || options.payload);
+  const savedMessage =
+    payloadReplaced && entry.job.payload.kind === "agentTurn"
+      ? entry.job.payload.message
+      : undefined;
   executionJob.payload = options.event
     ? cronEventPayload(entry.job, options.event.input)
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??
@@ -286,6 +291,7 @@ export async function launchCronRun(
       migrationPending: entry.migrationPending,
       activeJobMarker,
       streamBatch: options.streamBatch,
+      savedMessage,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
       onConditionFired: (wait) =>

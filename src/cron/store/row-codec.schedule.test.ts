@@ -1,8 +1,13 @@
 import { expect, it } from "vitest";
 import { makeCronJob } from "../delivery.test-helpers.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { makeCronStreamSandboxTarget } from "../stream-sandbox.test-support.js";
 import type { CronSchedule } from "../types.js";
-import { projectCronJobThroughStorageCodec as project, rowToCronJob } from "./row-codec.js";
+import {
+  loadedCronStoreFromRows,
+  projectCronJobThroughStorageCodec as project,
+  rowToCronJob,
+} from "./row-codec.js";
 
 const stream: CronSchedule = {
   kind: "stream",
@@ -83,4 +88,54 @@ it("quarantines malformed native process authority rather than dropping its priv
     streamOperatorSource: {},
   };
   expect(decode(native)).toBeNull();
+});
+
+it.each([
+  ["stale marker", stampSkillReferenceSemantics("old prompt")],
+  ["legacy bare marker", "explicit-v1"],
+  ["non-string marker", 42],
+  ["null marker", null],
+])("drops a %s on the SQLite read path", (_name, skillReferenceSemantics) => {
+  const job = {
+    ...makeCronJob({ payload: { kind: "agentTurn", message: "replaced prompt" } }),
+    skillReferenceSemantics,
+  };
+  expect(decode(job)).not.toHaveProperty("skillReferenceSemantics");
+});
+
+it("keeps a message-bound marker and drops markers on non-agent payloads on read", () => {
+  const marker = stampSkillReferenceSemantics("hello");
+  expect(decode({ ...makeCronJob({}), skillReferenceSemantics: marker })).toMatchObject({
+    skillReferenceSemantics: marker,
+  });
+  const system = {
+    ...makeCronJob({ payload: { kind: "systemEvent", text: "hello" } }),
+    skillReferenceSemantics: marker,
+  };
+  expect(decode(system)).not.toHaveProperty("skillReferenceSemantics");
+});
+
+it("drops a stale marker from loaded config jobs as well as runtime jobs", () => {
+  const job = {
+    ...makeCronJob({ payload: { kind: "agentTurn", message: "replaced prompt" } }),
+    skillReferenceSemantics: stampSkillReferenceSemantics("old prompt"),
+  };
+  const loaded = loadedCronStoreFromRows([
+    {
+      job_id: job.id,
+      job_json: JSON.stringify(job),
+      state_json: "{}",
+      updated_at: 1,
+      runtime_updated_at_ms: 1,
+      schedule_identity: null,
+      declaration_key: null,
+      name: job.name,
+      enabled: 1,
+      agent_id: null,
+      sort_order: 0,
+      payload_kind: "agentTurn",
+    },
+  ]);
+  expect(loaded.store.jobs[0]).not.toHaveProperty("skillReferenceSemantics");
+  expect(loaded.configJobs[0]).not.toHaveProperty("skillReferenceSemantics");
 });

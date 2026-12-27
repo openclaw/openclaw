@@ -1,0 +1,35 @@
+import { sha256Base64Url } from "../infra/crypto-digest.js";
+
+export type SkillReferenceSemantics = `explicit-v1:${string}`;
+
+export function stampSkillReferenceSemantics(message: string): SkillReferenceSemantics {
+  return `explicit-v1:${sha256Base64Url(message)}`;
+}
+
+export function hasSkillReferenceOptIn(marker: string | undefined, message: string): boolean {
+  return marker === stampSkillReferenceSemantics(message);
+}
+
+export function stripInvalidSkillReferenceMarker(config: Record<string, unknown>): void {
+  const payload =
+    config.payload !== null && typeof config.payload === "object" && !Array.isArray(config.payload)
+      ? (config.payload as Record<string, unknown>)
+      : undefined;
+  const message =
+    config.pluginCommand === undefined &&
+    (payload?.kind === "agentTurn" ||
+      (payload?.kind === "accessAgentTurn" && config.cyberAccessProgram !== undefined))
+      ? payload.message
+      : undefined;
+  if (
+    typeof message !== "string" ||
+    !hasSkillReferenceOptIn(
+      typeof config.skillReferenceSemantics === "string"
+        ? config.skillReferenceSemantics
+        : undefined,
+      message,
+    )
+  ) {
+    delete config.skillReferenceSemantics;
+  }
+}

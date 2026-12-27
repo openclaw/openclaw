@@ -32,8 +32,8 @@ export function buildCronPayload(
   if (form.payloadKind !== "agentTurn") {
     throw new Error(`Cron ${form.payloadKind} payloads are read-only in Control UI.`);
   }
-  const message = form.payloadText.trim();
-  if (!message) {
+  const message = form.payloadText;
+  if (!message.trim()) {
     throw new Error(t("cron.errors.agentMessageRequiredShort"));
   }
   const original = source?.kind === "agentTurn" ? source : undefined;

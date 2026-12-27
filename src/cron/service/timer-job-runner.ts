@@ -60,6 +60,7 @@ type CronCoreRunOptions = {
   runId?: string;
   activeJobMarker?: CronActiveJobMarker;
   streamBatch?: string;
+  savedMessage?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
   onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
@@ -437,6 +438,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       deliveryAttemptFence,
       activeJobMarker: opts?.activeJobMarker,
       streamBatch: opts?.streamBatch,
+      savedMessage: opts?.savedMessage,
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,

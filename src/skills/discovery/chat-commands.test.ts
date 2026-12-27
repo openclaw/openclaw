@@ -8,6 +8,7 @@ import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import type { SkillCommandSpec } from "../types.js";
 import {
   expandExplicitSkillReferences,
+  hasSkillReferenceCandidate,
   resolveSkillCommandInvocation,
 } from "./chat-command-invocation.js";
 
@@ -30,8 +31,14 @@ function expand(
   text: string,
   skillCommands: SkillCommandSpec[],
   allSkillCommands?: SkillCommandSpec[],
+  markdownCodeLiteral = false,
 ) {
-  return expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
+  return expandExplicitSkillReferences({
+    text,
+    skillCommands,
+    allSkillCommands,
+    markdownCodeLiteral,
+  });
 }
 
 function agentConfig(
@@ -399,5 +406,147 @@ describe("skill commands", () => {
       skillCommands: [bundle, library],
     });
     expect(invocation?.command).toBe(bundle);
+  });
+
+  it.each([
+    ["bare reference", "Run $hidden-skill now", true],
+    ["single-backtick inline code", "Quote `$hidden-skill` literally", false],
+    ["double-backtick inline code", "Quote ``$hidden-skill`` literally", false],
+    ["triple-backtick inline code", "Quote ```$hidden-skill``` literally", false],
+    ["backtick inside double-backtick span", "Quote ``a ` $hidden-skill b`` literally", false],
+    ["tilde fence without any backtick", "Example:\n~~~\nRun $hidden-skill\n~~~\nDone", false],
+    ["tilde fence with info string", "Example:\n~~~text\nRun $hidden-skill\n~~~\nDone", false],
+    ["backtick fence", "Example:\n```\nRun $hidden-skill\n```\nDone", false],
+    ["backtick fence with info string", "Example:\n```md\nRun $hidden-skill\n```\nDone", false],
+    ["backticks inside tilde fence", "~~~\n``` $hidden-skill ```\n~~~", false],
+    ["tilde inside backtick fence", "```\n~~~ $hidden-skill\n```", false],
+    ["unclosed inline backtick is literal", "A stray ` tick, then $hidden-skill", true],
+    ["unclosed backtick fence", "```\n$hidden-skill", false],
+    ["unclosed tilde fence", "~~~\n$hidden-skill", false],
+    ["escaped reference", String.raw`Literal \$hidden-skill only`, false],
+    ["escaped backticks do not open code", String.raw`Quote \`$hidden-skill\` literally`, true],
+    ["mixed code and bare reference", "Quote `$hidden-skill`, run $manual-skill", true],
+    ["three-space indented fence", "   ```\n$hidden-skill\n   ```", false],
+    ["four-space indented code block", "Para\n\n    $hidden-skill code\n\nDone", false],
+    ["four-space indent inside a paragraph", "Para\n    $hidden-skill still para", true],
+    ["longer closing fence", "````\n$hidden-skill\n```\nstill $also-hidden\n````", false],
+    ["shorter fence does not close", "````\n$hidden-skill\n```\n$also-hidden", false],
+    ["longer tilde fence", "~~~~\n$hidden-skill\n~~~\n$also-hidden\n~~~~", false],
+    ["multiline inline code", "Quote `start\n$hidden-skill end` done", false],
+    ["reference after a closed fence", "```\ncode\n```\nRun $hidden-skill", true],
+    ["CRLF fence", "```\r\n$hidden-skill\r\n```", false],
+    ["tab indented code block", "Para\n\n\t$hidden-skill code", false],
+    ["resolved image description code", "![`$hidden-skill`](/image)", false],
+    ["reference image description code", "![`$hidden-skill`][id]\n\n[id]: /image", false],
+    ["image description code inside a link", "[![`$hidden-skill`](/image)](/link)", false],
+    ["link text code", "[`$hidden-skill`](/link)", false],
+    ["html comment code", "<!-- `$hidden-skill` -->", false],
+    ["image code plus bare reference", "![`$hidden-skill`](/image) run $manual-skill", true],
+    ["image title code", '![alt](/image "`$hidden-skill`")', false],
+    ["link title code", "[a](/link '`$hidden-skill`')", false],
+    ["link destination", "[a]($hidden-skill)", false],
+    ["image destination", "![a]($hidden-skill)", false],
+    ["reference definition title", '[id]: /image "`$hidden-skill`"\n\n![alt][id]', false],
+    ["reference label", "[a][$hidden-skill]\n\n[$hidden-skill]: /link", false],
+    ["autolink", "<https://example.test/$hidden-skill>", false],
+    ["bare image description", "![$hidden-skill](/image)", true],
+  ])("detached code-region candidate detection: %s", (_name, text, expected) => {
+    expect(hasSkillReferenceCandidate(text, { markdownCodeLiteral: true })).toBe(expected);
+  });
+
+  it.each([
+    ["single-backtick inline code", "Quote `$hidden-skill` literally"],
+    ["backtick fence", "Example:\n```\nRun $hidden-skill\n```\nDone"],
+    ["tilde fence", "Example:\n~~~\nRun $hidden-skill\n~~~\nDone"],
+    ["four-space indented code block", "Para\n\n    $hidden-skill code\n\nDone"],
+  ])("interactive candidate detection keeps code references: %s", (_name, text) => {
+    expect(hasSkillReferenceCandidate(text)).toBe(true);
+  });
+
+  it("interactive backtick reference still expands an allowed skill", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const result = expand("Run `$demo-skill` now", [demo]);
+    expect(result.error).toBeUndefined();
+    expect(result.skills).toEqual([demo]);
+    expect(result.body).toContain("User request:");
+  });
+
+  it("interactive backtick reference still refuses an excluded skill", () => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const result = expand("Run `$hidden-skill` now", [], [hidden]);
+    expect(result.error).toContain('Skill "hidden-skill" is not available');
+    expect(result.skills).toEqual([]);
+  });
+
+  it("detached image description code stays literal and does not refuse an excluded skill", () => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const text = "![`$hidden-skill`](/image)";
+    expect(expand(text, [], [hidden], true)).toEqual({ body: text, skills: [] });
+    expect(expand(text, [], [hidden]).error).toContain('Skill "hidden-skill" is not available');
+  });
+
+  it.each([
+    ["four-space indented /skill", "    /skill hidden-skill"],
+    ["tab indented /skill", "\t/skill hidden-skill"],
+    ["four-space indented direct command", "    /hidden_skill"],
+    ["indented /skill after a paragraph break", "Para\n\n    /skill hidden-skill"],
+    ["slash form in a backtick fence", "```\n/skill hidden-skill\n```"],
+    ["slash form in a tilde fence", "~~~\n/skill hidden-skill\n~~~"],
+    ["slash form in inline code", "`/skill hidden-skill`"],
+    ["slash form after paragraph text", "Para\n    /skill hidden-skill"],
+  ])("detached: keeps a slash invocation literal in Markdown code: %s", (_name, text) => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand(text, [], [hidden], true)).toEqual({ body: text, skills: [] });
+  });
+
+  it("detached: does not expand an allowed slash invocation inside indented code", () => {
+    const text = "    /skill demo-skill";
+    expect(expand(text, [makeCommand("demo_skill", "demo-skill")], undefined, true)).toEqual({
+      body: text,
+      skills: [],
+    });
+  });
+
+  it("interactive indented slash invocation keeps the established syntax", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand("    /skill demo-skill", [demo]).skills).toEqual([demo]);
+    expect(expand("    /skill hidden-skill", [], [hidden]).error).toContain(
+      'Skill "hidden-skill" is not available',
+    );
+  });
+
+  it.each([
+    ["top-level /skill", "/skill hidden-skill"],
+    ["one-space indented /skill", " /skill hidden-skill"],
+    ["two-space indented /skill", "  /skill hidden-skill"],
+    ["three-space indented /skill", "   /skill hidden-skill"],
+    ["top-level direct command", "/hidden_skill"],
+    ["three-space indented direct command", "   /hidden_skill"],
+  ])("still rejects an excluded slash invocation outside code: %s", (_name, text) => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const result = expand(text, [], [hidden]);
+    expect(result.error).toContain('Skill "hidden-skill" is not available');
+    expect(result.skills).toEqual([]);
+  });
+
+  it.each(["/skill demo-skill", "   /skill demo-skill", "/demo_skill"])(
+    "still expands an allowed slash invocation outside code: %s",
+    (text) => {
+      const demo = makeCommand("demo_skill", "demo-skill");
+      const result = expand(text, [demo]);
+      expect(result.error).toBeUndefined();
+      expect(result.skills).toEqual([demo]);
+      expect(result.body).toContain("User request:");
+    },
+  );
+
+  it("expands a bare dollar reference after an indented slash example", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const text = "    /skill hidden-skill\n\nRun $demo-skill";
+    const result = expand(text, [demo], [demo, hidden], true);
+    expect(result.error).toBeUndefined();
+    expect(result.skills).toEqual([demo]);
   });
 });

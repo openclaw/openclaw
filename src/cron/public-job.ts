@@ -15,6 +15,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     streamSandbox: _streamSandbox,
     streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
+    skillReferenceSemantics: _skillReferenceSemantics,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
     toolsAllowExecTarget: _toolsAllowExecTarget,
@@ -73,4 +74,17 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
           }
         : {}),
   };
+}
+
+export function stripSkillReferenceSemantics<T>(result: T): T {
+  if (!result || typeof result !== "object") {
+    return result;
+  }
+  const projected = { ...(result as Record<string, unknown>) };
+  delete projected.skillReferenceSemantics;
+  const nested = projected.job;
+  if (nested && typeof nested === "object") {
+    projected.job = stripSkillReferenceSemantics(nested);
+  }
+  return projected as T;
 }

@@ -16,7 +16,10 @@ import {
   getGatewayContextLifetime,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
-import type { PluginServiceCronHost } from "../plugins/service-cron.js";
+import {
+  createPluginHookCronService,
+  type PluginServiceCronHost,
+} from "../plugins/service-cron.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { broadcastPluginRegistryChanged } from "./events.js";
@@ -452,10 +455,12 @@ export async function startGatewayPostAttachRuntime(params: {
         port: params.port,
         config: params.gatewayPluginConfigAtStart,
         workspaceDir: params.defaultWorkspaceDir,
-        getCron: () =>
-          (params.getCronService?.() ?? params.deps.cron) as
+        getCron: () => {
+          const cron = (params.getCronService?.() ?? params.deps.cron) as
             | PluginHookGatewayCronService
-            | undefined,
+            | undefined;
+          return cron ? createPluginHookCronService(cron) : undefined;
+        },
         isClosing: params.isClosing,
         unlockStartupMethods: () => {
           params.onChannelsStarted?.();

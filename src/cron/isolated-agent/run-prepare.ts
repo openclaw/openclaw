@@ -536,6 +536,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             agentId,
             runSessionKey,
             message: input.message,
+            savedMessage: input.savedMessage,
             sourceSessionKey,
             sourceEntry,
             storePath: cronSession.storePath,
@@ -546,6 +547,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             hookExternalContentSource,
             formattedTime,
             timeLine,
+            workspaceDir: modelOwner.workspaceDir,
+            executionWorkspaceDir: selectedWorkspace.executionWorkspaceDir,
+            executionWorkspaceFileHost: selectedWorkspace.executionWorkspaceFileHost,
+            sessionEntry: cronSession.sessionEntry,
+            pluginMetadataSnapshot: modelOwner.metadataSnapshot,
           });
 
         const skillsSnapshot = await resolveCronSkillsSnapshot({

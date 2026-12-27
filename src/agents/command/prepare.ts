@@ -480,17 +480,16 @@ export async function prepareAgentCommandExecution(
       const runId = opts.runId?.trim() || sessionId;
       let promptMessage = message;
       if (!isRawModelRun && (message.includes("$") || message.trimStart().startsWith("/"))) {
-        const {
-          expandExplicitSkillReferences,
-          hasSkillReferenceCandidate,
-          prepareSkillCommandsForWorkspace,
-          resolveEffectiveAgentSkillFilter,
-        } = await import("../../skills/discovery/chat-commands.runtime.js");
-        const hasExplicitSkillCandidate =
-          message.trimStart().startsWith("/") || hasSkillReferenceCandidate(message);
-        if (hasExplicitSkillCandidate) {
-          const skillFilter = resolveEffectiveAgentSkillFilter(cfg, sessionAgentId);
-          const commandParams = {
+        const { expandExplicitSkillReferencesForAgent } =
+          await import("../../skills/discovery/chat-commands.runtime.js");
+        const lifecycleGeneration = opts.lifecycleGeneration;
+        const assertCurrent =
+          lifecycleGeneration !== undefined
+            ? () => assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration)
+            : undefined;
+        const expansion = await expandExplicitSkillReferencesForAgent(
+          {
+            text: message,
             workspaceDir,
             cfg,
             agentId: sessionAgentId,
@@ -499,31 +498,13 @@ export async function prepareAgentCommandExecution(
             ...(preparedMetadataSnapshot
               ? { pluginMetadataSnapshot: preparedMetadataSnapshot }
               : {}),
-            ...(skillFilter ? { skillFilter } : {}),
-          };
-          const lifecycleGeneration = opts.lifecycleGeneration;
-          const assertCurrent =
-            lifecycleGeneration !== undefined
-              ? () => assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration)
-              : undefined;
-          const skillCommands = await prepareSkillCommandsForWorkspace(
-            commandParams,
-            assertCurrent,
-          );
-          const allSkillCommands = skillFilter
-            ? await prepareSkillCommandsForWorkspace(
-                { ...commandParams, includeAllowlistHidden: true },
-                assertCurrent,
-              )
-            : skillCommands;
-          const expansion = expandExplicitSkillReferences({
-            text: message,
-            skillCommands,
-            allSkillCommands,
-          });
-          if (expansion.error) {
-            throw new Error(expansion.error);
-          }
+          },
+          assertCurrent,
+        );
+        if (expansion?.error) {
+          throw new Error(expansion.error);
+        }
+        if (expansion) {
           promptMessage = expansion.body;
         }
       }

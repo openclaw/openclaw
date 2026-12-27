@@ -4,6 +4,7 @@ import type {
   PluginHookCronReconciledEvent,
   PluginHookGatewayCronService,
 } from "../plugins/hook-gateway.types.js";
+import { createPluginHookCronService } from "../plugins/service-cron.js";
 import type { GatewayCronState } from "./server-cron-contract.js";
 
 type GatewayCronReconciliationArmParams = {
@@ -41,7 +42,7 @@ export function createGatewayCronReconciliation(params: {
       const abortController = new AbortController();
       activeAbortController = abortController;
       const service = cronState.cron;
-      const cron = service as PluginHookGatewayCronService;
+      const cron = createPluginHookCronService(service as PluginHookGatewayCronService);
       const event: PluginHookCronReconciledEvent = {
         reason,
         enabled: cronState.cronEnabled,

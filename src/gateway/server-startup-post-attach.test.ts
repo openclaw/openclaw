@@ -2277,14 +2277,19 @@ describe("startGatewayPostAttachRuntime", () => {
       if (!getCron) {
         throw new Error("gateway_start context did not expose getCron");
       }
-      expect(getCron()).toBe(initialCron);
+      const initialHandle = getCron();
+      expect(initialHandle).toBeDefined();
+      expect(getCron()).toBe(initialHandle);
       const serviceGetter = hoisted.startPluginServices.mock.calls[0]?.[0].getCronService;
       expect(serviceGetter?.()).toBe(closing === "restart" ? initialCron : undefined);
 
       const reloadedCron = createCronHost();
       currentCron = reloadedCron;
       params.deps.cron = (closing === "close" ? reloadedCron : depsCron) as never;
-      expect(getCron()).toBe(reloadedCron);
+      const reloadedHandle = getCron();
+      expect(reloadedHandle).toBeDefined();
+      expect(reloadedHandle).not.toBe(initialHandle);
+      expect(getCron()).toBe(reloadedHandle);
       expect(serviceGetter?.()).toBe(closing === "restart" ? reloadedCron : undefined);
       expect(ctx.abortSignal?.aborted).toBe(false);
       if (closing === "close") {

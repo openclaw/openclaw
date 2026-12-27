@@ -51,6 +51,8 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
+import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
@@ -202,6 +204,24 @@ function validateFullJob(
     assertTimeScheduleSatisfiable(job, context.nowMs);
   }
 }
+function reconcileSkillReferenceSemantics(
+  job: CronStoredJob,
+  previousMessage: string | undefined,
+): void {
+  if (job.payload.kind !== "agentTurn") {
+    delete job.skillReferenceSemantics;
+    return;
+  }
+  if (job.payload.message === previousMessage) {
+    return;
+  }
+  if (isDetachedCronSessionTarget(job.sessionTarget)) {
+    job.skillReferenceSemantics = stampSkillReferenceSemantics(job.payload.message);
+  } else {
+    delete job.skillReferenceSemantics;
+  }
+}
+
 export function createJob(
   state: { deps: { nowMs: () => number; cronConfig?: CronConfig; defaultAgentId?: string } },
   input: CronJobCreate,
@@ -286,6 +306,9 @@ export function createJob(
       input.payload.kind === "script"
         ? normalizeCronScriptPayload(structuredClone(input.payload))
         : structuredClone(input.payload),
+    ...(input.payload.kind === "agentTurn" && isDetachedCronSessionTarget(input.sessionTarget)
+      ? { skillReferenceSemantics: stampSkillReferenceSemantics(input.payload.message) }
+      : {}),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,
     ...(input.trigger ? { trigger: structuredClone(input.trigger) } : {}),
@@ -434,7 +457,10 @@ export function applyJobPatch(
     job.wakeMode = patch.wakeMode;
   }
   if (patch.payload) {
+    const previousMessage =
+      job.payload.kind === "agentTurn" ? job.payload.message : undefined;
     job.payload = mergeCronPayload(job.payload, patch.payload);
+    reconcileSkillReferenceSemantics(job, previousMessage);
     if (job.requiresOperatorSource && job.payload.kind !== "script") {
       throw new TypeError(
         "Create a new automation to change a script copy to another payload kind.",
@@ -630,10 +656,13 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.idleOnly;
   }
+  const previousDeclarativeMessage =
+    job.payload.kind === "agentTurn" ? job.payload.message : undefined;
   job.payload =
     input.payload.kind === "script"
       ? normalizeCronScriptPayload(structuredClone(input.payload))
       : structuredClone(input.payload);
+  reconcileSkillReferenceSemantics(job, previousDeclarativeMessage);
   if (input.trigger) {
     job.trigger = structuredClone(input.trigger);
   } else {

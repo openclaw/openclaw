@@ -29,6 +29,11 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
+import {
+  expandExplicitSkillReferences,
+  hasLeadingSlashInvocation,
+  hasSkillReferenceCandidate,
+} from "./chat-command-invocation.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -138,6 +143,53 @@ export async function prepareSkillCommandsForWorkspace(
   );
   assertCurrent?.();
   return commands;
+}
+
+export async function expandExplicitSkillReferencesForAgent(
+  params: Omit<WorkspaceSkillCommandParams, "skillFilter" | "includeAllowlistHidden"> & {
+    agentId: string;
+    text: string;
+    markdownCodeLiteral?: boolean;
+  },
+  assertCurrent?: () => void,
+): Promise<ReturnType<typeof expandExplicitSkillReferences> | null> {
+  const { text } = params;
+  const leadingSlash = hasLeadingSlashInvocation(text, params);
+  if (!leadingSlash && !hasSkillReferenceCandidate(text, params)) {
+    return null;
+  }
+  const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.agentId);
+  const commandParams = {
+    workspaceDir: params.workspaceDir,
+    cfg: params.cfg,
+    agentId: params.agentId,
+    sessionEntry: params.sessionEntry,
+    sessionKey: params.sessionKey,
+    ...(params.execOverrides ? { execOverrides: params.execOverrides } : {}),
+    ...(params.executionWorkspaceDir
+      ? {
+          executionWorkspaceDir: params.executionWorkspaceDir,
+          executionWorkspaceFileHost: params.executionWorkspaceFileHost,
+        }
+      : {}),
+    ...(params.pluginMetadataSnapshot
+      ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
+      : {}),
+    ...(skillFilter ? { skillFilter } : {}),
+  };
+  const skillCommands = await prepareSkillCommandsForWorkspace(commandParams, assertCurrent);
+  const allSkillCommands = skillFilter
+    ? await prepareSkillCommandsForWorkspace(
+        { ...commandParams, includeAllowlistHidden: true },
+        assertCurrent,
+      )
+    : skillCommands;
+  return expandExplicitSkillReferences({
+    text,
+    skillCommands,
+    allSkillCommands,
+    markdownCodeLiteral: params.markdownCodeLiteral,
+  });
 }
 
 export async function prepareBundledSkillCommandForWorkspace(

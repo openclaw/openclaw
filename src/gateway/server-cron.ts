@@ -33,6 +33,7 @@ import type {
   PluginHookGatewayContext,
 } from "../plugins/hook-gateway.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { createPluginHookCronService } from "../plugins/service-cron.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
   getGatewaySuspendAdmissionPhase,
@@ -150,7 +151,7 @@ export function buildGatewayCronService(params: {
     }
     const hookCtx: PluginHookGatewayContext = {
       config: getRuntimeConfig(),
-      getCron: () => cron as PluginHookGatewayCronService,
+      getCron: () => createPluginHookCronService(cron as PluginHookGatewayCronService),
     };
     void runInDetachedAsyncContext(() =>
       runWithGatewayIndependentRootWorkAdmission(async () => {

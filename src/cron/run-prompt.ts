@@ -51,12 +51,14 @@ export function buildCronCommandBody(params: {
   hookExternalContentSource?: HookExternalContentSource;
   formattedTime: string;
   timeLine: string;
+  isExternalHook?: boolean;
 }) {
   const { job, message, baseSessionKey, hookExternalContentSource, timeLine } = params;
   const sourcePromptPrefix = `[cron:${job.id} ${job.name}]`;
   const base = `${sourcePromptPrefix} ${message}`.trim();
   const isExternalHook =
-    hookExternalContentSource !== undefined || isExternalHookSession(baseSessionKey);
+    params.isExternalHook ??
+    (hookExternalContentSource !== undefined || isExternalHookSession(baseSessionKey));
   const allowUnsafeExternalContent =
     (job.payload.kind === "agentTurn" && job.payload.allowUnsafeExternalContent === true) ||
     (hookExternalContentSource === "gmail" &&

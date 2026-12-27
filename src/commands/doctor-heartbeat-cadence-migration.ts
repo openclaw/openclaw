@@ -156,6 +156,7 @@ function convertMonitor(
       Math.max(1, Math.min(600, Math.ceil((intervalMs ?? 600_000) / 1000))),
     ...(heartbeat?.lightContext !== undefined ? { lightContext: heartbeat.lightContext } : {}),
   };
+  delete (job as { skillReferenceSemantics?: string }).skillReferenceSemantics;
   job.sessionKey = session.sessionKey;
   job.sessionTarget = heartbeat?.isolatedSession ? "isolated" : `session:${session.sessionKey}`;
   job.wakeMode = "now";

@@ -463,3 +463,20 @@ it.each(["create", "edit"] as const)(
     expect(state.cronForm.staggerUnit).toBe("minutes");
   },
 );
+
+it("schedule-only Control UI save preserves indented legacy message and semantics", async () => {
+  const stored = storedJob({
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "    /skill hidden-skill" },
+  });
+  const readJob = () => readPublicJob(stored);
+  const state = createSaveState(stored);
+  startCronEdit(state, readJob());
+  expect(state.cronForm.payloadText).toBe("    /skill hidden-skill");
+  state.cronForm.cronExpr = "0 10 * * *";
+  await expect(addCronJob(state)).resolves.toEqual({ saved: true, jobId: stored.id });
+  expect(stored.schedule).toMatchObject({ kind: "cron", expr: "0 10 * * *" });
+  expect(stored.payload).toEqual({ kind: "agentTurn", message: "    /skill hidden-skill" });
+  expect(stored.skillReferenceSemantics).toBeUndefined();
+});

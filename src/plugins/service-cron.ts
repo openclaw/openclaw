@@ -1,4 +1,5 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
+import { stripSkillReferenceSemantics } from "../cron/public-job.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -28,7 +29,7 @@ export function createPluginServiceCronGetter(params: {
   resolveGatewayContext?: GatewayContextResolver;
 }): () => PluginServiceCron | undefined {
   const runScheduled = createScheduledGatewayRunner(params.resolveGatewayContext);
-  let current: { cron: PluginServiceCronHost; service: PluginServiceCron } | undefined;
+  const services = new WeakMap<PluginServiceCronHost, PluginServiceCron>();
   const assertServiceActive = () => {
     params.lease.assertActive("cron scheduler");
     if (params.isStopping()) {
@@ -41,8 +42,9 @@ export function createPluginServiceCronGetter(params: {
     if (!cron) {
       return undefined;
     }
-    if (current?.cron === cron) {
-      return current.service;
+    const cached = services.get(cron);
+    if (cached) {
+      return cached;
     }
     const commitGuard = () => {
       assertServiceActive();
@@ -98,7 +100,7 @@ export function createPluginServiceCronGetter(params: {
         commitGuard();
         const jobs = await cron.list(opts);
         commitGuard();
-        return jobs;
+        return jobs.map((job) => stripSkillReferenceSemantics(job));
       },
       add: async (input) => {
         commitGuard();
@@ -106,7 +108,7 @@ export function createPluginServiceCronGetter(params: {
         if (!normalized) {
           throw new Error("Plugin service cron create input is invalid");
         }
-        return await cron.add(normalized, { commitGuard });
+        return stripSkillReferenceSemantics(await cron.add(normalized, { commitGuard }));
       },
       update: async (id, patch) => {
         commitGuard();
@@ -114,7 +116,7 @@ export function createPluginServiceCronGetter(params: {
         if (!normalized) {
           throw new Error("Plugin service cron update input is invalid");
         }
-        return await cron.update(id, normalized, { commitGuard });
+        return stripSkillReferenceSemantics(await cron.update(id, normalized, { commitGuard }));
       },
       remove: async (id) => {
         commitGuard();
@@ -125,7 +127,31 @@ export function createPluginServiceCronGetter(params: {
         return await cron.removeStaleJobFamily(family, { commitGuard });
       },
     };
-    current = { cron, service };
+    services.set(cron, service);
     return service;
   };
+}
+
+const pluginHookCronServices = new WeakMap<
+  PluginHookGatewayCronService,
+  PluginHookGatewayCronService
+>();
+
+export function createPluginHookCronService(
+  cron: PluginHookGatewayCronService,
+): PluginHookGatewayCronService {
+  const existing = pluginHookCronServices.get(cron);
+  if (existing) {
+    return existing;
+  }
+  const service: PluginHookGatewayCronService = {
+    ...(cron.isEnabled ? { isEnabled: () => cron.isEnabled!() } : {}),
+    list: async (opts) => (await cron.list(opts)).map((job) => stripSkillReferenceSemantics(job)),
+    add: async (input) => stripSkillReferenceSemantics(await cron.add(input)),
+    update: async (id, patch) => stripSkillReferenceSemantics(await cron.update(id, patch)),
+    remove: (id) => cron.remove(id),
+    removeStaleJobFamily: (family) => cron.removeStaleJobFamily(family),
+  };
+  pluginHookCronServices.set(cron, service);
+  return service;
 }

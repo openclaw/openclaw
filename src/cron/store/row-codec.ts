@@ -21,6 +21,7 @@ import {
   normalizeCronToolsAllowExecTargetRequirement,
   restoreCronPinnedExecGrant,
 } from "../scheduled-tool-policy.js";
+import { stripInvalidSkillReferenceMarker } from "../skill-reference-semantics.js";
 import type { CronJobState, CronStoredJob, CronStoreFile } from "../types.js";
 import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
@@ -114,6 +115,14 @@ export function assertCronStoreCanPersist(store: CronStoreFile): void {
   }
 }
 
+function stripInvalidSkillReferenceMarkerCopy(
+  jobJson: Record<string, unknown>,
+): Record<string, unknown> {
+  const config = { ...decodeDeliveryConfig(jobJson) };
+  stripInvalidSkillReferenceMarker(config);
+  return config;
+}
+
 export function rowToCronJob(
   row: Pick<CronJobReadRow, "job_id" | "state_json" | "runtime_updated_at_ms" | "updated_at">,
   jobJson: Record<string, unknown>,
@@ -156,6 +165,7 @@ export function rowToCronJob(
   if (payload && runtimeToolsAllow) {
     runtimeConfig.payload = { ...payload, toolsAllow: runtimeToolsAllow };
   }
+  stripInvalidSkillReferenceMarker(runtimeConfig);
   return {
     ...runtimeConfig,
     id: row.job_id,
@@ -675,13 +685,13 @@ export function loadedCronStoreFromRows(
       invalidConfigRows.push({
         sourceIndex: index,
         reason: parsedJobJson ? "invalid-state" : "invalid-payload",
-        ...(parsedJobJson ? { job: decodeDeliveryConfig(parsedJobJson) } : {}),
+        ...(parsedJobJson ? { job: stripInvalidSkillReferenceMarkerCopy(parsedJobJson) } : {}),
         raw: { jobId: row.job_id, jobJson: row.job_json, stateJson: row.state_json },
       });
       continue;
     }
     const job = rowToCronJob(row, parsedJobJson, createdAtMsFallback);
-    const configJob = decodeDeliveryConfig(parsedJobJson);
+    const configJob = stripInvalidSkillReferenceMarkerCopy(parsedJobJson);
     const runtimeEntry = {
       updatedAtMs: normalizeNumber(row.runtime_updated_at_ms) ?? normalizeNumber(row.updated_at),
       scheduleIdentity: row.schedule_identity ?? undefined,

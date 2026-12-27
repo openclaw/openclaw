@@ -1,11 +1,73 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { applyLegacyHeartbeatPromptContribution } from "../../infra/heartbeat-compat.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { isExternalHookSession } from "../../security/external-content-source.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "../run-prompt.js";
 import { readCronScratchSnapshot } from "../scratch-read.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../store/paths.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
+import { hasSkillReferenceOptIn } from "../skill-reference-semantics.js";
 import type { CronStoredJob } from "../types.js";
 import { buildCurrentConversationContextBlock } from "./run-current-context.js";
+
+type CronSkillExpansionContext = {
+  workspaceDir?: string;
+  executionWorkspaceDir?: string;
+  executionWorkspaceFileHost?: "gateway";
+  sessionEntry?: SessionEntry;
+  pluginMetadataSnapshot?: PluginMetadataSnapshot;
+};
+
+async function expandCronExplicitSkillReferences(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  runSessionKey: string;
+  message: string;
+  assertCurrent: () => void;
+  skillContext: CronSkillExpansionContext;
+}): Promise<string> {
+  const { message } = params;
+  if (!message.includes("$") && !message.trimStart().startsWith("/")) {
+    return message;
+  }
+  const { expandExplicitSkillReferencesForAgent } =
+    await import("../../skills/discovery/chat-commands.runtime.js");
+  const workspaceDir =
+    params.skillContext.workspaceDir ??
+    (await import("../../agents/agent-scope.js")).resolveAgentWorkspaceDir(
+      params.cfg,
+      params.agentId,
+    );
+  const expansion = await expandExplicitSkillReferencesForAgent(
+    {
+      text: message,
+      workspaceDir,
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionEntry: params.skillContext.sessionEntry,
+      sessionKey: params.runSessionKey,
+      markdownCodeLiteral: true,
+      ...(params.skillContext.executionWorkspaceDir
+        ? {
+            executionWorkspaceDir: params.skillContext.executionWorkspaceDir,
+            executionWorkspaceFileHost: params.skillContext.executionWorkspaceFileHost,
+          }
+        : {}),
+      ...(params.skillContext.pluginMetadataSnapshot
+        ? { pluginMetadataSnapshot: params.skillContext.pluginMetadataSnapshot }
+        : {}),
+    },
+    params.assertCurrent,
+  );
+  if (!expansion) {
+    return message;
+  }
+  if (expansion.error) {
+    throw new Error(expansion.error);
+  }
+  return expansion.body;
+}
 
 async function resolveCronAutomationMessage(params: {
   cfg: OpenClawConfig;
@@ -13,10 +75,13 @@ async function resolveCronAutomationMessage(params: {
   agentId: string;
   runSessionKey: string;
   message: string;
+  savedMessage?: string;
   sourceSessionKey?: string;
   sourceEntry?: SessionEntry;
   storePath: string;
   assertCurrent: () => void;
+  isExternalHook: boolean;
+  skillContext: CronSkillExpansionContext;
 }): Promise<string> {
   const { job, sourceSessionKey, sourceEntry } = params;
   const conversation =
@@ -31,27 +96,60 @@ async function resolveCronAutomationMessage(params: {
           storePath: params.storePath,
         })
       : undefined;
+  const jobMessage = job.payload.kind === "agentTurn" ? job.payload.message : params.message;
+  const savedMessage = params.savedMessage ?? jobMessage;
+  const runtimeSuffix = jobMessage.startsWith(savedMessage)
+    ? jobMessage.slice(savedMessage.length)
+    : undefined;
+  const expandedMessage =
+    params.isExternalHook ||
+    !isDetachedCronSessionTarget(job.sessionTarget) ||
+    job.payload.kind !== "agentTurn" ||
+    !hasSkillReferenceOptIn(job.skillReferenceSemantics, savedMessage) ||
+    runtimeSuffix === undefined
+      ? jobMessage
+      : (await expandCronExplicitSkillReferences({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          runSessionKey: params.runSessionKey,
+          message: savedMessage,
+          assertCurrent: params.assertCurrent,
+          skillContext: {
+            ...params.skillContext,
+            sessionEntry: params.skillContext.sessionEntry ?? sourceEntry,
+          },
+        })) + runtimeSuffix;
   const message = await applyLegacyHeartbeatPromptContribution({
     cfg: params.cfg,
     jobId: job.id,
     name: job.name,
     agentId: params.agentId,
     sessionKey: params.runSessionKey,
-    prompt: job.payload.kind === "agentTurn" ? job.payload.message : params.message,
+    prompt: expandedMessage,
     assertCurrent: params.assertCurrent,
   });
   return conversation ? `${conversation}\n\n${message}` : message;
 }
 
 export async function prepareCronAutomationPrompt(
-  params: Parameters<typeof resolveCronAutomationMessage>[0] &
+  params: Omit<
+    Parameters<typeof resolveCronAutomationMessage>[0],
+    "isExternalHook" | "skillContext"
+  > &
     Pick<
       Parameters<typeof buildCronCommandBody>[0],
       "baseSessionKey" | "hookExternalContentSource" | "formattedTime" | "timeLine"
-    > & { cronStorePath?: string; signal?: AbortSignal },
+    > &
+    CronSkillExpansionContext & { cronStorePath?: string; signal?: AbortSignal },
 ) {
-  const message = await resolveCronAutomationMessage(params);
-  const prompt = buildCronCommandBody({ ...params, message });
+  const isExternalHook =
+    params.hookExternalContentSource !== undefined || isExternalHookSession(params.baseSessionKey);
+  const message = await resolveCronAutomationMessage({
+    ...params,
+    isExternalHook,
+    skillContext: params,
+  });
+  const prompt = buildCronCommandBody({ ...params, message, isExternalHook });
   const scratchSnapshot = await readCronScratchSnapshot(
     params.cronStorePath ?? (await resolveCronJobsStorePathFromConfigAsync(params.cfg)),
     { kind: "job", jobId: params.job.id, createdAtMsFallback: params.job.createdAtMs },
