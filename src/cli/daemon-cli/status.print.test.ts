@@ -392,6 +392,32 @@ describe("printDaemonStatus", () => {
     );
   });
 
+  it("leaves an occupied LAN bind to port diagnostics", () => {
+    printDaemonStatus({
+      gateway: { ...gateway, bindMode: "lan", bindHost: "0.0.0.0" },
+      port: emptyPort("busy"),
+      rpc: refusedRpc,
+    });
+    expect(output(runtime.error)).not.toContain("Start it with");
+  });
+  it("reports the service refusal instead of a blocked start command", () => {
+    printDaemonStatus({
+      gateway,
+      rpc: refusedRpc,
+      service: {
+        targetRole: "target",
+        runtime: {
+          status: "stopped",
+          systemd: {
+            startRefusal: { reason: "refuse-manual-start", message: "RefuseManualStart=yes" },
+          },
+        },
+      },
+    });
+    expect(output(runtime.error)).toContain("RefuseManualStart=yes");
+    expect(output(runtime.error)).not.toContain("Start it with");
+  });
+
   it("defers startup to an external supervisor", () => {
     withEnv({ OPENCLAW_SUPERVISOR_MODE: "external" }, () => {
       printDaemonStatus({ gateway, service: { targetRole: "diagnostic-only" }, rpc: refusedRpc });

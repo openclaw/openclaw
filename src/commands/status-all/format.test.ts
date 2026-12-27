@@ -235,6 +235,13 @@ describe("status-all format", () => {
         gatewayProbe: { startupPhase: "plugins", error: null, connectSocketCode: "ECONNREFUSED" },
       },
     },
+    {
+      name: "only loopback checked for a LAN bind",
+      overrides: {
+        cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
+        gatewayProbe: { stoppedFree: true },
+      },
+    },
     { name: "missing remote url", overrides: { remoteUrlMissing: true } },
     { name: "unset gateway mode", overrides: { cfg: { gateway: {} } } },
   ])("does not suggest a local start for $name", ({ overrides }) => {

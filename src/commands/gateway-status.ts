@@ -573,7 +573,8 @@ export async function gatewayStatusCommand(
     if (
       !hasExplicitUrl &&
       !opts.ssh &&
-      !process.env.OPENCLAW_GATEWAY_URL?.trim() &&
+      (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
+      (cfg.gateway?.bind ?? "loopback") === "loopback" &&
       target.kind === "localLoopback" &&
       cfg.gateway?.mode === "local" &&
       !isProbeReachable(result.probe) &&

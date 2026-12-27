@@ -126,7 +126,8 @@ export async function probeGatewayStatus(opts: {
   const kind = opts.requireRpc ? "read" : "connect";
   const localTarget =
     !opts.urlOverride &&
-    opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim() &&
+    (opts.localPortOverride !== undefined ||
+      opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
     (opts.localStartupEligible ?? resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote");
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;

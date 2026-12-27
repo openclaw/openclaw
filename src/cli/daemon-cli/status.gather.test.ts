@@ -590,6 +590,12 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
+  it("does not offer a local start when only the service resolves local mode", async () => {
+    daemonLoadedConfig = { gateway: { mode: "local" } };
+    cliLoadedConfig = { gateway: { mode: "remote" } };
+    await gatherStatus({ probe: true, deep: true });
+    expect(probeInput().localStartupEligible).toBe(false);
+  });
   it.each([
     {
       name: "a remote profile with no remote.url",

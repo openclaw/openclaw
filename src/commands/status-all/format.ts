@@ -193,6 +193,8 @@ export function buildStatusOverviewSurfaceRows(params: {
     !params.remoteUrlMissing &&
     !params.gatewayProbe?.startupPhase &&
     params.cfg.gateway?.mode === "local" &&
+    // Readiness only checks loopback, not every address required by a wider bind.
+    (params.cfg.gateway.bind ?? "loopback") === "loopback" &&
     params.gatewayConnection.urlSource === "local loopback" &&
     (params.gatewayProbe?.stoppedFree || params.gatewayProbe?.connectSocketCode === "ECONNREFUSED")
       ? formatLocalGatewayStartHint(undefined, params.gatewayProbe.stoppedFree)

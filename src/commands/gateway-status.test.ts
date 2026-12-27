@@ -488,7 +488,12 @@ describe("gateway-status command", () => {
       ...createUnreachableGatewayProbe(url, "connection refused"),
       connectSocketCode: "ECONNREFUSED",
     }));
-    await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
+    await withEnvAsync(
+      { OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined },
+      async () => {
+        await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
+      },
+    );
     const text = capture.runtimeLogs.join("\n");
     if (expected) {
       expect(text).toContain(expected + "`.");

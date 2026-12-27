@@ -95,6 +95,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const runtimeStatus = service.runtime?.status;
   const systemd = service.runtime?.systemd;
   const commandEnv = service.command?.environment ?? process.env;
+  const startRefusal = serviceTargetsProbe ? systemd?.startRefusal : undefined;
   const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";
   const serviceText = serviceLoaded
     ? service.loadedText
@@ -401,6 +402,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         !rpc.requestDispatched &&
         !rpc.gatewayReached &&
         !targetServiceRunning &&
+        !startRefusal &&
+        status.port?.status !== "busy" &&
+        (status.gateway?.bindMode === "loopback" || status.port?.status === "free") &&
         !status.config?.mismatch &&
         status.gateway
       ) {
@@ -506,7 +510,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   const disabledTask = process.platform === "win32" && service.runtime?.state === "Disabled";
   const missingGuiSession = service.runtime?.missingGuiSession;
-  if (service.runtime?.missingUnit) {
+  if (startRefusal) {
+    printError(terminalText`${startRefusal.message}`);
+  } else if (service.runtime?.missingUnit) {
     if (serviceTargetsProbe) {
       printError("Service unit not found.");
       const recovery = installBlock ?? `Run: ${installCommand}`;
