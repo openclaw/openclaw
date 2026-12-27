@@ -76,6 +76,14 @@ including the Doctor run during an update, moves that folder's `agent/` and
 directory and removes the database from the agent database registry. **The chats
 in it are no longer shown.** Other files in the folder stay where they are.
 
+After an update that archived such a folder, those chats are missing from the chat
+list. This is expected. Doctor's report names the agent, the database, the reason,
+and the archive folder.
+
+Doctor reads the whole database before moving it, and copies the files when the
+archive is on another volume. A large history therefore makes this step, and an
+update that runs it, take longer. This is expected.
+
 Nothing is deleted, and an existing archive is never overwritten. With a
 PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
 local files that identify it: keep the archive together with that database.

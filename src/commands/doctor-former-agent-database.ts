@@ -598,7 +598,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const holdsHistory =
         !fs.existsSync(archivedDatabase) || readSchema(archivedDatabase).version > 0;
       warnings.push(
-        `Chats of agent ${candidate.agentId} stored in ${candidate.path} are no longer shown. ${
+        `Chats of agent ${candidate.agentId} stored in ${candidate.path} are no longer shown: the database belongs to ${candidate.agentId} but was in the folder of agent ${path.basename(agentRoot)}, so Doctor archived it. ${
           holdsHistory
             ? `The files are kept in ${target}, including any authorization data; delete that folder if you do not need them.`
             : `Their history is not in this database file but in the configured database engine and stays there. The local files are kept in ${target}; keep them, or that history loses its owner.`

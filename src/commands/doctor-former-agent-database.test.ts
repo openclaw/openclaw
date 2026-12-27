@@ -791,3 +791,12 @@ it.each([
     expect(fs.existsSync(kept)).toBe(true);
   });
 });
+
+it("reports why a former store was archived", async () => {
+  await withFormerStore(async () => {
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain(
+      "are no longer shown: the database belongs to scribe but was in the folder of agent former",
+    );
+  });
+});
