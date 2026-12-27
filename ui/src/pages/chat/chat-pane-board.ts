@@ -621,6 +621,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     if (!sessionKey) {
       return;
     }
+    this.boardSelectionRevision += 1;
     const boardSessionViews = this.context.theme.settings.boardSessionViews;
     const next = patchSettings({
       boardSessionViews: updateBoardSessionView(boardSessionViews, sessionKey, { activeTabId }),

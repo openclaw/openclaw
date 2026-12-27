@@ -9,7 +9,7 @@ import {
   hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
-import { visibleBoardSnapshot } from "../../lib/board/plugin-page.ts";
+import { subscribeBoardCommands, visibleBoardSnapshot } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   type BoardProvider,
@@ -70,6 +70,7 @@ function createBoardDocument(
   let documentState: DashboardDocumentState = "loading";
   let ownedSnapshot: BoardSnapshot | undefined;
   let activeTabId = "";
+  let selectionRevision = 0;
   let errorText = "";
   let ownedProvider: BoardProvider | null = null;
   let providerLease: BoardProviderLease | null = null;
@@ -268,15 +269,23 @@ function createBoardDocument(
       providerSubscriptions.push(
         provider.snapshot$.subscribe(() => reconcileProvider(provider)),
         provider.loadError$.subscribe(() => reconcileProvider(provider)),
-        provider.events.subscribe(({ command }) => {
-          if (
-            command.kind === "focus_tab" &&
-            ownedSnapshot?.tabs.some((tab) => tab.tabId === command.tabId)
-          ) {
-            activeTabId = command.tabId;
-            notify();
-          }
-        }),
+        subscribeBoardCommands(
+          provider,
+          plugins,
+          () => {
+            const revision = selectionRevision;
+            return () => revision === selectionRevision;
+          },
+          ({ command }) => {
+            if (
+              command.kind === "focus_tab" &&
+              ownedSnapshot?.tabs.some((tab) => tab.tabId === command.tabId)
+            ) {
+              activeTabId = command.tabId;
+              notify();
+            }
+          },
+        ),
       );
       if (plugins) {
         providerSubscriptions.push(plugins.subscribe(() => reconcileProvider(provider)));
@@ -344,6 +353,7 @@ function createBoardDocument(
       applyOps: (ops) => provider.applyOps(ops),
       grant: (name, decision) => provider.grant(name, decision),
       selectTab: (tabId) => {
+        selectionRevision += 1;
         activeTabId = tabId;
         notify();
       },

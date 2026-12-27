@@ -100,7 +100,11 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                       : null,
                   })}
                   <Show when={isNativeMobileHost()}>
-                    <openclaw-assistant-panel prop:pageRouteId="dashboards" />
+                    <openclaw-assistant-panel
+                      prop:pageRouteId="dashboard"
+                      prop:pageSessionKey={data().sessionKey}
+                      prop:pageAgentId={data().agentId ?? ""}
+                    />
                   </Show>
                   <Show when={!connected() && props.snapshot.lastError === null}>
                     {props.renderSplash()}

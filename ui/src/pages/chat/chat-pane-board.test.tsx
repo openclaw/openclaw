@@ -177,7 +177,7 @@ function configureGatewayMainSession(pane: TestChatPane, defaultAgentId: string,
   } as ApplicationContext["gateway"]["snapshot"]["hello"];
 }
 
-function pinMobileBoard(pane: TestChatPane) {
+function pinMobileBoard(pane: TestChatPane, provider = pane.boardProvider!) {
   Object.assign(pane.context, {
     plugins: {
       registrations: () => [
@@ -185,9 +185,14 @@ function pinMobileBoard(pane: TestChatPane) {
       ],
     },
   });
-  const saved = pane.boardProvider!.snapshot$.value;
+  const saved = provider.snapshot$.value;
   const otherTabs = saved.tabs.splice(1);
-  const app = createBoardWidget({ contentKind: "plugin", pluginKind: "example:board" });
+  const app = createBoardWidget({
+    contentKind: "plugin",
+    pluginKind: "example:board",
+    presentation: "full-bleed",
+    sizeW: 12,
+  });
   saved.widgets = [app];
   return { saved, otherTabs, app };
 }
@@ -710,6 +715,39 @@ describe("chat pane board shell", () => {
 
     await expect(pane.confirmConversationReset()).resolves.toBe(true);
   });
+
+  it.each(["native-only", "another panel"])(
+    "keeps pending focus from opening Dashboard for %s",
+    (scenario) => {
+      const pane = createTestPane();
+      const provider = createMockBoardProvider(pane.sessionKey);
+      pinMobileBoard(pane, provider);
+      let ready = false;
+      let notify = () => {};
+      const plugins = pane.context.plugins;
+      const registrations = plugins.registrations;
+      Object.assign(plugins, {
+        registryStatus: "pending",
+        registrations: () => (ready && scenario === "native-only" ? registrations("widgets") : []),
+        isLoading: () => !ready,
+        subscribe(listener: () => void) {
+          notify = listener;
+          return () => {};
+        },
+      });
+      pane.boardProvider = provider;
+      getPaneTestRuntime(pane).refreshBoardSubscriptions();
+      pane.onFaceChange = vi.fn();
+      provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+      provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
+      if (scenario === "another panel") {
+        pane.state.updateSidebarLayout(openSlot(pane.state.sidebarLayout, "workspace"));
+      }
+      ready = true;
+      notify();
+      expect(pane.onFaceChange).not.toHaveBeenCalled();
+    },
+  );
 
   it("maps transient Board presentation commands onto the dashboard panel", () => {
     const pane = createTestPane();
