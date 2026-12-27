@@ -450,6 +450,9 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
     mailbox.timer.unref?.();
     return;
   }
+  if (mailbox.replyTakeovers?.size) {
+    return;
+  }
   if (mailbox.owner.mailbox === mailbox) {
     mailbox.owner.mailbox = undefined;
   }

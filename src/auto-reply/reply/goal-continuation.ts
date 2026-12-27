@@ -461,10 +461,18 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
       continue;
     }
     parked.queuedInputs.add(input);
-    const listeners = (input.mailbox.replyTakeovers ??= new Set());
+    const mailbox = input.mailbox;
+    const listeners = (mailbox.replyTakeovers ??= new Set());
     if (!listeners.has(parked.onTakeover)) {
-      parked.holds.defer(registerListener(listeners, parked.onTakeover));
+      const unsubscribe = registerListener(listeners, parked.onTakeover);
+      parked.holds.defer(() => {
+        unsubscribe();
+        if (!listeners.size && !mailbox.entries.length && !mailbox.claim) {
+          mailbox.wake();
+        }
+      });
     }
+    input.claim?.pendingReplyTakeovers?.add(parked.onTakeover);
     if (!input.progressCardRefresh) {
       void input.settlement.promise.catch(drop);
       continue;
