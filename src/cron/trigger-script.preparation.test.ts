@@ -21,8 +21,10 @@ import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type HeadlessParams = Parameters<
@@ -214,6 +216,7 @@ it("retries an interrupted preparation with the plugins the reload published", a
   const owner = createPluginRegistryOwner(await loadGateway(config), state.workspaceDir);
   const runScheduled = createScheduledGatewayRunner(undefined, () => owner.registry);
   const prepared: string[][] = [];
+  const admittedRegistries: unknown[] = [];
   const runtime = createCronScriptRuntime({
     loadPluginRegistry: async (input) => {
       if (prepared.length === 0) {
@@ -231,11 +234,24 @@ it("retries an interrupted preparation with the plugins the reload published", a
   try {
     await expectPayload(
       runInDetachedAsyncContext(() =>
-        runScheduled(() => runtime.executePayload(invocation("reloaded", "other"))),
+        runScheduled(() =>
+          runtime.executePayload({
+            ...invocation("reloaded", "other"),
+            occurrence: {
+              ...TEST_SCHEDULED_OCCURRENCE,
+              mint: async (run) => {
+                admittedRegistries.push(getPluginRuntimeGatewayRequestScope()?.pluginRegistry);
+                return await TEST_SCHEDULED_OCCURRENCE.mint(run);
+              },
+            },
+          }),
+        ),
       ),
       { calls: 1, agentId: "other" },
     );
     expect(prepared).toEqual([[], expect.arrayContaining(["cold-probe", "late-probe"])]);
+    expect(admittedRegistries).toHaveLength(1);
+    expect(admittedRegistries[0]).toBe(owner.registry);
   } finally {
     await owner.close();
   }
