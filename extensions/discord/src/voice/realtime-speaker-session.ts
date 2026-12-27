@@ -688,7 +688,7 @@ export class DiscordRealtimeSpeakerSession {
         }
       }
       const question = this.questionReady.get(input);
-      if (input.unavailable && question && !this.recording.writeFor(input)) {
+      if (input.unavailable && question) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
@@ -703,7 +703,7 @@ export class DiscordRealtimeSpeakerSession {
         }
       }
       const stored = this.recording.writeFor(input);
-      if (stored && !(await stored) && input.unavailable) {
+      if (stored && (await stored) === "discarded" && input.unavailable) {
         return;
       }
       if (

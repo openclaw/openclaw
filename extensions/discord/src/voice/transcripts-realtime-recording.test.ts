@@ -389,6 +389,51 @@ defineDiscordVoiceTests((harness) => {
     },
   );
 
+  it("waits for a second realtime question even if the first final covered both windows", async () => {
+    const f = await fixture("bidi", false, { tools: { media: { audio: { enabled: false } } } });
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
+    const previous = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+    await receiving;
+    await f.entry.processingQueue;
+    const texts = () => f.sink.mock.calls.map(([row]) => row.text);
+    provider.onTranscript?.("user", "First?", true);
+    provider.onTranscript?.("assistant", "First answer.", true);
+    await vi.waitFor(() => expect(texts()).toEqual(["First?", "First answer."]));
+    provider.onResponseDone?.({ status: "completed", responseId: "first" });
+    provider.onEvent?.({ direction: "server", type: "response.created", responseId: "second" });
+    provider.onTranscript?.("assistant", "Second answer.", true);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 30);
+    });
+    expect(texts()).toEqual(["First?", "First answer."]);
+    provider.onTranscript?.("user", "Second?", true);
+    await vi.waitFor(() =>
+      expect(texts()).toEqual(["First?", "First answer.", "Second?", "Second answer."]),
+    );
+  });
+
+  it("saves an eligible answer after a realtime participant append rejects", async () => {
+    const f = await fixture("bidi", false, { tools: { media: { audio: { enabled: false } } } });
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    f.sink.mockRejectedValueOnce(new Error("participant append failed"));
+    provider.onTranscript?.("user", "Question?", true);
+    provider.onTranscript?.("assistant", "Answer.", true);
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
+    expect(f.sink.mock.calls[1]![0]).toMatchObject({
+      text: "Answer.",
+      speaker: { id: "assistant" },
+    });
+    expect(transcribeAudioFileMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the observed response start rather than the final arrival time", async () => {
     const f = await fixture("bidi");
     await startTranscripts(f.manager, f.sink);

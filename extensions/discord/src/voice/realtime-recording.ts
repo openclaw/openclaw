@@ -92,11 +92,13 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
+type ParticipantWrite = "saved" | "failed" | "discarded";
+
 export class DiscordRealtimeRecording {
   private readonly inputs = new Map<DiscordRealtimeRecordingInput, number>();
   private nextInput = 0;
   private latestInput?: DiscordRealtimeRecordingInput;
-  private readonly writes = new WeakMap<DiscordRealtimeRecordingInput, Promise<boolean>>();
+  private readonly writes = new WeakMap<DiscordRealtimeRecordingInput, Promise<ParticipantWrite>>();
   private capture: Capture;
   private speaker: { id: string; label: string } | undefined;
   private firstStartedAt: number | undefined;
@@ -111,7 +113,7 @@ export class DiscordRealtimeRecording {
     bytes: number;
     startedAt?: number;
     throughInput: number;
-    stored: ReturnType<typeof createDeferred<boolean>>;
+    stored: ReturnType<typeof createDeferred<ParticipantWrite>>;
   }> = [];
 
   constructor(
@@ -180,8 +182,8 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.bytes += bytes;
-    const stored = createDeferred<boolean>();
-    if (first && !this.writes.has(first)) {
+    const stored = createDeferred<ParticipantWrite>();
+    if (first) {
       this.writes.set(first, stored.promise);
     }
     if (this.latestInput) {
@@ -217,7 +219,7 @@ export class DiscordRealtimeRecording {
     this.inputs.clear();
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
     for (const final of this.finals) {
-      final.stored.resolve(false);
+      final.stored.resolve("discarded");
     }
     this.finals = [];
     if (!this.publishing) {
@@ -245,9 +247,9 @@ export class DiscordRealtimeRecording {
         const final = this.finals.shift()!;
         try {
           await publishRecordingUtterance(capture, this.params.entry, speaker, final);
-          final.stored.resolve(true);
+          final.stored.resolve("saved");
         } catch {
-          final.stored.resolve(false);
+          final.stored.resolve("failed");
           this.params.warn(
             "discord voice: realtime recording publication failed; check transcript storage.",
           );
