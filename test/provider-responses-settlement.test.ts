@@ -167,6 +167,27 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           ...(kind === "text" && boundary === "output_item.done"
             ? [
                 {
+                  outcome: "filtered live prefix before first retained end",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  prior: "hidden",
+                  terminal: "answer",
+                  visible: "answer",
+                  bound: 100,
+                  transforms: [{ from: "hidden", to: "" }],
+                },
+                {
+                  outcome: "visible live prefix before retained end",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  prior: "shown",
+                  terminal: "answer",
+                  visible: "answer",
+                  transforms: [{ from: "hidden", to: "" }],
+                },
+                {
                   outcome: "terminal suffix hides completed draft",
                   raw: "draft",
                   id: "m",
@@ -239,6 +260,7 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           initial: "initial" in row ? (row.initial ?? "draft") : "draft",
           frame: "frame" in row ? row.frame : undefined,
           terminal: "terminal" in row ? row.terminal : undefined,
+          prior: "prior" in row ? row.prior : undefined,
           legacy: "legacy" in row,
           otherIndex: "otherIndex" in row,
           finalId: row.id,
@@ -265,6 +287,7 @@ it.each(matrix)(
     initial,
     frame,
     terminal,
+    prior,
     legacy,
     otherIndex,
     finalId,
@@ -311,6 +334,17 @@ it.each(matrix)(
         : item(finalId, raw);
     async function* wire() {
       now = start + 20;
+      if (prior) {
+        yield { type: "response.output_item.added", output_index: 1, item: item("prior", "") };
+        yield {
+          type: "response.output_text.delta",
+          output_index: 1,
+          item_id: "prior",
+          content_index: 0,
+          delta: prior,
+        };
+        yield { type: "response.output_item.done", output_index: 1, item: item("prior", prior) };
+      }
       yield {
         type: "response.output_item.added",
         output_index: 0,
@@ -405,6 +439,7 @@ it.each(matrix)(
     const reply = await stream.result();
     expect(reply.stopReason).toBe("stop");
     expect(reply.content).toMatchObject([
+      ...(prior ? [{ type: "text", text: prior === "shown" ? "shown" : "" }] : []),
       text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
       ...(live
         ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
@@ -423,8 +458,8 @@ it.each(matrix)(
       generation: attrs?.["openclaw.model_call.generation_duration_ms"],
     }).toEqual({
       bound,
-      first: live ? 60 : undefined,
-      generation: live ? (terminal ? 100 : 40) : undefined,
+      first: prior === "shown" ? 20 : live ? 60 : undefined,
+      generation: prior === "shown" ? 140 : live ? (terminal ? 100 : 40) : undefined,
     });
   },
 );

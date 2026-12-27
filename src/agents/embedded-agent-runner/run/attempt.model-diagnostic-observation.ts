@@ -512,13 +512,14 @@ export function createModelObserver(params: {
       const first = buffered ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
         state.timeToFirstTokenUpperBoundMs ?? (buffered ? state.timeToFirstTokenMs : undefined);
-      const observedAt = buffered?.observedAtMs;
+      const observedAt =
+        buffered?.observedAtMs ?? (first === undefined ? request.retainedTextEndAt : undefined);
       let upperBound = deliveryBound;
       if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {
         const elapsed = observedAt - startedAt;
         if (deliveryBound !== undefined) {
           upperBound = Math.min(deliveryBound, elapsed);
-        } else if (buffered?.outputObserved) {
+        } else if (buffered?.outputObserved || request.retainedTextEndAt !== undefined) {
           upperBound = elapsed;
         }
       }

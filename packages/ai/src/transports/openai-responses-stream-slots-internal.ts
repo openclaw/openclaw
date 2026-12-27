@@ -387,13 +387,21 @@ export function createResponsesOutputTracker(
     },
     settleSnapshots() {
       if (candidates) {
-        selectSnapshot(
-          [...candidates].find(
-            (candidate) =>
-              candidate.confirmed ||
-              ((candidate.part || candidate.kind === "initial") && candidate.survives?.()),
-          ),
+        const first = [...candidates].find(
+          (candidate) => candidate.confirmed || candidate.survives?.(),
         );
+        if (
+          first &&
+          !first.confirmed &&
+          !first.part &&
+          first.kind === "subsequent" &&
+          options?.requestObservation
+        ) {
+          options.requestObservation.retainedTextEndAt = first.timestamp;
+          selectSnapshot(undefined);
+        } else {
+          selectSnapshot(first);
+        }
       }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {

@@ -49,6 +49,7 @@ export const measuredRequestPressure = {
 
 export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
+  retainedTextEndAt?: number;
   snapshot?: { kind: "buffered" | "initial" | "subsequent"; timestamp: number };
 };
 
