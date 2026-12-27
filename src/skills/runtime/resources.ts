@@ -528,10 +528,13 @@ export async function materializeSkillResources(
         "workspace",
       );
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
-        pathMappings.push(
-          [source, filePath, skill.name],
-          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
-        );
+        pathMappings.push([source, filePath, skill.name]);
+        if (path.win32.basename(source) === "SKILL.md" || bundle.files.length > 1) {
+          pathMappings.push([
+            source.slice(0, -path.win32.basename(source).length),
+            `${baseDir}${path.sep}`,
+          ]);
+        }
       }
       resolvedSkills.push({
         name: skill.name,
@@ -547,6 +550,7 @@ export async function materializeSkillResources(
     }
     scope?.onPhase?.("files-ready");
     assertCurrent();
+    pathMappings.sort((left, right) => Number(Boolean(right[2])) - Number(Boolean(left[2])));
     const rewritePaths = (text: string) =>
       pathMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),

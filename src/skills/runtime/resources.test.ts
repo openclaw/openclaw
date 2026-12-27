@@ -168,10 +168,13 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
     expect(explicit?.filePath).toBe(path.join(directory, file));
     const skill = worker.snapshot.resolvedSkills.find((entry) => entry.name === name)!;
     await expectFile(skill.baseDir, "SKILL.md", content);
+    expect(await read(worker.rewriteReferences(path.join(directory, file)))).toBe(content);
     expect(
       delivery.skills.find((entry) => entry.name === name)?.files.map((entry) => entry.path),
     ).toEqual(["SKILL.md"]);
   }
+  const unselected = path.join(directory, "unrelated.bin");
+  expect(worker.rewriteReferences(unselected)).toBe(unselected);
 });
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
@@ -289,7 +292,7 @@ it("recreates stable session paths and prompt bytes independent of delivery orde
   expect(existsSync(previousReference)).toBe(false);
 });
 
-it("rewrites unambiguous XML catalog locations without choosing between same-named sources", async () => {
+it("rewrites exact skill locations before directory aliases without choosing between same-named sources", async () => {
   await writeSkill("guide");
   const delivery = (await prepare(await loadSnapshot()))!;
   const name = "Review & Guide";
@@ -300,9 +303,12 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       { ...source, name, displayName: "first", sourcePath: "/first/SKILL.md" },
       { ...source, name, displayName: "second", sourcePath: "/second&source/SKILL.md" },
       { ...source, name: name.toLowerCase(), sourcePath: "/first/SKILL.md" },
+      { ...source, name: "zz-flat", sourcePath: "/first/agent.md" },
     ],
   });
   const skills = materialized.snapshot.resolvedSkills!;
+  const flat = skills.find((skill) => skill.name === "zz-flat")!;
+  expect(materialized.rewriteReferences("/first/agent.md")).toBe(flat.filePath);
   const second = skills.find((skill) => skill.displayName === "second")!;
   const workspaceUri = `workspace-skill://workspace/${encodeURIComponent(name.trim())}/SKILL.md`;
   const prompt = formatSkillsCompactForPrompt([
