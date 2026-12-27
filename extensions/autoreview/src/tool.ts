@@ -86,19 +86,23 @@ function matchesStreamStatus(
     value.report_produced !== true ||
     value.exit_code !== code ||
     !isRecord(report) ||
-    typeof value.status !== "string" ||
-    !["scoped-clean", "findings", "filtered", "incorrect"].includes(value.status) ||
+    !Array.isArray(report.findings) ||
     value.status !== report.review_status ||
     (report.overall_correctness !== "patch is correct" &&
       report.overall_correctness !== "patch is incorrect")
   ) {
     return false;
   }
-  const expectedCode =
-    value.status === "filtered"
-      ? Number(report.overall_correctness === "patch is incorrect")
-      : Number(value.status !== "scoped-clean");
-  if (code !== expectedCode) return false;
+  const hasFindings = report.findings.length > 0;
+  const incorrect = report.overall_correctness === "patch is incorrect";
+  const verdict = hasFindings
+    ? "findings"
+    : Object.hasOwn(report, "priority_filtered_findings")
+      ? "filtered"
+      : incorrect
+        ? "incorrect"
+        : "scoped-clean";
+  if (value.status !== verdict || code !== Number(hasFindings || incorrect)) return false;
   const models = value.effective_models;
   return model === undefined
     ? models === undefined || (Array.isArray(models) && models.length === 0)

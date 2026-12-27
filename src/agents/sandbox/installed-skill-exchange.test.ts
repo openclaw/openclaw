@@ -11,6 +11,18 @@ import type {
 import { bindInstalledSkillExchange } from "./installed-skill-exchange.js";
 import { SkillFrameReader } from "./skill-frame-reader.js";
 
+const cleanupDiagnostic = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => {
+      const logger = actual.createSubsystemLogger(name);
+      return name === "sandbox/installed-skill" ? { ...logger, error: cleanupDiagnostic } : logger;
+    },
+  };
+});
+
 describe("installed skill records", () => {
   it("decodes a fragmented multibyte record up to its byte cap and consumes EOF", async () => {
     const frames = new SkillFrameReader(4);
@@ -120,25 +132,39 @@ it("retains command directories when the supervisor cannot confirm process-tree 
   const supervisor = getProcessSupervisor();
   const acquire = supervisor.acquireScopeCleanup.bind(supervisor);
   const cause = new Error("Process-tree exit is uncertain");
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const authority = new AbortController();
   const spy = vi.spyOn(supervisor, "acquireScopeCleanup").mockImplementation((key, options) => {
     const settle = acquire(key, options);
     return async () => {
       await settle();
+      waiting.resolve();
+      await release.promise;
       throw cause;
     };
   });
   try {
-    const { run, finalizeExec } = fixture("process.stdout.write('done\\n');");
+    const { run, finalizeExec } = fixture("process.stdout.write('done\\n');", authority);
     const pending = run(options, async (exchange) => {
       expect(await exchange.readFrame()).toBe("done");
       return await exchange.finish();
     });
+    await waiting.promise;
+    authority.abort(new Error("Review deadline expired"));
+    expect(cleanupDiagnostic).not.toHaveBeenCalled();
+    release.resolve();
     await expect(pending).rejects.toMatchObject({
       message: expect.stringContaining("directories were retained"),
       cause,
     });
     expect(finalizeExec).not.toHaveBeenCalled();
+    expect(cleanupDiagnostic).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("directories were retained"),
+      expect.objectContaining({ error: cause.message }),
+    );
   } finally {
+    release.resolve();
     spy.mockRestore();
   }
 });

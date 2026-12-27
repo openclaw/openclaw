@@ -558,6 +558,7 @@ it.each(["scoped-clean", "filtered", "incorrect"])(
       findings: [],
       overall_correctness: verdict === "incorrect" ? "patch is incorrect" : "patch is correct",
       review_status: verdict,
+      ...(verdict === "filtered" ? { priority_filtered_findings: report.findings } : {}),
     };
     const code = verdict === "incorrect" ? 1 : 0;
     const status = {
@@ -576,25 +577,39 @@ it.each([
   { finalReport: report, label: undefined },
   { finalReport: report, label: "scoped-clean" },
   {
+    finalReport: { ...report, findings: [], review_status: "scoped-clean" },
+    label: "scoped-clean",
+  },
+  {
+    finalReport: {
+      ...report,
+      findings: [],
+      overall_correctness: "patch is correct",
+      review_status: "incorrect",
+    },
+    label: "incorrect",
+  },
+  {
     finalReport: { ...report, review_status: "reviewer_unavailable" },
     label: "reviewer_unavailable",
   },
 ])("requires a completed Rust report and its matching status", async ({ finalReport, label }) => {
+  const code = label === "scoped-clean" ? 0 : 1;
   windowsExchange(
     [
       request,
       {
-        code: 1,
+        code,
         report: finalReport,
         status: {
           report_produced: true,
-          exit_code: 1,
+          exit_code: code,
           status: label,
           effective_models: ["fixture/preferred"],
         },
       },
     ],
-    1,
+    code,
   );
   await expect(execute({})).rejects.toThrow(/complete validated report/);
 });

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OpenClawPluginToolSandbox } from "../../plugins/tool-types.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { ManagedRun } from "../../process/supervisor/types.js";
@@ -16,6 +18,7 @@ import { SkillFrameReader } from "./skill-frame-reader.js";
 type Exchange = NonNullable<OpenClawPluginToolSandbox["runInstalledSkillExchange"]>;
 type Channel = Parameters<Parameters<Exchange>[1]>[0];
 const VERIFICATION_LIMIT = 4_096;
+const log = createSubsystemLogger("sandbox/installed-skill");
 const verificationFailed = () =>
   new Error(
     "Installed skill verification failed. Install the matching native skill for this sandbox.",
@@ -102,10 +105,14 @@ export function bindInstalledSkillExchange(
         try {
           await finishScope();
         } catch (cause) {
-          throw new Error(
-            "Sandbox command cleanup could not confirm process-tree exit. Its command directories were retained. Confirm the command has stopped before removing them.",
-            { cause },
-          );
+          const message =
+            "Sandbox command cleanup could not confirm process-tree exit. Its command directories were retained. Confirm the command has stopped before removing them.";
+          log.error(message, {
+            sandbox: backend.runtimeId,
+            scope: scopeKey,
+            error: formatErrorMessage(cause),
+          });
+          throw new Error(message, { cause });
         }
         await backend.finalizeExec?.({
           status: completed ? "completed" : "failed",
