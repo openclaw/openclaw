@@ -317,7 +317,7 @@ function createCopiedClearPolicy(
           // the clear before any provider writes a switch or removes a tier.
           const copy =
             retained && (!scalar.writable || !scalar.configurable)
-              ? copyWithClearedEffort(replacement)
+              ? copyWithClearedEffort(replacement, "request")
               : replacement;
           if (local) {
             controls.set(copy, local);

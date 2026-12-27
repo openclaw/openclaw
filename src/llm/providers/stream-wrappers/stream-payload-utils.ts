@@ -97,7 +97,10 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
 // A switch setter may change other fields or share storage with effort.
 // Isolate only the scalar. Keep all other reads, writes and JSON enumeration
 // on the hook's instance, including accessors that use private fields.
-export function copyWithClearedEffort(target: Record<string, unknown>): Record<string, unknown> {
+export function copyWithClearedEffort(
+  target: Record<string, unknown>,
+  phase: "request" | "validation",
+): Record<string, unknown> {
   const effort = "reasoning_effort";
   const scalar: Record<string, unknown> = Object.create(null, {
     [effort]: {
@@ -119,6 +122,15 @@ export function copyWithClearedEffort(target: Record<string, unknown>): Record<s
       return Reflect.set(owner(key), key, value);
     },
     deleteProperty(_object, key) {
+      // A switch setter may install a serializer that reads the real receiver.
+      // Forward final omissions to it. A validation pass can still be undone.
+      if (
+        key === effort &&
+        phase === "request" &&
+        Reflect.getOwnPropertyDescriptor(target, key)?.configurable
+      ) {
+        return Reflect.deleteProperty(target, key) && Reflect.deleteProperty(scalar, key);
+      }
       return Reflect.deleteProperty(owner(key), key);
     },
     has(_object, key) {
@@ -173,7 +185,7 @@ export function streamWithPayloadPatch(
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
             if (edited && prepareCopiedClear(replacement, patchOptions)) {
-              const patched = copyWithClearedEffort(replacement);
+              const patched = copyWithClearedEffort(replacement, "validation");
               patchPayload(patched);
               // A reconciler validates the clear and can restore the provider
               // patch. Without one, the provider's deletion is already final.
