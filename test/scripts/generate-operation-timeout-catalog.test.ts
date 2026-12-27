@@ -149,6 +149,10 @@ describe("operation timeout catalog", () => {
           file: "extensions/qa-lab/src/suite-runtime-probe.test.ts",
           text: suite.replace("qa.fetch", "qa.test-only"),
         },
+        {
+          file: "scripts/entrypoint.sh",
+          text: 'wait="${OPENCLAW_READY_TIMEOUT_MS:-$(timeout_ms sandbox.ready 12000)}"',
+        },
         { file: "scripts/install.sh", text: 'need="${OPENCLAW_DOCKER_BUILD_REQUIRE_TIMEOUT:-1}"' },
       ],
       {
@@ -164,7 +168,9 @@ describe("operation timeout catalog", () => {
     );
     expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
       ["config", "tools.readTimeoutMs", 5000],
+      ["env", "OPENCLAW_READY_TIMEOUT_MS", "operation: sandbox.ready"],
       ["environment operation", "plugin.knowledge.gmail-cli", 900_000],
+      ["environment operation", "sandbox.ready", 12000],
       ["operation", "qa.fetch", 2000],
     ]);
   });

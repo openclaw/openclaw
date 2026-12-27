@@ -37,6 +37,10 @@ import {
   decodePostgresError,
   decodePostgresRows,
   isPostgresConnectionError,
+  POSTGRES_CLIENT_GRACE_MS,
+  POSTGRES_REPLY_GRACE_MS,
+  postgresIdleSetupAllowanceMs,
+  postgresSetupTimeoutMs,
   preparePostgresQuery,
   validatePostgresBindings,
   type BridgeReply,
@@ -214,19 +218,24 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
-    const deadlineMs =
-      (this.maintenance
-        ? resolveTimeoutMs(
-            "infra.postgres-maintenance-statement",
-            POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
-          )
-        : (this.bridgeParameters.statementTimeoutMs ??
-          resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS))) + 30_000;
-    const deadline = performance.now() + deadlineMs;
+    const operationTimeoutMs =
+      request.operation === "connect"
+        ? Math.max(POSTGRES_STATEMENT_TIMEOUT_MS, postgresSetupTimeoutMs(bridge, "connect"))
+        : this.maintenance
+          ? resolveTimeoutMs(
+              "infra.postgres-maintenance-statement",
+              POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+            )
+          : bridge.statementTimeoutMs;
+    const deadlineMs = operationTimeoutMs + POSTGRES_CLIENT_GRACE_MS + POSTGRES_REPLY_GRACE_MS;
     const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
       (this.idleCheckout !== undefined || retainedIdle) &&
       (request.operation === "query" || request.operation === "recovery-generation");
+    const setupAllowanceMs = reconnectIfIdle
+      ? postgresIdleSetupAllowanceMs(bridge, deadlineMs - POSTGRES_REPLY_GRACE_MS)
+      : 0;
+    const deadline = performance.now() + deadlineMs + setupAllowanceMs;
     const validateIfIdle =
       reconnectIfIdle &&
       (this.idleCheckout === "validate" ||
@@ -249,6 +258,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
+        ...(setupAllowanceMs ? { workerCutoffAtMs: deadline - POSTGRES_REPLY_GRACE_MS } : {}),
       },
       [],
     );

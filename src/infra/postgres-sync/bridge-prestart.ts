@@ -13,7 +13,7 @@ import {
   selectPostgresPoolService,
   type PostgresPoolSetup,
 } from "./pool.js";
-import type { PostgresBridge } from "./protocol.js";
+import { POSTGRES_TRANSPORT_TIMEOUT_MS, type PostgresBridge } from "./protocol.js";
 
 type PostgresBridgeParameters = {
   url: string;
@@ -25,16 +25,21 @@ type PostgresBridgeParameters = {
   readOnly?: boolean;
 };
 
-export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string {
-  return sha256Hex(
-    JSON.stringify([
-      params.url,
+function postgresBridgeSettings(params: PostgresBridgeParameters) {
+  return {
+    readOnly: params.readOnly === true,
+    connectTimeoutMs: resolveTimeoutMs("infra.postgres-connect", POSTGRES_CONNECT_TIMEOUT_MS),
+    transportTimeoutMs: resolveTimeoutMs("infra.bridge.transport", POSTGRES_TRANSPORT_TIMEOUT_MS),
+    lockTimeoutMs:
       params.lockTimeoutMs ?? resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
+    statementTimeoutMs:
       params.statementTimeoutMs ??
-        resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
-      params.readOnly === true,
-    ]),
-  );
+      resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
+  };
+}
+
+export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string {
+  return sha256Hex(JSON.stringify([params.url, postgresBridgeSettings(params)]));
 }
 
 function preparedBridgeKey(params: PostgresBridgeParameters): string {
@@ -50,6 +55,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
   const { port1, port2 } = new MessageChannel();
   const connectionSignal = new SharedArrayBuffer(8);
   const control = new Int32Array(connectionSignal);
+  const settings = postgresBridgeSettings(params);
   try {
     port.postMessage(
       {
@@ -58,14 +64,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
           signal: connectionSignal,
           url: params.url,
           schema: params.schema,
-          connectTimeoutMs: resolveTimeoutMs("infra.postgres-connect", POSTGRES_CONNECT_TIMEOUT_MS),
-          lockTimeoutMs:
-            params.lockTimeoutMs ??
-            resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
-          statementTimeoutMs:
-            params.statementTimeoutMs ??
-            resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
-          readOnly: params.readOnly === true,
+          ...settings,
         },
       } satisfies PostgresPoolSetup,
       [port2],
@@ -76,7 +75,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
     throw error;
   }
   port1.unref();
-  return { port: port1, control, service, nextStep, requestId: 0 };
+  return { ...settings, port: port1, control, service, nextStep, requestId: 0 };
 }
 
 type PreparedBridgeScope = {

@@ -905,13 +905,12 @@ function native({ file, text: source }: Source, add: Add) {
       if (!m[1] && !m[0].startsWith("Get-InstallerTimeoutMs")) {
         continue;
       }
-      add(
-        "environment operation",
-        m[2]!,
-        m[1] === "seconds" ? "s" : "ms",
-        atom(m[3]!),
-        line(m.index),
-      );
+      const unit = m[1] === "seconds" ? "s" : "ms";
+      const variable = text.slice(0, m.index).match(/\$\{(OPENCLAW_[A-Z0-9_]+):-$/u)?.[1];
+      if (variable && ENV.test(variable)) {
+        add("env", variable, unit, "operation: " + m[2], line(m.index));
+      }
+      add("environment operation", m[2]!, unit, atom(m[3]!), line(m.index));
     }
   }
   if (file.endsWith(".sh")) {
