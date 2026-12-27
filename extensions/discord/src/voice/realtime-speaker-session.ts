@@ -78,6 +78,7 @@ export class DiscordRealtimeSpeakerSession {
   private assistantPending = 0;
   private assistantBytes = 0;
   private responseInput: DiscordRealtimeRecordingInput | undefined;
+  private closingSpeechInput: DiscordRealtimeRecordingInput | undefined;
   private retiredForIdle = false;
   private assistantIsClosed = false;
   private readonly assistantClosed = createDeferred<void>();
@@ -171,7 +172,11 @@ export class DiscordRealtimeSpeakerSession {
         }),
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
       onAudibleOutput: () => {
-        if (this.responseStartedAt === undefined && this.replyInputs.length) {
+        if (
+          this.responseStartedAt === undefined &&
+          !this.responseInput &&
+          this.replyInputs.length
+        ) {
           this.responseInput = this.replyInputs.at(-1);
           this.responseStartedAt = Date.now();
           this.inferredResponse = true;
@@ -420,9 +425,11 @@ export class DiscordRealtimeSpeakerSession {
     this.drain();
     this.flushSuppressedRealtimeErrors();
     this.consults.close(disposition === "detach");
+    this.closingSpeechInput = this.playback.activeRecordingInput();
     this.playback.close(disposition === "detach");
     const finish = () => {
       const dispose = () => {
+        this.closingSpeechInput = undefined;
         this.lifecycle.status = "stopped";
         if (!this.retiredForIdle) {
           this.assistantIsClosed = true;
@@ -495,6 +502,15 @@ export class DiscordRealtimeSpeakerSession {
           if (!recordingInput?.captureEligible || !recordingInput.capture?.isCurrent()) {
             this.clearReplyInputs();
           } else if (!this.questionReady.has(recordingInput)) {
+            // A busy room can delay playback beyond the next input.
+            if (
+              !this.responseInput &&
+              this.replyInputs.length &&
+              this.playback.hasQueuedDirectAudio()
+            ) {
+              this.responseInput = this.replyInputs.at(-1);
+              this.inferredResponse = true;
+            }
             if (
               this.replyInputs[0]?.capture !== undefined &&
               this.replyInputs[0].capture !== recordingInput.capture
@@ -675,6 +691,7 @@ export class DiscordRealtimeSpeakerSession {
 
   private recordAssistantFinal(text: string): void {
     const input =
+      this.closingSpeechInput ??
       this.playback.activeRecordingInput() ??
       this.responseInput ??
       this.replyInputs.at(-1) ??

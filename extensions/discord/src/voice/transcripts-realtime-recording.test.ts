@@ -474,7 +474,7 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls[1]![0]).not.toHaveProperty("startedAt");
   });
 
-  it.each(["current", "replaced", "overlap"] as const)(
+  it.each(["current", "replaced", "overlap", "flush"] as const)(
     "binds transferred speech to its original capture (%s)",
     async (mode) => {
       const replace = mode === "replaced";
@@ -513,7 +513,7 @@ defineDiscordVoiceTests((harness) => {
               .some((text) => text.includes("Carried reply.")),
           ).toBe(true),
         );
-        if (mode === "overlap") {
+        if (mode === "overlap" || mode === "flush") {
           const { DiscordRealtimeRecordingInput } = await import("./realtime-recording.js");
           const input = new DiscordRealtimeRecordingInput(false);
           const next = target.beginSpeakerTurn(
@@ -530,7 +530,12 @@ defineDiscordVoiceTests((harness) => {
           next.close();
           input.seal("batch");
         }
-        bridge.bridgeParams.onTranscript?.("assistant", "Carried reply.", true);
+        const flush = () => bridge.bridgeParams.onTranscript?.("assistant", "Carried reply.", true);
+        if (mode === "flush") {
+          bridge.session.close.mockImplementationOnce(flush);
+        } else {
+          flush();
+        }
         await f.manager.leave({ guildId: "g1" });
         expect(f.sink.mock.calls.map(([row]) => row.text)).toEqual(
           replace ? ["audio-1-96000"] : ["audio-1-96000", "Carried reply."],
@@ -571,7 +576,7 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Second question?"]);
   });
 
-  it.each(["success", "rejection", "empty"] as const)(
+  it.each(["success", "rejection", "empty", "transcription failure"] as const)(
     "keeps an earlier reply after a later batch append: %s",
     async (outcome) => {
       const f = await fixture("bidi");
@@ -580,6 +585,9 @@ defineDiscordVoiceTests((harness) => {
         .mockResolvedValueOnce(unavailable)
         .mockImplementationOnce(async () => {
           await batch.promise;
+          if (outcome === "transcription failure") {
+            throw new Error("batch failed");
+          }
           return { text: outcome === "empty" ? "" : "Second question?" };
         });
       await startTranscripts(f.manager, f.sink);
@@ -604,10 +612,16 @@ defineDiscordVoiceTests((harness) => {
         batch.resolve();
         await f.entry.processingQueue;
       }
-      await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(outcome === "empty" ? 1 : 2));
+      await vi.waitFor(() =>
+        expect(f.sink).toHaveBeenCalledTimes(
+          outcome === "empty" || outcome === "transcription failure" ? 1 : 2,
+        ),
+      );
       await f.manager.leave({ guildId: "g1" });
       expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(
-        outcome === "empty" ? ["Earlier reply."] : ["Second question?", "Earlier reply."],
+        outcome === "empty" || outcome === "transcription failure"
+          ? ["Earlier reply."]
+          : ["Second question?", "Earlier reply."],
       );
     },
   );
@@ -758,14 +772,36 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
   });
 
-  it.each(["event", "audio"])(
+  it.each(["event", "audio", "worker"])(
     "does not hold the first answer behind a new question (%s)",
     async (kind) => {
+      const { once } = await import("node:events");
+      let output:
+        | import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceAudioOutputPort
+        | undefined;
+      if (kind === "worker") {
+        harness.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => {
+          const session = harness.createRealtimeSessionMock("continuous");
+          Object.assign(session, {
+            setAudioOutputPort: (port: NonNullable<typeof output>) => {
+              output = port;
+            },
+          });
+          return session;
+        });
+      }
       const f = await fixture("bidi");
       const batch = createDeferred<void>();
       await startTranscripts(f.manager, f.sink);
       await f.audio(OWNER, 1);
-      if (kind === "audio") {
+      if (kind === "worker") {
+        expect(output).toBeDefined();
+        f.entry.audio.send({ type: "output-hold", hold: true });
+        const port = output!.port;
+        const admitted = once(port, "message");
+        port.postMessage({ type: "audio", audio: Buffer.alloc(9600, 32) });
+        await admitted;
+      } else if (kind === "audio") {
         lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(3840, 32));
       } else {
         lastRealtimeBridgeParams().onEvent?.({
@@ -787,6 +823,12 @@ defineDiscordVoiceTests((harness) => {
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
         if (kind === "audio") {
           lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(3840, 32));
+        }
+        if (kind === "worker") {
+          f.entry.audio.send({ type: "output-hold", hold: false });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 50);
+          });
         }
         lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
         await vi.waitFor(() =>

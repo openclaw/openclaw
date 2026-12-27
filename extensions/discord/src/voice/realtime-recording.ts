@@ -53,7 +53,7 @@ export class DiscordRealtimeRecordingInput {
         (outcome) => {
           if (outcome.status === "transcribed" || outcome.status === "empty") {
             this.batchWrite = "superseded";
-          } else if (outcome.status === "excluded" && outcome.appendFailed) {
+          } else if (outcome.status === "excluded" && outcome.batchFailed) {
             this.batchWrite = "failed";
           }
           if (outcome.status === "unavailable") {

@@ -78,12 +78,22 @@ export async function processDiscordVoiceSegment(
   }
   const cfg = params.cfg;
   const agentId = entry.route.agentId;
-  const result = await getDiscordRuntime().mediaUnderstanding.transcribeAudioFile({
-    filePath: wavPath,
-    cfg,
-    agentDir: resolveAgentDir(cfg, agentId),
-    mime: "audio/wav",
-  });
+  const media = getDiscordRuntime().mediaUnderstanding;
+  let result: Awaited<ReturnType<typeof media.transcribeAudioFile>>;
+  try {
+    result = await media.transcribeAudioFile({
+      filePath: wavPath,
+      cfg,
+      agentDir: resolveAgentDir(cfg, agentId),
+      mime: "audio/wav",
+    });
+  } catch (error) {
+    if (!recording?.capture.isCurrent()) {
+      throw error;
+    }
+    logger.warn(`discord voice: batch transcription failed: ${formatErrorMessage(error)}`);
+    return { status: "excluded", batchFailed: true };
+  }
   const transcript = normalizeOptionalString(result.text);
   const processing = result.decision?.attachmentProcessing?.[0];
   if (
@@ -115,7 +125,7 @@ export async function processDiscordVoiceSegment(
       );
     } catch (error) {
       logger.warn(`discord voice: participant append failed: ${formatErrorMessage(error)}`);
-      return { status: "excluded", appendFailed: true };
+      return { status: "excluded", batchFailed: true };
     }
   }
   return { status: "transcribed", text: transcript, conversationAuthorized };

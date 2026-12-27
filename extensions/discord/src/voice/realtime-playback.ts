@@ -409,6 +409,13 @@ export class DiscordRealtimePlayback<TState> {
       : undefined;
   }
 
+  hasQueuedDirectAudio(): boolean {
+    return (
+      this.directOutput !== undefined &&
+      Atomics.load(this.directOutput.clock, DISCORD_CONTINUOUS_SOURCE_BYTES) > 0n
+    );
+  }
+
   deliverRetainedSpeech(text: string, recordingInput?: DiscordRealtimeRecordingInput): void {
     if (this.retainedSpeechClosed) {
       return;
