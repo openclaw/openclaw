@@ -7,6 +7,7 @@ import {
 } from "../plugins/channel-registry-adoption.js";
 import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
+import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
@@ -131,51 +132,83 @@ it("never replays a script that fails after a tool effect and plugin retirement"
   expect(effects).toBe(1);
 });
 
-it("lets a one-time script retry when a reload replaces the channel owner during preparation", async () => {
-  const previous = captureActivePluginRegistrySnapshot();
+function replaceChannelOwnerDuringLoad(): never {
   const plugin = createChannelTestPluginBase({ id: "probe-channel" });
   const createChannelRegistry = () =>
     createTestRegistry([{ pluginId: "probe-channel", plugin, source: "test" }]);
+  const live = createChannelRegistry();
+  setActivePluginRegistry(live);
+  const source = captureRuntimeChannelSource(live);
+  setActivePluginRegistry(createChannelRegistry());
+  adoptRuntimeChannelRegistrations(createChannelRegistry(), source);
+  throw new Error("Expected the replaced channel owner to be rejected");
+}
+
+it.each([
+  ["replaces the channel owner", replaceChannelOwnerDuringLoad],
+  [
+    "retires the plugin inventory",
+    () => {
+      throw new PluginInventoryRetiredError();
+    },
+  ],
+  [
+    "retires the inventory of several loading plugins",
+    () => {
+      const cause = new PluginInventoryRetiredError();
+      throw new AggregateError([cause, cause], "rollback failed", { cause });
+    },
+  ],
+] as const)(
+  "keeps the occurrence when a reload %s during preparation",
+  async (_name, interrupt) => {
+    const previous = captureActivePluginRegistrySnapshot();
+    let preparations = 0;
+    const runtime = createCronScriptRuntime({
+      config: {},
+      prepareRuntime: async () => {
+        preparations += 1;
+        return preparations === 1 ? interrupt() : preparePluginRuntime(preparations).prepared;
+      },
+    });
+    try {
+      await expectGeneration(runtime, 2);
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  },
+);
+
+it("reports a retryable failure when reloads interrupt every preparation attempt", async () => {
   let preparations = 0;
   const runtime = createCronScriptRuntime({
     config: {},
     prepareRuntime: async () => {
       preparations += 1;
-      if (preparations === 1) {
-        const live = createChannelRegistry();
-        setActivePluginRegistry(live);
-        const source = captureRuntimeChannelSource(live);
-        await Promise.resolve();
-        setActivePluginRegistry(createChannelRegistry());
-        adoptRuntimeChannelRegistrations(createChannelRegistry(), source);
-      }
-      return preparePluginRuntime(preparations).prepared;
+      throw new PluginInventoryRetiredError();
     },
   });
-  try {
-    const failed = await runtime.executePayload(request);
-    if (failed.kind !== "error") {
-      throw new Error("Expected the owner change to stop preparation");
-    }
-    expect(failed.error).toContain("Channel runtime owner changed");
-    expect(
-      resolveTransientCronRetryDecision({
-        ...cronScriptFailureMetadata("payload", failed.code),
-        error: failed.error,
-        consecutiveErrors: 1,
-      }),
-    ).toMatchObject({ retryable: true });
-    await expectGeneration(runtime, 2);
-  } finally {
-    restoreActivePluginRegistrySnapshot(previous);
+  const failed = await runtime.executePayload(request);
+  if (failed.kind !== "error") {
+    throw new Error("Expected the retired inventory to stop preparation");
   }
+  expect(preparations).toBe(3);
+  expect(
+    resolveTransientCronRetryDecision({
+      ...cronScriptFailureMetadata("payload", failed.code),
+      error: failed.error,
+      consecutiveErrors: 1,
+    }),
+  ).toMatchObject({ retryable: true });
 });
 
-it("does not mark an owner change retryable once the script was admitted", async () => {
+it("does not retry a reload interruption once the script was admitted", async () => {
+  let runs = 0;
   const runtime = createCronScriptRuntime({
     config: {},
     prepareRuntime: async () => preparePluginRuntime(1).prepared,
     runHeadless: async () => {
+      runs += 1;
       throw new RuntimeChannelOwnerChangedError();
     },
   });
@@ -183,4 +216,5 @@ it("does not mark an owner change retryable once the script was admitted", async
     kind: "error",
     code: "internal_error",
   });
+  expect(runs).toBe(1);
 });

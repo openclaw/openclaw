@@ -52,6 +52,7 @@ import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { logWarn } from "../logger.js";
 import { RuntimeChannelOwnerChangedError } from "../plugins/channel-registry-adoption.js";
+import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRegistryRecordSetAdmitting,
@@ -104,6 +105,7 @@ const MAX_CACHED_TRIGGER_RUNTIMES = 128;
 const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
 const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
+const MAX_TRIGGER_PREPARATION_ATTEMPTS = 3;
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
 
 type AssertTriggerCodesCoverHeadless = [CodeModeFailureCode | "tool_budget_exceeded"] extends [
@@ -368,6 +370,13 @@ async function prepareTriggerRuntime(
   return await withPluginRuntimeRegistryScope(pluginRegistry, prepare);
 }
 
+function isPluginReloadInterruption(error: unknown): boolean {
+  const cause = error instanceof AggregateError ? error.cause : error;
+  return (
+    cause instanceof RuntimeChannelOwnerChangedError || cause instanceof PluginInventoryRetiredError
+  );
+}
+
 function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
   const runHeadless = deps.runHeadless ?? runCodeModeScriptHeadless;
   const prepareRuntime =
@@ -512,8 +521,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
         );
       }
+      const readCurrentConfig = () =>
+        deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig();
       const request = {
-        runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
         toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
@@ -527,10 +537,21 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
       };
-      const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
-        cancelSignal: params.abortSignal,
-        wallClockMs: params.wallClockMs,
-      });
+      const prepare = async (attempt: number): ReturnType<typeof resolveCachedRuntime> => {
+        try {
+          return await resolveCachedRuntime(
+            { ...request, runtimeConfig: readCurrentConfig() },
+            evaluationScope,
+            { cancelSignal: params.abortSignal, wallClockMs: params.wallClockMs },
+          );
+        } catch (error) {
+          if (attempt < MAX_TRIGGER_PREPARATION_ATTEMPTS && isPluginReloadInterruption(error)) {
+            return await prepare(attempt + 1);
+          }
+          throw error;
+        }
+      };
+      const { runtime, release } = await prepare(1);
       releaseRuntime = release;
       const scheduledExecution = await params.occurrence.mint({
         cfg: runtime.context.config,
@@ -669,7 +690,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           ? "timeout"
           : error instanceof CodeModeHeadlessAbortError
             ? "aborted"
-            : !admission && error instanceof RuntimeChannelOwnerChangedError
+            : !admission && isPluginReloadInterruption(error)
               ? "runtime_unavailable"
               : prAutoFixFailureCode(params, error),
       );
