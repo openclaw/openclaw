@@ -6,6 +6,10 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
+import {
+  DecisionEvaluateInput,
+  DecisionEvaluateUnionFreeInput,
+} from "../agents/tools/decision-tool-schema.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
@@ -323,6 +327,21 @@ it("preserves copy-on-write tool identities for deepseek", () => {
   expect(normalizedTool.requiredClientCaps).toBe(requiredClientCaps);
   expect(normalizedTool.execute).toBe(execute);
   expect(parameters).toEqual(originalParameters);
+});
+
+it("projects only the canonical Decision schema for deepseek", () => {
+  const canonical = structuredClone(DecisionEvaluateInput);
+  const changed = { ...canonical, required: ["questions"] };
+  const [decision, lookalike] = normalizeDeepSeekToolSchemas(
+    deepSeekContext([tool(canonical, "decision_evaluate"), tool(changed, "decision_evaluate")]),
+  );
+  expect(decision?.parameters).toEqual(
+    normalizeToolParameterSchema(DecisionEvaluateUnionFreeInput, { modelProvider: "deepseek" }),
+  );
+  expect(lookalike?.parameters).toMatchObject({
+    required: ["questions"],
+    properties: { state: { type: "string", nullable: true } },
+  });
 });
 
 it("preserves diagnostic paths and tool indices for gemini", () => {
