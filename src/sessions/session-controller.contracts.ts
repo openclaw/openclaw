@@ -538,6 +538,7 @@ export type SessionControllerInput = {
     submit(): void;
   };
   injectionAttempted?: true;
+  injectionWithdrawn?: true;
   injection?: {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;

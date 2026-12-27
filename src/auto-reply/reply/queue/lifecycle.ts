@@ -179,7 +179,8 @@ export async function prepareFollowupRunOperatorAuthority(
   if (!state || state.adopted || !run.operatorAuthority) {
     return;
   }
-  const restoresSource = state.enqueued || recoveredWrite;
+  const restoresSource =
+    state.enqueued || run.controllerInput?.injectionWithdrawn || recoveredWrite;
   const { roleOnly, authPolicy } = run.operatorAuthority;
   const checksSignIn = roleOnly
     ? inputProvenance?.kind === "internal_system" &&
