@@ -487,7 +487,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],
-        formatsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+        formatsByModel: {
+          ...mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+          [FAL_KREA_2_MEDIUM_MODEL]: [],
+          [FAL_KREA_2_LARGE_MODEL]: [],
+        },
         qualitiesByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_QUALITIES]),
         backgroundsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_BACKGROUNDS]),
       },
