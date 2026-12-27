@@ -616,7 +616,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
-  val textFromMessage: Boolean = false,
+  val persistedParts: List<String> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */

@@ -207,28 +207,37 @@ class ChatControllerStreamReplayTest {
         }
 
         assertTrue(send("first"))
-        val full = "Starting." + "x".repeat(8991)
+        val full = "[[reply_to_current]] Starting." + "x".repeat(8970)
         assistant("Starting")
         tool("first", "edit-1", "input_delta")
         assistant(full)
         tool("first", "edit-1")
         assertTrue(send("followup"))
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, full.removePrefix("[[reply_to_current]]")))
         assistant("$full\n\nHalfway.")
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
 
         val preview = full.take(8000) + CHAT_HISTORY_TRUNCATION_SUFFIX
-        gateway.respondWith(
-          "chat.history",
-          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":1,"text":"\n\nHalfway."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
-            {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
-            {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":true},"content":[
-              {"type":"text","text":${JsonPrimitive(preview)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
-            ]},
-            {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
-          ]}""",
-        )
-        controller.refresh()
-        runCurrent()
+
+        fun refresh(
+          saved: String,
+          tail: String,
+        ) {
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":1,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+              {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+              {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":${saved == preview}},"content":[
+                {"type":"text","text":${JsonPrimitive(saved)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
+              ]},
+              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+            ]}""",
+          )
+          controller.refresh()
+          runCurrent()
+        }
+
+        refresh(preview, "\n\nHalfway.")
         val expected = listOf("first", preview, "followup", "Halfway.")
         assertEquals(expected, visible())
         assistant("$full\n\nHalfway. More.")
@@ -239,6 +248,36 @@ class ChatControllerStreamReplayTest {
         tool("first", "edit-2")
         assistant("$full\n\nHalfway.\n\n$full")
         assertEquals(expected + full, visible())
+        refresh(full, "\n\nHalfway. Finishing.")
+        assertEquals(listOf("first", full, "followup", "Halfway.", "Finishing."), visible())
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun cumulativeReplyAfterReconnectSkipsBothSavedParts() =
+    runTest {
+      withPendingRunReplay {
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":[0,2],"text":""},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first"]},"messages":[
+            {"role":"assistant","runId":"first","content":"Starting."},
+            {"role":"user","content":"followup"},
+            {"role":"assistant","runId":"first","content":"Halfway."}
+          ]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","text":"Starting.\n\nHalfway.\n\nFinishing."}}""",
+        )
+        assertEquals(
+          "Finishing.",
+          controller.streamingAssistant.value
+            ?.text
+            ?.trim(),
+        )
       }
     }
 

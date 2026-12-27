@@ -533,7 +533,8 @@ class ChatController internal constructor(
     /** Retain the live reader when the send acknowledgement replaces the local run ID. */
     val readerKey: String? = owner?.runId,
     val notes: Map<String, StreamingNote> = emptyMap(),
-    val sealedPrefix: String? = null,
+    val sealedPrefix: String = "",
+    val cli: Boolean = false,
   )
 
   internal data class ReplyRefresh(
@@ -7764,24 +7765,36 @@ class ChatController internal constructor(
     text: String,
     cumulative: Boolean = false,
     replace: Boolean = false,
-    historyTail: Boolean = false,
+    history: ChatInFlightRun? = null,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
       val previous = streamingAssistantState.value?.takeIf { it.owner == owner }
-      val prefix = previous?.sealedPrefix ?: if (cumulative) "" else null
-      if (historyTail && previous != null) {
-        streamingAssistantState.value = previous.copy(text = text)
-        return
-      }
-      if (!replace && !prefix.isNullOrEmpty() && prefix.startsWith(text)) return
+      val cli = cumulative || previous?.cli == true
+      if (cli && !cumulative && history == null) return
+      val local = previous?.sealedPrefix.orEmpty()
+      val saved =
+        history?.persistedParts.orEmpty().joinToString("\n\n") { part ->
+          if (!part.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX)) return@joinToString part
+          val preview = part.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
+          previous?.notes?.values?.firstNotNullOfOrNull { note ->
+            note.message.content
+              .single()
+              .text
+              ?.takeIf { it.startsWith(preview) }
+          } ?: part
+        }
+      val prefix = if (saved.startsWith(local)) saved else local
+      val snapshot = saved + text
+      if (!replace && local.isNotEmpty() && local.startsWith(snapshot)) return
       streamingAssistantState.value =
         StreamingAssistant(
           owner = owner,
-          text = text.removePrefix(prefix.orEmpty()),
+          text = snapshot.removePrefix(prefix),
+          cli = cli,
           readerKey = previous?.readerKey ?: owner?.let { localRunKey(it.runId) },
           notes = previous?.notes.orEmpty(),
-          sealedPrefix = prefix?.let { if (text.startsWith(it)) it else "" },
+          sealedPrefix = prefix,
         )
     }
   }
@@ -7791,7 +7804,8 @@ class ChatController internal constructor(
     toolCallId: String,
   ) {
     val live = streamingAssistantState.value ?: return
-    val prefix = live.sealedPrefix ?: return
+    if (!live.cli) return
+    val prefix = live.sealedPrefix
     if (live.owner != owner || live.text.isBlank() || toolCallId in live.notes) return
     val note =
       ChatMessage(
@@ -8085,8 +8099,8 @@ class ChatController internal constructor(
     }
     runLifecycleOwner = currentChatComposerRoutingOwner()?.let { RunLifecycleOwner(ChatRunOwner(it, runId)) }
     armPendingRunTimeout(runId)
-    if (run.text.isNotEmpty()) {
-      updateStreamingAssistantText(runId, run.text, historyTail = run.textFromMessage)
+    if (run.text.isNotEmpty() || run.persistedParts.isNotEmpty()) {
+      updateStreamingAssistantText(runId, run.text, history = run)
     }
   }
 
@@ -8872,9 +8886,17 @@ class ChatController internal constructor(
   private fun parseInFlightRun(root: JsonObject): ChatInFlightRun? {
     val obj = root["inFlightRun"].asObjectOrNull() ?: return null
     val runId = obj.nonBlankString("runId") ?: return null
+    val source = obj["textFromMessage"]
+    val rows = root["messages"].asArrayOrNull()
+    val parts =
+      (source.asArrayOrNull() ?: listOfNotNull(source)).mapNotNull { index ->
+        val row = rows?.getOrNull(index.asLongOrNull()?.toInt() ?: return@mapNotNull null)?.asObjectOrNull() ?: return@mapNotNull null
+        if (row["role"].asStringOrNull() != "assistant") return@mapNotNull null
+        parseChatMessageContents(row).filter { it.type == "text" }.mapNotNull { it.text }.joinToString("\n")
+      }
     return ChatInFlightRun(
       runId = runId,
-      textFromMessage = obj["textFromMessage"]?.let { it !is JsonNull } == true,
+      persistedParts = parts,
       text = obj["text"].asStringOrNull().orEmpty(),
     )
   }
@@ -10164,12 +10186,14 @@ internal fun withStreamingNotes(
 ): List<ChatMessage> {
   if (notes.isEmpty()) return messages
   val pending = notes.toMutableMap()
+  val result = messages.toMutableList()
   messages.forEachIndexed { index, message ->
     message.content.forEach { block ->
       val call = block.toolActivity?.toolCallId ?: return@forEach
       val note = pending[call]?.message ?: return@forEach
       if (message.runId != null && message.runId != note.runId) return@forEach
-      val source = if (message.content.any { !it.text.isNullOrBlank() }) message else messages.getOrNull(index - 1)
+      val sourceIndex = if (message.content.any { !it.text.isNullOrBlank() }) index else index - 1
+      val source = messages.getOrNull(sourceIndex)
       if (source?.role != "assistant" || (source.runId != null && source.runId != note.runId)) return@forEach
       val full =
         note.content
@@ -10182,11 +10206,12 @@ internal fun withStreamingNotes(
           val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
           text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
         }
-      if (matches) pending.remove(call)
+      if (matches) {
+        pending.remove(call)
+        result[sourceIndex] = source.copy(id = note.id)
+      }
     }
   }
-  if (pending.isEmpty()) return messages
-  val result = messages.toMutableList()
   for ((afterId, note) in pending.values.toList().asReversed()) {
     val anchor = messages.indexOfLast { it.id == afterId }
     val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size

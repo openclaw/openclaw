@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.withStreamingNotes
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.ClipData
@@ -252,6 +254,17 @@ class ChatCodeBlockLayoutTest {
       row.value = ChatTimelineItem.Message(part)
     }
     assertEquals("Tool start keeps the second fence scrolled", listOf(0f, 420f), offsets())
+    read(1, 120f)
+    val position = offsets()
+    composeRule.runOnIdle {
+      val note = checkNotNull(sealed.value)
+      val saved = note.copy(id = "saved", entryId = "entry")
+      val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call", "edit", null, null, false))
+      val tool = saved.copy(id = "tool", entryId = "tool", content = listOf(call))
+      history.value = withStreamingNotes(listOf(saved, tool), mapOf("call" to ChatController.StreamingNote(null, note)))
+      row.value = ChatTimelineItem.Message(history.value.first())
+    }
+    assertEquals("Saved history keeps the newer position in only the second fence", position, offsets())
   }
 
   @Test
