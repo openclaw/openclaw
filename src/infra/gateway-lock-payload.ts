@@ -11,6 +11,8 @@ import { createManagedHandoffBootIdentityReader } from "./update-managed-service
 
 export const GATEWAY_OWNER_HEARTBEAT_MS = 15_000;
 export const GATEWAY_OWNER_HEARTBEAT_STALE_MS = 90_000;
+export const GATEWAY_LOCK_RECOVERY_URL =
+  "https://docs.openclaw.ai/gateway/gateway-lock#recovering-an-older-legacy-record";
 
 const [uuidBoot, windowsBoot, freebsdBoot] = managedHandoffBootSchema.options;
 const host = z.string().min(1);
@@ -93,7 +95,7 @@ export function describeGatewayLockHolder(
       : localState === "unknown"
         ? "Stop the holder before retrying"
         : localState === "unconfirmed"
-          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID before you stop anything, then see https://docs.openclaw.ai/gateway/gateway-lock#recovering-an-older-legacy-record`
+          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID before you stop anything, then see ${GATEWAY_LOCK_RECOVERY_URL}`
           : localState === "unverifiable"
             ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
             : "Run this command inside the Gateway container or with a shared PID namespace";

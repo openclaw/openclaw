@@ -54,6 +54,7 @@ import type { GatewayOwnerSupervisor } from "./gateway-owner-lease.types.js";
 import { createGatewayPostgresCustody } from "./gateway-postgres-custody.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
 import { captureStalledGatewayStartup } from "./gateway-startup-owner.js";
+import { findUnconfirmedStateOwnerError } from "./gateway-state-owner-errors.js";
 import { createGatewayStateProjection } from "./gateway-state-owner-lifecycle.js";
 import {
   acquireGatewayStateOwner,
@@ -400,9 +401,11 @@ async function assertHistoricalLockOwnerStopped(
       undefined,
       describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unconfirmed"),
       { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
-      lockPath === paths.stateLockPath && owner === "alive"
-        ? "verified-compatibility"
-        : "compatibility",
+      owner !== "alive"
+        ? "unconfirmed"
+        : lockPath === paths.stateLockPath
+          ? "verified-compatibility"
+          : "compatibility",
     );
   }
 }
@@ -587,8 +590,10 @@ export async function acquireGatewayLock(
       error instanceof GatewayStateOwnerContentionError && error.holder
         ? ` Holder pid ${error.holder.pid ?? "unknown"}, role ${error.holder.role ?? "gateway"}, ${error.holder.stateOwnerKind === "schema" ? "schema lease" : "process owner"}, ${error.holderLock ? "compatibility lock" : contendedLockPath === paths.ownerLockPath ? "state owner lock" : "state lock"}.`
         : "";
-    const detail =
-      error instanceof GatewayStateOwnerContentionError
+    const unconfirmed = findUnconfirmedStateOwnerError(error);
+    const detail = unconfirmed
+      ? `${message}: ${unconfirmed.message}`
+      : error instanceof GatewayStateOwnerContentionError
         ? `${message}: ${error.message}.${holderSuffix} ${(await captureStalledGatewayStartup(env))?.description ?? "Stop the Gateway or wait for the current OpenClaw operation to finish"}. Run \`openclaw gateway stop\`, then retry.`
         : error instanceof GatewayLockNamespaceError
           ? error.message

@@ -5,6 +5,7 @@ import {
 } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { retainCurrentDeferredUpdateWarnings } from "../../infra/deferred-update-warnings.js";
+import { findUnconfirmedStateOwnerError } from "../../infra/gateway-state-owner-errors.js";
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
@@ -260,7 +261,9 @@ async function finalizeUpdate(
               error instanceof DoctorMaintenanceRefusalError &&
               error.refusal.kind === "deferred"
             ) {
-              const nextAction = `Stop the Gateway through its service owner (\`${formatCliCommand("openclaw gateway stop --force")}\` for the managed service), stop other OpenClaw processes using this state, then rerun \`${formatCliCommand("openclaw update repair")}\`.`;
+              const nextAction = findUnconfirmedStateOwnerError(error)
+                ? `Rerun \`${formatCliCommand("openclaw update repair")}\` once the lock below is resolved.`
+                : `Stop the Gateway through its service owner (\`${formatCliCommand("openclaw gateway stop --force")}\` for the managed service), stop other OpenClaw processes using this state, then rerun \`${formatCliCommand("openclaw update repair")}\`.`;
               const warnings = normalizeUpdatePostInstallDoctorWarnings([
                 `Doctor and plugin maintenance remain pending. ${nextAction}`,
                 error.message,
