@@ -1,0 +1,9 @@
+{
+  "name": "openclaw-mobile-gateway-test",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@e2e-dev/mobile": "0.13.1",
+    "e2e": "0.26.1"
+  }
+}
