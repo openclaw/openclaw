@@ -8,6 +8,7 @@ import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
 import { withStateDirectory } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { maybeThrowOnPluginLoadError } from "../plugins/loader-shared.js";
 import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { buildPluginRuntimeLoadOptions } from "../plugins/runtime/load-context.js";
@@ -50,7 +51,6 @@ export async function withAgentExecSandboxBackend<T>(
         onlyPluginIds: [owner.id],
         runtimeSideEffects: true,
         preferBuiltPluginArtifacts: true,
-        throwOnLoadError: true,
       }),
     ).catch((error: unknown) => {
       if (hasRetainedPluginRuntimeCloseError(error)) {
@@ -70,6 +70,7 @@ export async function withAgentExecSandboxBackend<T>(
         log,
       });
     try {
+      maybeThrowOnPluginLoadError(acquired.registry, true);
       params.signal.throwIfAborted();
       requireSandboxBackendFactory(params.backend);
       if (

@@ -41,7 +41,11 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       configSchema: {
         type: "object",
         additionalProperties: false,
-        properties: { durable: { type: "boolean" }, failCleanup: { enum: ["error", "falsy"] } },
+        properties: {
+          durable: { type: "boolean" },
+          failCleanup: { enum: ["error", "falsy"] },
+          failRegistration: { type: "boolean" },
+        },
       },
     }),
   );
@@ -73,6 +77,13 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
         },
       });
+      if (api.pluginConfig?.failRegistration) {
+        api.lifecycle.onDispose(() => {
+          record("registration rollback");
+          return new Promise(resolve => setTimeout(resolve, 15_000));
+        });
+        throw new Error("fixture registration refused");
+      }
     }};
   `,
   );
@@ -88,6 +99,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         VITEST: undefined,
         VITEST_POOL_ID: undefined,
         VITEST_WORKER_ID: undefined,
+        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: undefined,
         OPENCLAW_STATE_DIR: state,
         OPENCLAW_CONFIG_PATH: configFile,
         TMPDIR: temp,
@@ -157,16 +169,22 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(events).toContain("provisioned none\n");
       expect(events.trimEnd()).toMatch(/released$/);
       expect(events).not.toContain("gateway cleanup");
-      async function declined(...args: string[]) {
+      async function declinedProcess(...args: string[]) {
         const failure = await review(...args).then(
           () => {
             throw new Error("Expected agent exec to refuse");
           },
           (error: unknown) => error,
         );
-        expect(failure).toMatchObject({ code: 1, stdout: expect.any(String) });
-        return JSON.parse((failure as { stdout: string }).stdout);
+        expect(failure).toMatchObject({
+          code: 1,
+          stdout: expect.any(String),
+          stderr: expect.any(String),
+        });
+        return failure as { stdout: string; stderr: string };
       }
+      const declined = async (...args: string[]) =>
+        JSON.parse((await declinedProcess(...args)).stdout);
       const override = (cfg: unknown) => ["--config-override", JSON.stringify(cfg)];
       for (const [policy, message] of [
         [{ plugins: { deny: [id] } }, /sandbox backend.*not registered/i],
@@ -182,8 +200,11 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         expect(await fs.readFile(receipt, "utf8")).toBe(events);
         expect(requests).toEqual([[]]);
       }
-      const pluginConfig = (config: { durable?: boolean; failCleanup?: "error" | "falsy" }) =>
-        override({ plugins: { entries: { [id]: { config } } } });
+      const pluginConfig = (config: {
+        durable?: boolean;
+        failCleanup?: "error" | "falsy";
+        failRegistration?: boolean;
+      }) => override({ plugins: { entries: { [id]: { config } } } });
       expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
         status: "error",
         error: { message: expect.stringContaining("--state-dir") },
@@ -236,6 +257,23 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       for (const name of retained) {
         await inspectRetained(path.join(temp, name));
       }
+      expect(requests).toEqual([[], [], [], []]);
+      const previousEvents = await fs.readFile(receipt, "utf8");
+      const failedRegistration = await declinedProcess(...pluginConfig({ failRegistration: true }));
+      expect(JSON.parse(failedRegistration.stdout)).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("fixture registration refused") },
+      });
+      const rollbackDirs = (await fs.readdir(temp)).filter(
+        (name) => name.startsWith("openclaw-agent-exec-") && !retained.includes(name),
+      );
+      expect(rollbackDirs).toHaveLength(1);
+      expect(failedRegistration.stderr).toContain(
+        `Retained state: ${path.join(temp, rollbackDirs[0]!)}`,
+      );
+      const rollbackEvents = (await fs.readFile(receipt, "utf8")).slice(previousEvents.length);
+      expect(rollbackEvents).toContain("registration rollback\n");
+      expect(rollbackEvents).not.toContain("provisioned");
       expect(requests).toEqual([[], [], [], []]);
     },
   );
