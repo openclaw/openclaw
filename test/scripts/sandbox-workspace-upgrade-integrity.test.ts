@@ -51,6 +51,29 @@ it("flags an isolated prepared engine call in its matched request", () => {
   ]);
 });
 
+it("charges engine launches through preparation settlement to their request", () => {
+  const requests = [
+    { startedAtMs: 10, finishedAtMs: 20, settledAtMs: 30 },
+    { startedAtMs: 35, finishedAtMs: 45, settledAtMs: 55 },
+  ];
+  const commands = [
+    { operation: "inspect", startedAtMs: 5, finishedAtMs: 15 },
+    { operation: "exec", startedAtMs: 25, finishedAtMs: 40 },
+    { operation: "ps", startedAtMs: 50, finishedAtMs: null },
+  ];
+  const measured = requests.map((request) => withSandboxChatEngineActivity(request, commands));
+  expect(measured.map((request) => request.counts)).toEqual([{ inspect: 1 }, { exec: 1 }]);
+  expect(measured.map((request) => request.requestCounts)).toEqual([{ exec: 1 }, { ps: 1 }]);
+  expect(
+    getSandboxPreparedEngineRegressions(
+      [{ exec: 1 }, {}],
+      measured.map((request) => request.requestCounts),
+      0,
+      "warm",
+    ),
+  ).toEqual([{ sample: 0, phase: "warm", request: 1, operation: "ps", before: 0, after: 1 }]);
+});
+
 it("retries transient startup probes and reports a terminal child exit", async () => {
   for (const readyAfterExit of [false, true]) {
     const child = spawn(

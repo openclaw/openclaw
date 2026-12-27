@@ -325,6 +325,7 @@ let cpuClockReader;
 let cpuClockClosed;
 let currentArm;
 let gatewayTrace;
+let gatewayLog;
 let storeVerified = false;
 const owned = new Set();
 const samples = [];
@@ -399,7 +400,8 @@ async function start(arm, label) {
       detached: true,
     },
   );
-  const log = createWriteStream(path.join(proof, `${label}.log`));
+  gatewayLog = path.join(proof, `${label}.log`);
+  const log = createWriteStream(gatewayLog);
   gateway.stdout.pipe(log);
   gateway.stderr.pipe(log);
   await waitForSandboxBenchmarkProcess(
@@ -553,22 +555,23 @@ const sandboxExecSucceeded = (rows, id) =>
       command.args.includes("--env-file"),
   );
 async function measuredFiles(sessionKey, expected) {
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.timeOrigin + performance.now();
   const began = performance.now();
   const response = await rpc("sessions.files.get", {
     sessionKey,
     path: path.basename(workspaceMarker(expected)),
   });
   const ms = performance.now() - began;
-  const finishedAtMs = Date.now();
+  const finishedAtMs = performance.timeOrigin + performance.now();
   assert.equal(response.file.content, expected.sessionKey);
   if (expected.workspaceSource !== "managed-worktree") {
     assert.equal(response.root, expected.workspaceDir);
   }
-  return { startedAtMs, finishedAtMs, ms };
+  return { startedAtMs, finishedAtMs, settledAtMs: finishedAtMs, ms };
 }
-async function measured(name, sessionKey, expected) {
+async function measured(name, sessionKey, expected, waitForPreparation = true) {
   await connect();
+  const logOffset = waitForPreparation ? (await fs.stat(gatewayLog)).size : 0;
   const beforeResources = cpuClock && (await gatewayResources());
   const health = [];
   const sampling = { active: true };
@@ -587,7 +590,7 @@ async function measured(name, sessionKey, expected) {
       await delay(100);
     }
   })();
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.timeOrigin + performance.now();
   const began = performance.now();
   let elapsedMs;
   let finishedAtMs;
@@ -596,7 +599,7 @@ async function measured(name, sessionKey, expected) {
   try {
     marker = await turn(sessionKey);
     elapsedMs = performance.now() - began;
-    finishedAtMs = Date.now();
+    finishedAtMs = performance.timeOrigin + performance.now();
     sampling.active = false;
     afterResources = beforeResources && (await gatewayResources());
   } finally {
@@ -607,6 +610,20 @@ async function measured(name, sessionKey, expected) {
     health.length > 0 && health.every((probe) => probe.ok),
     "Gateway health failed during admission",
   );
+  let settledAtMs;
+  if (waitForPreparation) {
+    await waitForSandboxBenchmarkProcess(
+      gateway,
+      () =>
+        readFileSync(gatewayLog)
+          .subarray(logOffset)
+          .includes("managed worktree preparation kind=sandbox "),
+      `Gateway ${currentArm} waiting for ${name} sandbox preparation`,
+      180_000,
+      cancellation.signal,
+    );
+    settledAtMs = performance.timeOrigin + performance.now();
+  }
   await verifyTurn(sessionKey, marker);
   const row = (await list()).find((entry) => entry.containerName === expected.name);
   assert(
@@ -624,6 +641,7 @@ async function measured(name, sessionKey, expected) {
     sessionKey,
     startedAtMs,
     finishedAtMs,
+    ...(settledAtMs !== undefined && { settledAtMs }),
     ms: elapsedMs,
     runtimeRefreshed: row.lastUsedAtMs >= startedAtMs,
     ...(afterResources && {
@@ -998,11 +1016,11 @@ for line in sys.stdin:
       const filesKey = key(managed < count ? managed : 0);
       const filesRuntime = runtimeFor(filesKey);
       const firstFiles = !contention && (await measuredFiles(filesKey, filesRuntime));
-      const first = await measured("first", key(0), runtimeFor(key(0)));
+      const first = await measured("first", key(0), runtimeFor(key(0)), !contention);
       const warmFiles = [];
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
-        warm.push(await measured("warm", key(0), runtimeFor(key(0))));
+        warm.push(await measured("warm", key(0), runtimeFor(key(0)), !contention));
         if (!contention) {
           warmFiles.push(await measuredFiles(filesKey, filesRuntime));
         }
@@ -1384,8 +1402,8 @@ for line in sys.stdin:
       allEngineMs: stats(a.map((x) => x.allEngineMs)),
       firstEngineMs: stats(a.map((x) => x.first.engineMs)),
       warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.engineMs))),
-      firstInspects: stats(a.map((x) => x.first.counts.inspect ?? 0)),
-      warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.counts.inspect ?? 0))),
+      firstInspects: stats(a.map((x) => x.first.requestCounts.inspect ?? 0)),
+      warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.requestCounts.inspect ?? 0))),
       firstHealthMs: stats(a.flatMap((x) => x.first.health.map((y) => y.ms))),
       warmHealthMs: stats(a.flatMap((x) => x.warm.flatMap((y) => y.health.map((z) => z.ms)))),
     };
@@ -1393,17 +1411,19 @@ for line in sys.stdin:
       const name = operation[0].toUpperCase() + operation.slice(1);
       summary[arm][`all${name}Calls`] = stats(a.map((x) => x.allCounts[operation] ?? 0));
       summary[arm][`firstFiles${name}Calls`] = stats(
-        a.map((x) => x.firstFiles.counts[operation] ?? 0),
+        a.map((x) => x.firstFiles.requestCounts[operation] ?? 0),
       );
       summary[arm][`warmFiles${name}Calls`] = stats(
-        a.flatMap((x) => x.warmFiles.map((y) => y.counts[operation] ?? 0)),
+        a.flatMap((x) => x.warmFiles.map((y) => y.requestCounts[operation] ?? 0)),
       );
       if (operation === "inspect") {
         continue;
       }
-      summary[arm][`first${name}Calls`] = stats(a.map((x) => x.first.counts[operation] ?? 0));
+      summary[arm][`first${name}Calls`] = stats(
+        a.map((x) => x.first.requestCounts[operation] ?? 0),
+      );
       summary[arm][`warm${name}Calls`] = stats(
-        a.flatMap((x) => x.warm.map((y) => y.counts[operation] ?? 0)),
+        a.flatMap((x) => x.warm.map((y) => y.requestCounts[operation] ?? 0)),
       );
     }
   }
@@ -1414,8 +1434,8 @@ for line in sys.stdin:
     for (const phase of ["warmFiles", "warm"]) {
       regressions.push(
         ...getSandboxPreparedEngineRegressions(
-          before[phase].map((request) => request.counts),
-          after[phase].map((request) => request.counts),
+          before[phase].map((request) => request.requestCounts),
+          after[phase].map((request) => request.requestCounts),
           before.sample,
           phase,
         ),

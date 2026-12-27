@@ -44,7 +44,13 @@ export function readSandboxUpgradeBuildInfo(file, run) {
   return info;
 }
 
-export async function waitForSandboxBenchmarkProcess(child, probe, label, timeout = 180_000) {
+export async function waitForSandboxBenchmarkProcess(
+  child,
+  probe,
+  label,
+  timeout = 180_000,
+  signal = undefined,
+) {
   const end = Date.now() + timeout;
   while (child.exitCode === null && child.signalCode === null) {
     if (Date.now() >= end) {
@@ -58,7 +64,7 @@ export async function waitForSandboxBenchmarkProcess(child, probe, label, timeou
         return;
       }
     } catch {}
-    await delay(100);
+    await delay(100, undefined, { signal });
   }
   throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}`);
 }
@@ -189,8 +195,16 @@ function chatOverlapMs(command, chat) {
 
 export function withSandboxChatEngineActivity(chat, commands) {
   const counts = {};
+  const requestCounts = chat.settledAtMs === undefined ? undefined : {};
   let engineMs = 0;
   for (const command of commands) {
+    if (
+      requestCounts &&
+      command.startedAtMs >= chat.startedAtMs &&
+      command.startedAtMs < chat.settledAtMs
+    ) {
+      requestCounts[command.operation] = (requestCounts[command.operation] ?? 0) + 1;
+    }
     const pending = command.finishedAtMs === null;
     const overlapMs = pending ? 0 : chatOverlapMs(command, chat);
     if (
@@ -206,7 +220,7 @@ export function withSandboxChatEngineActivity(chat, commands) {
     counts[command.operation] = (counts[command.operation] ?? 0) + 1;
     engineMs += overlapMs;
   }
-  return { ...chat, counts, engineMs };
+  return { ...chat, counts, engineMs, ...(requestCounts && { requestCounts }) };
 }
 
 export function getSandboxIdleChatOverlaps(commands, settled, chats) {
