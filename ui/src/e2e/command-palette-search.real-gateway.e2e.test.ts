@@ -131,6 +131,11 @@ const excerptFixtures = [
     text: `${"checklist ".repeat(20)}${"W".repeat(23)} ${"W".repeat(30)}`,
   },
   {
+    key: "agent:fifth:excerpt-s",
+    label: "Two long narrow words",
+    text: `${"notes ".repeat(30)}${"i".repeat(80)} ${"l".repeat(80)}`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -1047,6 +1052,11 @@ suite.define(() => {
           await capture(`wide-word-${width}`);
         }
         await page.setViewportSize({ width: 1280, height: 844 });
+
+        await input.fill(`${"i".repeat(80)} ${"l".repeat(80)}`);
+        await page.getByRole("tab", { name: "Search", exact: true }).click();
+        await matchVisible("Two long narrow words", "i".repeat(80), "l".repeat(80));
+        await capture("narrow-words");
 
         await searchFor("kestrel meadow");
         expect(await matchVisible("Opening already fits", "kestrel", "meadow")).toMatch(

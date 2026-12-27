@@ -133,6 +133,22 @@ it.each([
     "docker compose guide (https://example.org/restic)",
   ],
   [
+    "docker-compose red blue",
+    '[docker](https://example.com/red/blue "docker compose") compose [guide](https://example.org/red/blue)',
+    "docker compose guide (https://example.org/red/blue)",
+  ],
+  [
+    "docker-compose x red blue green",
+    `[docker](https://x.io/) compose ${["p1", "p2", "p3", "red", "blue", "green", "p4", "p5", "p6", "p7", "p8", "p9"].map((page) => `[a](https://x.io/${page})`).join(" ")}`,
+    "docker compose a a a a (https://x.io/red) a (https://x.io/blue) a (https://x.io/green) a a a a a a",
+  ],
+  [
+    "still",
+    "… doctor --fix` still works. Then run `openclaw status` again.",
+    "… doctor --fix still works. Then run openclaw status again.",
+  ],
+  ["codex", "… see [Codex speed](https://example.com/codex/spe…", "… see Codex speed"],
+  [
     "photos backup",
     "[album](https://example.com/a)[photos](https://example.com/b)backup",
     "album (https://example.com/a)photos (https://example.com/b)backup",

@@ -37,6 +37,9 @@ function matchedEnd(text: string, word: TextRange, typedLength: number) {
 }
 
 function clauseMatches(text: string, query: string, recovered: boolean): TextRange[][][] {
+  if (!query.trim() || query.length > SEARCH_QUERY_MAX_CHARS) {
+    return [];
+  }
   const tokens = tokenizeTranscriptSearchText(text);
   if (recovered) {
     return [...new Set(normalizeSessionSearchText(query).split(" "))].map((term) =>
@@ -76,14 +79,17 @@ function toMatch(ranges: TextRange[]): ExcerptMatch {
   return { start: parts[0]!.start, end: Math.max(...parts.map((part) => part.end)), parts };
 }
 
+export function missingClauses(text: string, query: string, recovered = false): number[] {
+  return clauseMatches(text, query, recovered).flatMap((found, clause) =>
+    found.length ? [] : [clause],
+  );
+}
+
 export function findExcerptMatches(
   text: string,
   query: string,
   recovered = false,
 ): { missing: number; matches: ExcerptMatch[] } {
-  if (!query.trim() || query.length > SEARCH_QUERY_MAX_CHARS) {
-    return { missing: 0, matches: [] };
-  }
   const clauses = clauseMatches(text, query, recovered);
   const missing = clauses.filter((found) => !found.length).length;
   const hits = clauses
@@ -140,7 +146,8 @@ export function cropExcerpt(
   if (matched.length >= EXCERPT_MAX_CHARS) {
     matched = joinSpans(text, spans, GAP_MARKER.length);
   }
-  const room = EXCERPT_MAX_CHARS - matched.length - (end < text.length ? 1 : 0);
+  const limit = Math.max(EXCERPT_MAX_CHARS, matched.length);
+  const room = limit - matched.length - (end < text.length ? 1 : 0);
   const lead = Math.max(0, Math.min(context, room - 2));
   let start = Math.max(0, matchStart - lead);
   if (start > 0 && text[start - 1] !== " ") {
@@ -160,9 +167,6 @@ export function cropExcerpt(
   const excerpt = (start > 0 ? marker : "") + before + matched;
   return {
     missing,
-    text:
-      excerpt.length === EXCERPT_MAX_CHARS
-        ? excerpt
-        : clampText(excerpt + text.slice(end), EXCERPT_MAX_CHARS),
+    text: excerpt.length === limit ? excerpt : clampText(excerpt + text.slice(end), limit),
   };
 }

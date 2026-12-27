@@ -168,6 +168,11 @@ it.each([
   expect(cropExcerpt(`an earlier note ${id}${after}`, id)?.text).toBe(expected);
 });
 
+it("keeps matched words whole when they need more than 160 characters", () => {
+  const words = `${"i".repeat(80)} ${"l".repeat(80)}`;
+  expect(cropExcerpt(`${"notes ".repeat(30)}${words} after`, words)?.text).toBe(words);
+});
+
 it("never splits an emoji at either end", () => {
   const text = cropExcerpt(`${"😀".repeat(100)}!restic!${"🚀".repeat(100)}`, "restic")!.text;
   expect(text).toContain("restic");

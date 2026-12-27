@@ -10,7 +10,7 @@ import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { matchQuery } from "../lib/text-match.ts";
 import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
-import { cropExcerpt, findExcerptMatches } from "./command-palette-excerpt.ts";
+import { cropExcerpt, findExcerptMatches, missingClauses } from "./command-palette-excerpt.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
@@ -30,12 +30,15 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
+const MAX_ADDRESS_SETS = 100;
 const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
-function closeCutLink(text: string) {
-  return text.replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
+function closeCutMarkup(text: string) {
+  return text
+    .replace(/^(… ?[^`]*[^\s`([{|])`(?=[\s.,;:!?)\]|]|$)/u, "$1")
+    .replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
 }
 
 function renderSnippet(
@@ -114,46 +117,64 @@ function renderMessage(text: string, query: string, recovered?: boolean) {
     addresses.push({ offset, suffix: ` (${address})` });
     return false;
   });
-  const countMissing = (shown: ReadonlySet<number>) => {
+  const missingWith = (shown: readonly number[]) => {
     let plain = "";
     let end = 0;
     for (const [index, { offset, suffix }] of addresses.entries()) {
-      plain += labels.plain.slice(end, offset) + (shown.has(index) ? suffix : "");
+      plain += labels.plain.slice(end, offset) + (shown.includes(index) ? suffix : "");
       end = offset;
     }
-    return findExcerptMatches(plain + labels.plain.slice(end), query, recovered).missing;
+    return missingClauses(plain + labels.plain.slice(end), query, recovered);
   };
-  const needed = new Set<number>();
-  let missing = countMissing(needed);
-  if (!addresses.length || !missing) {
+  const unexplained = missingWith([]);
+  if (!addresses.length || !unexplained.length) {
     return labels;
   }
-  for (const address of addresses.keys()) {
-    const left = countMissing(new Set(needed).add(address));
+  const all = [...addresses.keys()];
+  const alone = all.map((address) => missingWith([address]));
+  const useful = all.filter((address) =>
+    unexplained.some((clause) => !alone[address]!.includes(clause)),
+  );
+  const fewest = unexplained.filter((clause) =>
+    alone.every((left) => left.includes(clause)),
+  ).length;
+  let shown: number[] = [];
+  let missing = unexplained.length;
+  const consider = (set: number[]) => {
+    const left = missingWith(set).length;
     if (left < missing) {
       missing = left;
-      needed.add(address);
+      shown = set;
+    }
+  };
+  const trim = (set: number[]) =>
+    set.reduceRight((kept, address) => {
+      const rest = kept.filter((other) => other !== address);
+      return missingWith(rest).length <= missingWith(kept).length ? rest : kept;
+    }, set);
+  const sets = [shown];
+  for (const set of sets) {
+    consider(set);
+    if (missing <= fewest) {
+      break;
+    }
+    if (sets.length < MAX_ADDRESS_SETS) {
+      for (const address of useful.filter((next) => next > (set.at(-1) ?? -1))) {
+        sets.push(set.concat(address));
+      }
     }
   }
-  const [shown] = (missing ? [needed, new Set(addresses.keys())] : [needed])
-    .map((candidate) => {
-      let fewest = countMissing(candidate);
-      for (const address of [...candidate].toReversed()) {
-        const rest = new Set(candidate);
-        rest.delete(address);
-        const left = countMissing(rest);
-        if (left <= fewest) {
-          fewest = left;
-          candidate.delete(address);
-        }
-      }
-      return { addresses: candidate, missing: fewest };
-    })
-    .toSorted((left, right) => left.missing - right.missing);
+  if (missing > fewest) {
+    for (const address of useful) {
+      consider(shown.concat(address));
+    }
+    shown = trim(shown);
+  }
+  if (missing) {
+    consider(trim(all));
+  }
   let index = 0;
-  return shown!.addresses.size
-    ? renderSnippet(text, query, () => shown!.addresses.has(index++))
-    : labels;
+  return shown.length ? renderSnippet(text, query, () => shown.includes(index++)) : labels;
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
@@ -255,7 +276,11 @@ export function CommandPaletteResult(props: {
     props.item.description
       ? session()
         ? (props.item.messageHit
-            ? renderMessage(props.item.description, props.query, props.item.messageRecovered)
+            ? renderMessage(
+                closeCutMarkup(props.item.description),
+                props.query,
+                props.item.messageRecovered,
+              )
             : renderSnippet(props.item.description, props.query)
           ).parts
         : highlightMatch(props.item.description, props.query)
@@ -267,7 +292,7 @@ export function CommandPaletteResult(props: {
       return [{ content: description(), missing: 0 }];
     }
     const text = renderMessage(
-      closeCutLink(hit.snippet.replace(/\s+/gu, " ").trim()),
+      closeCutMarkup(hit.snippet.replace(/\s+/gu, " ").trim()),
       props.query,
       recovered,
     ).plain;
