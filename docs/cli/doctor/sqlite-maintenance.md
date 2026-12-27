@@ -94,6 +94,12 @@ database that is there now), or
 when the folder belongs to a deleted agent. The `main` folder
 is never archived.
 
+An explicit `openclaw doctor --fix` also upgrades an archived database to the
+current schema, under the owner the database records. It works on a copy, checks
+its integrity, and replaces the archived file only on success. The database is
+not registered, so its chats stay hidden. Updates skip this step. Schemas older
+than 17 also need a media migration and are left as they are.
+
 ## Session SQLite migration
 
 Sessions and transcripts live in SQLite, by default at

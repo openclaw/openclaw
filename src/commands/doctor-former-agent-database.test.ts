@@ -9,12 +9,14 @@ import { seedClaim } from "../config/sessions/legacy-main-session-migration.test
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runDoctorHealthFlow } from "../flows/doctor-health.js";
+import { AGENT_MEDIA_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -500,6 +502,94 @@ it("leaves a hard-linked database", async () => {
     fs.linkSync(former, `${former}.link`);
     await archive(config({ scribe: {} }));
     expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+function setSchemaVersion(pathname: string, version: number) {
+  const database = new DatabaseSync(pathname);
+  try {
+    database.exec(
+      `UPDATE schema_meta SET schema_version = ${version}; PRAGMA user_version = ${version}`,
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function schemaVersion(pathname: string) {
+  const database = new DatabaseSync(pathname, { readOnly: true });
+  try {
+    return database.prepare("PRAGMA user_version").get()?.user_version;
+  } finally {
+    database.close();
+  }
+}
+
+it("upgrades an archived database without registering it", async () => {
+  await withFormerStore(async ({ stateDir, current }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    await repair();
+    expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(sessionKeys(database)).toEqual([{ session_key: "agent:scribe:retained" }]);
+    expect(registeredPaths()).toEqual([current]);
+    expect(fs.readdirSync(path.dirname(database))).toEqual(["openclaw-agent.sqlite"]);
+  });
+});
+
+it("does not upgrade an archived database during an update", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, () => archive(config({ scribe: {} })));
+    expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+  });
+});
+
+it("leaves an archived database unchanged when its upgrade fails", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const broken = new DatabaseSync(database);
+    broken.exec("CREATE TABLE session_transcript_files (id TEXT)");
+    broken.close();
+    const before = fs.readFileSync(database);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("left unchanged");
+    expect(fs.readFileSync(database).equals(before)).toBe(true);
+    expect(fs.readdirSync(path.dirname(database))).toEqual(["openclaw-agent.sqlite"]);
+  });
+});
+
+it("does not upgrade an archive that still needs the media migration", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    setSchemaVersion(database, AGENT_MEDIA_SCHEMA_VERSION - 1);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("media migration");
+    expect(schemaVersion(database)).toBe(AGENT_MEDIA_SCHEMA_VERSION - 1);
+  });
+});
+
+it("skips a linked or broken archive entry and carries on", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const first = archiveOf(stateDir, 1);
+    const outside = path.join(stateDir, "outside");
+    fs.renameSync(path.join(first, "agent"), outside);
+    fs.symlinkSync(outside, path.join(first, "agent"), "junction");
+    const linked = path.join(outside, "openclaw-agent.sqlite");
+    setSchemaVersion(linked, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const broken = archiveOf(stateDir, 2);
+    fs.mkdirSync(broken);
+    fs.copyFileSync(path.join(first, "archive.json"), path.join(broken, "archive.json"));
+    fs.writeFileSync(path.join(broken, "agent"), "");
+    await archive(config({ scribe: {} }));
+    expect(schemaVersion(linked)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
   });
 });
 

@@ -9,19 +9,24 @@ import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
+import { AGENT_MEDIA_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-metadata.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   listOpenClawRegisteredAgentDatabases,
   unregisterOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
+import { ensureOpenClawAgentDatabaseSchema } from "../state/openclaw-agent-db-schema.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveUserPath } from "../utils.js";
 
@@ -398,12 +403,115 @@ function writeManifest(target: string, manifest: Manifest): void {
   fs.renameSync(`${pathname}.tmp`, pathname);
 }
 
+function findArchivedDatabases(env: NodeJS.ProcessEnv, warnings: string[]): string[] {
+  const root = path.join(resolveStateDir(env), "archive", "agents");
+  return listDirectories(root).flatMap((directory) =>
+    listDirectories(path.join(root, directory)).flatMap((version) => {
+      const target = path.join(root, directory, version);
+      const database = movedDatabase(target);
+      try {
+        return readManifest(target)?.state === "archived" &&
+          fs.lstatSync(path.dirname(database)).isDirectory() &&
+          fs.lstatSync(database).isFile()
+          ? [database]
+          : [];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          warnings.push(
+            `Could not check archived database ${database}: ${formatErrorMessage(error)}`,
+          );
+        }
+        return [];
+      }
+    }),
+  );
+}
+
+function readSchema(pathname: string) {
+  const database = openNodeSqliteDatabase(pathname, { readOnly: true });
+  try {
+    return {
+      version: Number(database.prepare("PRAGMA user_version").get()?.user_version),
+      agentId: readExistingAgentSchemaMeta(database)?.agentId,
+    };
+  } finally {
+    database.close();
+  }
+}
+
+async function upgradeArchivedDatabase(
+  pathname: string,
+  env: NodeJS.ProcessEnv,
+  onMigrationWarning: (warning: string) => void,
+) {
+  const { version, agentId } = readSchema(pathname);
+  if (!agentId || version <= 0 || version >= OPENCLAW_AGENT_SCHEMA_VERSION) {
+    return false;
+  }
+  if (version < AGENT_MEDIA_SCHEMA_VERSION) {
+    throw new Error(
+      `schema ${version} is older than ${AGENT_MEDIA_SCHEMA_VERSION} and needs a media migration that does not run on archives`,
+    );
+  }
+  checkpoint(pathname);
+  const copy = `${pathname}.upgrade`;
+  const removeCopy = () =>
+    ["", "-wal", "-shm", "-journal"].forEach((suffix) =>
+      fs.rmSync(`${copy}${suffix}`, { force: true }),
+    );
+  removeCopy();
+  try {
+    fs.copyFileSync(pathname, copy);
+    await withAgentDatabaseMaintenanceLease({ env }, async () => {
+      const database = openNodeSqliteDatabase(copy);
+      try {
+        ensureOpenClawAgentDatabaseSchema(database, {
+          agentId,
+          path: copy,
+          env,
+          register: false,
+          integrityCheck: "full",
+          onMigrationWarning,
+        });
+      } finally {
+        database.close();
+      }
+    });
+    checkpoint(copy);
+    fs.renameSync(copy, pathname);
+    return true;
+  } finally {
+    removeCopy();
+  }
+}
+
+async function upgradeArchivedDatabases(env: NodeJS.ProcessEnv) {
+  const changes: string[] = [];
+  const warnings: string[] = [];
+  if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+    return { changes, warnings };
+  }
+  for (const database of findArchivedDatabases(env, warnings)) {
+    getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
+    try {
+      if (await upgradeArchivedDatabase(database, env, (warning) => warnings.push(warning))) {
+        changes.push(`Upgraded archived agent database ${database} in place.`);
+      }
+    } catch (error) {
+      warnings.push(
+        `Could not upgrade archived database ${database}; it was left unchanged: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
+  return { changes, warnings };
+}
+
 export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const changes: string[] = [];
   const warnings: string[] = [];
   const candidates = findCandidates(cfg, env, warnings);
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  if (candidates.length === 0 || !maintenance?.ownsSchemaMaintenance) {
+  if (!maintenance?.ownsSchemaMaintenance) {
     return { changes, warnings };
   }
   for (const candidate of candidates) {
@@ -461,5 +569,8 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       warnings.push(`Could not archive ${candidate.path}: ${formatErrorMessage(error)}`);
     }
   }
+  const upgraded = await upgradeArchivedDatabases(env);
+  changes.push(...upgraded.changes);
+  warnings.push(...upgraded.warnings);
   return { changes, warnings };
 }
