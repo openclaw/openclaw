@@ -460,6 +460,37 @@ test("native models and prepared runtime labels outside the catalog retain their
   expect(policies).not.toHaveBeenCalled();
 });
 
+test("model search does not match an ACP child by its harness model", () => {
+  const shared = "shared-harness-model";
+  const rows: [string, SessionEntry][] = [
+    ["agent:main:acp:child", { sessionId: "child", updatedAt: now }],
+    [
+      "agent:main:selected",
+      {
+        sessionId: "selected",
+        updatedAt: now - 1,
+        providerOverride: "anthropic",
+        modelOverride: shared,
+      },
+    ],
+  ];
+  const { params } = searchFixture(rows, { opts: { search: shared } }, (key) => ({
+    preparedAcpMeta:
+      key === "agent:main:acp:child"
+        ? {
+            backend: "acpx",
+            agent: "antigravity",
+            runtimeSessionName: "child",
+            mode: "oneshot",
+            state: "idle",
+            lastActivityAt: now,
+            runtimeOptions: { model: shared },
+          }
+        : null,
+  }));
+  expect(searchKeys(params)).toEqual(["agent:main:selected"]);
+});
+
 function eagerSearchFields(params: SessionListFilterParams, key: string, entry: SessionEntry) {
   const target = params.getTarget(key)!;
   const rowContext = params.getRowContext();

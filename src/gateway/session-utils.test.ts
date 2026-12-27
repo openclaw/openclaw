@@ -638,12 +638,16 @@ describe("gateway session utils", () => {
       state: "idle",
       lastActivityAt: 1,
     } as const;
-    const row = (key: string, preparedAcpMeta: SessionEntry["acp"] | null) =>
+    const row = (
+      key: string,
+      preparedAcpMeta: SessionEntry["acp"] | null,
+      pick: Partial<SessionEntry> = {},
+    ) =>
       buildGatewaySessionRow({
         cfg: createModelDefaultsConfig({ primary: "openai/gpt-5.5" }),
         key,
         store,
-        entry: makeSession("child", { parentSessionKey: parentKey }),
+        entry: makeSession("child", { parentSessionKey: parentKey, ...pick }),
         preparedAcpMeta,
       });
     const acpKey = "agent:main:acp:child";
@@ -663,7 +667,13 @@ describe("gateway session utils", () => {
       fields(row(acpKey, { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } })),
     ).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined, null]);
     expect(fields(row(acpKey, acp))).toEqual([undefined, undefined, undefined, null]);
-    expect(fields(row(acpKey, null))).toEqual([undefined, undefined, undefined, null]);
+    expect(
+      row(
+        acpKey,
+        { ...acp, runtimeOptions: { model: "acp-antigravity/gemini-4-neon" } },
+        { providerOverride: "anthropic", modelOverride: "claude-sonnet-4" },
+      ),
+    ).toMatchObject({ modelProvider: "anthropic", model: "claude-sonnet-4" });
     expect(
       row("agent:main:bound", { ...acp, runtimeOptions: { model: "acp-bound-model" } }),
     ).toMatchObject({

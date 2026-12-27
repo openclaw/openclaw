@@ -19,6 +19,7 @@ import {
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
@@ -132,6 +133,7 @@ export function createSessionRowModelFactsReader(params: {
       row.entry === row.storedEntry &&
       !entry.parentSessionKey &&
       !resolveSessionParentSessionKey(key) &&
+      !isAcpSessionKey(key) &&
       preparedRuntimeOwnership === null &&
       !preparedAcpMeta &&
       !entry.acp;

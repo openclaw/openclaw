@@ -859,7 +859,6 @@ export function prepareProjectedSessionList(params: {
     involvingActorId: opts.involvingMe ? identity : undefined,
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
-    disclosesModel: presentation.disclosesModel,
     viewerProfileId: identity,
     agentReplyFor(key) {
       const target = prepared.getTarget(key)!;

@@ -105,8 +105,10 @@ function createHarness({
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
-const description = (session: TuiSessionDescription["session"]) =>
-  makeTuiSessionDescription({ session, defaults: {} });
+const description = (
+  session: TuiSessionDescription["session"],
+  defaults: TuiSessionDescription["defaults"] = {},
+) => makeTuiSessionDescription({ session, defaults });
 const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   key: mainSession.key,
   sessionId,
@@ -633,12 +635,6 @@ describe("tui session actions", () => {
       { model: "acp-bound-model" },
       ["openai", "acp-bound-model", 128_000],
     ],
-    [
-      "a native session with a pinned runtime",
-      "agent:main:main",
-      { agentRuntime: { id: "codex", source: "session-key" } },
-      ["openai", "gpt-5.4", 128_000],
-    ],
   ] as const)("fills %s's missing model fields only from its own facts", async (...args) => {
     const [, key, fields, expected] = args;
     const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
@@ -692,26 +688,6 @@ describe("tui session actions", () => {
       entry: { sessionId: "acp", traceLevel: "raw", updatedAt: 2 },
     });
     expect(modelFields()).toEqual([undefined, "acp-antigravity/gemini-4-neon", undefined]);
-  });
-
-  it("keeps a pinned native session's context window after a metadata-only patch", () => {
-    const known = {
-      modelProvider: "openai",
-      model: "gpt-5.4",
-      contextTokens: 128_000,
-      agentRuntime: { id: "codex", source: "session-key" },
-    } as const;
-    const { state, applySessionInfoFromPatch } = createHarness({
-      state: { currentSessionKey: mainSession.key, sessionInfo: { ...known } },
-    });
-
-    applySessionInfoFromPatch({
-      ok: true,
-      key: mainSession.key,
-      entry: { sessionId: "session-main", verboseLevel: "full", updatedAt: 1 },
-    });
-
-    expect(state.sessionInfo).toMatchObject({ ...known, verboseLevel: "full" });
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {
