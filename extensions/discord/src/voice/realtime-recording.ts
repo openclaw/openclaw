@@ -16,7 +16,6 @@ export class DiscordRealtimeRecordingInput {
   startedAt: number | undefined;
   hasAudio = false;
   eligible = true;
-  captureEligible = true;
   participantWrite?: Promise<void>;
   unavailable: boolean;
   private readonly completion = createDeferred<void>();
@@ -40,7 +39,6 @@ export class DiscordRealtimeRecordingInput {
     }
     if (!receipt?.capture || receipt.capture !== this.capture) {
       this.eligible = false;
-      this.captureEligible = false;
     }
     this.changed();
   }
@@ -68,7 +66,6 @@ export class DiscordRealtimeRecordingInput {
 
   exclude(): void {
     this.eligible = false;
-    this.captureEligible = false;
     this.changed();
   }
 

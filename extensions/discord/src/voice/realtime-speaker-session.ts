@@ -81,6 +81,7 @@ export class DiscordRealtimeSpeakerSession {
   private assistantPending = 0;
   private assistantBytes = 0;
   private retiredForIdle = false;
+  private recordingDrainRequested = false;
   private assistantIsClosed = false;
   private readonly assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
@@ -420,14 +421,13 @@ export class DiscordRealtimeSpeakerSession {
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
-      if (disposition === "idle" && this.assistantTail) {
+      if (disposition === "idle" && this.assistantTail && !this.recordingDrainRequested) {
         this.retiredForIdle = true;
         dispose();
-        void this.assistantTail.then(() => {
+        return this.assistantTail.then(async () => {
+          await this.recording.finish();
           this.retiredForIdle = false;
-          this.recording.close();
         });
-        return;
       }
       const recordingCompletion = this.recording.finish();
       this.assistantClosed.resolve();
@@ -520,6 +520,14 @@ export class DiscordRealtimeSpeakerSession {
     };
     this.captures.add(capture);
     return capture;
+  }
+
+  drainRetiredRecording(): void {
+    this.recordingDrainRequested = true;
+    if (this.retiredForIdle) {
+      this.assistantClosed.resolve();
+      void this.recording.finish();
+    }
   }
 
   drain(): void {
@@ -657,7 +665,7 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordAssistantFinal(text: string): void {
-    const input = this.responseInput ?? this.latestInput;
+    const input = this.responseStartedAt === undefined ? this.latestInput : this.responseInput;
     const capture = this.recordingOrigin;
     const trimmed = text.trim();
     if (this.assistantIsClosed || !this.outputEnabled || !trimmed || !capture?.isCurrent()) {

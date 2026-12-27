@@ -45,7 +45,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private nextSessionId = 0;
   private closed = false;
   private textFallback = false;
-  private readonly closingSpeakers = new Set<Promise<void>>();
+  private readonly closingSpeakers = new Map<Promise<void>, DiscordRealtimeSpeakerSession>();
   private closeCompletion: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   private voiceSelection: RealtimeVoiceSelectionHandle | undefined;
@@ -125,8 +125,11 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     this.candidates.clear();
     this.speakers.clear();
     this.sessions.clear();
+    for (const session of this.closingSpeakers.values()) {
+      session.drainRetiredRecording();
+    }
     if (this.closingSpeakers.size > 0) {
-      this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(() => undefined);
+      this.closeCompletion = Promise.allSettled(this.closingSpeakers.keys()).then(() => undefined);
     }
     return this.closeCompletion;
   }
@@ -513,7 +516,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     }
     if (completion) {
       const pending = completion;
-      this.closingSpeakers.add(pending);
+      this.closingSpeakers.set(pending, session);
       const forget = () => {
         this.closingSpeakers.delete(pending);
       };
