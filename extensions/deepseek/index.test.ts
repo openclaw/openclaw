@@ -619,3 +619,26 @@ it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does
   expect(seen[0]).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
   expect(seen[1]).not.toHaveProperty("thinking");
 });
+
+it("honours a models.providers baseUrl override in live discovery", async () => {
+  const override = "https://deepseek-proxy.internal/v1";
+  catalogFetch.mockResolvedValue({
+    response: Response.json({ data: [{ id: "deepseek-v4-flash" }] }),
+    finalUrl: `${override}/models`,
+    release: async () => {},
+  });
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const result = await provider.catalog!.run({
+    ...catalogContext(),
+    config: { models: { providers: { deepseek: { baseUrl: override } } } },
+  });
+  expect(result && "provider" in result && result.provider.baseUrl).toBe(override);
+  const requested = catalogFetch.mock.calls[0]?.[0] as { url?: unknown; toString?: () => string };
+  const url =
+    typeof requested?.url === "string"
+      ? requested.url
+      : typeof requested?.toString === "function"
+        ? requested.toString()
+        : String(requested);
+  expect(url).toContain(override);
+});
