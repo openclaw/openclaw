@@ -1,3 +1,4 @@
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
@@ -14,6 +15,7 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import { configuredModelSupportsOgg } from "../agents/model-input.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
@@ -28,7 +30,7 @@ import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
 import { assertMediaExecutionCurrent, type MediaExecutionContext } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveConcurrency } from "./resolve.js";
+import { resolveConcurrency, resolveScopeDecision } from "./resolve.js";
 import { createScopedMediaAttachmentCache } from "./runner.attachments.js";
 import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from "./runner.js";
 
@@ -72,6 +74,36 @@ export async function applyMediaUnderstanding(params: {
       : undefined);
 
   const media = normalizeMediaFacts(ctx.media);
+  const audio = cfg.tools?.media?.audio;
+  const active = params.activeModel;
+  if (
+    active?.model &&
+    params.processingMode !== "files-only" &&
+    params.processingMode !== "audio-only" &&
+    audio?.enabled !== false &&
+    !isTranscriptCommand(ctx, senderText) &&
+    !cfg.tools?.media?.models?.length &&
+    !audio?.echoTranscript &&
+    resolveScopeDecision({ scope: audio?.scope, ctx }) === "allow" &&
+    media.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg") &&
+    configuredModelSupportsOgg({
+      cfg,
+      provider: active.provider,
+      modelId: active.model,
+      api: active.api,
+    })
+  ) {
+    ctx.media = media.map((fact) =>
+      (fact.path || fact.url?.startsWith("media://inbound/")) &&
+      !fact.nativeAudio &&
+      !fact.source &&
+      !fact.transcribed &&
+      !fact.hydrationSuppressed &&
+      normalizeMimeType(fact.contentType) === "audio/ogg"
+        ? { ...fact, nativeAudio: true as const, audioUpload: true as const }
+        : fact,
+    );
+  }
   const attachments = normalizeMediaAttachments(ctx);
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;

@@ -571,6 +571,9 @@ async function runCapabilityForAttachments(
       },
     };
   };
+  const nativeDeliverable = (item: MediaAttachment) =>
+    Boolean(item.path) ||
+    (Boolean(item.url) && classifyMediaReferenceSource(item.url ?? "").isMediaStoreUrl);
   const handOffToNativeModel = async (provider: string): Promise<RunCapabilityResult> => {
     const attempt = {
       type: "provider" as const,
@@ -579,9 +582,6 @@ async function runCapabilityForAttachments(
       outcome: "skipped" as const,
       reason: "primary model supports vision natively",
     };
-    const nativeDeliverable = (item: MediaAttachment) =>
-      Boolean(item.path) ||
-      (Boolean(item.url) && classifyMediaReferenceSource(item.url ?? "").isMediaStoreUrl);
     const attachmentDispositions = buildDispositions(
       { kind: "handed-to-native-vision" },
       capability === "video" ? { kind: "handed-to-native-vision" } : { kind: "not-selected" },
@@ -657,6 +657,26 @@ async function runCapabilityForAttachments(
         : undefined,
   });
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
+  const nativeVideo =
+    capability === "video" &&
+    resolvedEntries.length === 0 &&
+    activeProvider &&
+    configuredModelSupportsNativeVideo({
+      cfg,
+      provider: activeProvider,
+      modelId: params.activeModel?.model ?? "",
+      api: params.activeModel?.api,
+    });
+  if (
+    nativeVideo &&
+    !params.request &&
+    !config.enabled &&
+    !config.prompt &&
+    !config.preferredModel &&
+    selection.selected.every(nativeDeliverable)
+  ) {
+    return await handOffToNativeModel(activeProvider);
+  }
   if (!automaticAudio && resolvedEntries.length === 0) {
     resolvedEntries = await resolveAutoEntries({
       ...params,
@@ -665,16 +685,7 @@ async function runCapabilityForAttachments(
     });
   }
   if (!automaticAudio && resolvedEntries.length === 0) {
-    if (
-      capability === "video" &&
-      activeProvider &&
-      configuredModelSupportsNativeVideo({
-        cfg,
-        provider: activeProvider,
-        modelId: params.activeModel?.model ?? "",
-        api: params.activeModel?.api,
-      })
-    ) {
+    if (nativeVideo) {
       return await handOffToNativeModel(activeProvider);
     }
     return await buildResult(

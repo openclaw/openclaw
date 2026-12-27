@@ -225,6 +225,7 @@ function appendResponsesUserContent(
   blocks: ModelInputContent[],
   images: boolean,
   audio: boolean,
+  ogg: boolean,
 ) {
   const hasAudio = audio && blocks.some((part) => part.type === "audio");
   for (const block of blocks) {
@@ -235,6 +236,15 @@ function appendResponsesUserContent(
     } else if (block.type === "audio") {
       if (!audio) {
         content.push({ type: "input_text", text: AUDIO_OMISSION });
+        continue;
+      }
+      if (ogg && block.mimeType === "audio/ogg" && block.data.trim()) {
+        // Compatible endpoints can accept a data URL outside the SDK's WAV/MP3 union.
+        const extension = {
+          type: "input_audio",
+          audio_url: `data:audio/ogg;base64,${block.data}`,
+        } as const;
+        content.push(extension as unknown as ResponseInputAudio);
         continue;
       }
       const format =
@@ -463,6 +473,7 @@ function convertResponsesMessagesWithStyle(
           msg.content,
           providerStyle || model.input.includes("image"),
           supportsAudio,
+          model.api === "openai-responses" && model.mediaInput?.audio?.ogg === true,
         );
       }
       if (content.length > 0) {

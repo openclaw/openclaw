@@ -47,6 +47,31 @@ async function loopback() {
   return server;
 }
 
+it("sends Ogg unchanged only when the Responses route opts in", async () => {
+  const server = await loopback();
+  const clip = { type: "audio", mimeType: "audio/ogg", data: "T2dnUw==" } as const;
+  const result = await (
+    await transport(
+      { ...model, mediaInput: { audio: { ogg: true } } },
+      { messages: [userMessage("canonical")] },
+      {
+        ...options,
+        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+          messages: [{ ...userMessage(""), content: [clip] }],
+        }),
+      },
+    )
+  ).result();
+  expect(result.stopReason).toBe("stop");
+  expect(server.requests[0]?.input).toEqual([
+    {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_audio", audio_url: `data:audio/ogg;base64,${clip.data}` }],
+    },
+  ]);
+});
+
 it.each([
   ["direct", streamOpenAIResponses],
   ["simple", streamSimpleOpenAIResponses],

@@ -397,8 +397,15 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
 }
 
 function normalizeModelCatalogMediaInput(value: unknown): ModelCatalogMediaInputConfig | undefined {
-  if (!isRecord(value) || !isRecord(value.image)) {
+  if (!isRecord(value)) {
     return undefined;
+  }
+  const audio =
+    isRecord(value.audio) && typeof value.audio.ogg === "boolean"
+      ? { audio: { ogg: value.audio.ogg } }
+      : undefined;
+  if (!isRecord(value.image)) {
+    return audio;
   }
   const normalizedImage: ModelCatalogImageInputConfig = {};
   for (const field of ["maxBytes", "maxPixels", "maxSidePx", "preferredSidePx"] as const) {
@@ -411,7 +418,7 @@ function normalizeModelCatalogMediaInput(value: unknown): ModelCatalogMediaInput
   if (tokenMode === "tile" || tokenMode === "detail" || tokenMode === "provider") {
     normalizedImage.tokenMode = tokenMode;
   }
-  return Object.keys(normalizedImage).length > 0 ? { image: normalizedImage } : undefined;
+  return Object.keys(normalizedImage).length > 0 ? { ...audio, image: normalizedImage } : audio;
 }
 
 function normalizeModelCatalogModel(value: unknown): ModelCatalogModel | undefined {
