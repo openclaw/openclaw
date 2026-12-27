@@ -102,6 +102,28 @@ function inspectsData(callee: ts.Expression): boolean {
   );
 }
 
+function retainsNumericEntries(predicate: ts.Expression | undefined): boolean {
+  if (!predicate || !ts.isArrowFunction(predicate) || !ts.isBinaryExpression(predicate.body)) {
+    return false;
+  }
+  const pattern = predicate.parameters[0]?.name;
+  const value = pattern && ts.isArrayBindingPattern(pattern) ? pattern.elements[1] : undefined;
+  const { left, operatorToken, right } = predicate.body;
+  return Boolean(
+    value &&
+    ts.isBindingElement(value) &&
+    !value.dotDotDotToken &&
+    value.name !== undefined &&
+    ts.isIdentifier(value.name) &&
+    ts.isIdentifier(left) &&
+    left.text === value.name.text &&
+    (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken) &&
+    (right.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(right) && right.text === "undefined")),
+  );
+}
+
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
 function fixedTimeouts(source: ts.SourceFile) {
@@ -163,8 +185,13 @@ function fixedTimeouts(source: ts.SourceFile) {
       ["freeze", "entries", "values", "fromEntries"].includes(objectMethod(node.expression) ?? "")
     ) {
       collectOptions(node.arguments[0], keys, seen, properties);
-    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      collectOptions(node.expression.expression, keys, seen, properties);
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "filter" &&
+      retainsNumericEntries(node.arguments[0])
+    ) {
+      collectOptions(node.expression.expression, new Set(keys), new Set(seen), properties);
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, properties);
     } else if (ts.isConditionalExpression(node)) {
