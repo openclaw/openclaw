@@ -18,7 +18,10 @@ export type SkillReadRoot = Readonly<{
   directoryPath: string;
   identity: Readonly<NonNullable<Skill["resourceRootIdentity"]>>;
 }>;
-export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
+export type SkillReadPath = SkillReadRoot & {
+  readonly relativePath: string;
+  readonly hardlinks?: "allow";
+};
 
 export function isStandaloneSkill(skill: Pick<Skill, "resourceScope">): boolean {
   return skill.resourceScope === "file";

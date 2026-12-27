@@ -2,6 +2,7 @@ import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
 import {
+  allowsShippedSkillHardlinks,
   createSkillReadPathResolver,
   isStandaloneSkill,
   prepareSkillReadRoot,
@@ -237,9 +238,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         continue;
       }
       const filePath = path.resolve(skill.filePath);
+      const readRoot = prepareSkillReadRoot(path.dirname(filePath), skill.resourceRootIdentity);
       standaloneSkillReads.set(filePath, {
-        ...prepareSkillReadRoot(path.dirname(filePath), skill.resourceRootIdentity),
+        ...readRoot,
         relativePath: path.basename(filePath),
+        hardlinks:
+          !("error" in readRoot.identity) &&
+          allowsShippedSkillHardlinks(skill, readRoot.identity.realPath)
+            ? "allow"
+            : undefined,
       });
     }
   }

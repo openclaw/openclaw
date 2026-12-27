@@ -35,7 +35,7 @@ export async function captureReadFilePage(
     : await root(dirname(filePath));
   const opened = await directory.open(params.skillRoot?.relativePath ?? basename(filePath), {
     symlinks: "follow-parents-within-root",
-    hardlinks: params.skillRoot ? "reject" : "allow",
+    hardlinks: params.skillRoot?.hardlinks ?? (params.skillRoot ? "reject" : "allow"),
   });
   try {
     const stat = params.verifySource ? await opened.handle.stat({ bigint: true }) : undefined;

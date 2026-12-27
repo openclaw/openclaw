@@ -62,16 +62,27 @@ async function putFile(filePath: string, content: string) {
   await fs.writeFile(filePath, content);
 }
 
-async function skillWorkspace(layout: "directory" | "standalone" = "directory") {
+async function skillWorkspace(
+  layout: "directory" | "standalone" = "directory",
+  hardlinks: "single" | "trusted" | "untrusted" = "single",
+) {
   const skillDir = path.join(rootDir, "global-skills/demo");
   const skillFile = path.join(skillDir, layout === "standalone" ? "reviewer.md" : "SKILL.md");
   await putFile(skillFile, "# Demo skill\noriginal skill\n");
+  if (hardlinks !== "single") {
+    await fs.link(skillFile, path.join(rootDir, "instruction-link.md"));
+  }
   const skill = createCanonicalFixtureSkill({
     name: "demo",
     description: "Demo skill",
     filePath: skillFile,
     baseDir: skillDir,
-    source: layout === "standalone" ? "openclaw-extra" : "test",
+    source:
+      hardlinks === "trusted"
+        ? "openclaw-bundled"
+        : layout === "standalone"
+          ? "openclaw-extra"
+          : "test",
   });
   skill.resourceRootIdentity = captureSkillReadRoot(skillDir).identity;
   skill.resourceScope = layout === "standalone" ? "file" : undefined;
@@ -204,11 +215,18 @@ it.runIf(process.platform !== "win32").each([
   }
 });
 
-it.each(["directory", "standalone"] as const)(
-  "allows workspaceOnly reads for admitted %s skills without allowing other filesystem access",
-  async (layout) => {
-    const { skillDir, skillFile, tools, readTool, writeTool, editTool } =
-      await skillWorkspace(layout);
+it.each([
+  { layout: "directory", hardlinks: "single" },
+  { layout: "standalone", hardlinks: "single" },
+  { layout: "standalone", hardlinks: "trusted" },
+  { layout: "standalone", hardlinks: "untrusted" },
+] as const)(
+  "keeps workspaceOnly $layout reads scoped with $hardlinks links",
+  async ({ layout, hardlinks }) => {
+    const { skillDir, skillFile, tools, readTool, writeTool, editTool } = await skillWorkspace(
+      layout,
+      hardlinks,
+    );
     const guideFile = path.join(skillDir, "guide.md");
     const siblingFile = path.join(rootDir, "global-skills/other/SKILL.md");
     const outsideFile = path.join(rootDir, "outside.txt");
@@ -217,7 +235,14 @@ it.each(["directory", "standalone"] as const)(
     await fs.writeFile(outsideFile, "outside secret");
 
     expect(tools.some((tool) => tool.name === "skills_read")).toBe(false);
-    expect(await readText(readTool, "read-skill", skillFile)).toContain("original skill");
+    if (hardlinks === "untrusted") {
+      await rejectRead(readTool, skillFile, /hardlink/i);
+    } else {
+      expect(await readText(readTool, "read-skill", skillFile)).toContain("original skill");
+    }
+    if (hardlinks !== "single") {
+      await rejectRead(readTool, path.join(rootDir, "instruction-link.md"));
+    }
     if (layout === "standalone") {
       await rejectRead(readTool, guideFile);
       await rejectRead(readTool, skillDir);
