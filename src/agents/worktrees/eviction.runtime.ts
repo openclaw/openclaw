@@ -19,6 +19,8 @@ import type {
   WorktreeEvictionReason,
 } from "./git-worktree-operations.js";
 import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } from "./git.js";
+import { WorktreeSourceInspectionTimeoutError } from "./repository-errors.js";
+import { WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS } from "./source-inspection-failures.js";
 
 const classifications = new Map<string, WorktreeEvictionReason>();
 const upstreamPatchIds = new Map<string, string>();
@@ -44,12 +46,17 @@ function gitOptions(root: string, storage = readGitMetadataDirectories(root)) {
   };
 }
 
-function dependencyInspectionBudget() {
-  const started = performance.now();
+function dependencyInspectionBudget(operation: "source" | "purge") {
+  const budgetMs = operation === "source" ? WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS : 5_000;
+  const deadline = performance.now() + budgetMs;
   return () => {
-    if (performance.now() - started >= 5_000) {
-      throw new Error("Worktree dependency inspection exceeded its 5-second budget; retry cleanup");
+    if (performance.now() < deadline) {
+      return;
     }
+    if (operation === "source") {
+      throw new WorktreeSourceInspectionTimeoutError();
+    }
+    throw new Error("Worktree dependency inspection exceeded its 5-second budget; retry cleanup");
   };
 }
 
@@ -72,7 +79,7 @@ function administrationInventory(commonDir: string, assertBudget: () => void) {
 export function readWorktreeSourceDependencies(
   input: GitWorktreeOperations["worktree.eviction-source"]["input"],
 ): GitWorktreeOperations["worktree.eviction-source"]["output"] {
-  const assertBudget = dependencyInspectionBudget();
+  const assertBudget = dependencyInspectionBudget("source");
   const sourceStorage = readGitMetadataDirectories(input.sourceRoot, assertBudget);
   let complete = sourceStorage !== undefined;
   const requiredPaths = new Set([
@@ -97,7 +104,8 @@ export function readWorktreeSourceDependencies(
   const ownedPaths: Array<{ id: string; path: string }> = [];
   for (const record of input.records) {
     assertBudget();
-    ownedPaths.push(record, { id: record.id, path: checkoutKey(record.path) });
+    const checkout = checkoutKey(record.path);
+    ownedPaths.push(record, { id: record.id, path: checkout });
     if (!repositories.has(record.repoRoot)) {
       repositories.set(record.repoRoot, readGitMetadataDirectories(record.repoRoot, assertBudget));
     }
@@ -106,7 +114,7 @@ export function readWorktreeSourceDependencies(
       inventories.set(storage.commonDir, administrationInventory(storage.commonDir, assertBudget));
     }
     const administrations = storage ? inventories.get(storage.commonDir) : undefined;
-    for (const entry of administrations?.byCheckout.get(checkoutKey(record.path)) ?? []) {
+    for (const entry of administrations?.byCheckout.get(checkout) ?? []) {
       ownedPaths.push(
         { id: record.id, path: entry.adminPath },
         { id: record.id, path: entry.physicalAdminPath },
@@ -334,7 +342,7 @@ export async function purgeWorktreeCheckout(
     ? await listGitWorktrees(source, gitOptions(source, sourceStorage)).catch(() => [])
     : [];
   const primary = registrations[0]?.path;
-  const assertBudget = dependencyInspectionBudget();
+  const assertBudget = dependencyInspectionBudget("purge");
   const readAdministration = (
     storage: ReturnType<typeof readGitMetadataDirectories>,
     verifiedRoots: ReadonlySet<string>,

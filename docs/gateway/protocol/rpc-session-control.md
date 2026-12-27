@@ -213,10 +213,11 @@ is removed.
 
 ### Update a session
 
-`sessions.patch` changes one session. `sessions.patchMany` takes several targets
-and returns ordered per-target results; successful targets stay committed when
-others fail. `sessions.patch` returns the session as `entry`, and its model and runtime, when known,
-in `resolved`.
+`sessions.patch` returns `entry` and, when known, the model and runtime in `resolved`.
+`sessions.patchMany` returns ordered results and preserves successful changes.
+
+Model refusals leave sessions unchanged. Retry temporary outages (`UNAVAILABLE`) later.
+For unsupported models (`INVALID_REQUEST`), choose another.
 
 | Fields                                                                                                                                                                     | Requirement                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -289,10 +290,11 @@ These do not stop an interactive child chat. Stop that chat itself.
 - **Delete:** `archivedOnly: true` requires an archived session. A missing session
   succeeds with `deleted: false`. A failed `expectedSessionId`,
   `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
-  `INVALID_REQUEST` with `session-changed`.
+  `INVALID_REQUEST` with `session-changed`. Deleted long transcripts
+  are removed after the reply. Their session IDs can't be reused until then.
 - **Purge:** administrators can add `purge: true` with an exact
   `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
-  `already-absent`.
+  `already-absent` once the history is removed. On `UNAVAILABLE`, retry.
 
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup

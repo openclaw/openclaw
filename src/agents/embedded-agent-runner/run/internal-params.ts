@@ -8,6 +8,7 @@ import type { ReplyMessageJoinObservation } from "../../../sessions/session-cont
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
+import type { FailoverError } from "../../failover/error.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
@@ -110,6 +111,9 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
   confirmSourceProgress?: true;
 };
 
+export type SummaryHandOff = { retrying: true } | { failed: FailoverError };
+export type SummaryFallback = { handOff?: SummaryHandOff };
+
 export type EmbeddedRunAttemptInternalParams<
   TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
 > = TAttempt &
@@ -123,7 +127,9 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true;
+    summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

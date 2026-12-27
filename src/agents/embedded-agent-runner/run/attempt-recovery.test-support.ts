@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantMessage, Model } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
@@ -16,6 +16,7 @@ import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
@@ -58,6 +59,9 @@ export type TransportDropScenario = {
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
   config?: OpenClawConfig;
+  effectiveModel?: Model;
+  modelWorkState?: RunModelWorkState;
+  assertRecoveryActive?: () => void;
   assistant?: AssistantMessage;
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
@@ -356,6 +360,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         lastProfileId: undefined,
         pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
         agentHarness: { id: "embedded" },
+        effectiveModel: scenario.effectiveModel,
       }),
       getApiKeyInfo: () => null,
       advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
@@ -388,6 +393,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
+          modelWorkState: scenario.modelWorkState,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           sessionPersistence: "detached",
@@ -444,9 +450,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       failoverRetryController,
       compactionRuntime: {
         ...disabledCompactionRuntime,
-        assertRecoveryActive: () => {
-          throw new Error("overflow compaction requested");
-        },
+        assertRecoveryActive:
+          scenario.assertRecoveryActive ??
+          (() => {
+            throw new Error("overflow compaction requested");
+          }),
       },
       contextRecoveryState,
       usageAccumulator: createUsageAccumulator(),

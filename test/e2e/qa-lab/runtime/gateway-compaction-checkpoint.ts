@@ -453,6 +453,34 @@ async function failedFirstSummary(
   }
 }
 
+async function rateLimitedSummaryFallback(harness: Harness, evidence: Record<string, unknown>) {
+  const conversation = openConversation(harness, "ratelimited");
+  conversation.plan.summaryReplies = ["rate-limited", "rate-limited", "valid"];
+  const turn = await growUntilSummary(harness, conversation, 0, 20);
+  evidence.requests = turn.requests;
+  const summaries = ofKind(turn, "summary");
+  assert.deepEqual(
+    summaries.map((request) => [request.model, request.outcome]),
+    [
+      [SMALL_MODEL_ID, "rate-limited"],
+      [SMALL_MODEL_ID, "rate-limited"],
+      [LARGE_MODEL_ID, "valid"],
+    ],
+    "The configured fallback did not write the summary once",
+  );
+  const agent = ofKind(turn, "agent");
+  assert.deepEqual(
+    agent.map((request) => request.model),
+    [SMALL_MODEL_ID],
+    "The reply left the chat's model",
+  );
+  const after = snapshot(harness, conversation);
+  evidence.after = compactionState(after);
+  assert.equal(after.compactionIds.length, 1);
+  assertCheckpointEntry(after.compactionSummaries[0]!, summaries[2]!, conversation, "fallback");
+  assert.ok(agent[0]!.carriedSentinels.includes(summaries[2]!.sentinel!));
+}
+
 async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string, tmpRoot: string) {
   const state = runtime.qa.createQaBusState();
   const transport = runtime.qa.createQaChannelTransport(state);
@@ -542,6 +570,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         "warm-and-cold-fail",
         (evidence) => failedFirstSummary(harness, evidence, "bothfail", ["empty", "length"]),
       ],
+      ["rate-limited-fallback", (evidence) => rateLimitedSummaryFallback(harness, evidence)],
     ];
     for (const [name, run] of cases) {
       const evidence: Record<string, unknown> = { case: name };

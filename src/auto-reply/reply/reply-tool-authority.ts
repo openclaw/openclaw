@@ -19,6 +19,7 @@ import {
   type PreparedQuestionCallerRead,
   type ReplyToolAuthorityCaller,
 } from "../../agents/harness/host-private-capabilities.js";
+import { imageCompletionSteeringOrigin } from "../../agents/image-completion-steering.js";
 import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
   captureRequesterOrigin,
@@ -359,19 +360,25 @@ export function prepareReplyToolAuthority(
   const decodedWakeOrigin = isRecord(rawInternalEventExecution)
     ? decodeRequesterOrigin(rawInternalEventExecution.requesterOrigin)
     : undefined;
-  const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
+  const imageOrigin =
+    snapshot.disableTools || snapshot.toolsAllow || snapshot.run.scheduledToolPolicy
+      ? undefined
+      : imageCompletionSteeringOrigin(snapshot.run);
+  const eventRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
     ? decodedWakeOrigin
     : undefined;
+  const wakeRequesterOrigin = imageOrigin ?? eventRequesterOrigin;
   // A completion restores its requester's conversation so the turn resolves that conversation's
   // policy. The restored ID never makes the turn open to that conversation's participants.
   const restoredConversation =
     channelConversationId !== undefined &&
-    (wakeRequesterOrigin !== undefined || internalSource === "exec" || internalSource === "node");
+    (eventRequesterOrigin !== undefined || internalSource === "exec" || internalSource === "node");
   const wakeSteerEligible =
-    wakeRequesterOrigin &&
-    (!conversationId || conversationId === wakeRequesterOrigin.conversationId?.trim()) &&
-    isRecord(rawInternalEventExecution) &&
-    rawInternalEventExecution.requesterSteerEligible === true
+    imageOrigin ||
+    (eventRequesterOrigin &&
+      (!conversationId || conversationId === eventRequesterOrigin.conversationId?.trim()) &&
+      isRecord(rawInternalEventExecution) &&
+      rawInternalEventExecution.requesterSteerEligible === true)
       ? (true as const)
       : undefined;
   const requesterPrincipalKey = resolveRequesterPrincipalKey({

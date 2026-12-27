@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
+import { threadId } from "node:worker_threads";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
@@ -149,7 +150,7 @@ export async function executeWorkspaceManifestComputation(
       preparedLocalManifest = undefined;
       const bytes = await requestGitWorkerEffect({
         type: "workspace.manifest.read",
-        input: { knownTreeRoot: records?.get("")?.treeRef },
+        input: { knownTreeRoot: records?.get("")?.treeRef, workerId: threadId },
       });
       // SAFETY: The state reader captures both arguments from the admitted request.
       const [snapshot, action] = deserialize(bytes) as Parameters<

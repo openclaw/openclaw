@@ -94,7 +94,7 @@ skill into its own folder first. npm packages and zip files are not supported.
 
 `--as` sets the name you use in chat, slash commands, and agent allowlists. Skills
 installed with `--as` by an older version keep the name from their `SKILL.md`, even when
-you reinstall them. If another skill in the same directory has that name, rerun the
+you reinstall them, unless the skill already uses the `--as` name. If another skill in the same directory has that name, rerun the
 install with `--as <slug> --force` to separate them, then add the new name to any agent
 allowlist that needs it. To rename one that has no conflict, remove its directory and
 install it again.

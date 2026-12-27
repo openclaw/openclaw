@@ -15,6 +15,8 @@ extension OpenClawChatSQLiteTranscriptCache {
         cached.activity = nil
         if let conflict = ChatWorkspaceConflict(message) {
             cached.details = conflict.cacheDetails
+        } else if let waiting = ChatTaskNotice.waiting(in: message) {
+            cached.details = AnyCodable(["waiting": AnyCodable(waiting)])
         } else {
             cached.details = self.cacheableDetails(message.details)
         }

@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, vi } from "vitest";
 import { canonicalize } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { peopleError } from "../../pages/access/people-error.ts";
 import { signedMembership } from "./signed-membership.ts";
 
 const membership = "openclawId.membership";
@@ -95,4 +96,30 @@ it("keeps direct local dashboard writes unsigned without a signer", async () => 
   const request = vi.fn().mockResolvedValue({ ok: true });
   await signedMembership(request, membership, params);
   expect(request.mock.calls).toEqual([[membership, params]]);
+});
+
+it("says when this browser cannot use its own keys, and commits nothing", async () => {
+  const params = { action: "removeDevice", peerKey: "device", ...predecessor };
+  const statement = {
+    method: membership,
+    params,
+    operationId: "op",
+    expiresAtMs: Date.now() + 60000,
+  };
+  const answers = [{ ok: false, reason: "keys_missing" }, { ok: false }];
+  const controller = {
+    scriptURL: "https://claw.example.test/_loader/sw.js",
+    postMessage: (_message: unknown, [port]: MessagePort[]) => port?.postMessage(answers.shift()),
+  };
+  vi.stubGlobal("navigator", { serviceWorker: { controller } });
+  const request = vi.fn().mockResolvedValue({ statement });
+  const failure = await signedMembership(request, membership, params).catch(
+    (error: unknown) => error,
+  );
+  expect(failure).toMatchObject({ code: "device_keys_unusable" });
+  expect(peopleError(failure, "update", (text) => text).message).toBe(
+    "This browser cannot approve access changes, so nothing was changed. Use another browser that is already set up for your account, such as one on a computer.",
+  );
+  await expect(signedMembership(request, membership, params)).rejects.toThrow("expired");
+  expect(request).toHaveBeenCalledTimes(2);
 });

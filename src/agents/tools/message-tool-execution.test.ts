@@ -951,11 +951,14 @@ describe("message tool group thread replies", () => {
   );
 
   it.each([
-    { channel: "slack", threadAddressing: "message", counts: true },
-    { channel: "discord", threadAddressing: "address", counts: false },
+    { channel: "slack", threadAddressing: "message", replyToMode: "off", counts: true },
+    { channel: "slack", threadAddressing: "message", replyToMode: "first", counts: true },
+    { channel: "slack", threadAddressing: "message", replyToMode: "batched", counts: true },
+    { channel: "reef", threadAddressing: "message", replyToMode: "all", counts: true },
+    { channel: "discord", threadAddressing: "address", replyToMode: "off", counts: false },
   ] as const)(
-    "counts a final post in the thread under the incoming $channel message: $counts",
-    async ({ channel, threadAddressing, counts }) => {
+    "counts a final post in the thread under the incoming $channel message, replies $replyToMode: $counts",
+    async ({ channel, threadAddressing, replyToMode, counts }) => {
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing },
@@ -977,7 +980,10 @@ describe("message tool group thread replies", () => {
             payload: {
               ok: true,
               messageId: "outbound-1",
-              receipt: { threadId: params.threadId ?? params.replyTo },
+              receipt: {
+                threadId:
+                  params.threadId ?? params.replyTo ?? (replyToMode === "off" ? undefined : "42"),
+              },
             },
             dryRun: false,
           };
@@ -994,7 +1000,7 @@ describe("message tool group thread replies", () => {
         currentChannelId: "123",
         currentMessagingTarget: "123",
         currentMessageId: "42",
-        replyToMode: "off",
+        replyToMode,
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -1011,13 +1017,16 @@ describe("message tool group thread replies", () => {
             { action: "edit", message: "Other edit", threadId: "42", messageId: "7" },
             { message: "Thread answer", threadId: "42" },
             { message: "Quoted answer", replyTo: "42" },
+            { message: "Plain answer" },
           ]) {
             await tool.execute("own-thread", { action: "send", target: "123", ...args });
           }
         },
       );
       expect(recordReply.mock.calls).toEqual(
-        counts ? [[{ text: "Thread answer" }], [{ text: "Quoted answer" }]] : [],
+        [...(counts ? ["Thread answer", "Quoted answer"] : []), "Plain answer"].map((text) => [
+          { text },
+        ]),
       );
       expect(delivered).toEqual(expect.arrayContaining(["Other thread", "Other edit"]));
       expect(delivered).toContain(counts ? "**Reviewer**\nThread answer" : "Thread answer");

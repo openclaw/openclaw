@@ -321,6 +321,7 @@ export function readLiveSessionSubagentYieldWait(
 export function hasLiveRequesterChildWait(
   { sessionKey, agentId, storePath, entry, goalTarget }: SessionWaitTarget,
   mode: "batch" | { now: number },
+  children?: Set<string>,
 ): boolean {
   if (!entry || entry.archivedAt !== undefined) {
     return false;
@@ -340,7 +341,7 @@ export function hasLiveRequesterChildWait(
             isYieldedSubagentRun(child) ||
             child.delivery?.status === "pending" ||
             child.delivery?.status === "in_progress");
-    return (
+    const matches =
       Boolean(pending) &&
       resolveRecordedRequester(child) === agentId &&
       (child.requesterStorePath
@@ -362,8 +363,11 @@ export function hasLiveRequesterChildWait(
             (sameTurn ? entry.lifecycleRevision : undefined),
         },
         entry,
-      )
-    );
+      );
+    if (matches) {
+      children?.add(JSON.stringify([resolveSubagentChildAgentId(child), child.childSessionKey]));
+    }
+    return matches && !children;
   });
 }
 
