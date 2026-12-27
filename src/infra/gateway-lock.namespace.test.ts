@@ -597,7 +597,9 @@ describe("gateway lock namespaces", () => {
     { owner: "reused by a foreign process", tgid: 42, startTime: 222, reclaim: true },
     { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
     { owner: "hidden by unreadable procfs", reclaim: false },
-  ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, reclaim }) => {
+    { owner: "hidden and recorded only in the primary lock", reclaim: false, primaryOnly: true },
+  ])("checks a PID it may not signal: $owner", async (test) => {
+    const { tgid, startTime, reclaim, primaryOnly } = test;
     const env = { ...(await makeEnv()), OPENCLAW_PROFILE: "work" };
     const processNamespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
@@ -631,7 +633,8 @@ describe("gateway lock namespaces", () => {
       role: "gateway",
       processNamespace,
     });
-    for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
+    const files = primaryOnly ? [paths.ownerLockPath] : [paths.ownerLockPath, paths.stateLockPath];
+    for (const file of files) {
       fsSync.mkdirSync(path.dirname(file), { recursive: true });
       fsSync.writeFileSync(file, record);
     }
@@ -653,8 +656,9 @@ describe("gateway lock namespaces", () => {
     } else {
       expect(refusal).toContain("The holder 42 is alive on this host, stop it first");
     }
-    expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);
-    expect(fsSync.readFileSync(paths.stateLockPath, "utf8")).toBe(record);
+    for (const file of files) {
+      expect(fsSync.readFileSync(file, "utf8")).toBe(record);
+    }
   });
 
   it("recovers automatically after a verified boot change on the same non-Windows host", async () => {

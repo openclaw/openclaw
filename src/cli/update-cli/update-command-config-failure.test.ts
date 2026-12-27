@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
+import { describeUnconfirmedHolderRecovery } from "../../infra/gateway-lock-payload.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import {
@@ -20,7 +21,11 @@ describe("update config failure guidance", () => {
       "/synthetic/openclaw.sqlite",
       undefined,
       "recovery steps",
-      { pid: 42, role: "gateway" },
+      {
+        pid: 42,
+        role: "gateway",
+        recovery: describeUnconfirmedHolderRecovery({ OPENCLAW_PROFILE: "work" }),
+      },
       "unconfirmed",
     );
     const error = new Error("maintenance lock", { cause: new Error("lock", { cause: owner }) });
@@ -30,7 +35,7 @@ describe("update config failure guidance", () => {
     const failure = resolveUpdateOwnershipFailure(error);
     expect(failure?.failureFacts[0]?.code).toBe("gateway-ownership-unverified");
     expect(failure?.nextAction).toMatch(
-      /PID 42.*only if it is an OpenClaw process that uses this state directory.*recover-lock/u,
+      /PID 42.*only if it is an OpenClaw process that uses this state directory.*--profile work gateway recover-lock/u,
     );
     expect(failure?.nextAction).not.toContain("service manager");
   });

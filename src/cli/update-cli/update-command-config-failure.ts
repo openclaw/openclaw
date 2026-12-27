@@ -4,10 +4,7 @@ import { isConfigReadFailure } from "../../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
-import {
-  describeUnconfirmedHolderRecovery,
-  GatewayLockNamespaceError,
-} from "../../infra/gateway-lock-payload.js";
+import { GatewayLockNamespaceError } from "../../infra/gateway-lock-payload.js";
 import {
   GatewayStateOwnerContentionError,
   isUnconfirmedStateOwnerError,
@@ -44,7 +41,7 @@ export function resolveUpdateOwnershipFailure(
     ? "Gateway ownership could not be verified."
     : "Gateway maintenance is busy.";
   const nextAction = unconfirmedOwner
-    ? `The lock names PID ${unconfirmedOwner.holder?.pid ?? "unknown"}. ${describeUnconfirmedHolderRecovery()}, then retry.`
+    ? `The lock names PID ${unconfirmedOwner.holder?.pid ?? "unknown"}. ${unconfirmedOwner.holder?.recovery ?? "Check which program uses that PID"}, then retry.`
     : ownershipUnverified
       ? "Stop the recorded Gateway through its service manager or container, then retry."
       : "Wait for the active Gateway or maintenance operation to finish, or stop the Gateway through its service manager before retrying.";

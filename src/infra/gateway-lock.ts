@@ -30,6 +30,7 @@ import { hasErrnoCode } from "./errno.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
   describeGatewayLockHolder,
+  describeUnconfirmedHolderRecovery,
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
   GatewayLockNamespaceError,
   type GatewayLockRole,
@@ -405,7 +406,12 @@ async function assertHistoricalLockOwnerStopped(
         owner === "alive" ? "live" : "unconfirmed",
         opts.env,
       ),
-      { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
+      {
+        pid: payload.pid,
+        role: payload.role,
+        stateOwnerKind: payload.stateOwnerKind,
+        ...(owner === "alive" ? {} : { recovery: describeUnconfirmedHolderRecovery(opts.env) }),
+      },
       owner !== "alive"
         ? "unconfirmed"
         : lockPath === paths.stateLockPath
@@ -499,6 +505,7 @@ export async function acquireGatewayLock(
           opts.assertCurrent?.();
           const owner = acquireGatewayStateOwner({
             databasePath,
+            env: opts.env,
             payload,
             projectionPath: paths.stateLockPath,
             getProjection: () => projection,

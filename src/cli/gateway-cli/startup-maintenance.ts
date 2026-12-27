@@ -122,6 +122,10 @@ export async function handleGatewayLockFailure(
     ? ""
     : `\nIf the gateway is supervised, stop it with: ${formatRecoveryCommand("openclaw gateway stop")}`;
   defaultRuntime.error(`Gateway failed to start: ${errMessage}${stopHint}${portHint}`);
+  if (unconfirmedOwner) {
+    defaultRuntime.exit(exitCode);
+    return;
+  }
   try {
     const [{ formatPortDiagnostics }, { inspectPortUsage }] = await Promise.all([
       import("../../infra/ports-format.js"),
@@ -134,9 +138,7 @@ export async function handleGatewayLockFailure(
       }
     }
   } catch {}
-  if (!unconfirmedOwner) {
-    const { maybeExplainGatewayServiceStop } = await import("./shared.js");
-    await maybeExplainGatewayServiceStop();
-  }
+  const { maybeExplainGatewayServiceStop } = await import("./shared.js");
+  await maybeExplainGatewayServiceStop();
   defaultRuntime.exit(exitCode);
 }

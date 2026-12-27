@@ -184,6 +184,7 @@ export function acquireGatewayStateOwner(params: {
   getProjection?: () => GatewayStateProjection | undefined;
   custody?: AbortSignal;
   onReleased?: () => void;
+  env?: NodeJS.ProcessEnv;
 }): StateDatabaseSchemaLease {
   const identity = resolveStateOwnerIdentity(params.databasePath);
   const pathname = identity.ownerPath;
@@ -222,7 +223,14 @@ export function acquireGatewayStateOwner(params: {
     accepting: true,
     onReleased: params.onReleased,
   };
-  const lock = acquireGatewayStateOwnerFile(params.databasePath, pathname, payload);
+  const lock = acquireGatewayStateOwnerFile(
+    params.databasePath,
+    pathname,
+    payload,
+    0,
+    undefined,
+    params.env,
+  );
   owner.locks.add(lock);
   readOwnerPaths.clear();
   owners.set(owner.key, owner);

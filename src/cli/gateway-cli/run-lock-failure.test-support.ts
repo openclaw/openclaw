@@ -116,6 +116,8 @@ export function registerGatewayLockFailureTests(f: {
     const output = f.runtimeErrors.join("\n");
     expect(output).toContain("recovery steps");
     expect(output).not.toMatch(/gateway stop|systemctl|stop it/u);
+    const { inspectPortUsage } = await import("../../infra/ports-inspect.js");
+    expect(inspectPortUsage).not.toHaveBeenCalled();
   });
 
   it("keeps an explicitly selected default profile in port recovery commands", async () => {

@@ -37,7 +37,9 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         public readonly databasePath: string,
         public override readonly cause?: unknown,
         public readonly holderDetail?: string,
-        public readonly holder?: Pick<LockPayload, "pid" | "role" | "stateOwnerKind">,
+        public readonly holder?: Pick<LockPayload, "pid" | "role" | "stateOwnerKind"> & {
+          recovery?: string;
+        },
         public readonly holderLock?: GatewayStateOwnerHolderLock,
       ) {
         super(

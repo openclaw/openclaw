@@ -17,6 +17,7 @@ import { readProcessMachineIdentity } from "./current-machine-identity.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
   describeGatewayLockHolder,
+  describeUnconfirmedHolderRecovery,
   LockPayloadSchema,
   GatewayLockNamespaceError,
   parseGatewayLockPayload,
@@ -249,6 +250,7 @@ export function acquireGatewayStateOwnerFile(
   payload: LockPayload,
   busyTimeoutMs = 0,
   createdDirectories?: StateOwnerDirectoryIdentity[],
+  env?: NodeJS.ProcessEnv,
 ) {
   const deadline = performance.now() + busyTimeoutMs;
   const restorationPath = gatewayStateRestorationPath(
@@ -308,18 +310,29 @@ export function acquireGatewayStateOwnerFile(
       }
       if (code === "file_lock_timeout" || code === "file_lock_stale") {
         const { holder } = observed;
+        const unconfirmed =
+          holder !== null &&
+          (!isPidAlive(holder.pid) ||
+            (holder.startTime !== undefined && getFileLockProcessStartTime(holder.pid) === null));
         const holderDetail = describeGatewayLockHolder(
           holder ?? {},
           pathname,
-          holder && isPidAlive(holder.pid) ? "live" : "unknown",
+          !holder ? "unknown" : unconfirmed ? "unconfirmed" : "live",
+          env,
         );
         throw new GatewayStateOwnerContentionError(
           databasePath,
           error,
           holderDetail,
           holder
-            ? { pid: holder.pid, role: holder.role, stateOwnerKind: holder.stateOwnerKind }
+            ? {
+                pid: holder.pid,
+                role: holder.role,
+                stateOwnerKind: holder.stateOwnerKind,
+                ...(unconfirmed ? { recovery: describeUnconfirmedHolderRecovery(env) } : {}),
+              }
             : undefined,
+          unconfirmed ? "unconfirmed" : undefined,
         );
       }
       throw error;
