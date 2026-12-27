@@ -2,12 +2,14 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.asArrayOrNull
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.takeCodePoints
 import ai.openclaw.app.takeUtf8Bytes
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -18,6 +20,8 @@ import ai.openclaw.wear.shared.WearReplyTextStatus
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -142,10 +146,15 @@ internal class WearProxyController(
         ?.takeIf { value -> value.length == 2 && value.all { it in 'a'..'z' } }
         ?: if ("language" in params) throw WearProxyInvalidRequest("Invalid language") else null
     val attemptScopedAudio = params.optionalBooleanParam("attemptScopedAudio") ?: false
-    val snapshot = startRealtimeTalk(sourceNodeId, sessionKey, attemptId, language, attemptScopedAudio)
-    if (snapshot == null || snapshot.status == WearRealtimeTalkStatus.ERROR) {
-      throw WearProxyGatewayException("rejected", "Real-Time Talk is unavailable")
-    }
+    val snapshot =
+      withTimeoutOrNull(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS - 2_000L) {
+        val started = startRealtimeTalk(sourceNodeId, sessionKey, attemptId, language, attemptScopedAudio)
+        currentCoroutineContext().ensureActive()
+        if (started == null || started.status == WearRealtimeTalkStatus.ERROR) {
+          throw WearProxyGatewayException("rejected", "Real-Time Talk is unavailable")
+        }
+        started
+      } ?: throw WearProxyGatewayException("action_rejected", nativeString("Live timed out. Try again.", language = language))
     return WearRealtimeTalkCodec.encode(snapshot)
   }
 

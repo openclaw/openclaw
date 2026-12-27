@@ -11,12 +11,14 @@ import ai.openclaw.wear.shared.WearRealtimeAudioFrameType
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
+import ai.openclaw.wear.shared.WearRpcMethod
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -27,6 +29,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -256,6 +259,47 @@ class WearRealtimeTalkControllerTest {
 
     assertEquals(300L, third)
   }
+
+  @Test
+  fun stalledGatewayReturnsGuidanceBeforeTheWatchDeadline() =
+    runTest {
+      val relay =
+        testTalkController(
+          requestGateway = { method, _, timeout ->
+            assertEquals("talk.session.create", method)
+            delay(timeout)
+            error("Gateway request timed out")
+          },
+        )
+      val phone =
+        WearProxyController(
+          requestGateway = { _, _, _ -> error("Unexpected Gateway request") },
+          isGatewayConnected = { true },
+          gatewayStatusText = { "Connected" },
+          startRealtimeTalk = { node, key, id, language, _ ->
+            if (relay.start(node, key, id, language)) relay.snapshot.value else null
+          },
+        )
+      val request =
+        WearMessage.Request(
+          requestId = "start",
+          method = WearRpcMethod.TalkStart,
+          params =
+            buildJsonObject {
+              put("sessionKey", "agent:main:voice")
+              put("attemptId", "attempt-a")
+            },
+        )
+      val reply = async { phone.handle(request, sourceNodeId = "watch-a") }
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.CONNECTING, relay.snapshot.value.status)
+      advanceTimeBy(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS)
+      assertTrue("phone must reply before the watch gives up", reply.isCompleted)
+      val failure = reply.await().error
+      assertEquals("action_rejected", failure?.code)
+      assertEquals("Live timed out. Try again.", failure?.message)
+      assertFalse(relay.snapshot.value.active)
+    }
 
   @Test
   fun missingTalkProviderPublishesAnActionableStartFailure() =

@@ -105,6 +105,7 @@ class WearVoiceLayoutTest {
         conversation = List(6) { WearRealtimeTalkEntry("reply-$it", WearRealtimeTalkRole.ASSISTANT, "Earlier reply $it") },
       ),
       Scenario("phone-unavailable", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable)),
+      Scenario("start-timeout", status = WearRealtimeTalkStatus.ERROR, remoteError = "Live timed out. Try again."),
       Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", label = R.string.real_time_audio_failed),
     )
 

@@ -1876,9 +1876,13 @@ internal class WearViewModel(
     unansweredTalkStart: String? = null,
   ) {
     val current = mutableState.value
+    val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
     val missed =
-      unansweredTalkStart?.takeIf {
-        (talkStartJob?.isActive == true && it == talkAttemptId) || (current.talkStartFailed && it == current.realtimeTalk.attemptId)
+      when {
+        unansweredTalkStart == null -> starting.takeIf { nodeId == null }
+        unansweredTalkStart == starting -> starting
+        current.talkStartFailed && unansweredTalkStart == current.realtimeTalk.attemptId -> unansweredTalkStart
+        else -> null
       }
     disconnectRealtimeTalk()
     cancelLoad()
