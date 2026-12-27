@@ -559,7 +559,7 @@ export function createPluginReloadCleanup({
         (predecessors.length ||
           instances.some((instance) =>
             drainedPluginInstances?.has(instance) && pluginHandsOverTurns(instance.owner?.record)
-              ? instance.standaloneCallCount
+              ? instance.pinnedWorkCount
               : instance.retainedWorkCount || instance.ordinaryCallCount,
           ))
       ) {

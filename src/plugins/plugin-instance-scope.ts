@@ -31,6 +31,7 @@ export type PluginInstanceConsumerState = {
   active: boolean;
   registry?: PluginRegistry;
   kind: "work" | "custody";
+  context?: PluginInvocationContext;
 };
 
 export interface PluginInstanceHandle extends PluginInvocationInstance, PluginInstanceExecution {
@@ -49,11 +50,11 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     factory: (...args: never[]) => unknown,
     resultCallbacks?: "tool" | readonly PropertyKey[],
   ): void;
-  retainWork(reason?: PluginRetentionReason): PluginWorkRelease;
+  retainWork(reason?: PluginRetentionReason, handsOver?: boolean): PluginWorkRelease;
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
-  readonly standaloneCallCount: number;
+  readonly pinnedWorkCount: number;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(

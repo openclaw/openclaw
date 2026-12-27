@@ -51,7 +51,7 @@ export function createRuntimePluginWork(
       if (instances.has(instance)) {
         return;
       }
-      const close = instance.retainWork(reason);
+      const close = instance.retainWork(reason, onReplacementRequested !== undefined);
       releases.push(close);
       instances.add(instance);
       if (onReplacementRequested) {

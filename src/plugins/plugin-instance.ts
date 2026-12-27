@@ -29,6 +29,7 @@ import {
   type PluginInstanceOwner,
   type PluginInstanceCall,
   type PluginInstanceConsumerState,
+  type PluginInvocationContext,
 } from "./plugin-instance-scope.js";
 import { waitForPluginInstanceSettlement } from "./plugin-instance-settlement.js";
 import type {
@@ -82,7 +83,7 @@ export class PluginInstance {
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
-  private readonly retainedWork = new Set<object>();
+  private readonly retainedWork = new Set<{ handsOver: boolean }>();
   private readonly referenceDiagnostics = new PluginReferenceDiagnostics();
   private readonly calls = new Map<object, PluginInstanceCall>();
   private callsExpired = false;
@@ -271,8 +272,8 @@ export class PluginInstance {
     return this.consumers.size > 0;
   }
 
-  retainWork(reason: PluginRetentionReason = "unknown"): PluginWorkRelease {
-    const token = {};
+  retainWork(reason: PluginRetentionReason = "unknown", handsOver = false): PluginWorkRelease {
+    const token = { handsOver };
     this.retainedWork.add(token);
     return this.referenceDiagnostics.workRelease(token, this.activeCall()?.token, reason, () => {
       if (this.retainedWork.delete(token)) {
@@ -304,13 +305,18 @@ export class PluginInstance {
       .length;
   }
 
-  get standaloneCallCount(): number {
-    return [...this.calls.values()].filter(
-      (call) =>
-        !call.cleanup &&
-        blocksServiceStop(call) &&
-        !call.context?.retainedInstances?.includes(this),
-    ).length;
+  get pinnedWorkCount(): number {
+    const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
+      context?.retainedInstances?.includes(this) === true;
+    return (
+      [...this.retainedWork].filter(({ handsOver }) => !handsOver).length +
+      [...this.consumers.values()].filter(
+        (consumer) => consumer.kind === "work" && !ownedByTurn(consumer),
+      ).length +
+      [...this.calls.values()].filter(
+        (call) => !call.cleanup && blocksServiceStop(call) && !ownedByTurn(call),
+      ).length
+    );
   }
 
   get admittedWorkCount(): number {
@@ -372,7 +378,7 @@ export class PluginInstance {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
-    const token = { active: true, registry, kind };
+    const token = { active: true, registry, kind, context: pluginInvocationContext.getStore() };
     this.consumers.set(token, token);
     const reference = this.referenceDiagnostics.record(
       token,

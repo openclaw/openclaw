@@ -531,6 +531,8 @@ export function registerPluginRetainedWorkReloadTests(
     { work: "turn", turnHandover: false, drainSettled: true, drains: false },
     { work: "turn call", turnHandover: true, drainSettled: true, drains: true },
     { work: "call", turnHandover: true, drainSettled: true, drains: false },
+    { work: "consumer", turnHandover: true, drainSettled: true, drains: false },
+    { work: "other work", turnHandover: true, drainSettled: true, drains: false },
   ])(
     "automatic reload with a held $work, turnHandover=$turnHandover, drainSettled=$drainSettled drains: $drains",
     async ({ work, turnHandover, drainSettled, drains }) => {
@@ -542,9 +544,13 @@ export function registerPluginRetainedWorkReloadTests(
       });
       const instance = fixture.instance();
       const call = createDeferredCore();
-      const turnWork = createRuntimePluginWork("prepared-generation-lease");
+      const turnWork = createRuntimePluginWork("prepared-generation-lease", () => {});
       const turn = new PluginInvocationScope(fixture.previousRegistry, [], { work: turnWork });
-      const releaseTurn = work === "turn" ? instance.retainWork() : undefined;
+      if (work === "turn") {
+        turnWork.retain(instance);
+      }
+      const releaseOther = work === "other work" ? instance.retainWork() : undefined;
+      const consumer = work === "consumer" ? instance.retainConsumer() : undefined;
       const runCall = () => instance.run(() => call.promise);
       const activeCall =
         work === "call" ? runCall() : work === "turn call" ? turn.run(runCall) : undefined;
@@ -552,7 +558,8 @@ export function registerPluginRetainedWorkReloadTests(
         call.resolve();
         turn.release();
         turnWork.release();
-        releaseTurn?.();
+        releaseOther?.();
+        void consumer?.release();
       };
       const observation = observeRetainedWork(instance);
       const operation = observeSettlement(
