@@ -18,7 +18,7 @@ import { groupsOf, messagesOf, nativeMessage } from "./chat-thread-fixtures.test
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
-import { handleChatInputHistoryKey } from "./input-history.ts";
+import { handleChatInputHistoryKey, recordNonTranscriptInputHistory } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
@@ -588,4 +588,66 @@ it("keeps a run command's captured recovery scope when defaults change during it
   expect(
     getChatAttachmentDataUrl(host.chatComposerFallbackByScope[captured]!.attachments[0]!),
   ).toBe(attachmentDataUrl);
+});
+
+describe("sending a recalled prompt over a reply draft", () => {
+  const replyTarget = { messageId: "budget", text: "Budget review" };
+  const draft = {
+    chatMessage: "Draft about the budget",
+    chatReplyTarget: replyTarget,
+    chatAttachments: [
+      {
+        id: "notes",
+        origin: "paste" as const,
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      },
+    ],
+  };
+  const recallAndSend = async (recalled: string, requestHandlers: Record<string, unknown>) => {
+    const host = makeChatHost({ ...draft, requestHandlers });
+    recordNonTranscriptInputHistory(host, recalled);
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    expect(host.chatMessage).toBe(recalled);
+    await handleSendChat(host);
+    return host;
+  };
+
+  it("keeps the reply and paste on the restored draft after /help", async () => {
+    const host = await recallAndSend("/help", {});
+    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+    expect(host).toMatchObject(draft);
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    expect(host.chatMessage).toBe("/help");
+  });
+
+  it("restores the failed command and its reply", async () => {
+    const host = await recallAndSend("/redirect correction", {
+      "chat.send": () => {
+        throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Request rejected" });
+      },
+    });
+    expect(host).toMatchObject({
+      chatMessage: "/redirect correction",
+      chatReplyTarget: replyTarget,
+      chatAttachments: draft.chatAttachments,
+    });
+  });
+
+  it("sends the reply with a recalled prompt", async () => {
+    const host = await recallAndSend("Ship it", {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "started",
+      }),
+    });
+    expect(findChatSendPayload(host).message).toBe(
+      "> **User:** Budget review\n\nShip it\n\nBudget notes",
+    );
+    expect(host).toMatchObject({
+      chatMessage: draft.chatMessage,
+      chatReplyTarget: null,
+      chatAttachments: [],
+    });
+  });
 });

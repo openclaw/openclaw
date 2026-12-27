@@ -21,6 +21,10 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry-replace
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { planSessionLifecycleArtifactCleanup } from "./session-accessor.sqlite-lifecycle-artifacts.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  deleteDetachedSessionStateUnitInTransaction,
+  detachDeletedSessionStateInTransaction,
+} from "./session-deleted-state.kernel.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", () => {
   useMixedAgentPair("postgres", "postgres");
@@ -93,6 +97,56 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
           .all(),
       ),
     ).toEqual([{ session_id: "fresh" }, { session_id: "unrelated" }]);
+  });
+
+  it("removes a deleted chat's history in steps without touching another chat", () => {
+    const options = { agentId: "main", env: process.env };
+    const eventCounts = () =>
+      admit(() =>
+        openOpenClawAgentDatabase(options)
+          .db.prepare(
+            "SELECT session_id, COUNT(*) AS count FROM transcript_events WHERE session_id IN ('parked', 'kept') GROUP BY session_id ORDER BY session_id",
+          )
+          .all()
+          .map((row) => [row.session_id, Number(row.count)]),
+      );
+    admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        for (const id of ["parked", "kept"]) {
+          const sessionKey = `agent:main:${id}`;
+          writeSessionEntry(writer, sessionKey, { sessionId: id, updatedAt: 1 });
+          appendTranscriptEventsInTransaction(
+            writer,
+            { ...options, sessionKey, sessionId: id },
+            Array.from({ length: 5 }, (_, index) => ({
+              type: "metadata",
+              timestamp: new Date(index).toISOString(),
+            })),
+          );
+        }
+        detachDeletedSessionStateInTransaction(writer, "parked");
+      }, options),
+    );
+    const step = () =>
+      admit(() =>
+        runOpenClawAgentWriteTransaction(
+          (writer) => deleteDetachedSessionStateUnitInTransaction(writer, { maxRows: 2 }),
+          options,
+        ),
+      );
+
+    expect(step()).toEqual({ rows: 2, hasMore: true });
+    expect(eventCounts()).toEqual([
+      ["kept", 5],
+      ["parked", 3],
+    ]);
+    let steps = 1;
+    while (step().hasMore) {
+      steps += 1;
+      expect(steps).toBeLessThan(10);
+    }
+    expect(eventCounts()).toEqual([["kept", 5]]);
+    expect(step()).toEqual({ rows: 0, hasMore: false });
   });
 });
 

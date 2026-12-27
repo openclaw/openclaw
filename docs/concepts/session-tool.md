@@ -313,21 +313,25 @@ action.
 
 ### Communication preferences
 
-Open **Advanced** in the session menu to choose **Always**, **Ask**, or **Never** for
-**Send messages** and **Receive messages**. **Ask** shows a question to an authorized
-person in the Control UI first. A refused or expired request starts no work. **Reset**
-follows [`session.communication`](/gateway/config-agents/sessions#communication-defaults).
-Both default to **Always**.
+In the session menu, open **Advanced** to set **Send messages** and **Receive messages**
+to **Always** (default), **Ask**, or **Never**. **Reset** restores
+[`session.communication`](/gateway/config-agents/sessions#communication-defaults).
 
-Only the session's creator or a Gateway administrator can change these. They never grant
-extra access, do not block people from writing, and do not stop work that is running.
+**Ask** prompts an authorized person in the Control UI. Explicitly choosing **Full access**
+preapproves only that session's side. Defaults don't count. For automatic send approval, the turn
+must retain full access. Codex applies changes on the next turn.
+
+A recipient set to **Ask** needs separate approval. Ancestors still prompt for **Ask**.
+**Never**, refusal, or expiration blocks delivery.
+
+Only the creator or a Gateway administrator can change these settings. They don't grant
+access, block people from writing, or interrupt ongoing work.
 
 ### Send a message
 
-`sessions_send` sends `message` to another session, chosen by `sessionKey`, `label`, or
-`agentId`. It does not post to a channel; use `message` for that. A missing target
-session is created. An optional `description` (280 characters) is shown as the preview in
-the Control UI.
+`sessions_send` sends `message` by `sessionKey`, `label`, or `agentId` and creates missing
+target sessions. The Control UI previews the optional `description` (280 characters).
+For channel posts, use `message`.
 
 | `timeoutSeconds` | Behavior                                                                                       |
 | ---------------- | ---------------------------------------------------------------------------------------------- |
@@ -457,7 +461,7 @@ not work for [Swarm collectors](/tools/swarm); use `agents_wait` or `agents.run(
 | `sandbox: "require"` | Require a sandbox for the child.                                                                                                                                                   |
 | `worktree: true`     | Give the child its own [managed checkout](/concepts/managed-worktrees), with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Not for ACP.                             |
 | `cleanup`            | `"delete"` snapshots and removes the checkout when the session is deleted. `"keep"` keeps it.                                                                                      |
-| `context`            | `"isolated"` starts clean. `"fork"` copies the current transcript; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
+| `context`            | `"isolated"` starts clean. `"fork"` continues the current context; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
 | `visible: true`      | Create a visible child that you can open and steer. `group`, `projectGitUrl`, and cloud placement profiles need this.                                                              |
 
 A visible spawn returns a `sessionUrl` and an `owner`. When the agent announces it in a

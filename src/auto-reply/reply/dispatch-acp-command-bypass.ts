@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { hasControlCommand } from "../command-detection.js";
 import { isCommandEnabled } from "../commands-registry-list.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
@@ -26,7 +27,7 @@ export function shouldBypassAcpDispatchForCommand(
     return allowTextCommands;
   }
 
-  if (!candidate.startsWith("!") || !ctx.CommandAuthorized || !isCommandEnabled(cfg, "bash")) {
+  if (!isBangCommandInput(candidate) || !ctx.CommandAuthorized || !isCommandEnabled(cfg, "bash")) {
     return false;
   }
   return allowTextCommands;

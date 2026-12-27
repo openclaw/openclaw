@@ -79,13 +79,23 @@ export function isEnrollmentApprover(request: ClientRecoveryRequest, memberAccou
   const owner = request.role === "owner" || request.operationId.startsWith("owner:");
   return owner ? memberAccountId === undefined : memberAccountId === request.accountId;
 }
+
+/** Only a member asking for approval can ask the owner. */
+export function canRequestEnrollment(
+  role: ClientRecoveryRequest["role"],
+  { method, askOwner }: EnrollmentSelection,
+) {
+  return !askOwner || (method === "approval" && role === "member");
+}
+
 export function prepareClientRecovery(
   state: RecoveryAuthority,
   keys: BrowserDeviceKeys,
-  { peerKey, method, askOwner }: EnrollmentSelection,
+  selection: EnrollmentSelection,
 ) {
+  const { peerKey, method, askOwner } = selection;
   const subject = approved(state);
-  if (!subject || (askOwner && (method !== "approval" || subject.role !== "member"))) {
+  if (!subject || !canRequestEnrollment(subject.role, selection)) {
     return null;
   }
   const request: ClientRecoveryRequest = {

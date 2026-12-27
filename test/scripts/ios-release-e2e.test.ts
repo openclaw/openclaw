@@ -1086,6 +1086,8 @@ it("distinguishes XCTest assertion and lookup failures without retaining private
     [
       `${location}private XCTest: XCTAssertTrue failed`,
       `${location}Failed to get matching snapshot: Multiple matching elements found for private`,
+      `${location}Failed to determine hittability of private: Activation point invalid`,
+      `${location}failed - Gateway setup must close after connecting: private`,
       "unrelated log: application crashed",
     ].join("\n"),
   );
@@ -1094,6 +1096,8 @@ it("distinguishes XCTest assertion and lookup failures without retaining private
     "xctest-reason:assert-true",
     "xctest-reason:multiple-matches",
     "xctest-reason:snapshot-failed",
+    "xctest-reason:hittability-undetermined",
+    "xctest-reason:setup-dismissal-timeout",
   ]);
 });
 

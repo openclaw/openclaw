@@ -22,6 +22,7 @@ import {
 } from "./manager/outbound.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
+  canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
@@ -205,6 +206,7 @@ export class CallManager {
     storePath?: string,
     private readonly coreSession?: VoiceCallCoreSessionConfig,
     private readonly stateRuntime?: VoiceCallStateRuntime["state"],
+    private readonly whenPublished?: () => Promise<void>,
   ) {
     const rawOverride = storePath?.trim() || config.store?.trim();
     this.storePath = rawOverride ? resolveUserPath(rawOverride) : resolveDefaultVoiceCallStoreDir();
@@ -237,6 +239,12 @@ export class CallManager {
 
     fs.mkdirSync(this.storePath, { recursive: true });
 
+    if (this.whenPublished && !canOpenCallRecordStore(this.storePath, this.stateRuntime)) {
+      await this.whenPublished();
+      if (this.closing) {
+        return;
+      }
+    }
     const persisted = await loadActiveCallsFromStore(this.storePath, this.stateRuntime);
     if (this.closing) {
       return;

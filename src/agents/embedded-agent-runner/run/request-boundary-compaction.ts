@@ -17,6 +17,7 @@ import {
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import type { FailoverError } from "../../failover/error.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -51,10 +52,12 @@ import {
   sessionManagerReadTranscriptEntry,
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
+import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import type { SummaryHandOff } from "./internal-params.js";
 import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import {
   estimateProjectedRequestTokenPressure,
@@ -135,6 +138,8 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  onFallbackRequested?: (failure: FailoverError) => void;
+  summaryHandOff?: SummaryHandOff;
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -159,7 +164,12 @@ export function createRequestBoundaryCompaction(params: {
   projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
-  let failed = false;
+  const { summaryHandOff } = params;
+  let retryingHandOff = summaryHandOff !== undefined && "retrying" in summaryHandOff;
+  let handedOffFailure =
+    summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
+  let failed = handedOffFailure !== undefined;
+  const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
     createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
@@ -295,7 +305,9 @@ export function createRequestBoundaryCompaction(params: {
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
-      if (params.hookContext) {
+      const announce = !retryingHandOff;
+      retryingHandOff = false;
+      if (params.hookContext && announce) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
           ...params.hookContext,
@@ -532,6 +544,11 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     const boundarySafe = params.isToolBoundarySafe?.() === true;
+    const priorFailure = handedOffFailure;
+    handedOffFailure = undefined;
+    if (priorFailure) {
+      return continueWithoutCompaction(priorFailure);
+    }
     if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
       return continueWithoutCompaction();
     }
@@ -612,6 +629,22 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
+    const fallbackFailure =
+      onFallbackRequested && compactionError
+        ? resolveCompactionFailoverError(compactionError, model)
+        : undefined;
+    if (
+      onFallbackRequested &&
+      fallbackFailure &&
+      fallbackFailure.reason !== "timeout" &&
+      fallbackFailure.reason !== "context_overflow"
+    ) {
+      onFallbackRequested(fallbackFailure);
+      log.warn(
+        "Request-boundary compaction failed; trying another account or the configured fallback models",
+      );
+      throw new RequestBoundaryCompactedSignal();
+    }
     const alreadyFailed = failed;
     failed = true;
     log.warn(
