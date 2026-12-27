@@ -159,6 +159,9 @@ class WearTalkStartLifecycleTest {
   fun lostPhoneAfterStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = false)
 
   @Test
+  fun relayErrorBeforePhoneTimeoutStillExplainsTheFailedStart() = assertTalkRediscovery(duringCleanup = true, earlyError = true)
+
+  @Test
   fun aGatewayTimeoutReplyDoesNotSayThePhoneIsMissing() =
     withPendingStart { vm, fixture, _, reply ->
       fixture.rpcReply.complete(Unit)
@@ -170,9 +173,14 @@ class WearTalkStartLifecycleTest {
       assertEquals(0, CountingTalkStartAudioRecord.starts)
     }
 
-  private fun assertTalkRediscovery(duringCleanup: Boolean) =
-    withPendingStart { vm, fixture, id, reply ->
+  private fun assertTalkRediscovery(
+    duringCleanup: Boolean,
+    earlyError: Boolean = false,
+  ) {
+    val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+    withPendingStart(WearRealtimeTalkSnapshot(conversation = earlier)) { vm, fixture, id, reply ->
       val selected = checkNotNull(vm.state.value.selectedSession)
+      if (earlyError) vm.receiveTalkError(id, "Relay stopped")
       reply.resumeWith(Result.failure(WearProxyException("timeout", "Paired phone did not respond")))
       idle()
       assertTrue(fixture.rpcEntered.isCompleted)
@@ -191,13 +199,17 @@ class WearTalkStartLifecycleTest {
       assertTrue(same.talkStartFailed)
       assertEquals(RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable), same.realtimeTalk.statusText)
       assertEquals(WearRealtimeTalkStatus.ERROR, same.realtimeTalk.status)
+      assertEquals(earlier, same.realtimeTalk.conversation)
       assertFalse(same.talkBusy)
-      assertFalse(rediscovery.retainTalkStartFor(selected.copy(key = "other"), selected.phoneNodeId).talkStartFailed)
-      assertFalse(rediscovery.retainTalkStartFor(selected.copy(gatewayRoute = "other"), selected.phoneNodeId).talkStartFailed)
-      assertFalse(rediscovery.retainTalkStartFor(selected, "phone-b").talkStartFailed)
+      for (other in listOf(selected.copy(key = "other"), selected.copy(gatewayRoute = "other"), selected.copy(phoneNodeId = "phone-b"))) {
+        val switched = rediscovery.retainTalkStartFor(other, other.phoneNodeId)
+        assertFalse(switched.talkStartFailed)
+        assertTrue(switched.realtimeTalk.conversation.isEmpty())
+      }
       assertEquals(0, CountingTalkStartAudioRecord.starts)
       assertEquals(1, fixture.channelCloses.get())
     }
+  }
 
   @Test
   @Config(qualifiers = "de-rDE")

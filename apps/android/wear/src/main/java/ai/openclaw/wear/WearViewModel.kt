@@ -766,7 +766,7 @@ internal class WearViewModel(
               selectedSession,
               attemptId,
               capabilities,
-              canActivate = { talkAttemptId == attemptId },
+              canActivate = { talkAttemptId == attemptId && !mutableState.value.talkStartFailed },
             )
           if (talkAttemptId != attemptId) return@launch
           mutableState.update { it.copy(realtimeTalk = snapshot, talkBusy = false, talkStopping = false) }
@@ -1802,8 +1802,8 @@ internal class WearViewModel(
             if (mutableState.value.talkStopping && snapshot.active) return@let
             val failed = snapshot.status == WearRealtimeTalkStatus.ERROR
             val starting = talkStartJob?.isActive == true
-            if (failed && starting) {
-              talkAttemptId = null
+            if (starting && (failed || mutableState.value.talkStartFailed)) {
+              mutableState.update { it.copy(talkStartFailed = true) }
               return@let
             }
             if (!snapshot.active) {
@@ -1893,8 +1893,10 @@ internal class WearViewModel(
     invalidateAgentPulse(clearSnapshot = true)
     markDisconnectedContext(nodeId)
     controlBusyOwner.reset()
-    val recovery = unansweredTalkStart?.let { WearRealtimeTalkSnapshot().startFailure(it, app.getString(R.string.phone_unavailable)) }
-    mutableState.update { it.resetForPhoneChange(nodeId, recovery) }
+    mutableState.update { current ->
+      val recovery = unansweredTalkStart?.let { current.realtimeTalk.startFailure(it, app.getString(R.string.phone_unavailable)) }
+      current.resetForPhoneChange(nodeId, recovery)
+    }
   }
 
   private fun finishSequenceSnapshot(
