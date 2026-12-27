@@ -3,6 +3,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
 import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
+import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -241,38 +242,34 @@ describe("CLI stream-json output limit", () => {
         type: "image",
         source: { type: "base64", media_type: "image/jpeg", data: "A".repeat(700_000) },
       }));
-    const transport: PreparedCliRunContext["executionTarget"] = {
-      kind: "plugin",
-      async *execute() {
-        yield freeze({
-          type: "user",
-          message: {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: "toolu-images", content: images() }],
-          },
-          tool_use_result: images(),
-        });
-        yield { type: "result", subtype: "success", is_error: false, result: "inspected" };
-      },
-    };
+    async function* execute() {
+      yield freeze({
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu-images", content: images() }],
+        },
+        tool_use_result: images(),
+      });
+      yield { type: "result", subtype: "success", is_error: false, result: "inspected" };
+    }
 
-    const run = (pluginId: string) => {
-      const context = buildClaudeStreamJsonRunContext(`large-image-echo-${pluginId}`);
-      context.backendResolved.pluginId = pluginId;
+    const run = (origin: "bundled" | "config") => {
+      const owner = createOwnedTestInstance("anthropic", origin);
+      const context = buildClaudeStreamJsonRunContext(`large-image-echo-${origin}`);
+      context.backendResolved.pluginId = owner.pluginId;
       context.preparedBackend.backend.command = process.execPath;
-      context.executionTarget = transport;
+      context.executionTarget = { kind: "plugin", execute: owner.wrap(execute) };
       return runPreparedCliAgent(context);
     };
 
     using info = vi.spyOn(cliBackendLog, "info").mockImplementation(() => {});
-    const result = await withEnvAsync({ [CLI_BACKEND_LOG_OUTPUT_ENV]: "1" }, () =>
-      run("anthropic"),
-    );
+    const result = await withEnvAsync({ [CLI_BACKEND_LOG_OUTPUT_ENV]: "1" }, () => run("bundled"));
     expect(result.payloads).toEqual([{ text: "inspected" }]);
     const stdout = info.mock.calls.find(([message]) => message.startsWith("cli stdout:"))?.[0];
     expect(stdout).toContain("inspected");
     expect(stdout?.includes("A".repeat(64))).toBe(false);
-    await expect(run("independent")).rejects.toMatchObject({
+    await expect(run("config")).rejects.toMatchObject({
       reason: "format",
       message: `CLI JSONL line exceeded ${maxPendingLineChars} characters; refusing to parse output.`,
     });

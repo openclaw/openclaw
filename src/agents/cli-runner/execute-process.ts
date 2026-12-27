@@ -16,6 +16,7 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
 import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
+import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -375,7 +376,8 @@ export async function executeCliProcess(params: {
   const framedByClaudeCli =
     context.executionTarget.kind === "plugin" &&
     context.backendResolved.pluginId === "anthropic" &&
-    context.backendResolved.id === "claude-cli";
+    context.backendResolved.id === "claude-cli" &&
+    getPluginValueInstance(context.executionTarget.execute)?.owner?.record.origin === "bundled";
   const consumeStdout = (chunk: string) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
