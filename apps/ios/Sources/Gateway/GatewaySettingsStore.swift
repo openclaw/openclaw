@@ -902,16 +902,34 @@ extension GatewaySettingsStore {
 
     private static let selectableAgentsPrefix = "gateway.selectableAgents."
 
-    static func loadSelectableAgentIDs(stableID: String) -> [String]? {
-        guard let id = GatewayStableIdentifier.exact(stableID) else { return nil }
-        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
-        return UserDefaults.standard.stringArray(forKey: key)
+    enum SelectableAgentRoster: Codable {
+        case confirmed(profileID: String, credentialBinding: String, ids: [String])
+        case retired
     }
 
-    static func saveSelectableAgentIDs(_ ids: [String]?, stableID: String) {
+    static func loadSelectableAgentRoster(stableID: String) -> SelectableAgentRoster? {
+        guard let id = GatewayStableIdentifier.exact(stableID) else { return nil }
+        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
+        guard let value = UserDefaults.standard.object(forKey: key) else { return nil }
+        guard let data = value as? Data,
+              let roster = try? JSONDecoder().decode(SelectableAgentRoster.self, from: data)
+        else {
+            self.retireSelectableAgentRoster(stableID: id)
+            return .retired
+        }
+        return roster
+    }
+
+    static func saveSelectableAgentRoster(_ roster: SelectableAgentRoster?, stableID: String) {
         guard let id = GatewayStableIdentifier.exact(stableID) else { return }
         let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
-        UserDefaults.standard.set(ids, forKey: key)
+        UserDefaults.standard.set(roster.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
+    }
+
+    static func retireSelectableAgentRoster(stableID: String, removingOfflineData: Bool = false) {
+        self.saveGatewaySelectedAgentId(stableID: stableID, agentId: nil)
+        self.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+        self.saveSelectableAgentRoster(removingOfflineData ? nil : .retired, stableID: stableID)
     }
 
     static func loadGatewaySelectedAgentId(stableID: String) -> String? {

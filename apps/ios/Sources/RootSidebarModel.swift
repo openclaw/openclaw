@@ -750,6 +750,7 @@ final class RootSidebarModel {
     }
 
     func setSessionObserverVisibility(appModel: NodeAppModel, visible: Bool) async {
+        let opening = visible && !self.sessionObserverVisibility
         self.sessionObserverVisibility = visible
         let previous = self.sessionObserverSync
         let task = Task { @MainActor [weak self, weak appModel] in
@@ -768,6 +769,9 @@ final class RootSidebarModel {
             _ = try? await appModel.operatorSession.request(request, ifCurrentRoute: route)
         }
         self.sessionObserverSync = task
+        if opening {
+            await appModel.refreshSidebarAgentRoster()
+        }
         await task.value
     }
 

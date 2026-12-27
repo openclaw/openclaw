@@ -469,6 +469,66 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
+    func testRemovedDraftAgentBlocksRetryButKeepsEdit() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.applyGatewayAgentRoster([AgentSummary(id: "bravo", name: "Bravo")])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "retry")
+        let key = "agent:bravo:ios-draft"
+        let route = "per-sender|main|main"
+        let command = OpenClawChatOutboxCommand(
+            id: "refused",
+            sessionKey: key,
+            routingContract: route,
+            agentID: "bravo",
+            text: "Keep this",
+            thinking: "off",
+            newChatSettings: .init(),
+            createdAt: Date().timeIntervalSince1970,
+            status: .failed,
+            retryCount: OpenClawChatViewModel.maxOutboxSendAttempts,
+            lastError: "Refused")
+        let enqueued = await store.enqueueCommand(command)
+        XCTAssertTrue(enqueued)
+        let model = OpenClawChatViewModel(
+            sessionKey: key,
+            transport: IOSGatewayChatTransport(gateway: app.operatorSession),
+            activeAgentId: "bravo",
+            sessionRoutingContract: route,
+            transcriptCache: store,
+            outbox: store)
+        defer { model.detachTransport() }
+        model.syncComposerDraftKey()
+        await model.composerDraftSync.load?.value
+        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
+        let message = try XCTUnwrap(model.messages.first)
+        let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
+        var checkedKey: String?
+        let retry = try XCTUnwrap(actions.retryAction { key in
+            checkedKey = key
+            return app.isSelectableChatDraft(sessionKey: key)
+        })
+
+        app.applyGatewayAgentRoster([AgentSummary(id: "charlie", name: "Charlie")])
+        XCTAssertNil(actions.retryAction(isSelectableDraft: app.isSelectableChatDraft))
+        checkedKey = nil
+        retry()
+        XCTAssertEqual(checkedKey, key)
+        let parked = await store.loadCommands()
+        XCTAssertEqual(parked.map(\.status), [.failed])
+        XCTAssertTrue(model.canEditOutboxMessage(message.id))
+        model.editOutboxMessage(message.id)
+        await ChatSendHydrationObservation.wait { !model.input.isEmpty || model.outboxState(for: message.id) == nil }
+        XCTAssertEqual(model.input, "Keep this")
+        let remaining = await store.loadCommands()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testFollowUpDoesNotWaitForReconnectReceiptHistory() async throws {
         let fixture = ChatSendHydrationGateway()
         let gatewayID = "chat-receipt-\(UUID().uuidString)"

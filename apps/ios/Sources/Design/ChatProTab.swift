@@ -799,7 +799,7 @@ struct ChatProTab: View {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) &&
-                (!viewModel.ownsNewChatDraft || self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey))
+                viewModel.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -856,6 +856,7 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .environment(\.openClawChatIsSelectableDraft, self.appModel.isSelectableChatDraft)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }

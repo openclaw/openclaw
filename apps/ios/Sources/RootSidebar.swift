@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
@@ -142,7 +143,11 @@ struct RootSidebar: View {
                 .foregroundStyle(OpenClawBrand.warn)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
-                Task { await self.appModel.retryGatewayAgentRoster() }
+                Task {
+                    await self.appModel.retryGatewayAgentRoster {
+                        _ = await self.gatewayController.retryGatewayConnection()
+                    }
+                }
             } label: {
                 Text(String(localized: "Try again"))
                     .font(OpenClawType.captionSemiBold)

@@ -1,17 +1,35 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry public var openClawChatIsSelectableDraft: (@MainActor (String) -> Bool)?
+}
+
+extension OpenClawChatViewModel {
+    public func allowsDraftSend(isSelectableDraft: (@MainActor (String) -> Bool)?) -> Bool {
+        !self.ownsNewChatDraft || isSelectableDraft?(self.sessionKey) != false
+    }
+}
+
 /// Message-menu actions for a row the outbox still owns.
 struct ChatOutboxMessageActions: View {
+    @Environment(\.openClawChatIsSelectableDraft) private var isSelectableDraft
     let viewModel: OpenClawChatViewModel
     let messageID: UUID
     let state: OpenClawChatOutboxMessageState
     let onEdit: () -> Void
 
+    func retryAction(isSelectableDraft: (@MainActor (String) -> Bool)?) -> (@MainActor () -> Void)? {
+        guard self.state.isFailed,
+              self.viewModel.allowsDraftSend(isSelectableDraft: isSelectableDraft) else { return nil }
+        return { [viewModel, messageID] in
+            guard viewModel.allowsDraftSend(isSelectableDraft: isSelectableDraft) else { return }
+            viewModel.retryOutboxMessage(messageID)
+        }
+    }
+
     var body: some View {
-        if self.state.isFailed {
-            Button {
-                self.viewModel.retryOutboxMessage(self.messageID)
-            } label: {
+        if let retry = self.retryAction(isSelectableDraft: self.isSelectableDraft) {
+            Button(action: retry) {
                 chatActionLabel("Try Again", systemImage: "arrow.clockwise")
             }
             #if os(iOS)
