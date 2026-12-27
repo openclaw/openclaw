@@ -123,6 +123,34 @@ function mayBecomeAcpSilentText(text: string): boolean {
   );
 }
 
+function mayBecomeTaggedSilence(text: string) {
+  if (!text.trimStart().startsWith("<")) {
+    return false;
+  }
+  const visible = stripReasoningTagsFromText(text);
+  const start = visible.lastIndexOf("<");
+  if (start >= 0) {
+    const tag = visible.slice(start).toLowerCase();
+    const possible = [
+      "<final>",
+      "</final>",
+      "<think>",
+      "<thinking>",
+      "<thought>",
+      "<reasoning>",
+      "<internal>",
+      "<antthinking>",
+      "<antml:thinking>",
+      "<mm:thinking>",
+    ];
+    return (
+      possible.some((name) => name.startsWith(tag)) &&
+      mayBecomeAcpSilentText(visible.slice(0, start))
+    );
+  }
+  return mayBecomeAcpSilentText(visible);
+}
+
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
@@ -141,8 +169,8 @@ const AGY_NOTICE =
   /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
 const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
-const AGY_WRAPPED_ERROR =
-  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.+?): ([A-Z][A-Z_]*) \(code \1\): (.+)$/;
+const AGY_TRANSPORT_ERROR =
+  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -158,9 +186,16 @@ const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
 
 function parseAgyBackendError(body: string) {
-  const wrapped = AGY_WRAPPED_ERROR.exec(body);
-  if (wrapped) {
-    const [, status, outer = "", code, detail = ""] = wrapped;
+  const transport = AGY_TRANSPORT_ERROR.exec(body);
+  if (transport) {
+    const [, status, diagnostic = ""] = transport;
+    const wrapped =
+      /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (\1)$/u.exec(diagnostic) ??
+      /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/u.exec(diagnostic);
+    if (!wrapped || wrapped[3] !== status) {
+      return null;
+    }
+    const [, outer = "", code, , detail = ""] = wrapped;
     const partialQuote = /:(?: [A-Z][A-Z_]*(?: \([^)]*\)?)?)?$/.test(detail);
     return {
       code,
@@ -168,7 +203,7 @@ function parseAgyBackendError(body: string) {
       wrapped: true,
       complete:
         outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
-      wordOnly: !partialQuote && !outer.startsWith(detail),
+      openWord: !partialQuote && !outer.startsWith(detail),
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -641,14 +676,14 @@ export async function runAcpHarnessAttempt(params: {
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   let terminalNotice: RegExpExecArray | null = null;
-  let heldNotice: { match: RegExpExecArray; messageId?: string; wordOnly?: boolean } | null = null;
-  const tentativeWord = () => heldNotice?.wordOnly && /^[a-z]+[.!?]?\s*$/u.test(segmentText);
+  let heldNotice: { match: RegExpExecArray; messageId?: string; openWord?: boolean } | null = null;
+  const tentativeWord = () => heldNotice?.openWord && /^[a-z]+[.!?]?\s*$/u.test(segmentText);
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
     if (
       !heldNotice ||
       (direct && segmentText.trim()) ||
-      (heldNotice.wordOnly && !tentativeWord())
+      (heldNotice.openWord && !tentativeWord() && !/^[ \t]+[a-z]/u.test(segmentText))
     ) {
       return direct;
     }
@@ -693,7 +728,7 @@ export async function runAcpHarnessAttempt(params: {
     if (isSilentSegment()) {
       sawSilentSegment = true;
       heldNotice = null;
-    } else if (segmentText.trim() || (segmentText && heldNotice && !heldNotice.wordOnly)) {
+    } else if (segmentText.trim() || (segmentText && heldNotice && !heldNotice.openWord)) {
       if (segmentText.trim()) {
         text = joinedText();
       }
@@ -709,7 +744,7 @@ export async function runAcpHarnessAttempt(params: {
           ? {
               match: terminalNotice,
               messageId: segmentMessageId ?? heldNotice?.messageId,
-              wordOnly: backend?.wordOnly,
+              openWord: backend?.openWord,
             }
           : null;
     }
@@ -1955,13 +1990,7 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||
-                Boolean(
-                  executorFailure &&
-                  segmentText.trimStart().startsWith("<") &&
-                  mayBecomeAcpSilentText(
-                    stripReasoningTagsFromText(segmentText).replace(/<[^>]*$/u, ""),
-                  ),
-                );
+                Boolean(executorFailure && mayBecomeTaggedSilence(segmentText));
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());

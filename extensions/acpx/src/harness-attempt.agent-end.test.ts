@@ -3850,6 +3850,27 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     "Example: RESOURCE_EXHAUSTED (code 429): quota",
   );
 
+  it("keeps the rest of a multiword diagnostic out of the reply", async () => {
+    const { result, onPartialReply } = await streamNotice([quotedQuota, " exceeded."]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400 },
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  it("uses the wrapper code when both details quote another code with the same status", async () => {
+    startUnavailableTurn(false, "Upstream said: OVERLOADED (code 503): queue full.");
+    const { result } = await streamNotice("NO_REPLY");
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "UNAVAILABLE", status: 503 },
+    });
+    expect(result.replayMetadata?.replaySafe).toBe(true);
+    expect(result.assistantTexts).toEqual([]);
+  });
+
   it("preserves the wrapped failure through trailing whitespace", async () => {
     const { result, onPartialReply } = await streamNotice([quotedQuota, " "]);
     expect(result.terminal).toMatchObject({
@@ -3873,15 +3894,19 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
-  it("publishes tagged progress before a continuation tool handoff", async () => {
+  it.each([
+    "<status>Checking the config</status>",
+    "< 5 minutes left.",
+    "<foo",
+    "<final>Checking the config</final>",
+  ])("publishes %s before a continuation tool handoff", async (status) => {
     startUnavailableTurn();
-    const status = "<status>Checking the config</status>";
     const { result, onPartialReply } = await streamNotice([status, "Done."], undefined, "tool");
     expect(result.assistantTexts).toEqual(["Done."]);
     expect(onPartialReply).toHaveBeenCalledWith({ text: status });
   });
 
-  function startUnavailableTurn(read = false) {
+  function startUnavailableTurn(read = false, detail = "Busy.") {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
@@ -3898,7 +3923,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           stream: "output",
           text:
             executor +
-            "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.",
+            `transport error (Unavailable, HTTP 503): ${detail}: UNAVAILABLE (code 503): ${detail}`,
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
