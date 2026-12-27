@@ -818,8 +818,7 @@ function* createMessageToolSteps(
               const kinds = parts.map((part) => asOptionalRecord(part)?.kind);
               const media = payloads.flatMap(resolveOutboundMediaUrls);
               const refused =
-                kinds.length > 0 &&
-                !kinds.includes("unknown") &&
+                kinds.some((kind) => kind !== "unknown") &&
                 Number(sent?.mediaDelivered) < media.length;
               const uploadName = normalizeOptionalString(actionParams.filename);
               const names = refused
@@ -834,9 +833,7 @@ function* createMessageToolSteps(
               const to = recipient
                 ? escapeChatMarkdownText(recipient.replace(/\s+/gu, " "))
                 : "another chat";
-              const body = kinds.includes("card")
-                ? ""
-                : [text, names.join(", ")].filter(Boolean).join("\n");
+              const body = [text, names.join(", ")].filter(Boolean).join("\n");
               const saved = await appendAssistantMessageToSessionTranscript({
                 ...store,
                 config: cfg,

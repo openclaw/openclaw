@@ -472,9 +472,13 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       ...baseResult,
       result: results.at(-1),
       deliveryStatus: send.status,
-      mediaDelivered: results.filter(({ receipt }) =>
-        receipt?.parts.some(({ kind }) => kind === "media" || kind === "voice"),
-      ).length,
+      mediaDelivered: results.reduce((count, { receipt }) => {
+        const parts = receipt?.parts.filter(({ kind }) => kind === "media" || kind === "voice");
+        const mediaCount = parts?.length ?? 0;
+        return (
+          count + (plugin.outbound?.sendPayloadGroupsMedia ? mediaCount : Math.min(1, mediaCount))
+        );
+      }, 0),
       ...(send.status === "suppressed" ? { suppressionReason: send.reason } : {}),
       ...(send.status === "failed" || send.status === "partial_failed"
         ? { error: formatErrorMessage(send.error) }

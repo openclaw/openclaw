@@ -582,8 +582,8 @@ it("uses only progress still visible on this input and route for the automatic f
 });
 
 it.each([
-  ["card", { message: "Draft" }, ""],
-  ["card", { media: "https://example.test/report.pdf", filename: "Card.pdf" }, ""],
+  ["card", { message: "Draft" }, "Draft"],
+  ["card", { media: "https://example.test/report.pdf", filename: "Card.pdf" }, "Card.pdf"],
   [
     "media",
     { media: "https://example.test/report.pdf", filename: "folder/Review.pdf" },
@@ -729,6 +729,7 @@ it("keeps the send result when the private row write fails", async () => {
 
 it.each([
   ["native", "Ivan id:456", "Ivan"],
+  ["album", "Ivan id:456", "Ivan"],
   ["unknown", "Ivan id:456", "Ivan"],
   ["webchat", "Ivan (@ivan) id:456", "Ivan"],
   ["titled", "Ivan id:456", "Ivan"],
@@ -744,17 +745,20 @@ it.each([
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
     const native = origin === "native";
+    const album = origin === "album";
     let posted = "";
     const telegram = { enabled: true, apiRoot: "http://127.0.0.1:1", botToken: "123:test" };
-    if (native) {
+    if (native || album) {
       const api = await startJsonLoopback((body, res) => {
         posted = body;
-        replyJson(res, { ok: true, result: { message_id: 1, chat: { id: 456 } } });
+        const first = { message_id: 1, chat: { id: 456 } };
+        replyJson(res, { ok: true, result: album ? [first, { ...first, message_id: 2 }] : first });
       });
       onTestFinished(api.close);
       telegram.apiRoot = api.url;
     }
     const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: state.workspaceDir } },
       session: { store: storePath, dmScope: "main" },
       channels: { telegram },
     };
@@ -810,9 +814,10 @@ it.each([
     });
     registerMessageChannel({
       ...telegramPlugin,
-      outbound: { deliveryMode: "direct" },
+      outbound: { ...(album ? telegramPlugin.outbound : {}), deliveryMode: "direct" },
       actions: {
         describeMessageTool: () => ({ actions: ["send"] }),
+        prepareSendPayload: album ? async ({ payload }) => payload : undefined,
         handleAction: native
           ? telegramPlugin.actions!.handleAction
           : async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
@@ -858,13 +863,33 @@ it.each([
         deliveredPayloads: undefined,
       }));
     }
-    const args = privateTurn ? { media } : { message: native ? "Draft" : "Private note" };
+    const photos = ["first.png", "second.png"];
+    const mediaUrls = photos.map((photo) => path.join(state.workspaceDir, photo));
+    if (album) {
+      await Promise.all(mediaUrls.map((file) => fs.writeFile(file, createNoisyPngBuffer(16, 16))));
+    }
+    const args = album
+      ? { mediaUrls }
+      : privateTurn
+        ? { media }
+        : { message: native ? "Draft" : "Private note" };
     await tool.execute("note", { action: "send", channel, target: "456", ...args });
     const history = (await readSessionHistorySnapshotAsync({ target })).history.messages;
     if (native) {
       expect(JSON.parse(posted)).toMatchObject({ text: "Approved" });
     }
-    const body = privateTurn ? "report.pdf" : native ? "Approved" : "Private note";
+    if (album) {
+      expect([...posted.matchAll(/filename="?([\w.-]+)"?\r?\n/g)].map((match) => match[1])).toEqual(
+        photos,
+      );
+    }
+    const body = album
+      ? photos.join(", ")
+      : privateTurn
+        ? "report.pdf"
+        : native
+          ? "Approved"
+          : "Private note";
     const heading = `**To ${recipient} · Telegram**`;
     const text = origin === "unknown" ? heading : `${heading}\n\n${body}`;
     for (const rows of [live, history]) {

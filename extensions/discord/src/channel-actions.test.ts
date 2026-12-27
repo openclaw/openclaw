@@ -269,11 +269,11 @@ describe("discordMessageActions", () => {
     );
 
     expect(prepared).toEqual({
-      text: "hello",
+      text: "Choose",
       mediaUrl: "/tmp/photo.png",
       channelData: {
         discord: {
-          components,
+          components: { blocks: components.blocks },
           filename: "photo.png",
         },
       },
