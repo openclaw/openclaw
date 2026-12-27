@@ -166,6 +166,12 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       streamedErrorDraftText =
         existing && !existing.endsWith(notice) ? `${existing}\n\n${notice}` : existing || notice;
     }
+    const previewCandidateTexts = () => {
+      const visible = lane.stream?.lastDeliveredText();
+      const partial = lane.lastPartialText;
+      // A clipped preview is only a prefix. Prefer its full source without promoting a divergent draft.
+      return visible && partial.startsWith(visible) ? [partial] : [visible, partial];
+    };
     const recoveryText = streamedErrorDraftText ?? text;
     const canRecoverFromTextPreview =
       allowStream && !reply.hasMedia && (!payload.isError || streamedErrorDraftText !== undefined);
@@ -191,7 +197,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             finalText: recoveryText,
             laneName,
             payload,
-            candidateTexts: [lane.stream?.lastDeliveredText(), lane.lastPartialText],
+            candidateTexts: previewCandidateTexts(),
           });
           return candidate?.text;
         },
@@ -236,10 +242,14 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             resolveCandidateText: async () =>
               selectLongerFinalText({
                 finalText,
-                candidateTexts: [stream.lastDeliveredText(), lane.lastPartialText],
+                candidateTexts: previewCandidateTexts(),
               }),
           })
         : finalText;
+      if (recoveredText !== finalText && !allowErrorPayload) {
+        // A failed final edit must fall back with the same answer we tried to show.
+        text = recoveredText;
+      }
       const previewText =
         finalizePreview && payload.presentation
           ? ((await params.resolveFinalPresentationText?.({
@@ -266,12 +276,12 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       }
       if (finalizePreview) {
         if (previewAlreadyVisible) {
-          await lane.stream?.stop().catch(() => undefined);
+          await stream.stop({ keepVisible: true }).catch(() => undefined);
         } else {
-          await lane.stream?.stop();
+          await stream.stop();
         }
       } else {
-        await lane.stream?.flush();
+        await stream.flush();
         if (buttons) {
           await stream.waitForInFlight();
         }

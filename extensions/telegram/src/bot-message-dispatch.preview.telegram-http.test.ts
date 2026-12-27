@@ -157,7 +157,10 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(liveTelegramStopButtons.size).toBe(0);
   });
 
-  it("delivers the full final answer and clears a truncated rich fallback preview", async () => {
+  it.each([
+    { kind: "full", reply: `${"a".repeat(5000)}b` },
+    { kind: "ellipsized", reply: `${"a".repeat(80)}…` },
+  ])("delivers the entire $kind answer after a clipped plain preview", async ({ reply }) => {
     const firstText = "a".repeat(5000);
     const finalText = `${firstText}b`;
     const previewText = firstText.slice(0, 4000);
@@ -208,7 +211,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       {
         telegramCfg: { richMessages: true },
         textLimit: TELEGRAM_RICH_TEXT_LIMIT,
-        finalReply: { text: finalText },
+        finalReply: { text: reply },
       },
     );
     expect(previewId).toBeDefined();
@@ -220,6 +223,32 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     );
     expect(rejections).toContain("message is too long");
     expect(http.texts()).toEqual([previewText, finalText.slice(previewText.length)]);
+  });
+
+  it("keeps a shorter final that already matches the visible plain fallback", async () => {
+    const preview = "a".repeat(4000);
+    http.respondToCall = ({ method, fields }) => {
+      if (method === "sendRichMessage" || fields.rich_message !== undefined) {
+        return { error_code: 400, description: "Bad Request: RICH_MESSAGE_ENTITIES_INVALID" };
+      }
+      return undefined;
+    };
+    await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: `${preview}b` });
+        await http.waitForMethod("sendMessage");
+        expect(http.callsFor("sendMessage")[0]?.fields.text).toBe(preview);
+      },
+      {
+        telegramCfg: { richMessages: true },
+        textLimit: TELEGRAM_RICH_TEXT_LIMIT,
+        finalReply: { text: preview },
+      },
+    );
+
+    expect(http.texts()).toEqual([preview]);
+    expect(http.callsFor("editMessageText")).toHaveLength(0);
+    expect(liveTelegramStopButtons.size).toBe(0);
   });
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {

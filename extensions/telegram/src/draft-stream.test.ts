@@ -1252,6 +1252,95 @@ describe("rich draft plain fallback limits", () => {
     expect(api.sendMessage).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    "delivers the tail when stop overtakes an unchanged plain edit (Stop button: %s)",
+    async (withStop) => {
+      const api = createMockDraftApi();
+      api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+      api.raw.editMessageText.mockRejectedValue(new Error(RICH_REJECTION));
+      const pending = createDeferred<true>();
+      api.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, {
+        richMessages: true,
+        stopButtonAccountId: withStop ? "pending" : undefined,
+      });
+      const prefix = "a".repeat(4000);
+      const finalText = `${prefix}b`;
+      await updateAndFlush(stream, prefix);
+      stream.update(finalText);
+      const flushing = stream.flush();
+      await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+      stream.update(finalText);
+      const stopping = stream.stop();
+      pending.reject(new Error("400: Bad Request: message is not modified"));
+      await Promise.all([flushing, stopping]);
+
+      expect(api.editMessageText.mock.calls.map((call) => call[2])).toEqual([prefix, finalText]);
+      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, finalText);
+      expect(stream.currentMessageSnapshot()?.text).toBe(finalText);
+      expect(stream.lastDeliveredText()).toBe(finalText);
+      expect(liveTelegramStopButtons.has("pending:123:17")).toBe(false);
+    },
+  );
+
+  it("ignores an unchanged edit after the preview target rotates", async () => {
+    const api = createMockDraftApi();
+    const pending = createDeferred<true>();
+    api.editMessageText.mockReturnValueOnce(pending.promise);
+    const stream = createDraftStream(api);
+    await updateAndFlush(stream, "Working");
+    stream.update("Still working");
+    const flushing = stream.flush();
+    await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+    stream.forceNewMessage();
+    pending.reject(new Error("400: Bad Request: message is not modified"));
+    await flushing;
+
+    expect(stream.messageId()).toBeUndefined();
+    expect(stream.currentMessageSnapshot()).toBeUndefined();
+    expect(stream.lastDeliveredText()).toBe("");
+  });
+
+  it("limits an uncertain first send to the plain part actually attempted", async () => {
+    const api = createMockDraftApi();
+    api.raw.sendRichMessage.mockRejectedValue(new Error(RICH_REJECTION));
+    api.sendMessage.mockRejectedValue(new Error("lost response"));
+    const stream = createDraftStream(api, { richMessages: true });
+    const answer = "a".repeat(5000);
+    await updateAndFlush(stream, answer);
+    await stream.stop();
+
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+    expectPreviewSend(api, answer.slice(0, 4000));
+    expect(stream.messageId()).toBeUndefined();
+    expect(stream.sendMayHaveLanded(answer)).toBe(false);
+    expect(stream.sendMayHaveLanded(answer.slice(0, 4000))).toBe(true);
+  });
+
+  it("does not retry a queued edit after accepting the visible prefix as final", async () => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      const pending = createDeferred<true>();
+      api.editMessageText.mockReturnValueOnce(pending.promise);
+      const stream = createDraftStream(api, { stopButtonAccountId: "queued", throttleMs: 250 });
+      await updateAndFlush(stream, "Visible");
+      stream.update("Visible later");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(api.editMessageText).toHaveBeenCalledOnce();
+      stream.update("Visible later still");
+      await vi.advanceTimersByTimeAsync(250);
+      const stopping = stream.stop({ keepVisible: true });
+      pending.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+      await stopping;
+      await stream.stop();
+
+      expect(api.editMessageText).toHaveBeenCalledOnce();
+      expect(stream.lastDeliveredText()).toBe("Visible");
+      expect(api.editMessageReplyMarkup).toHaveBeenCalledOnce();
+      expect(liveTelegramStopButtons.has("queued:123:17")).toBe(false);
+    });
+  });
+
   it.each([
     [5000, "already truncated"],
     [4000, "fits until the append"],
@@ -1285,10 +1374,7 @@ describe("rich draft plain fallback limits", () => {
 
       stream.update(answer);
       await stream.flush();
-      // The rich edit was rejected and the plain fallback was identical to the visible
-      // text, so Telegram answers "message is not modified". The visible snapshot must
-      // stay the bounded one and the truncation receipt must still be set, otherwise
-      // stop() treats the appended character as delivered.
+      // An unchanged plain edit confirms the visible prefix, not the appended character.
       expect(api.editMessageText).toHaveBeenCalledTimes(1);
       expect(stream.lastDeliveredText()).toHaveLength(4000);
       expect(stream.isStopped()).toBe(false);
