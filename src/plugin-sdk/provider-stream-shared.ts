@@ -37,7 +37,6 @@ import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrapp
 import {
   keepsConfiguredThinking,
   streamWithPayloadPatch,
-  streamWithPayloadPolicy,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
@@ -786,7 +785,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       (typeof params.thinkingLevel === "function"
         ? params.thinkingLevel(model)
         : params.thinkingLevel);
-    return streamWithPayloadPolicy(
+    return streamWithPayloadPatch(
       underlying,
       model,
       context,
@@ -807,7 +806,8 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
           shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
         });
       },
-      "accept",
+      undefined,
+      { preserveCopiedClear: true },
     );
   };
 }

@@ -75,32 +75,21 @@ export function applyValidatedPayload(
   return target;
 }
 
-type ReconcileEdit = (payload: Record<string, unknown>, restore: () => void) => void;
-
 export function streamWithPayloadPatch(
   underlying: StreamFn,
   model: Parameters<StreamFn>[0],
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
-  reconcileEdit?: ReconcileEdit,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
+  copyPolicy = { preserveCopiedClear: false },
 ): ReturnType<StreamFn> {
-  return streamWithPayloadPolicy(underlying, model, context, options, patchPayload, reconcileEdit);
-}
-
-export function streamWithPayloadPolicy(
-  underlying: StreamFn,
-  model: Parameters<StreamFn>[0],
-  context: Parameters<StreamFn>[1],
-  options: Parameters<StreamFn>[2],
-  patchPayload: (payload: Record<string, unknown>) => void,
-  editPolicy: ReconcileEdit | "accept" | undefined,
-): ReturnType<StreamFn> {
-  // Only a provider that accepts or reconciles edits can preserve a clear.
-  // A plain patch may deliberately remove the field for its wire format.
-  const patchOptions: PatchOptions | undefined = editPolicy ? options : undefined;
+  // Existing plugins reconcile in-place edits only. A replacement patch can
+  // deliberately remove the scalar when the wire format uses nested reasoning.
+  const patchOptions: PatchOptions | undefined = copyPolicy.preserveCopiedClear
+    ? options
+    : undefined;
   const overrides = patchOptions?.[copiedPayloadOverrides];
-  const reconcileEdit = typeof editPolicy === "function" ? editPolicy : undefined;
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,

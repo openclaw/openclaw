@@ -14,6 +14,7 @@ import {
   prepareModelForSimpleCompletion,
 } from "@openclaw/ai/transports";
 import * as fc from "fast-check";
+import { streamWithPayloadPatch } from "openclaw/plugin-sdk/provider-stream-shared";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
@@ -146,6 +147,51 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   }
   return { host, send, checkCopiedClear };
 }
+
+it.each(["same", "shallow", "deep"])(
+  "keeps SDK reconciliation for edits in place when the hook returns a %s object",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "nested-only",
+      provider: "example",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    let edits = 0;
+    const transport = createOpenAICompletionsTransportStreamFn();
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(
+      (target, context, options) =>
+        streamWithPayloadPatch(
+          transport,
+          target,
+          context,
+          options,
+          (payload) => {
+            delete payload.reasoning_effort;
+            payload.reasoning = { enabled: true };
+          },
+          () => {
+            edits++;
+          },
+        ),
+      [{ extra_body: { reasoning_effort: null } }],
+    );
+    const { send } = captureCompletion(model, "high");
+    const wire = await send(stream, (payload) => {
+      assert(payload && typeof payload === "object");
+      if (style === "same") {
+        return payload;
+      }
+      return style === "shallow" ? { ...payload } : Promise.resolve(structuredClone(payload));
+    });
+    expect(wire).toMatchObject({ reasoning: { enabled: true } });
+    if (style !== "same") {
+      expect(wire).not.toHaveProperty("reasoning_effort");
+    }
+    expect(edits).toBe(style === "same" ? 1 : 0);
+  },
+);
 
 function configuredTransport(
   model: Model,

@@ -290,6 +290,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           applySwitch(payload, true);
         }
       },
+      { preserveCopiedClear: true },
     );
   };
 }
