@@ -260,11 +260,11 @@ function rebalanceReasoningItalics(source: string, chunks: string[], maxChars: n
 }
 
 function renderInlineCode(body: string, delimiter: string): string | undefined {
-  const runs = new Set(Array.from(body.matchAll(/`+/g), (match) => match[0].length));
+  const runs = body.includes("`") ? new Set(body.match(/`+/g)) : undefined;
   let marker = delimiter;
-  if (runs.has(marker.length) || (marker.length >= 3 && /[\r\n]/.test(body))) {
+  if (runs?.has(marker) || (marker.length >= 3 && /[\r\n]/.test(body))) {
     marker = "`";
-    while (runs.has(marker.length)) {
+    while (runs?.has(marker)) {
       marker += "`";
     }
   }
