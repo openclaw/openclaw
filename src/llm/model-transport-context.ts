@@ -4,7 +4,7 @@ type ModelTransportContext = {
   sessionKey?: string;
   runId?: string;
   requestId: string;
-  ignoresModelBaseUrl?: true;
+  onEndpoint?: (endpoint: string) => void;
   priority?: "interactive" | "background";
   onRateLimitWait?: (retryAt: number) => () => void;
   maxRetryDelayMs?: number;
@@ -21,13 +21,6 @@ export function withModelTransportContext<T>(context: ModelTransportContext, run
 
 export function getModelTransportContext(): ModelTransportContext | undefined {
   return modelTransportContext.getStore();
-}
-
-export function markModelBaseUrlUnused(): void {
-  const context = modelTransportContext.getStore();
-  if (context) {
-    context.ignoresModelBaseUrl = true;
-  }
 }
 
 export function formatModelTransportContext(

@@ -16,7 +16,10 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
-import { formatModelTransportContext } from "../llm/model-transport-context.js";
+import {
+  formatModelTransportContext,
+  getModelTransportContext,
+} from "../llm/model-transport-context.js";
 import {
   claimTargetedProbeFetch,
   waitForOrdinaryProviderSend,
@@ -326,6 +329,7 @@ export function buildGuardedModelFetch(
       headers: rawHeaders,
     });
     const url = swappedEgress.url;
+    getModelTransportContext()?.onEndpoint?.(url);
     const policy = resolveProviderTransportSsrFPolicy({
       baseUrl: model.baseUrl,
       url,

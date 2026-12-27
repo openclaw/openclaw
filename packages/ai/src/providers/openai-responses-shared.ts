@@ -5,6 +5,7 @@ import type {
 } from "openai/resources/responses/responses.js";
 import {
   codeModeToolSurfaceObserver,
+  providerRequestObservation,
   providerSnapshotText,
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
@@ -254,6 +255,8 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
+    const requestObservation = providerRequestObservation.get(options);
+    requestObservation?.onEndpoint?.(client.baseURL);
     const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = await params.buildParams(model, replayMode);
@@ -338,6 +341,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
+      requestObservation,
       projectSnapshotText: providerSnapshotText.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier) =>

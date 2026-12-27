@@ -3,7 +3,11 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import type { ProviderToolResultObserver, SnapshotTextProjection } from "../provider-options.js";
+import type {
+  ProviderRequestObservation,
+  ProviderToolResultObserver,
+  SnapshotTextProjection,
+} from "../provider-options.js";
 import type {
   AzureResponsesTextContentPart,
   AzureResponsesTextDeltaEvent,
@@ -40,6 +44,7 @@ export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   asyncToolExecution?: boolean;
   onProviderToolResult?: ProviderToolResultObserver;
   projectSnapshotText?: SnapshotTextProjection;
+  requestObservation?: ProviderRequestObservation;
   getResponseHeaders?: () => Headers | undefined;
   serviceTier?: ResponseCreateParamsStreaming["service_tier"];
   promptCacheTtl?: StreamOptions["promptCacheTtl"];

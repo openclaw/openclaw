@@ -1,4 +1,5 @@
 import {
+  providerRequestObservation,
   providerSnapshotText,
   providerToolResultObserver,
   reasoningTagTextPolicy,
@@ -62,6 +63,7 @@ export function buildBaseOptions(
   };
   providerToolResultObserver.copy(options, baseOptions);
   providerSnapshotText.copy(options, baseOptions);
+  providerRequestObservation.attach(baseOptions, providerRequestObservation.get(options));
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);

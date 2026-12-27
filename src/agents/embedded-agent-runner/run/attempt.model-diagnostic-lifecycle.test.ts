@@ -2,6 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+  providerRequestObservation,
+  type ProviderRequestObservation,
+} from "@openclaw/ai/internal/shared";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -98,6 +102,14 @@ function wrapTextOutput(
     return stream;
   });
 }
+function requireRequestObservation(options: Parameters<StreamFn>[2]) {
+  const request = providerRequestObservation.get(options);
+  if (!request) {
+    throw new Error("missing request observation");
+  }
+  return request;
+}
+
 async function drain(stream: AsyncIterable<unknown>) {
   for await (const _ of stream) {
   }
@@ -958,11 +970,19 @@ describe("model diagnostic lifecycle", () => {
       });
       try {
         const events = await collect(async () => {
-          const stream = await wrap(() => completedStream(), {
-            config: {
-              diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress } },
+          const stream = await wrap(
+            (_model, _context, options) => {
+              const report = providerRequestObservation.get(options)?.onEndpoint;
+              expect(Boolean(report)).toBe(captureModelServerAddress === true && !native);
+              report?.(baseUrl);
+              return completedStream();
             },
-          })(model, { messages: [] });
+            {
+              config: {
+                diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress } },
+              },
+            },
+          )(model, { messages: [] });
           await stream.result();
         });
         expect(addresses).toEqual([expected]);
@@ -991,11 +1011,16 @@ describe("model diagnostic lifecycle", () => {
       const model = responsesModel();
       const events = await collect(async () => {
         const source = createAssistantMessageEventStream();
+        let requestObservation: ProviderRequestObservation | undefined;
+        const produce: StreamFn = (_model, _context, options) => {
+          requestObservation = providerRequestObservation.get(options);
+          return source;
+        };
         const streamFn =
           prefix === "none"
-            ? () => source
+            ? produce
             : wrapStreamFnTextTransforms({
-                streamFn: () => source,
+                streamFn: produce,
                 output: [{ from: prefix === "discard" ? "prefix" : "unused", to: "" }],
               });
         const stream = await wrap(streamFn)(model, { messages: [] });
@@ -1040,7 +1065,9 @@ describe("model diagnostic lifecycle", () => {
             response: { id: "resp", status: "completed", output: [] },
           };
         }
-        const parsing = processResponsesStream(wire(), message, source, model);
+        const parsing = processResponsesStream(wire(), message, source, model, {
+          requestObservation,
+        });
         if (end === "failure") {
           await expect(parsing).rejects.toThrow("lost connection");
           message.stopReason = "error";
@@ -1164,19 +1191,15 @@ describe("model diagnostic lifecycle", () => {
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const events = await collect(async () => {
         const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
-        now += 30;
-        const error = makeAssistantMessageFixture({
-          stopReason: "error",
-          content: [],
-          diagnostics: [
-            {
-              type: "provider_response_buffered",
-              timestamp: now,
-              ...(populated ? { details: { outputObserved: true } } : {}),
-            },
-          ],
-        });
+        const stream = await wrap((_model, _context, options) => {
+          now += 30;
+          requireRequestObservation(options).snapshot = {
+            kind: populated ? "initial" : "buffered",
+            timestamp: now,
+          };
+          return source;
+        })(responsesModel(), { messages: [] });
+        const error = makeAssistantMessageFixture({ stopReason: "error", content: [] });
         now += 60;
         source.push({ type: "error", reason: "error", error });
         source.end(error);
@@ -1277,12 +1300,14 @@ describe("model diagnostic lifecycle", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const events = await collect(async () => {
       const producer = createAssistantMessageEventStream();
-      const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
-      now += 30;
+      const stream = await wrap((_model, _context, options) => {
+        now += 30;
+        requireRequestObservation(options).snapshot = { kind: "initial", timestamp: now };
+        return producer;
+      })(responsesModel(), { messages: [] });
       const message = makeAssistantMessageFixture({
         stopReason: "stop",
         content: [{ type: "text", text: "First. More." }],
-        diagnostics: [{ type: "provider_response_buffered", timestamp: now }],
       });
       now += 30;
       producer.push({ type: "text_delta", contentIndex: 0, delta: " More." });
@@ -1313,12 +1338,12 @@ describe("model diagnostic lifecycle", () => {
           );
           const stream = createAssistantMessageEventStream();
           now += 80;
+          requireRequestObservation(options).snapshot = { kind: "buffered", timestamp: now };
           stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
           stream.end(
             makeAssistantMessageFixture({
               stopReason: "stop",
               content: [{ type: "text", text: "answer" }],
-              diagnostics: [{ type: "provider_response_buffered", timestamp: now }],
             }),
           );
           return stream;

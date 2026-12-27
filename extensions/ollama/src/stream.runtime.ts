@@ -33,6 +33,7 @@ import {
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { providerRequestObservation } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
@@ -570,6 +571,8 @@ function createRawOllamaStreamFn(
           .finally(acquisitionDeadline?.cleanup);
         wait.start();
         let receivedHeaders = false;
+        const requestObservation = providerRequestObservation.get(options);
+        requestObservation?.onEndpoint?.(chatUrl);
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
@@ -876,15 +879,11 @@ function createRawOllamaStreamFn(
           const reason = resolveOllamaStopReason(finalResponse);
           if (reason === "toolUse") {
             const accepted = toolTiming && { snapshotAt: toolTiming.snapshotAt };
-            if (toolTiming) {
-              assistantMessage.diagnostics = [
-                ...(assistantMessage.diagnostics ?? []),
-                {
-                  type: "provider_output_snapshot",
-                  timestamp: toolTiming.snapshotAt,
-                  details: { outputObserved: true },
-                },
-              ];
+            if (requestObservation && toolTiming) {
+              requestObservation.snapshot = {
+                kind: "subsequent",
+                timestamp: toolTiming.snapshotAt,
+              };
             }
             for (const completedToolCall of assistantMessage.content) {
               if (completedToolCall.type !== "toolCall") {

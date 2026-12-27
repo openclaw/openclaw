@@ -25,6 +25,8 @@ export { projectCopilotRequestFacts } from "../providers/github-copilot-request-
 
 export {
   preparedRequestSuffix,
+  providerRequestObservation,
+  type ProviderRequestObservation,
   providerSnapshotText,
   providerToolResultObserver,
 } from "../provider-options.js";

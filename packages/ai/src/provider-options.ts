@@ -47,6 +47,29 @@ export const measuredRequestPressure = {
   },
 };
 
+export type ProviderRequestObservation = {
+  onEndpoint?: (endpoint: string) => void;
+  snapshot?: { kind: "buffered" | "initial" | "subsequent"; timestamp: number };
+};
+
+const observationKey = Symbol.for("openclaw.providerRequestObservation");
+type ObservationCarrier = object & { [observationKey]?: ProviderRequestObservation };
+
+export const providerRequestObservation = {
+  get(options: ObservationCarrier | undefined): ProviderRequestObservation | undefined {
+    return options?.[observationKey];
+  },
+  attach<T extends ObservationCarrier>(
+    options: T,
+    observation: ProviderRequestObservation | undefined,
+  ): T {
+    if (observation) {
+      options[observationKey] = observation;
+    }
+    return options;
+  },
+};
+
 const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
 export type SnapshotTextProjection = (text: string) => string | undefined;
 type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };

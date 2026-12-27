@@ -2,6 +2,7 @@ import {
   markModelPayloadObserver,
   modelRequestBodyState,
 } from "@openclaw/ai/internal/model-request-body";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -105,13 +106,8 @@ type ModelCallStreamOptions = Parameters<StreamFn>[2];
 
 function modelContentPrivateData(
   modelContent: DiagnosticModelCallContent | undefined,
-  baseUrl?: string,
+  modelServerAddress?: string,
 ) {
-  const url = baseUrl && URL.parse(baseUrl);
-  const modelServerAddress =
-    url && ["http:", "https:", "ws:", "wss:"].includes(url.protocol) && url.hostname.length <= 253
-      ? url.hostname
-      : undefined;
   return modelServerAddress
     ? { modelServerAddress, ...(modelContent ? { modelContent } : {}) }
     : modelContent
@@ -356,6 +352,27 @@ export function createModelLifecycle(params: {
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
   };
+  let serverAddress: string | undefined;
+  const diagnostics = ctx.config?.diagnostics;
+  const otel = diagnostics?.otel;
+  if (
+    diagnostics?.enabled !== false &&
+    otel?.enabled === true &&
+    otel.traces !== false &&
+    otel.captureModelServerAddress === true &&
+    getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true
+  ) {
+    transportContext.onEndpoint = observer.request.onEndpoint = (endpoint) => {
+      const url = URL.parse(endpoint);
+      serverAddress =
+        url &&
+        ["http:", "https:", "ws:", "wss:"].includes(url.protocol) &&
+        url.hostname.length <= 253
+          ? url.hostname
+          : undefined;
+    };
+  }
+  providerRequestObservation.attach(requestOptions, observer.request);
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(
@@ -503,14 +520,6 @@ export function createModelLifecycle(params: {
       },
       { config },
     );
-    const otel = config?.diagnostics?.otel;
-    const captureAddress =
-      config?.diagnostics?.enabled !== false &&
-      otel?.enabled === true &&
-      otel.traces !== false &&
-      otel.captureModelServerAddress === true &&
-      !transportContext.ignoresModelBaseUrl &&
-      getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true;
     emitCoreModelRequestEndedDiagnosticEvent(
       {
         ...terminal,
@@ -522,10 +531,7 @@ export function createModelLifecycle(params: {
         ...observer.terminalFields(startedAt, failure === undefined),
       },
       ownerGeneration,
-      modelContentPrivateData(
-        observer.completedContent(),
-        captureAddress ? params.model.baseUrl : undefined,
-      ),
+      modelContentPrivateData(observer.completedContent(), serverAddress),
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {
@@ -542,6 +548,8 @@ export function createModelLifecycle(params: {
     if (!finishedNotified) {
       finishedNotified = true;
       transportContext.onRateLimitWait = undefined;
+      transportContext.onEndpoint = undefined;
+      observer.request.onEndpoint = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);

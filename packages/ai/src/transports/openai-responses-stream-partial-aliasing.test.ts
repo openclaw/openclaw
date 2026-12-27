@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { collect } from "../../../../test/helpers/async-iterable.js";
+import type { ProviderRequestObservation } from "../provider-options.js";
 import { createResponsesAssistantOutput } from "../providers/openai-responses-shared.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
@@ -63,9 +64,19 @@ async function runResponses(
   const output = { ...createResponsesAssistantOutput(model), timestamp: 0 };
   const stream = new AssistantMessageEventStream();
   const collected = collect(stream);
-  await processResponsesStream(sourceOf(events), output, stream, model, options);
+  const requestObservation: ProviderRequestObservation = {};
+  await processResponsesStream(sourceOf(events), output, stream, model, {
+    ...options,
+    requestObservation,
+  });
+  expect(output.diagnostics?.map((item) => item.type) ?? []).not.toContain(
+    "provider_response_buffered",
+  );
+  expect(output.diagnostics?.map((item) => item.type) ?? []).not.toContain(
+    "provider_output_snapshot",
+  );
   stream.end();
-  return { output, emitted: await collected };
+  return { output, emitted: await collected, snapshot: requestObservation.snapshot };
 }
 
 it.each([false, true])(
@@ -78,7 +89,7 @@ it.each([false, true])(
       async: true,
     };
     const answer = wireMessage("answer", "live");
-    const { output, emitted } = await runResponses(
+    const { snapshot, emitted } = await runResponses(
       [
         outputItem("added", pending, 0),
         outputItem("done", pending, 0),
@@ -95,9 +106,7 @@ it.each([false, true])(
     const types = emitted.map((event) => event.type);
     expect(types).toContain("text_delta");
     expect(types.indexOf("toolcall_end")).toBeGreaterThan(types.indexOf("text_delta"));
-    expect(
-      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-    ).toBe(!streamed);
+    expect(snapshot?.kind === "initial").toBe(!streamed);
   },
 );
 
@@ -110,7 +119,7 @@ it.each(["refusal", "output_text"] as const)(
       kind === "refusal"
         ? { type: kind, refusal: seed }
         : { type: kind, text: seed, annotations: [] };
-    const { output, emitted } = await runResponses([
+    const { output, emitted, snapshot } = await runResponses([
       outputItem("added", { id: "msg_seed", type: "message", role: "assistant", content: [] }, 0),
       {
         type: "response.content_part.added",
@@ -133,11 +142,7 @@ it.each(["refusal", "output_text"] as const)(
       emitted.filter((event) => event.type === "text_delta").map((event) => event.delta),
     ).toEqual([suffix]);
     expect(output.content).toMatchObject([{ type: "text", text: seed + suffix }]);
-    expect(output.diagnostics).toContainEqual({
-      type: "provider_response_buffered",
-      timestamp: expect.any(Number),
-      details: { outputObserved: true },
-    });
+    expect(snapshot).toEqual({ kind: "initial", timestamp: expect.any(Number) });
   },
 );
 
@@ -157,7 +162,7 @@ it.each([
     delta: "live",
   };
   for (const liveFirst of [true, false]) {
-    const { output, emitted } = await runResponses([
+    const { emitted, snapshot: observed } = await runResponses([
       outputItem("added", { ...answer, content: [] }, 0),
       outputItem("added", thinking, 1),
       {
@@ -176,9 +181,10 @@ it.each([
     ]);
     expect(emitted.filter((e) => e.type === "text_delta")).toEqual([]);
     expect(emitted.filter((e) => e.type === "text_end").map((e) => e.content)).toEqual(["First."]);
-    expect(
-      output.diagnostics?.filter((e) => e.type === "provider_response_buffered") ?? [],
-    ).toHaveLength(liveFirst ? 0 : 1);
+    expect(observed).toEqual({
+      kind: liveFirst ? "subsequent" : "initial",
+      timestamp: expect.any(Number),
+    });
   }
 });
 
@@ -186,7 +192,7 @@ it.each([false, true])(
   "uses a populated item as a bound only before live output (live=%s)",
   async (live) => {
     const seed = wireMessage("seed", "snapshot");
-    const { output } = await runResponses([
+    const { snapshot: observed } = await runResponses([
       ...(live
         ? [
             outputItem("added", { type: "reasoning", id: "prior", summary: [] }),
@@ -203,9 +209,7 @@ it.each([false, true])(
       outputItem("done", seed, 1),
       completedResponse("resp", []),
     ]);
-    expect(
-      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-    ).toBe(!live);
+    expect(observed?.kind === "initial").toBe(!live);
   },
 );
 
@@ -234,7 +238,7 @@ it.each([
       output_index: 0,
       ...(source.includes("_part.") ? { part } : { text }),
     };
-    const { output } = await runResponses([
+    const { snapshot: observed } = await runResponses([
       outputItem("added", item),
       ...(source === "item" ? [] : [snapshot]),
       outputItem("done", item),
@@ -243,9 +247,7 @@ it.each([
       outputItem("done", wireMessage("answer", "live"), 1),
       completedResponse("resp", []),
     ]);
-    expect(
-      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-    ).toBe(buffered);
+    expect(observed?.kind === "initial").toBe(buffered);
   },
 );
 

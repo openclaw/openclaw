@@ -13,6 +13,7 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import {
   codeModeToolSurfaceObserver,
+  providerRequestObservation,
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
@@ -478,6 +479,8 @@ export function streamOpenAICompletionsRequest(
                 sawStreamDONE: doneDetector.sawDone,
               };
             })();
+      const requestObservation = providerRequestObservation.get(options);
+      requestObservation?.onEndpoint?.(client.baseURL);
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
       // Hooks and request policy can replace or mutate the payload after construction.
@@ -709,11 +712,8 @@ export function streamOpenAICompletionsRequest(
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
-        if (buffered?.bounded || !params.stream) {
-          output.diagnostics = [
-            ...(output.diagnostics ?? []),
-            { type: "provider_response_buffered", timestamp: Date.now() },
-          ];
+        if (requestObservation && (buffered?.bounded || !params.stream)) {
+          requestObservation.snapshot = { kind: "buffered", timestamp: Date.now() };
         }
         if (discardCandidate) {
           throw new Error(

@@ -2,7 +2,6 @@ import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
-import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
   isResponsesProviderTool,
@@ -58,10 +57,13 @@ export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTrac
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
 export function createResponsesOutputTracker(
-  message: Pick<AssistantMessage, "content" | "diagnostics">,
+  message: Pick<AssistantMessage, "content">,
   options?: Pick<
     ResponsesStreamOptions,
-    "canRetryIdentityConflict" | "onProviderToolResult" | "projectSnapshotText"
+    | "canRetryIdentityConflict"
+    | "onProviderToolResult"
+    | "projectSnapshotText"
+    | "requestObservation"
   >,
 ) {
   let observedSearches: Set<string> | undefined;
@@ -179,11 +181,12 @@ export function createResponsesOutputTracker(
       }
       completionParts = undefined;
       snapshotAt = Date.now();
-      appendAssistantMessageDiagnostic(message, {
-        type: observedOutput ? "provider_output_snapshot" : "provider_response_buffered",
-        timestamp: snapshotAt,
-        details: { outputObserved: true },
-      });
+      if (options?.requestObservation) {
+        options.requestObservation.snapshot = {
+          kind: observedOutput ? "subsequent" : "initial",
+          timestamp: snapshotAt,
+        };
+      }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {

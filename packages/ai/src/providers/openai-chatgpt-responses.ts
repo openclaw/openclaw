@@ -12,7 +12,7 @@ import {
   resolveAiTransportHeaderSentinels,
   type AiTransportHost,
 } from "../host.js";
-import { providerSnapshotText } from "../provider-options.js";
+import { providerRequestObservation, providerSnapshotText } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
@@ -218,6 +218,8 @@ export const streamOpenAICodexResponses: StreamFunction<
 
     try {
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
+      const requestObservation = providerRequestObservation.get(options);
+      requestObservation?.onEndpoint?.(resolveCodexUrl(model.baseUrl));
       const transportHost = getAiTransportHost();
       const websocketState = getOpenAICodexWebSocketRuntimeState(transportHost);
       const apiKey = transportHost.resolveSecretSentinel(unresolvedApiKey);
@@ -251,6 +253,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         activitySignal,
       ) =>
         processResponsesStream(events, output, stream, model, {
+          requestObservation,
           projectSnapshotText: providerSnapshotText.get(options),
           serviceTier: resolveOpenAIResponsesNativePricing(model)
             ? normalizeOpenAIWireServiceTier(requestServiceTier)

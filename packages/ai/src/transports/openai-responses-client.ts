@@ -5,6 +5,7 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import {
   codeModeToolSurfaceObserver,
+  providerRequestObservation,
   providerSnapshotText,
   providerToolResultObserver,
 } from "../provider-options.js";
@@ -212,6 +213,8 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
+        const requestObservation = providerRequestObservation.get(options);
+        requestObservation?.onEndpoint?.(client.baseURL);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const astraModel = "gpt-6-astra";
         const nativeAstra = nativeEndpoint && model.id === astraModel;
@@ -615,6 +618,7 @@ function createResponsesTransportExecutor(config: {
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
               onProviderToolResult: providerToolResultObserver.get(options),
+              requestObservation,
               projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },

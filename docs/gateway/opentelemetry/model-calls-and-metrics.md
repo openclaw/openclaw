@@ -26,9 +26,10 @@ For Codex, each provider response inside the turn also appears as an `openclaw.m
 Request spans keep the requested and returned model names in `gen_ai.request.model` and
 `gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
 `gen_ai.usage.output_tokens`. Set `diagnostics.otel.captureModelServerAddress: true` to
-include the configured hostname or IP in `server.address` on request spans only.
-The attribute is omitted when a native transport ignores the configured URL
-or Bedrock delegates endpoint selection to the AWS SDK or a proxy.
+include the hostname or IP selected by the transport in `server.address` on
+request spans only. The catalog URL is not a fallback. Native transports without
+a network endpoint and transports that do not report an endpoint omit the
+attribute. This includes Bedrock when the AWS SDK or a proxy selects the host.
 This is off by default. See [privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture).
 
 For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from

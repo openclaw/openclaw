@@ -21,6 +21,10 @@ import {
 import { createApiRegistry } from "../packages/ai/src/api-registry.js";
 import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
 import {
+  providerRequestObservation,
+  type ProviderRequestObservation,
+} from "../packages/ai/src/provider-options.js";
+import {
   anthropicModel,
   createAnthropicResponse,
 } from "../packages/ai/src/provider-transport-parity.test-support.js";
@@ -150,8 +154,12 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
       { ...model("ollama", "ollama", "qwen3.5"), reasoning: true },
       { ...context, tools: [{ name: "ls", description: "list", parameters: { type: "object" } }] },
     );
-    expect((await stream.result()).content).toContainEqual(
+    const result = await stream.result();
+    expect(result.content).toContainEqual(
       expect.objectContaining({ type: "toolCall", name: "ls" }),
+    );
+    expect(result.diagnostics?.map((entry) => entry.type) ?? []).not.toContain(
+      "provider_output_snapshot",
     );
     clock.mockReturnValue(produced + 800);
     const times = [];
@@ -180,44 +188,78 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
   },
 );
 
+async function expectRequestAddress(
+  target: Model,
+  source: Parameters<typeof wrapStreamFnWithDiagnosticModelCallEvents>[0],
+  expected: string | undefined,
+) {
+  const addresses: Array<string | undefined> = [];
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
+    if (event.type === "model.call.completed" && event.runId === "transport-endpoint") {
+      addresses.push(data.modelServerAddress);
+    }
+  });
+  try {
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(source, {
+      runId: "transport-endpoint",
+      provider: target.provider,
+      model: target.id,
+      api: target.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "endpoint-call",
+      config: {
+        diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress: true } },
+      },
+    });
+    const stream = await call(target, context);
+    await stream.result();
+    await waitForDiagnosticEventsDrained();
+
+    expect(addresses).toEqual([expected]);
+  } finally {
+    unsubscribe();
+    setDiagnosticsEnabledForProcess(enabled);
+  }
+}
+
 it.each([
   ["https://bedrock-runtime.us-east-1.amazonaws.com", undefined],
   ["https://custom.example.test/bedrock", "custom.example.test"],
 ] as const)("reports a Bedrock address only when the client uses %s", async (baseUrl, expected) => {
   const target = bedrockModel({ baseUrl });
   const send = mockStream();
-  const addresses: Array<string | undefined> = [];
-  const enabled = areDiagnosticsEnabledForProcess();
-  setDiagnosticsEnabledForProcess(true);
-  const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
-    if (event.type === "model.call.completed" && event.runId === "bedrock-endpoint") {
-      addresses.push(data.modelServerAddress);
-    }
-  });
+  await expectRequestAddress(
+    target,
+    (_model, _context, request) =>
+      streamBedrockForTest(target, context, { ...request, region: "us-west-2" }),
+    expected,
+  );
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("attributes the Azure address to the selected request endpoint rather than the catalog", async () => {
+  const target = model("azure-openai-responses", "azure-openai-responses");
+  const provider = registry.getApiProvider(target.api);
+  if (!provider) {
+    throw new Error("Unregistered response client");
+  }
+  vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://selected.openai.azure.com/openai/v1");
+  respond(responsesResponse(true));
   try {
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+    await expectRequestAddress(
+      target,
       (_model, _context, request) =>
-        streamBedrockForTest(target, context, { ...request, region: "us-west-2" }),
-      {
-        runId: "bedrock-endpoint",
-        provider: target.provider,
-        model: target.id,
-        api: target.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "endpoint-call",
-        config: {
-          diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress: true } },
-        },
-      },
+        provider.streamSimple(target, context, { ...request, ...options }),
+      "selected.openai.azure.com",
     );
-    const stream = await call(target, context);
-    await stream.result();
-    await waitForDiagnosticEventsDrained();
-    expect(send).toHaveBeenCalledOnce();
-    expect(addresses).toEqual([expected]);
+    const input = upstream.fetch.mock.calls[0]?.[0];
+    expect(new URL(input instanceof Request ? input.url : String(input)).hostname).toBe(
+      "selected.openai.azure.com",
+    );
   } finally {
-    unsubscribe();
-    setDiagnosticsEnabledForProcess(enabled);
+    vi.unstubAllEnvs();
   }
 });
 
@@ -307,6 +349,7 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       seeds = ["First."],
       initial = false,
       livePrefix = false,
+      observation: ProviderRequestObservation = {},
     ) => {
       respond(responsesResponse(true, seeds, initial, livePrefix));
       const invoke = wrapStreamFnTextTransforms({
@@ -322,7 +365,7 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
         recreate === "outer"
           ? wrapStreamFnTextTransforms({ streamFn: invoke, output: [{ from: /^/, to: "Kept." }] })
           : invoke;
-      return wrapped(target, context);
+      return wrapped(target, context, providerRequestObservation.attach({}, observation));
     };
     for (const { from, to, prefix, recreate, seeds, initial, livePrefix } of [
       { from: "First.", to: "", prefix: "" },
@@ -336,7 +379,8 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       { from: "First.", to: "", prefix: "Kept.", recreate: "chain" as const },
       { from: "First.", to: "", prefix: "Kept.", recreate: "outer" as const },
     ]) {
-      const stream = await transform(from, to, recreate, seeds, initial, livePrefix);
+      const observation: ProviderRequestObservation = {};
+      const stream = await transform(from, to, recreate, seeds, initial, livePrefix, observation);
       const deltas = [];
       for await (const event of stream) {
         if (event.type === "text_delta" && event.delta) {
@@ -346,16 +390,15 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       expect(deltas).toEqual([[recreate ? "Kept.hello" : "hello", Boolean(prefix)]]);
       const result = await stream.result();
       expect(result.content).toMatchObject([{ type: "text", text: prefix + "hello" }]);
-      if (livePrefix) {
-        expect(result.diagnostics).toContainEqual({
-          type: "provider_output_snapshot",
-          timestamp: expect.any(Number),
-          details: { outputObserved: true },
-        });
-      }
-      expect(
-        result.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-      ).toBe(Boolean(prefix) && !livePrefix);
+      expect(observation.snapshot?.kind).toBe(
+        livePrefix ? "subsequent" : prefix ? "initial" : undefined,
+      );
+      expect(result.diagnostics?.map((entry) => entry.type) ?? []).not.toContain(
+        "provider_response_buffered",
+      );
+      expect(result.diagnostics?.map((entry) => entry.type) ?? []).not.toContain(
+        "provider_output_snapshot",
+      );
     }
     const sticky = await transform(/First[.]|he/y, "");
     const text = [];

@@ -1,3 +1,4 @@
+import type { ProviderRequestObservation } from "@openclaw/ai/internal/shared";
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
 import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
@@ -207,23 +208,6 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       value.diagnostics.some(
         (entry: unknown) => isRecord(entry) && entry.type === "reasoning_suppressed",
       );
-    const buffered = Array.isArray(value.diagnostics)
-      ? value.diagnostics.find(
-          (entry: unknown) =>
-            isRecord(entry) &&
-            (entry.type === "provider_response_buffered" ||
-              (entry.type === "provider_output_snapshot" &&
-                (state.timeToFirstTokenMs === undefined ||
-                  (state.pendingSnapshotAtMs !== undefined &&
-                    entry.timestamp === state.pendingSnapshotAtMs)))),
-        )
-      : undefined;
-    if (isRecord(buffered)) {
-      state.bufferedResponse ??= {
-        observedAtMs: asNonNegativeFiniteNumber(buffered.timestamp),
-        outputObserved: isRecord(buffered.details) && buffered.details.outputObserved === true,
-      };
-    }
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
           (entry: unknown) => isRecord(entry) && entry.type === "provider_timing",
@@ -428,8 +412,10 @@ export function createModelObserver(params: {
     contentCapture: params.contentCapture,
     suppressPluginHooks: params.suppressPluginHooks,
   };
+  const request: ProviderRequestObservation = {};
   return {
     state,
+    request,
     promptStats,
     modelContent,
     assignRequestPayloadBytes(payload: unknown) {
@@ -511,7 +497,15 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number, completed: boolean) {
-      const buffered = state.bufferedResponse;
+      const snapshot = request.snapshot;
+      const buffered =
+        state.bufferedResponse ??
+        (snapshot &&
+        (snapshot.kind !== "subsequent" ||
+          state.timeToFirstTokenMs === undefined ||
+          snapshot.timestamp === state.pendingSnapshotAtMs)
+          ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
+          : undefined);
       const first = buffered ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
         state.timeToFirstTokenUpperBoundMs ?? (buffered ? state.timeToFirstTokenMs : undefined);
