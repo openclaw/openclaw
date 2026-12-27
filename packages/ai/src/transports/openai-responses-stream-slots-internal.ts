@@ -564,10 +564,16 @@ export function createResponsesOutputTracker(
             event.buffered === true &&
             options?.projectSnapshotText !== undefined &&
             options.requestObservation !== undefined;
+          const pendingOutput =
+            projectedEnd || projectedReplay
+              ? "text"
+              : event.type === "toolcall_delta" && event.buffered && options?.requestObservation
+                ? "tool"
+                : undefined;
           observedLiveOutput ||=
             (event.type === "text_delta" && !event.buffered && event.delta.length > 0) ||
             (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
-            (event.type === "toolcall_delta" && event.delta.length > 0);
+            (event.type === "toolcall_delta" && !event.buffered && event.delta.length > 0);
           visibleTextEmitted ||=
             (event.type === "text_delta" && event.delta.length > 0) ||
             (event.type === "text_end" && event.content.length > 0);
@@ -580,19 +586,14 @@ export function createResponsesOutputTracker(
           const outgoing = detachPartialSnapshot(event);
           const local = item && options?.projectSnapshotText && options.requestObservation;
           const selected = local ? byItem.get(item)?.[0] : snapshot;
-          if (
-            selected ||
-            projectedEnd ||
-            projectedReplay ||
-            (options?.requestObservation && "delta" in event)
-          ) {
+          if (selected || pendingOutput || (options?.requestObservation && "delta" in event)) {
             recordAssistantEventSnapshot(
               outgoing,
               selected?.previewAt === null
                 ? undefined
                 : (selected?.previewAt ?? selected?.timestamp),
               !selected?.confirmed,
-              projectedEnd || projectedReplay,
+              pendingOutput,
               snapshotCount,
             );
           }

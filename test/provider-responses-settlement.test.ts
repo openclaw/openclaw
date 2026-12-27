@@ -663,6 +663,12 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "structured retained",
       "reformatted",
       "reordered",
+      "preview retained",
+      "preview replaced",
+      "preview replaced only",
+      "preview revised",
+      "preview incomplete",
+      "preview after live",
     ] as const
   )
     .filter((mode) => !mode.startsWith("structured") || boundary === "terminal")
@@ -717,11 +723,16 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     const seedIndex = seedFirst ? 1 : 2;
     const liveIndex = seedFirst ? 2 : 1;
     const finished = [hidden, ...(seedFirst ? [seeded, streamed] : [streamed, seeded])];
+    const replay = toolCase?.mode.startsWith("preview") === true;
+    const noLive = toolCase?.mode === "no live" || toolCase?.mode === "preview replaced only";
+    const draft = '{"q":"draft"}';
+    const preview = toolCase?.mode === "preview incomplete" ? '{"q":"obsolete' : draft;
     async function* events() {
       if (toolCase) {
         const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
-        const opening =
-          toolCase.mode === "partial"
+        const opening = replay
+          ? ""
+          : toolCase.mode === "partial"
             ? '{"q":"fi'
             : toolCase.mode === "reordered"
               ? '{"q":"draft","n":1}'
@@ -729,17 +740,19 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         const completed = {
           ...tool,
           arguments:
-            toolCase.mode === "retained"
-              ? opening
-              : toolCase.mode === "structured retained"
-                ? { q: "draft" }
-                : toolCase.mode === "reformatted"
-                  ? '{"q":"draft"}'
-                  : toolCase.mode === "reordered"
-                    ? '{"n":1,"q":"draft"}'
-                    : toolCase.mode === "structured"
-                      ? { q: "final" }
-                      : '{"q":"final"}',
+            toolCase.mode === "preview retained" || toolCase.mode === "preview after live"
+              ? draft
+              : toolCase.mode === "retained"
+                ? opening
+                : toolCase.mode === "structured retained"
+                  ? { q: "draft" }
+                  : toolCase.mode === "reformatted"
+                    ? '{"q":"draft"}'
+                    : toolCase.mode === "reordered"
+                      ? '{"n":1,"q":"draft"}'
+                      : toolCase.mode === "structured"
+                        ? { q: "final" }
+                        : '{"q":"final"}',
         };
         now = start + 20;
         yield {
@@ -747,8 +760,17 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           output_index: 0,
           item: { ...tool, arguments: opening },
         };
-        if (toolCase.mode === "revised") {
+        if (replay && toolCase.mode !== "preview after live") {
           now = start + 40;
+          yield {
+            type: "response.function_call_arguments.done",
+            output_index: 0,
+            item_id: "seed",
+            arguments: preview,
+          };
+        }
+        if (toolCase.mode === "revised" || toolCase.mode === "preview revised") {
+          now = start + (replay ? 50 : 40);
           yield {
             type: "response.function_call_arguments.done",
             output_index: 0,
@@ -756,7 +778,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
             arguments: completed.arguments,
           };
         }
-        if (toolCase.mode !== "no live") {
+        if (!noLive) {
           now = start + 60;
           yield {
             type: "response.output_item.added",
@@ -772,6 +794,15 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           };
           yield { type: "response.output_item.done", output_index: 1, item: streamed };
         }
+        if (toolCase.mode === "preview after live") {
+          now = start + 80;
+          yield {
+            type: "response.function_call_arguments.done",
+            output_index: 0,
+            item_id: "seed",
+            arguments: preview,
+          };
+        }
         if (toolCase.boundary === "item") {
           now = start + 90;
           yield { type: "response.output_item.done", output_index: 0, item: completed };
@@ -782,7 +813,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           response: {
             id: "resp",
             status: "completed",
-            output: toolCase.mode === "no live" ? [completed] : [completed, streamed],
+            output: noLive ? [completed] : [completed, streamed],
           },
         };
         return;
@@ -860,37 +891,57 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     );
     const stream = await invoke(model, { messages: [] });
     const accepted = [];
+    const previews = [];
     for await (const event of stream) {
+      if (event.type === "toolcall_delta" && event.buffered) {
+        previews.push(event.delta);
+      }
       if (event.type === "toolcall_end") {
         accepted.push(event.toolCall.arguments);
       }
     }
     const reply = await stream.result();
     if (toolCase) {
+      const keepsPreview =
+        toolCase.mode === "preview retained" ||
+        toolCase.mode === "preview after live" ||
+        (toolCase.boundary === "item" && toolCase.mode.startsWith("preview replaced"));
+      if (replay) {
+        expect(previews).toEqual([preview]);
+      }
       const args =
         toolCase.mode === "reordered"
           ? { q: "draft", n: 1 }
           : {
-              q: ["retained", "structured retained", "reformatted"].includes(toolCase.mode)
-                ? "draft"
-                : "final",
+              q:
+                keepsPreview ||
+                ["retained", "structured retained", "reformatted"].includes(toolCase.mode)
+                  ? "draft"
+                  : "final",
             };
       expect(accepted).toEqual([args]);
       expect(reply.stopReason).toBe("toolUse");
       expect(reply.content).toMatchObject([
         { type: "toolCall", name: "read", arguments: args },
-        ...(toolCase.mode === "no live" ? [] : [{ type: "text", text: "ready" }]),
+        ...(noLive ? [] : [{ type: "text", text: "ready" }]),
       ]);
-      const bound =
-        toolCase.mode === "no live"
-          ? toolCase.boundary === "item"
-            ? 90
-            : 100
-          : toolCase.mode === "revised"
-            ? 40
-            : 20;
+      const bound = keepsPreview
+        ? 40
+        : toolCase.mode === "preview revised"
+          ? 50
+          : noLive
+            ? toolCase.boundary === "item"
+              ? 90
+              : 100
+            : toolCase.mode === "revised"
+              ? 40
+              : 20;
       expect(await exportedTiming()).toEqual(
-        toolCase.mode === "replaced" || toolCase.mode === "structured"
+        toolCase.mode === "replaced" ||
+          toolCase.mode === "structured" ||
+          toolCase.mode === "preview after live" ||
+          toolCase.mode === "preview incomplete" ||
+          (toolCase.mode === "preview replaced" && !keepsPreview)
           ? { first: 60, generation: 40, bound: undefined }
           : { first: undefined, generation: undefined, bound },
       );

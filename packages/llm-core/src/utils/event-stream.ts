@@ -33,7 +33,7 @@ type AssistantEventTiming = {
   snapshotsSeen?: number;
   trailingSnapshotAt?: number;
   provisional?: true;
-  pendingText?: true;
+  pendingOutput?: "text" | "tool";
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 
@@ -57,7 +57,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
     snapshotsSeen: times.snapshotsSeen,
     provisional: times.provisional,
-    pendingText: times.pendingText,
+    pendingOutput: times.pendingOutput,
   };
 }
 
@@ -69,7 +69,7 @@ export function recordAssistantEventSnapshot(
   event: object,
   snapshotAt: number | undefined,
   provisional = false,
-  pendingText = false,
+  pendingOutput?: AssistantEventTiming["pendingOutput"],
   snapshotsSeen?: number,
 ): void {
   const now = Date.now();
@@ -79,7 +79,7 @@ export function recordAssistantEventSnapshot(
     snapshotAt,
     snapshotsSeen,
     provisional: provisional || undefined,
-    pendingText: pendingText || undefined,
+    pendingOutput,
   });
 }
 
@@ -293,7 +293,7 @@ export class AssistantMessageEventStream
             first: start.first,
             last: end.last,
             firstTextLength: start.firstTextLength ?? first.delta.length,
-            pendingText: start.pendingText,
+            pendingOutput: start.pendingOutput,
             snapshotsSeen: start.snapshotsSeen,
             snapshotAt: start.snapshotAt,
             trailingSnapshotAt:

@@ -323,7 +323,7 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    if (timing?.pendingText && isRecord(value)) {
+    if (timing?.pendingOutput === "text" && isRecord(value)) {
       const text = value.type === "text_end" ? value.content : value.delta;
       if (
         state.timeToFirstTokenMs === undefined &&
@@ -446,7 +446,7 @@ export function createModelObserver(params: {
       );
       if (
         !output ||
-        timing?.pendingText ||
+        timing?.pendingOutput ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
           (isRedactedThinkingEvent(chunk) ||
