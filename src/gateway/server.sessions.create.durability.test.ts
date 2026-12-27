@@ -35,6 +35,7 @@ import {
   setupSessionCreateTestHarness,
 } from "./server.sessions.create.test-support.js";
 import { rpcReq } from "./test-helpers.js";
+import { sessionHookMocks } from "./test/server-sessions.test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
@@ -684,6 +685,7 @@ test("recovers a create after the original connection closes when no parent hook
 }) => {
   const fixture = await inputFixture("agent:main:hook-parent");
   await fixture.create();
+  sessionHookMocks.hasInternalHookListeners.mockReturnValue(false);
   const params = {
     agentId: "main",
     parentSessionKey: fixture.key,

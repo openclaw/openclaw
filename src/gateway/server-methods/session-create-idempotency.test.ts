@@ -252,7 +252,12 @@ it.each(["source is connected", "create has started effects"] as const)(
 
     const late = invoke(hello);
     await late.done;
-    expectRejected(late.respond, "FORBIDDEN", "not allowed");
+    expect(late.respond.mock.calls).toHaveLength(1);
+    expect(late.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(late.respond.mock.calls[0]?.[2]).toMatchObject({
+      code: "FORBIDDEN",
+      message: "not allowed",
+    });
     expect(execute).toHaveBeenCalledTimes(reason === "create has started effects" ? 1 : 2);
   },
 );
@@ -264,7 +269,8 @@ it("replays a saved create after its ended source throws", async () => {
     request.markSessionCreateEffects?.();
     throw new Error("source ended after commit");
   }, replay);
-  const original = invoke(hello, { ...client, connectionSignal: AbortSignal.abort() });
+  const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+  const original = invoke(hello, closedClient);
   await expect(original.done).rejects.toThrow("source ended after commit");
 
   const retry = invoke(hello);
