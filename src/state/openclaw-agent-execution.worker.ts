@@ -664,6 +664,9 @@ function openAgentDatabaseBackend(
         if (!shared.db.isOpen || shared.db.isTransaction) {
           throw new Error("Agent database command left its shared-state participant unsettled");
         }
+        if (input.postgresWriter !== undefined && isPostgresSqlConnection(shared.db)) {
+          shared.db.releaseIdleTransport();
+        }
       }
       if (database) {
         assertTransactionUsable(database.db);

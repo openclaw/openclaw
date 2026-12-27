@@ -8,7 +8,7 @@ import {
 import { isTranscriptMessageAppendCurrentTail } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import { prepareTranscriptMessageAppendForWorker } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
-import { transcriptOrderKey } from "../../config/sessions/session-actor-command.js";
+import { transcriptWriteKeys } from "../../config/sessions/session-actor-command.js";
 import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
@@ -194,7 +194,9 @@ async function withSessionManagerDatabaseWrite<T>(
   }
   const options = {
     ...toDatabaseOptions(resolveSqliteReadScope(identity)),
-    admissionScope: identity.sessionKey ? { chatKeys: [identity.sessionKey] } : undefined,
+    admissionScope: identity.sessionKey
+      ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
+      : undefined,
   };
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
@@ -375,7 +377,7 @@ export async function appendSessionTranscriptNote(
     target: captured,
     candidate,
     admissionScope: captured.sessionKey
-      ? { chatKeys: [captured.sessionKey, transcriptOrderKey(captured.sessionId)] }
+      ? { chatKeys: transcriptWriteKeys(captured.sessionKey, captured.sessionId) }
       : undefined,
     ...append,
     assertCurrent,

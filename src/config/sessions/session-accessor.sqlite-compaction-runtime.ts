@@ -19,6 +19,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { transcriptWriteKeys } from "./session-actor-command.js";
 import type { CommittedCompactionBoundary } from "./session-compaction-persistence.types.js";
 import type { SessionManagerIncognitoDatabase } from "./session-manager-write-contract.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
@@ -74,7 +75,9 @@ export async function persistCompactionBoundaryWithSessionEntryAsync(
   const memory = captureSessionManagerIncognitoBinding(captured);
   const options = memory?.database ?? {
     ...toDatabaseOptions(resolveSqliteTranscriptScope(captured)),
-    admissionScope: captured.sessionKey ? { chatKeys: [captured.sessionKey] } : undefined,
+    admissionScope: captured.sessionKey
+      ? { chatKeys: transcriptWriteKeys(captured.sessionKey, captured.sessionId) }
+      : undefined,
   };
   const transcriptByteCompactionLatch = params.transcriptByteCompactionLatch
     ? { ...params.transcriptByteCompactionLatch }

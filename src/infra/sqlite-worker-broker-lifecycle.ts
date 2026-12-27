@@ -251,7 +251,12 @@ export function createSqliteWorkerLifecycle({
               resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
               env: resolveNodeCompileCacheEnv(),
               execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
-              workerData: { postgresPool },
+              workerData: {
+                postgresPool,
+                dedicatedPostgresWriter:
+                  !explicitSqliteCloseReleasesNativeResources &&
+                  options.postgresWriter !== undefined,
+              },
               transferList: postgresPoolTransferList(postgresPool),
             },
             () => slot.current?.observation.requestClass,

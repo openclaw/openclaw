@@ -22,6 +22,7 @@ export type PostgresLockWorkerInput = Record<
   holdStatement?: boolean;
   holdAdmission?: boolean;
   holdRead?: boolean;
+  reuse?: boolean;
 };
 const input: PostgresLockWorkerInput = workerData;
 if (!parentPort) {
@@ -41,7 +42,9 @@ const post = (event: string, fields: object = {}) => port.postMessage({ event, .
 try {
   installSqliteDatabaseAdmissions(input.admissions);
   using anchor = openNodeSqliteDatabase(input.path);
-  const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId);
+  const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId, {
+    reuse: input.reuse,
+  });
   try {
     post("ready");
     wait(0);
@@ -57,15 +60,19 @@ try {
       }
       return db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
     };
+    let reused: boolean | undefined;
     if (input.mode === "maintenance") {
+      const backend = () => db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
+      const initial = backend();
       db.runTransaction(
         () => {
-          const pid = db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
-          post("statement", { value: Number(pid) });
+          post("statement", { value: Number(initial) });
           wait(2);
         },
         { maintenance: true },
       );
+      db.releaseIdleTransport();
+      reused = backend() === initial;
     } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
     } else if (input.mode === "deferred") {
@@ -86,7 +93,7 @@ try {
         statement,
       );
     }
-    post("done", { before, after: token() });
+    post("done", { before, after: token(), reused });
   } finally {
     db.close();
   }
