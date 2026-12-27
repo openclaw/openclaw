@@ -557,7 +557,8 @@ export class PluginPageOwner {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
-    const sameClient = this.gatewaySource === gateway && this.gatewayClient === client && !accessLost;
+    const sameClient =
+      this.gatewaySource === gateway && this.gatewayClient === client && !accessLost;
     this.retireActions();
     this.gatewaySource = gateway;
     this.gatewayClient = client;

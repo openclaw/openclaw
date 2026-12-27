@@ -333,7 +333,10 @@ export function createApplicationGateway(
       allowedScopes: next.scopes ?? [],
     });
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}, accessWithdrawnClient = false) => {
+  const connect = (
+    overrides: ApplicationGatewayConnectOptions = {},
+    accessWithdrawnClient = false,
+  ) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
