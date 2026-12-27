@@ -2,9 +2,15 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { makeChatHost } from "../chat-host.test-support.ts";
+import { createTestChatPane, getPaneTestRuntime } from "../chat-pane.test-support.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
-import { handleChatScroll, handleChatScrollTakeover } from "../scroll.ts";
+import {
+  handleChatScroll,
+  handleChatScrollTakeover,
+  scheduleCommittedChatScroll,
+} from "../scroll.ts";
 import {
   configureNativeKeyTarget,
   nativeControlNavigationCases,
@@ -619,4 +625,204 @@ it("keeps reader input in control after a reachable restoration settles", async 
 
   expect(container.scrollTop).toBe(300);
   expect(view.writes.some((write) => write.top === 420)).toBe(false);
+});
+
+it("keeps pane follow lock and Scroll to latest in sync when opening a disclosure before overflow", async () => {
+  const flushFrames = stubAnimationFrames();
+  const { policy, transcript, mount } = createPolicyTranscript("disclosure-before-overflow");
+  const detailsRow: TestContentRow = {
+    kind: "content",
+    key: "short-run",
+    content: (
+      <details>
+        <summary>Reasoning</summary>
+        <div>Details</div>
+      </details>
+    ),
+  };
+  const { container } = await mount([detailsRow]);
+  let scrollHeight = 320;
+  viewport(container, 400, () => scrollHeight);
+  container.scrollTop = 0;
+  policy.chatLastScrollTop = 0;
+  connectPolicy(policy, transcript, container);
+  policy.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
+
+  expect(policy.chatFollowLocked).toBe(false);
+  expect(transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(true);
+
+  const summary = expectDefined(container.querySelector("summary"), "disclosure summary");
+  summary.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(transcript.scrollToEnd({ source: "auto", behavior: "auto" })).toBe(false);
+
+  // While the reply still fits inside the viewport, Scroll to latest stays hidden.
+  scheduleCommittedChatScroll(policy, false, false, { source: "auto", contentChanged: true });
+  flushFrames();
+  expect(container.scrollTop).toBe(0);
+  expect(policy.chatNewMessagesBelow).toBe(false);
+
+  // Once the reply grows past the viewport and completes, Scroll to latest appears.
+  scrollHeight = 960;
+  scheduleCommittedChatScroll(policy, false, false, { source: "auto", contentChanged: true });
+  flushFrames();
+  expect(container.scrollTop).toBe(0);
+  expect(policy.chatNewMessagesBelow).toBe(true);
+
+  // If finalization collapses activity back within the 8 px end threshold, Scroll to latest hides while staying locked.
+  scrollHeight = 406;
+  scheduleCommittedChatScroll(policy, false, false, { source: "auto", contentChanged: true });
+  flushFrames();
+  expect(container.scrollTop).toBe(0);
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(policy.chatNewMessagesBelow).toBe(false);
+});
+
+it("keeps Scroll to latest hidden at a positive offset while within the 8 px end threshold", async () => {
+  const flushFrames = stubAnimationFrames();
+  const { pane, state } = createTestChatPane({ client: createTestGatewayClient(async () => ({})) });
+  const controller = getPaneTestRuntime(pane).chatState;
+  cleanups.push(controller.dispose);
+  const transcript = makeTranscript(() => "positive-offset-threshold", {
+    canFollowEnd: () => !state.chatFollowLocked,
+    onReaderScroll: (towardEnd) => handleChatScrollTakeover(state, towardEnd),
+  });
+  const { container } = await mountTestTranscript(
+    "positive-offset-threshold",
+    numberedContentRows(12),
+    transcript,
+  );
+  let scrollHeight = 2000;
+  viewport(container, 400, () => scrollHeight);
+  container.scrollTop = 1600;
+  state.chatHasAutoScrolled = true;
+  state.chatLastScrollTop = 1600;
+  state.chatLastScrollHeight = 2000;
+  connectPolicy(state, transcript, container);
+  state.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
+  transcript.scrollToEnd({ behavior: "auto" });
+
+  // Start streaming via the real chat state controller.
+  state.chatStream = "Short line:";
+  controller.captureRenderChanges();
+  controller.commitRender();
+  flushFrames();
+
+  // Scroll up 6 px (within 8 px threshold): locks follow, keeps Scroll to latest hidden.
+  nativeScroll(container, 1594);
+  expect(state.chatFollowLocked).toBe(true);
+  expect(state.chatNewMessagesBelow).toBe(false);
+
+  // Deliver a same-line token-only update through chat-state-controller (distance still 6 px <= 8 px).
+  state.chatStream = "Short line: token.";
+  controller.captureRenderChanges();
+  controller.commitRender();
+  flushFrames();
+  expect(state.chatNewMessagesBelow).toBe(false);
+
+  // Once a token grows content past the 8 px threshold (distance = 26 px), Scroll to latest appears.
+  scrollHeight = 2020;
+  state.chatStream = "Short line: token.\nNext line.";
+  controller.captureRenderChanges();
+  controller.commitRender();
+  flushFrames();
+  expect(state.chatNewMessagesBelow).toBe(true);
+});
+
+it("refreshes Scroll to latest when a disclosure or wrap toggle shrinks overflow without a new token", async () => {
+  const flushFrames = stubAnimationFrames();
+  const policy = makeChatHost({ chatHasAutoScrolled: true });
+  const transcript = makeTranscript(() => "disclosure-shrink-latest", {
+    canFollowEnd: () => !policy.chatFollowLocked,
+    onReaderScroll: (towardEnd) => handleChatScrollTakeover(policy, towardEnd),
+    onViewportResize: () => scheduleCommittedChatScroll(policy, false, false, { source: "resize" }),
+  });
+  const wrapRow: TestContentRow = {
+    kind: "content",
+    key: "code-wrap-row",
+    content: (
+      <button type="button" class="code-block-wrap" aria-pressed="true">
+        Wrap
+      </button>
+    ),
+  };
+  const { container } = await mountTestTranscript(
+    "disclosure-shrink-latest",
+    [wrapRow],
+    transcript,
+  );
+  let scrollHeight = 620;
+  viewport(container, 400, () => scrollHeight);
+  container.scrollTop = 0;
+  policy.chatLastScrollTop = 0;
+  policy.chatLastScrollHeight = 620;
+  policy.chatFollowLocked = true;
+  policy.chatNewMessagesBelow = true;
+  connectPolicy(policy, transcript, container);
+  policy.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
+
+  const wrapBtn = expectDefined(container.querySelector(".code-block-wrap"), "code wrap button");
+  const row = expectDefined(container.querySelector<HTMLElement>(".chat-virtual-row"), "wrap row");
+  wrapBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  // Unwrapping the code block shrinks the row height and commits back to 6 px overflow with no new token or scroll event.
+  transcriptDomState.measuredRowHeight = 406;
+  scrollHeight = 406;
+  emitTranscriptResize(row, 800, 406);
+  flushFrames();
+  flushFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(policy.chatNewMessagesBelow).toBe(false);
+
+  // A subsequent delayed resize of the same row (e.g. rendered Mermaid diagram) crossing > 8 px reveals Scroll to latest again.
+  transcriptDomState.measuredRowHeight = 680;
+  scrollHeight = 680;
+  emitTranscriptResize(row, 800, 680);
+  flushFrames();
+  flushFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(policy.chatNewMessagesBelow).toBe(true);
+});
+
+it("reveals Scroll to latest on the first delayed row growth after upward wheel takeover at scrollTop 0", async () => {
+  const flushFrames = stubAnimationFrames();
+  const policy = makeChatHost({ chatHasAutoScrolled: true });
+  const transcript = makeTranscript(() => "wheel-first-growth-latest", {
+    canFollowEnd: () => !policy.chatFollowLocked,
+    onReaderScroll: (towardEnd) => handleChatScrollTakeover(policy, towardEnd),
+    onViewportResize: () => scheduleCommittedChatScroll(policy, false, false, { source: "resize" }),
+  });
+  const replyRow: TestContentRow = {
+    kind: "content",
+    key: "wheel-reply-row",
+    content: <div class="chat-text">Initial reply that fits in viewport</div>,
+  };
+  transcriptDomState.measuredRowHeight = 240;
+  const { container } = await mountTestTranscript(
+    "wheel-first-growth-latest",
+    [replyRow],
+    transcript,
+  );
+  let scrollHeight = 240;
+  viewport(container, 400, () => scrollHeight);
+  container.scrollTop = 0;
+  policy.chatLastScrollTop = 0;
+  policy.chatLastScrollHeight = 240;
+  connectPolicy(policy, transcript, container);
+  policy.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
+
+  // Upward wheel at scrollTop === 0 while the transcript fits locks following without a disclosure click.
+  container.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -40 }));
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(policy.chatNewMessagesBelow).toBe(false);
+
+  // The very first delayed row growth (e.g. diagram finishes rendering) pushes overflow > 8 px with no new token or scroll.
+  const row = expectDefined(container.querySelector<HTMLElement>(".chat-virtual-row"), "wheel row");
+  transcriptDomState.measuredRowHeight = 520;
+  scrollHeight = 520;
+  emitTranscriptResize(row, 800, 520);
+  flushFrames();
+  flushFrames();
+  expect(policy.chatFollowLocked).toBe(true);
+  expect(policy.chatNewMessagesBelow).toBe(true);
 });

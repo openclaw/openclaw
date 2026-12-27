@@ -1,4 +1,6 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import {
   maxTranscriptScrollOffset,
@@ -6,6 +8,7 @@ import {
 } from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
+import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
 import { writeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
@@ -18,6 +21,7 @@ type ReadingPositionHost = {
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
   readonly messageElements: {
     readonly elements: ReadonlyMap<string, HTMLElement>;
+    readonly textElements?: ReadonlyMap<string, HTMLElement>;
     readonly workingIndicators: ReadonlySet<HTMLElement>;
   };
   readonly initialRange: {
@@ -33,12 +37,19 @@ type ReadingPositionHost = {
 
 type Anchor = {
   element: Element | null;
+  elementOffset?: number;
   messageKey: string | null;
   nextKey: string | null;
   rowKey: string | null;
   index: number | undefined;
   firstMessageKey: string | undefined;
   messageOffset: number;
+  textOffset: number | null;
+  targetTextMatch?: string;
+  targetRangeInset: number;
+  horizontalScrollLeft?: number;
+  candidateRowKeys?: readonly string[];
+  knownRowMessageKeys?: ReadonlySet<string>;
   nextOffset: number;
   rowOffset: number;
   awaitingReadingLine?: true;
@@ -49,6 +60,557 @@ type Anchor = {
 
 const LATE_CONTENT =
   "img, picture, video, iframe, canvas, .markdown-mermaid, .chat-tool-card__preview, .chat-html-preview";
+const EPHEMERAL_REASONING_PREFIX = "reasoning:";
+const LIVE_STREAM_KEY_PREFIXES = ["stream-working:", "stream-seg:"] as const;
+const TURN_PART_MARKER = ":part:";
+const MAX_ANCHOR_TEXT_CHARS = 240;
+
+function isLiveStreamMessageKey(key: string | null | undefined): boolean {
+  return Boolean(key && LIVE_STREAM_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)));
+}
+
+function turnKeyForRowKey(rowKey: string): string {
+  const partIndex = rowKey.indexOf(TURN_PART_MARKER);
+  return partIndex >= 0 ? rowKey.slice(0, partIndex) : rowKey;
+}
+
+function isRenderedElement(el: Element | null, cache: Map<Element, boolean>): boolean {
+  if (!el) {
+    return false;
+  }
+  const cached = cache.get(el);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let current: Element | null = el;
+  let visible = false;
+  while (current) {
+    if (current.hasAttribute("hidden")) {
+      visible = false;
+      break;
+    }
+    if (current.getClientRects().length > 0) {
+      visible = getComputedStyle(current).visibility !== "hidden";
+      break;
+    }
+    if (getComputedStyle(current).display !== "contents") {
+      visible = false;
+      break;
+    }
+    current = current.parentElement;
+  }
+  cache.set(el, visible);
+  return visible;
+}
+
+type ClipBox = {
+  element: Element;
+  clipY: boolean;
+  clipX: boolean;
+  scrollableX: boolean;
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+};
+
+function isClipOverflow(value: string): boolean {
+  return value === "hidden" || value === "clip" || value === "auto" || value === "scroll";
+}
+
+function isScrollableOverflow(value: string): boolean {
+  return value === "auto" || value === "scroll";
+}
+
+function collectAncestorClips(
+  startEl: Element | null,
+  boundary: Element,
+  cache?: Map<Element, ClipBox[]>,
+  horizontalScrollLeft = 0,
+): ClipBox[] {
+  if (!startEl) {
+    return [];
+  }
+  const cached = cache?.get(startEl);
+  if (cached) {
+    return cached;
+  }
+  const clips: ClipBox[] = [];
+  let appliedShiftX = 0;
+  let current: Element | null = startEl;
+  while (current && current !== boundary) {
+    const style = getComputedStyle(current);
+    const clipY = isClipOverflow(style.overflowY);
+    const clipX = isClipOverflow(style.overflowX);
+    if (clipY || clipX) {
+      const rect = current.getBoundingClientRect();
+      const scrollableX = isScrollableOverflow(style.overflowX);
+      if (
+        appliedShiftX === 0 &&
+        horizontalScrollLeft > 0 &&
+        scrollableX &&
+        current.scrollLeft === 0 &&
+        current.scrollWidth > current.clientWidth
+      ) {
+        appliedShiftX = Math.min(horizontalScrollLeft, current.scrollWidth - current.clientWidth);
+      }
+      clips.push({
+        element: current,
+        clipY,
+        clipX,
+        scrollableX,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left + appliedShiftX,
+        right: rect.right + appliedShiftX,
+      });
+    }
+    current = current.parentElement;
+  }
+  cache?.set(startEl, clips);
+  return clips;
+}
+
+function rectFitsClips(rect: DOMRect, clips: readonly ClipBox[]): boolean {
+  for (const clip of clips) {
+    if (clip.clipY && (rect.top < clip.top - 0.5 || rect.bottom > clip.bottom + 0.5)) {
+      return false;
+    }
+    if (clip.clipX && (rect.left < clip.left - 0.5 || rect.right > clip.right + 0.5)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function rangeFitsClips(range: globalThis.Range, clips: readonly ClipBox[]): boolean {
+  const rects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.height > 0 || rect.width > 0,
+  );
+  return rects.length > 0 && rects.every((rect) => rectFitsClips(rect, clips));
+}
+
+function findVisibleEndOffset(
+  textNode: Text,
+  startIndex: number,
+  length: number,
+  clips: readonly ClipBox[],
+  probeRange: globalThis.Range,
+): number {
+  let lo = startIndex;
+  let hi = length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    probeRange.setStart(textNode, startIndex);
+    probeRange.setEnd(textNode, mid);
+    const rects = Array.from(probeRange.getClientRects()).filter(
+      (rect) => rect.height > 0 || rect.width > 0,
+    );
+    if (rects.every((rect) => rectFitsClips(rect, clips))) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+function normalizeMatchText(text: string | null | undefined): string {
+  return text?.replace(/\s+/g, " ").trim() ?? "";
+}
+
+function markdownToPlainText(text: string, ownerDocument: Document | null | undefined): string {
+  if (!ownerDocument) {
+    return normalizeMatchText(text);
+  }
+  const template = ownerDocument.createElement("template");
+  template.innerHTML = toSanitizedMarkdownHtml(text);
+  return normalizeMatchText(template.content.textContent);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function projectedRowSavedMessages(row: TranscriptRow): Array<{ key: string; message: unknown }> {
+  if (row.kind !== "item" || !isRecord(row.item)) {
+    return [];
+  }
+  const out: Array<{ key: string; message: unknown }> = [];
+  const collectGroup = (group: unknown) => {
+    if (!isRecord(group) || group.kind !== "group" || !Array.isArray(group.messages)) {
+      return;
+    }
+    for (const entry of group.messages) {
+      if (isRecord(entry) && typeof entry.key === "string" && entry.message !== undefined) {
+        out.push({ key: entry.key, message: entry.message });
+      }
+    }
+  };
+  if (row.item.kind === "agent-run-frame" && Array.isArray(row.item.parts)) {
+    for (const part of row.item.parts) {
+      collectGroup(part);
+    }
+  } else {
+    collectGroup(row.item);
+  }
+  return out;
+}
+
+function findVisibleStartOffset(
+  textNode: Text,
+  readingEdge: number,
+  clips: readonly ClipBox[],
+  probeRange: globalThis.Range,
+): number {
+  const value = textNode.nodeValue ?? "";
+  const length = value.length;
+  if (length <= 1) {
+    return 0;
+  }
+  let lo = 0;
+  let hi = length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    probeRange.setStart(textNode, mid);
+    probeRange.setEnd(textNode, mid + 1);
+    const rect = probeRange.getBoundingClientRect();
+    if (rect.bottom <= readingEdge + 0.5) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  let start = lo;
+  let maxClipLeft: number | null = null;
+  for (const clip of clips) {
+    if (clip.clipX && (maxClipLeft === null || clip.left > maxClipLeft)) {
+      maxClipLeft = clip.left;
+    }
+  }
+  if (maxClipLeft !== null && start < length) {
+    probeRange.setStart(textNode, start);
+    probeRange.setEnd(textNode, start + 1);
+    const startRect = probeRange.getBoundingClientRect();
+    if (startRect.left < maxClipLeft - 0.5) {
+      const newlineIndex = value.indexOf("\n", start);
+      let hLo = start;
+      let hHi = newlineIndex >= 0 ? Math.max(start, newlineIndex - 1) : length - 1;
+      while (hLo < hHi) {
+        const mid = (hLo + hHi) >> 1;
+        probeRange.setStart(textNode, mid);
+        probeRange.setEnd(textNode, mid + 1);
+        const rect = probeRange.getBoundingClientRect();
+        if (rect.left < maxClipLeft - 0.5) {
+          hLo = mid + 1;
+        } else {
+          hHi = mid;
+        }
+      }
+      start = hLo;
+    }
+  }
+  return start;
+}
+
+function widenCodeCaptureRoot(target: Element, boundary: Element): Element {
+  let widened = target;
+  let current: Element | null = target;
+  while (current && current !== boundary) {
+    if (current.tagName === "CODE" || current.tagName === "PRE") {
+      widened = current;
+      if (current.tagName === "CODE") {
+        break;
+      }
+    }
+    current = current.parentElement;
+  }
+  return widened;
+}
+
+function captureVisibleTextPrefix(
+  root: Element,
+  maxChars: number,
+  readingEdge: number,
+  boundary: Element,
+): { text: string; firstRangeTop: number | null; horizontalScrollLeft: number } {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const visibility = new Map<Element, boolean>();
+  const clipsCache = new Map<Element, ClipBox[]>();
+  const skipAboveEdge = root.getBoundingClientRect().top < readingEdge - 0.5;
+  let probeRange: globalThis.Range | null = null;
+  const getProbeRange = () => (probeRange ??= root.ownerDocument.createRange());
+  let reachedReadingLine = !skipAboveEdge;
+  let normalized = "";
+  let inWhitespace = true;
+  let firstNode: Text | null = null;
+  let firstOffset = 0;
+  let lastNode: Text | null = null;
+  let lastOffset = 0;
+  let horizontalScrollLeft = 0;
+  let scrolledLineTop: number | null = null;
+  let scrolledLineBottom: number | null = null;
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    if (!(current instanceof Text)) {
+      continue;
+    }
+    if (!isRenderedElement(current.parentElement, visibility)) {
+      continue;
+    }
+    const value = current.nodeValue ?? "";
+    if (!value) {
+      continue;
+    }
+    const clips = collectAncestorClips(current.parentElement, boundary, clipsCache);
+    let effectiveEdge = readingEdge;
+    let maxClipLeft: number | null = null;
+    let minClipRight: number | null = null;
+    for (const clip of clips) {
+      if (clip.clipY && clip.top > effectiveEdge) {
+        effectiveEdge = clip.top;
+      }
+      if (clip.clipX) {
+        if (maxClipLeft === null || clip.left > maxClipLeft) {
+          maxClipLeft = clip.left;
+        }
+        if (minClipRight === null || clip.right < minClipRight) {
+          minClipRight = clip.right;
+        }
+      }
+    }
+    let startIndex = 0;
+    const hasClipX = maxClipLeft !== null;
+    if (!reachedReadingLine || hasClipX || scrolledLineTop !== null) {
+      const range = getProbeRange();
+      range.selectNodeContents(current);
+      const nodeRect = range.getBoundingClientRect();
+      if (
+        scrolledLineTop !== null &&
+        scrolledLineBottom !== null &&
+        (nodeRect.top > scrolledLineBottom + 2 || nodeRect.bottom < scrolledLineTop - 2)
+      ) {
+        break;
+      }
+      if (hasClipX && maxClipLeft !== null && nodeRect.right <= maxClipLeft + 0.5) {
+        continue;
+      }
+      if (
+        firstNode !== null &&
+        horizontalScrollLeft > 0 &&
+        minClipRight !== null &&
+        nodeRect.left >= minClipRight - 0.5
+      ) {
+        break;
+      }
+      if (!reachedReadingLine) {
+        if (nodeRect.bottom <= effectiveEdge + 0.5) {
+          continue;
+        }
+        if (nodeRect.top < effectiveEdge - 0.5 || hasClipX) {
+          startIndex = findVisibleStartOffset(current, effectiveEdge, clips, range);
+        }
+        reachedReadingLine = true;
+      } else if (hasClipX) {
+        startIndex = findVisibleStartOffset(current, effectiveEdge, clips, range);
+      }
+    }
+    let endIndex = value.length;
+    let clippedAtEnd = false;
+    if (clips.length > 0 && startIndex < endIndex) {
+      const range = getProbeRange();
+      range.setStart(current, startIndex);
+      range.setEnd(current, endIndex);
+      if (!rangeFitsClips(range, clips)) {
+        endIndex = findVisibleEndOffset(current, startIndex, endIndex, clips, range);
+        clippedAtEnd = true;
+      }
+    }
+    for (let i = startIndex; i < endIndex; i++) {
+      const ch = value[i]!;
+      if (/\s/.test(ch)) {
+        if (!inWhitespace) {
+          normalized += " ";
+          inWhitespace = true;
+        }
+      } else {
+        if (!firstNode) {
+          firstNode = current;
+          firstOffset = i;
+          for (const clip of clips) {
+            if (clip.scrollableX && clip.element.scrollLeft > 0) {
+              horizontalScrollLeft = clip.element.scrollLeft;
+              const charRange = getProbeRange();
+              charRange.setStart(current, i);
+              charRange.setEnd(current, i + 1);
+              const charRect = charRange.getBoundingClientRect();
+              if (charRect.height > 0) {
+                scrolledLineTop = charRect.top;
+                scrolledLineBottom = charRect.bottom;
+              }
+              break;
+            }
+          }
+        }
+        normalized += ch;
+        lastNode = current;
+        lastOffset = i;
+        inWhitespace = false;
+      }
+      if (normalized.length >= maxChars) {
+        break;
+      }
+    }
+    if (normalized.length >= maxChars || (firstNode !== null && clippedAtEnd)) {
+      break;
+    }
+  }
+  const text = normalized.trim();
+  if (!text || !firstNode || !lastNode) {
+    return { text: "", firstRangeTop: null, horizontalScrollLeft: 0 };
+  }
+  const range = root.ownerDocument.createRange();
+  range.setStart(firstNode, firstOffset);
+  range.setEnd(lastNode, lastOffset + 1);
+  const firstRect =
+    Array.from(range.getClientRects()).find((rect) => rect.height > 0 || rect.width > 0) ??
+    range.getBoundingClientRect();
+  return {
+    text,
+    firstRangeTop: firstRect.height > 0 || firstRect.width > 0 ? firstRect.top : null,
+    horizontalScrollLeft,
+  };
+}
+
+function collectVisibleText(root: Element): {
+  normalized: string;
+  map: Array<{ node: Text; offset: number }>;
+} {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const visibility = new Map<Element, boolean>();
+  let normalized = "";
+  const map: Array<{ node: Text; offset: number }> = [];
+  let inWhitespace = true;
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    if (!(current instanceof Text)) {
+      continue;
+    }
+    if (!isRenderedElement(current.parentElement, visibility)) {
+      continue;
+    }
+    const value = current.nodeValue ?? "";
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i]!;
+      if (/\s/.test(ch)) {
+        if (!inWhitespace) {
+          normalized += " ";
+          map.push({ node: current, offset: i });
+          inWhitespace = true;
+        }
+      } else {
+        normalized += ch;
+        map.push({ node: current, offset: i });
+        inWhitespace = false;
+      }
+    }
+  }
+  if (normalized.endsWith(" ")) {
+    normalized = normalized.slice(0, -1);
+    map.pop();
+  }
+  return { normalized, map };
+}
+
+function isRangeVisibleInAncestors(
+  range: globalThis.Range,
+  startEl: Element | null,
+  boundary: Element,
+  horizontalScrollLeft = 0,
+): { visible: boolean; horizontalScrollport: HTMLElement | null } {
+  const clips = collectAncestorClips(startEl, boundary, undefined, horizontalScrollLeft);
+  if (clips.length === 0) {
+    const rect = range.getBoundingClientRect();
+    return { visible: rect.height > 0 || rect.width > 0, horizontalScrollport: null };
+  }
+  if (!rangeFitsClips(range, clips)) {
+    return { visible: false, horizontalScrollport: null };
+  }
+  let horizontalScrollport: HTMLElement | null = null;
+  if (horizontalScrollLeft > 0) {
+    for (const clip of clips) {
+      if (
+        clip.scrollableX &&
+        clip.element instanceof HTMLElement &&
+        clip.element.scrollLeft === 0 &&
+        clip.element.scrollWidth > clip.element.clientWidth
+      ) {
+        horizontalScrollport = clip.element;
+        break;
+      }
+    }
+  }
+  return { visible: true, horizontalScrollport };
+}
+
+function countTextRangeMatches(
+  root: Element,
+  needle: string,
+  horizontalScrollLeft = 0,
+): {
+  count: number;
+  firstTop: number | null;
+  firstElement: Element | null;
+  firstHorizontalScrollport: HTMLElement | null;
+} {
+  if (!needle) {
+    return { count: 0, firstTop: null, firstElement: null, firstHorizontalScrollport: null };
+  }
+  const { normalized, map } = collectVisibleText(root);
+  const range = root.ownerDocument.createRange();
+  let count = 0;
+  let firstTop: number | null = null;
+  let firstElement: Element | null = null;
+  let firstHorizontalScrollport: HTMLElement | null = null;
+  let searchFrom = 0;
+  while (searchFrom <= normalized.length - needle.length) {
+    const start = normalized.indexOf(needle, searchFrom);
+    if (start < 0) {
+      break;
+    }
+    searchFrom = start + 1;
+    const startPos = map[start];
+    const endPos = map[start + needle.length - 1];
+    if (!startPos || !endPos) {
+      continue;
+    }
+    range.setStart(startPos.node, startPos.offset);
+    range.setEnd(endPos.node, endPos.offset + 1);
+    const visibility = isRangeVisibleInAncestors(
+      range,
+      startPos.node.parentElement,
+      root,
+      horizontalScrollLeft,
+    );
+    if (!visibility.visible) {
+      continue;
+    }
+    const rect = range.getBoundingClientRect();
+    count += 1;
+    if (count > 1) {
+      return { count: 2, firstTop: null, firstElement: null, firstHorizontalScrollport: null };
+    }
+    firstTop = rect.top;
+    firstHorizontalScrollport = visibility.horizontalScrollport;
+    const rawEl = startPos.node.parentElement;
+    const blockEl = rawEl?.closest("p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, th, div");
+    firstElement =
+      blockEl && blockEl !== root && root.contains(blockEl)
+        ? blockEl
+        : rawEl && rawEl !== root && root.contains(rawEl)
+          ? rawEl
+          : null;
+  }
+  return { count, firstTop, firstElement, firstHorizontalScrollport };
+}
 
 const inFlow = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
@@ -185,8 +747,19 @@ export class TranscriptReadingPosition {
       } else {
         retainAnchor = anchor.rowKey;
       }
+      if (isLiveStreamMessageKey(anchor.messageKey)) {
+        retainAnchor = anchor.rowKey;
+      }
     }
-    return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
+    const candidateKeys =
+      anchor && this.ownsReader && isLiveStreamMessageKey(anchor.messageKey)
+        ? (anchor.candidateRowKeys ?? [])
+        : [];
+    return extractTranscriptRange(readerRange, indexes, [
+      this.focusedRowKey,
+      retainAnchor,
+      ...candidateKeys,
+    ]);
   }
 
   get ownsReader(): boolean {
@@ -396,7 +969,7 @@ export class TranscriptReadingPosition {
           continue;
         }
         const content = readingContent(row, line) ?? row;
-        this.anchor = this.locate(content, row, top, element);
+        this.anchor = this.locate(content, row, top, element, line);
         return;
       }
     }
@@ -444,6 +1017,8 @@ export class TranscriptReadingPosition {
       index: undefined,
       firstMessageKey: undefined,
       messageOffset: 0,
+      textOffset: null,
+      targetRangeInset: 0,
       nextOffset: 0,
       rowOffset: 0,
       top,
@@ -453,7 +1028,11 @@ export class TranscriptReadingPosition {
     this.queueReconcile();
   }
 
-  remap(rows: ReadonlyMap<string, string>, rowKeys: readonly string[]): void {
+  remap(
+    rows: ReadonlyMap<string, string>,
+    rowKeys: readonly string[],
+    projectedRows?: readonly TranscriptRow[],
+  ): void {
     const anchor = this.anchor;
     const key =
       anchor?.messageKey ??
@@ -461,6 +1040,54 @@ export class TranscriptReadingPosition {
     const rowKey = key ? rows.get(key) : undefined;
     if (anchor && rowKey) {
       anchor.rowKey = rowKey;
+      return;
+    }
+    if (
+      anchor &&
+      projectedRows &&
+      anchor.rowKey &&
+      anchor.targetTextMatch &&
+      isLiveStreamMessageKey(anchor.messageKey)
+    ) {
+      const baseTurnKey = turnKeyForRowKey(anchor.rowKey);
+      const turnFragments = projectedRows.filter(
+        (candidate) => turnKeyForRowKey(candidate.key) === baseTurnKey,
+      );
+      if (turnFragments.length > 1) {
+        const expected = anchor.targetTextMatch;
+        const ownerDocument = this.host.scrollElement?.ownerDocument ?? null;
+        const matchedRowKeys = new Set<string>();
+        for (const fragment of turnFragments) {
+          for (const entry of projectedRowSavedMessages(fragment)) {
+            if (
+              entry.key.startsWith(EPHEMERAL_REASONING_PREFIX) ||
+              isLiveStreamMessageKey(entry.key) ||
+              anchor.knownRowMessageKeys?.has(entry.key)
+            ) {
+              continue;
+            }
+            const rawText = extractTextCached(entry.message);
+            const normalized = normalizeMatchText(rawText);
+            if (
+              normalized.includes(expected) ||
+              (rawText && markdownToPlainText(rawText, ownerDocument).includes(expected))
+            ) {
+              matchedRowKeys.add(fragment.key);
+              break;
+            }
+          }
+        }
+        if (matchedRowKeys.size === 1) {
+          const [resolvedRowKey] = matchedRowKeys;
+          if (resolvedRowKey) {
+            anchor.rowKey = resolvedRowKey;
+            anchor.index = rowKeys.indexOf(resolvedRowKey);
+            anchor.candidateRowKeys = undefined;
+          }
+        } else if (matchedRowKeys.size > 1) {
+          anchor.candidateRowKeys = [...matchedRowKeys];
+        }
+      }
     }
   }
 
@@ -473,29 +1100,109 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
+  private locate(
+    target: Element,
+    row: HTMLElement,
+    edge: number,
+    element: HTMLDivElement,
+    readingLine = edge,
+  ): Anchor {
     const top = target.getBoundingClientRect().top;
     const bubbles = this.bubbles(element);
     const bubble =
       target.closest<HTMLElement>("[data-message-id]") ??
       bubbles.find((candidate) => row.contains(candidate));
+    const bubbleInRow = bubble && row.contains(bubble) ? bubble : undefined;
+    const messageKey = bubbleInRow?.dataset.messageId ?? null;
+    const textElement = bubbleInRow ? this.bubbleTextElement(bubbleInRow) : null;
+    const textOffset =
+      textElement && (textElement === target || textElement.contains(target))
+        ? top - textElement.getBoundingClientRect().top
+        : null;
+    let targetTextMatch: string | undefined;
+    let targetRangeInset = 0;
+    let horizontalScrollLeft: number | undefined;
+    let knownRowMessageKeys: Set<string> | undefined;
+    if (this.ownsReader && isLiveStreamMessageKey(messageKey)) {
+      const boundary = textElement ?? target;
+      let captureRoot: Element = widenCodeCaptureRoot(target, boundary);
+      let prefix = captureVisibleTextPrefix(
+        captureRoot,
+        MAX_ANCHOR_TEXT_CHARS,
+        readingLine,
+        boundary,
+      );
+      if (!prefix.text && readingLine > edge) {
+        prefix = captureVisibleTextPrefix(captureRoot, MAX_ANCHOR_TEXT_CHARS, edge, boundary);
+      }
+      if (textElement) {
+        while (!prefix.text && captureRoot !== textElement && captureRoot.parentElement) {
+          captureRoot = captureRoot.parentElement;
+          prefix = captureVisibleTextPrefix(
+            captureRoot,
+            MAX_ANCHOR_TEXT_CHARS,
+            readingLine,
+            textElement,
+          );
+          if (!prefix.text && readingLine > edge) {
+            prefix = captureVisibleTextPrefix(
+              captureRoot,
+              MAX_ANCHOR_TEXT_CHARS,
+              edge,
+              textElement,
+            );
+          }
+        }
+      }
+      targetTextMatch = prefix.text || undefined;
+      if (targetTextMatch && prefix.firstRangeTop !== null) {
+        targetRangeInset = prefix.firstRangeTop - top;
+      }
+      if (prefix.horizontalScrollLeft > 0) {
+        horizontalScrollLeft = prefix.horizontalScrollLeft;
+      }
+      knownRowMessageKeys = new Set<string>();
+      const baseTurnKey = row.dataset.virtualRowKey
+        ? turnKeyForRowKey(row.dataset.virtualRowKey)
+        : null;
+      for (const candidate of bubbles) {
+        const key = candidate.dataset.messageId;
+        if (!key || key === messageKey) {
+          continue;
+        }
+        const candidateRow = candidate.closest<HTMLElement>(".chat-virtual-row");
+        const candidateRowKey = candidateRow?.dataset.virtualRowKey;
+        if (
+          row.contains(candidate) ||
+          (baseTurnKey && candidateRowKey && turnKeyForRowKey(candidateRowKey) === baseTurnKey)
+        ) {
+          knownRowMessageKeys.add(key);
+        }
+      }
+    }
     const next = bubbles.find(
       (candidate) =>
+        !candidate.dataset.messageId?.startsWith(EPHEMERAL_REASONING_PREFIX) &&
         (target.compareDocumentPosition(candidate) &
           (Node.DOCUMENT_POSITION_FOLLOWING |
             Node.DOCUMENT_POSITION_CONTAINED_BY |
             Node.DOCUMENT_POSITION_CONTAINS)) ===
-        Node.DOCUMENT_POSITION_FOLLOWING,
+          Node.DOCUMENT_POSITION_FOLLOWING,
     );
     return {
       element: target,
-      messageKey: bubble && row.contains(bubble) ? (bubble.dataset.messageId ?? null) : null,
+      messageKey,
       nextKey: next?.dataset.messageId ?? null,
       nextOffset: next ? next.getBoundingClientRect().top - top : 0,
       rowKey: row.dataset.virtualRowKey ?? null,
       index: this.host.initialRange.rowIndexes.get(row.dataset.virtualRowKey ?? ""),
       firstMessageKey: this.host.searchReturn.firstMessageKey,
       messageOffset: bubble ? top - bubble.getBoundingClientRect().top : 0,
+      textOffset,
+      targetTextMatch,
+      targetRangeInset,
+      horizontalScrollLeft,
+      knownRowMessageKeys,
       rowOffset: top - row.getBoundingClientRect().top,
       top: top - edge,
       logical: this.logicalOffset(element),
@@ -524,18 +1231,161 @@ export class TranscriptReadingPosition {
     return undefined;
   }
 
+  private bubbleTextElement(bubble: HTMLElement): HTMLElement | null {
+    const key = bubble.dataset.messageId;
+    const registered = key ? this.host.messageElements.textElements?.get(key) : undefined;
+    return registered && bubble.contains(registered) ? registered : null;
+  }
+
+  private bubbleAnchorTop(bubble: HTMLElement, anchor: Anchor): number {
+    if (anchor.textOffset !== null) {
+      const textElement = this.bubbleTextElement(bubble);
+      if (textElement) {
+        return textElement.getBoundingClientRect().top + anchor.textOffset;
+      }
+    }
+    return bubble.getBoundingClientRect().top + anchor.messageOffset;
+  }
+
+  private resolveRetiredStreamBubble(
+    anchor: Anchor,
+    element: HTMLDivElement,
+  ):
+    | {
+        bubble: HTMLElement;
+        rangeTop: number;
+        matchedElement: Element | null;
+        horizontalScrollport: HTMLElement | null;
+      }
+    | undefined {
+    const baseTurnKey = anchor.rowKey ? turnKeyForRowKey(anchor.rowKey) : null;
+    if (!baseTurnKey) {
+      return undefined;
+    }
+    const turnRows: HTMLElement[] = [];
+    for (const [key, candidateRow] of this.host.virtualizer.elementsCache) {
+      if (
+        typeof key === "string" &&
+        turnKeyForRowKey(key) === baseTurnKey &&
+        painted(candidateRow) &&
+        element.contains(candidateRow)
+      ) {
+        turnRows.push(candidateRow);
+      }
+    }
+    if (turnRows.length === 0) {
+      return undefined;
+    }
+    const candidates = this.bubbles(element).filter((bubble) => {
+      const key = bubble.dataset.messageId;
+      return (
+        turnRows.some((turnRow) => turnRow.contains(bubble)) &&
+        Boolean(key) &&
+        !key!.startsWith(EPHEMERAL_REASONING_PREFIX) &&
+        !isLiveStreamMessageKey(key)
+      );
+    });
+    const added = anchor.knownRowMessageKeys
+      ? candidates.filter((bubble) => !anchor.knownRowMessageKeys!.has(bubble.dataset.messageId!))
+      : candidates;
+    const expected = anchor.targetTextMatch;
+    if (added.length === 0 || !expected) {
+      return undefined;
+    }
+    const horizontalScrollLeft = anchor.horizontalScrollLeft ?? 0;
+    let totalMatches = 0;
+    let matched:
+      | {
+          bubble: HTMLElement;
+          rangeTop: number;
+          matchedElement: Element | null;
+          horizontalScrollport: HTMLElement | null;
+        }
+      | undefined;
+    for (const bubble of added) {
+      const textElement = this.bubbleTextElement(bubble);
+      if (!textElement) {
+        continue;
+      }
+      const { count, firstTop, firstElement, firstHorizontalScrollport } = countTextRangeMatches(
+        textElement,
+        expected,
+        horizontalScrollLeft,
+      );
+      if (count === 0) {
+        continue;
+      }
+      totalMatches += count;
+      if (totalMatches > 1) {
+        return undefined;
+      }
+      if (firstTop !== null) {
+        matched = {
+          bubble,
+          rangeTop: firstTop,
+          matchedElement: firstElement,
+          horizontalScrollport: firstHorizontalScrollport,
+        };
+      }
+    }
+    return totalMatches === 1 ? matched : undefined;
+  }
+
   private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
     const live = anchor.element;
     if (live?.isConnected && element.contains(live) && painted(live.closest(".chat-virtual-row"))) {
-      return live.getBoundingClientRect().top;
+      return live.getBoundingClientRect().top + (anchor.elementOffset ?? 0);
     }
-    for (const [key, offset] of [
-      [anchor.messageKey, anchor.messageOffset],
-      [anchor.nextKey, -anchor.nextOffset],
-    ] as const) {
-      const bubble = key ? this.bubble(element, key) : undefined;
+    if (anchor.messageKey) {
+      const bubble = this.bubble(element, anchor.messageKey);
       if (bubble) {
-        return bubble.getBoundingClientRect().top + offset;
+        return this.bubbleAnchorTop(bubble, anchor);
+      }
+      if (isLiveStreamMessageKey(anchor.messageKey)) {
+        const replacement = this.resolveRetiredStreamBubble(anchor, element);
+        if (replacement) {
+          const {
+            bubble: replacementBubble,
+            rangeTop,
+            matchedElement,
+            horizontalScrollport,
+          } = replacement;
+          if (horizontalScrollport && anchor.horizontalScrollLeft) {
+            horizontalScrollport.scrollLeft = anchor.horizontalScrollLeft;
+          }
+          const resolvedTop = rangeTop - anchor.targetRangeInset;
+          const replacementKey = replacementBubble.dataset.messageId ?? null;
+          const replacementRow = replacementBubble.closest<HTMLElement>(".chat-virtual-row");
+          const replacementRowKey = replacementRow?.dataset.virtualRowKey ?? null;
+          if (replacementRow && replacementRowKey) {
+            anchor.rowKey = replacementRowKey;
+            anchor.index = this.host.initialRange.rowIndexes.get(replacementRowKey);
+            anchor.rowOffset = resolvedTop - replacementRow.getBoundingClientRect().top;
+          }
+          const textElement = this.bubbleTextElement(replacementBubble);
+          if (matchedElement && matchedElement.isConnected && element.contains(matchedElement)) {
+            anchor.element = matchedElement;
+            anchor.elementOffset = resolvedTop - matchedElement.getBoundingClientRect().top;
+          }
+          if (textElement) {
+            anchor.textOffset = resolvedTop - textElement.getBoundingClientRect().top;
+          }
+          if (replacementKey) {
+            anchor.messageKey = replacementKey;
+            anchor.knownRowMessageKeys = undefined;
+            anchor.targetTextMatch = undefined;
+            anchor.targetRangeInset = 0;
+            anchor.horizontalScrollLeft = undefined;
+            anchor.candidateRowKeys = undefined;
+          }
+          return resolvedTop;
+        }
+      }
+    }
+    if (anchor.nextKey) {
+      const nextBubble = this.bubble(element, anchor.nextKey);
+      if (nextBubble) {
+        return nextBubble.getBoundingClientRect().top - anchor.nextOffset;
       }
     }
     const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;

@@ -76,6 +76,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly #endAnchor = new TranscriptEndAnchor(
     (fn) => this.canFollowEnd && this.renderer.queueAfterCommit(fn),
   );
+  #lastContentSize: number | null = null;
   readonly #recordEndLayoutCorrection = (before: number, after: number) => {
     this.#endAnchor.recordLayoutCorrection(before, after);
     this.#scheduleEndReconcile();
@@ -131,16 +132,27 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly #captureInteractionResize = (event: Event) => {
     const control =
       event.target instanceof Element
-        ? event.target.closest("button[aria-expanded], button[aria-pressed], summary")
+        ? event.target.closest(
+            "button[aria-expanded]:not([aria-haspopup]):not(.chat-footer-btn), button[aria-pressed]:not([aria-haspopup]):not(.chat-footer-btn), summary",
+          )
         : null;
-    const row = control?.closest<HTMLElement>(".chat-virtual-row");
-    if (!control || !row) {
+    if (
+      !control ||
+      control.closest("openclaw-message-reaction-picker, [popover]") ||
+      control.matches('.code-block-json-mode[aria-pressed="true"]')
+    ) {
+      return;
+    }
+    const row = control.closest<HTMLElement>(".chat-virtual-row");
+    if (!row) {
       return;
     }
     this.layout.rowLayout?.invalidateRow(row.dataset.virtualRowKey);
-    this.#endAnchor.clear();
+    this.cancelScroll();
     this.searchReturn.clear();
     this.#position.pin(control);
+    this.#lastContentSize = this.virtualizer.getTotalSize() + this.headerHeight;
+    this.callbacks.onReaderScroll?.("lock");
   };
   readonly #handleGeometryCommit = (ev: Event) => {
     this.#position.reconcile();
@@ -214,6 +226,17 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           this.#position.syncVirtual();
         }
         this.#position.queueReconcile();
+        const nextSize = view.getTotalSize() + top;
+        const prevSize = this.#lastContentSize;
+        this.#lastContentSize = nextSize;
+        if (
+          !this.canFollowEnd &&
+          !this.initialRange.pending &&
+          prevSize !== null &&
+          prevSize !== nextSize
+        ) {
+          this.callbacks.onViewportResize?.();
+        }
         if (!view.isScrolling) {
           this.#position.settle();
         }
@@ -438,6 +461,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.renderer.disconnect(() => this.connected);
     this.layout.disconnect();
     this.#endAnchor.disconnect();
+    this.#lastContentSize = null;
     this.entryAnimations.disconnect();
     this.expandedAssistantMessages.clear();
     this.expandedAssistantMessages = new Map();
@@ -540,7 +564,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         );
         this.#acceptedRows = rows;
         this.#messageReveal.committed = { byId: messageRows, byKey: renderKeyRows };
-        this.#position.remap(renderKeyRows, nextKeys);
+        this.#position.remap(renderKeyRows, nextKeys, rows);
         this.layout.rows = rows;
         this.#renderPreviousRows = () => this.#renderCommittedRows(snapshot, false);
         if (capturePrepend) {
