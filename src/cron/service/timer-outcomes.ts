@@ -554,6 +554,7 @@ export function applyJobResult(
         naturalNext !== undefined &&
         nextRunAtMs < naturalNext &&
         (job.schedule.kind !== "every" ||
+          opts.scheduledRetry ||
           (nextRunAtMs !== forcePreservedNextRunAtMs &&
             lastRunAtMs !== undefined &&
             nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
@@ -562,9 +563,10 @@ export function applyJobResult(
         naturalNext !== undefined &&
         naturalNext < nextRunAtMs &&
         (job.schedule.kind !== "every" ||
+          opts.scheduledRetry ||
           (!job.trigger && priorRunFailed) ||
           (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
-      if (naturalNext !== undefined && (opts.scheduledRetry || earlyRetry || lateRetry)) {
+      if (naturalNext !== undefined && (earlyRetry || lateRetry)) {
         const recoveredNext = computeNaturalNext(true);
         job.state.nextRunAtMs =
           recoveredNext !== undefined && job.trigger

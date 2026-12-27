@@ -309,6 +309,7 @@ export function finalizeCronRunsInWorker(
             const scheduled =
               completed.request?.preserveCadence &&
               job.schedule.kind === "every" &&
+              checkAt !== undefined &&
               completed.status === "ok" &&
               !quietTrigger
                 ? executeSqliteQueryTakeFirstSync(
@@ -348,6 +349,16 @@ export function finalizeCronRunsInWorker(
                                   ),
                                   "=",
                                   row.cast<string>("cron_run_receipts.started_at_ms", "text"),
+                                ),
+                              )
+                              .where((row) =>
+                                row(
+                                  row.cast<string>(
+                                    jsonExtractText(db, row.ref("detail_json"), "nextRunAtMs"),
+                                    "text",
+                                  ),
+                                  "=",
+                                  String(checkAt),
                                 ),
                               ),
                           )

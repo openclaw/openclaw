@@ -596,6 +596,121 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  {
+    label: "natural slot",
+    quietOffsetMs: 30 * 60_000,
+    forceOffsetMs: 59 * 60_000 + 50_000,
+    nextOffsetMs: 60 * 60_000,
+  },
+  {
+    label: "trigger floor",
+    quietOffsetMs: 59 * 60_000 + 50_000,
+    forceOffsetMs: 59 * 60_000 + 55_000,
+    nextOffsetMs: 60 * 60_000 + 20_000,
+  },
+])(
+  "keeps the $label after quiet due advances and Run Now crosses the hour",
+  async ({ quietOffsetMs, forceOffsetMs, nextOffsetMs }) => {
+    const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+    const endedAt = anchorMs + 60 * 60_000 + 10_000;
+    let now = anchorMs;
+    let quietDue = false;
+    const job = recurringJob(`quiet-due-${quietOffsetMs}`, anchorMs, {
+      schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
+      trigger: { script: "return { fire: true }" },
+      delivery: { mode: "none" },
+    });
+    const runner = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        provider: "openai",
+        rateLimitResetAt: anchorMs + 30 * 60_000,
+      })
+      .mockImplementationOnce(async () => {
+        now = endedAt;
+        return { status: "ok" };
+      })
+      .mockResolvedValue({ status: "ok" });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: !quietDue }),
+      runIsolatedAgentJob: runner,
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    state.deps.cronEnabled = false;
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 30 * 60_000);
+    quietDue = true;
+    now = anchorMs + quietOffsetMs;
+    await run(state, job.id, "due");
+    quietDue = false;
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + nextOffsetMs);
+    now = anchorMs + forceOffsetMs;
+    await run(state, job.id, "force");
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + nextOffsetMs);
+    now = endedAt + 30_000;
+    state.deps.cronEnabled = true;
+    await onTimer(state);
+    expect(runner).toHaveBeenCalledTimes(3);
+    await onTimer(state);
+    expect(runner).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("keeps an aligned retry slot when Run Now finishes after it", async () => {
+  const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+  const everyMs = 60 * 60_000;
+  const retry = anchorMs + 3 * everyMs;
+  const endedAt = retry + 10_000;
+  let now = anchorMs;
+  const job = recurringJob("aligned-retry", anchorMs, {
+    schedule: { kind: "every", everyMs, anchorMs },
+    trigger: { script: "return { fire: true }" },
+    delivery: { mode: "none" },
+  });
+  const runner = vi
+    .fn()
+    .mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      rateLimitResetAt: retry,
+    })
+    .mockResolvedValueOnce({ status: "error", error: "temporary timeout" })
+    .mockImplementationOnce(async () => {
+      now = endedAt;
+      return { status: "ok" };
+    })
+    .mockResolvedValue({ status: "ok" });
+  const state = await prepareJob(job, {
+    nowMs: () => now,
+    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+    runIsolatedAgentJob: runner,
+  });
+  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+  await onTimer(state);
+  state.deps.cronEnabled = false;
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now = anchorMs + 170 * 60_000;
+  await run(state, job.id, "force");
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now = retry - 10_000;
+  await run(state, job.id, "force");
+  expect(runner).toHaveBeenCalledTimes(3);
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now = endedAt + 30_000;
+  state.deps.cronEnabled = true;
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(4);
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(4);
+});
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;
