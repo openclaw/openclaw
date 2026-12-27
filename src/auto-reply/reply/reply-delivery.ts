@@ -129,6 +129,7 @@ export function createBlockReplyDeliveryHandler(params: {
     if (
       context?.deliveryIntentId !== undefined &&
       !delivery.pending &&
+      !delivery.settled &&
       shouldRetryReplyDispatch(delivery.outcome)
     ) {
       throw new ReplyDispatchDeliveryError(delivery.outcome);

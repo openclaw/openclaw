@@ -11,6 +11,8 @@ import {
 type BlockReplyDelivery = {
   outcome: ReplyDispatchDeliveryOutcome;
   pending?: boolean;
+  /** Nothing was meant to be sent, so an independent update is not retried. */
+  settled?: true;
   source?: BlockReplySource;
 };
 
