@@ -304,7 +304,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.owner === "openclaw" &&
         !hasTargetArchiveFiles;
       const needsConfigurationReindex =
-        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta);
+        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta, this.sources);
       const canRunRetryFullReindex =
         indexIdentity.status !== "missing" || needsInitialIndex || canRebuildMissingIdentity;
       const retryFullReindexRequested = this.memoryFullRetryDirty || this.sessionsFullRetryDirty;

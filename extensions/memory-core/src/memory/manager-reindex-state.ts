@@ -313,6 +313,7 @@ export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean
 export function canRepairIndexConfiguration(
   identity: MemoryIndexIdentityState,
   meta: MemoryIndexMeta | null,
+  sources: ReadonlySet<MemorySource>,
 ): boolean {
   // A known width mismatch is repairable. Keep missing metadata on the
   // explicit reindex path, and never auto-rebuild a different provider key.
@@ -320,6 +321,10 @@ export function canRepairIndexConfiguration(
     identity.status === "mismatched" &&
     identity.owner === "configuration" &&
     (identity.code === "scope" ||
+      (identity.code === "sources" &&
+        !sources.has("sessions") &&
+        meta !== null &&
+        !normalizeMetaSources(meta).includes("memory")) ||
       (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
   );
 }

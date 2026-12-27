@@ -30,17 +30,22 @@ const seedTranscript = (sessionId: string, content: string) =>
     messages: [{ role: "assistant", timestamp: "2026-04-07T15:25:04.113Z", content }],
   });
 
-it("keeps notes searchable when disabling recall on a combined index", async () => {
-  await seedTranscript("before", "The project is called Nebula.");
-  const manager = await getFreshManager(createCfg({ rememberAcrossConversations: true }), "cli");
-  await manager.sync({ reason: "cli" });
-  await manager.close();
+it.each([false, true])(
+  "finds notes after disabling recall (sessions only: %s)",
+  async (sessionsOnly) => {
+    await seedTranscript("before", "The project is called Nebula.");
+    const sources: "sessions"[] | undefined = sessionsOnly ? ["sessions"] : undefined;
+    const cfg = createCfg({ sources, rememberAcrossConversations: true });
+    const manager = await getFreshManager(cfg, "cli");
+    await manager.sync({ reason: "cli" });
+    await manager.close();
 
-  const notes = await getFreshManager(createCfg({}), "cli");
-  const hits = await notes.search("Zebra", { lexicalOnly: true });
-  expect(hits[0]?.snippet).toContain("Zebra");
-  expect(await notes.search("Nebula", { sources: ["sessions"], lexicalOnly: true })).toEqual([]);
-});
+    const notes = await getFreshManager(createCfg({ sources }), "default");
+    const hits = await notes.search("Zebra", { lexicalOnly: true });
+    expect(hits[0]?.snippet).toContain("Zebra");
+    expect(await notes.search("Nebula", { sources: ["sessions"], lexicalOnly: true })).toEqual([]);
+  },
+);
 
 it("adds chats to a notes index without embedding the notes again", async () => {
   const settings = { cacheEnabled: false, vectorEnabled: false };
