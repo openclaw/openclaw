@@ -60,7 +60,6 @@ describe("configured UI development Gateway", () => {
     };
     const nextEvent = (socket: WebSocket, event: "open" | "message") => {
       const promise = once(socket, event, { signal: eventWait.signal });
-      // Cleanup cancels every pending event, including a message armed before send fails.
       void promise.catch(() => undefined);
       return promise;
     };
@@ -160,22 +159,17 @@ describe("configured UI development Gateway", () => {
           logLevel: "silent",
           customLogger: logger,
           optimizeDeps: { noDiscovery: true, include: [] },
-          // This transport fixture does not exercise file watching; native watchers
-          // can outlive Vite shutdown and abort macOS workers (nodejs/node#65100).
           server: { ...config.server, port: 0, watch: null },
         });
         const gateway = createControlUiDevGateway(upstreamUrl)!.gateway;
         vi.stubGlobal("OPENCLAW_UI_DEV_GATEWAY", gateway);
         const httpServer = server.httpServer!;
         const listening = once(httpServer, "listening");
-        // Vite's listen(0) probes and releases a port before binding it. Bind its
-        // native server directly so the kernel retains the fixture's allocation.
         httpServer.listen(0, "127.0.0.1");
         await listening;
         const uiOrigin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
         vi.stubGlobal("location", new URL(uiOrigin));
         const webSocketOptions = {
-          // Removal: use ws's `origin` option after Bun's built-in client honors it.
           headers: { Origin: uiOrigin },
         };
         expect(server.httpServer?.address()).toMatchObject({ address: "127.0.0.1" });
@@ -285,7 +279,6 @@ describe("configured UI development Gateway", () => {
         for (const error of events.filter(({ event }) => event.endsWith("-error"))) {
           expect(events.indexOf(error), JSON.stringify(events)).toBeGreaterThan(termination);
           expect(error.phase, JSON.stringify(events)).toBe("upstream-abort");
-          // Closing the transport can cancel queued client writes or destroy their stream.
           const expectedCodes =
             error.event === "client-write-error"
               ? ["EPIPE", "ECONNRESET", "ECANCELED", "ERR_STREAM_DESTROYED"]

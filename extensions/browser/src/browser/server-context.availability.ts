@@ -136,15 +136,10 @@ function assertManagedLaunchNotCoolingDown(profileName: string, profileState: Pr
   );
 }
 
-/** Effective launch mode of the profile's browser process, when known. */
 export async function resolveProfileHeadless(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
 ) {
-  // The extension relay owns no browser process to observe, and it never publishes a
-  // per-tab endpoint, so no launch-mode observation can exist for it. It attaches to the
-  // user's own Chrome, which config resolves as headed; reporting that keeps captures on
-  // the hidden-tab path instead of activating the tab and raising the user's window.
   if (profile.driver === "extension") {
     return profile.headless;
   }
@@ -160,7 +155,6 @@ export function createProfileAvailability({
 }: AvailabilityDeps): AvailabilityOps {
   const actor = getProfileLifecycle(runtime);
   const managed = isLocalManagedProfile(profile);
-  // External CDP browsers own their startup, so a first probe can land while they are starting.
   const attachOnlyCdp = profile.attachOnly && profile.driver === "openclaw";
   const redactedProfileCdpUrl = redactCdpUrl(profile.cdpUrl) ?? profile.cdpUrl;
   const capabilities = getBrowserProfileCapabilities(profile);
@@ -199,8 +193,6 @@ export function createProfileAvailability({
       return;
     }
     if (runtime.externalBrowserMode?.browserWebSocketUrl !== diagnostic.wsUrl) {
-      // Concurrent callers share the process observation; their cancellation
-      // must not retire work owned by the browser's lifecycle.
       const observation: NonNullable<ProfileRuntimeState["externalBrowserMode"]> = {
         browserWebSocketUrl: diagnostic.wsUrl,
         headless: inspectLocalChromeHeadlessMode({
@@ -220,9 +212,6 @@ export function createProfileAvailability({
     }
     await waitForProfileOperation(runtime.externalBrowserMode.headless, signal);
   };
-  // Extension profiles probe against the relay server, so it must be listening
-  // before any reachability check; starting it reconciles port/token drift and
-  // is cheap and idempotent.
   const ensureExtensionRelay = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
     if (capabilities.mode !== "local-extension") {
@@ -245,7 +234,6 @@ export function createProfileAvailability({
       return ready.ready && state().extensionRelays?.get(profile.name) === relay;
     }
     if (capabilities.usesChromeMcp) {
-      // Listing creates the session if needed and checks its command channel.
       assertChromeMcpCdpTransportAllowed(profile, getCdpReachabilityPolicy());
       const { listChromeMcpTabs } = await getChromeMcpModule();
       await listChromeMcpTabs(profile.name, profile, {
@@ -302,7 +290,6 @@ export function createProfileAvailability({
       if (!ready || state().extensionRelays?.get(profile.name) !== relay) {
         return false;
       }
-      // A shared relay exposes readiness; its tab count is the last explicit enumeration.
       pageProbe?.onResult(
         relay.ownership === "owned"
           ? relay.bridge.accessibleTabs().length
@@ -310,7 +297,6 @@ export function createProfileAvailability({
       );
       return true;
     }
-    // HTTP inventory is passive; reachability helpers may fall back to a CDP WebSocket.
     const tabs = await readCdpPages(timeoutMs, signal).catch(() => null);
     pageProbe?.onResult(tabs?.length ?? null);
     return tabs !== null;
@@ -418,8 +404,6 @@ export function createProfileAvailability({
     throw new BrowserProfileUnavailableError(formatChromeMcpAttachFailure(lastError));
   };
 
-  // On-demand activation needs a listener and policy blocks never lift, so those
-  // failures are final; anything else may be a browser that is still starting.
   const waitForAttachOnlyCdpReady = async (signal: AbortSignal): Promise<boolean> => {
     const deadlineMs = performance.now() + state().resolved.localCdpReadyTimeoutMs;
     while (performance.now() < deadlineMs) {
@@ -466,8 +450,6 @@ export function createProfileAvailability({
       if (signal.aborted) {
         throw err;
       }
-      // Missing-display rejection happens before a process launch. Do not let
-      // repeated headed requests block the explicit headless recovery path.
       if (
         !(
           err instanceof BrowserProfileUnavailableError &&
@@ -545,9 +527,6 @@ export function createProfileAvailability({
       if (attachOnlyCdp && (await waitForAttachOnlyCdpReady(signal))) {
         return;
       }
-      // Browser control service can restart while a loopback OpenClaw browser is still
-      // alive. Give that pre-existing browser one longer probe window before falling
-      // back to local executable resolution.
       if (!attachOnly && !remoteCdp && profile.cdpIsLoopback) {
         if (
           (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) &&
@@ -613,8 +592,6 @@ export function createProfileAvailability({
       return;
     }
 
-    // HTTP responds but WebSocket fails. For attachOnly/remote profiles, never perform
-    // local ownership/restart handling; just run attach retries and surface attach errors.
     if (attachOnly || remoteCdp) {
       if (opts.onEnsureAttachTarget) {
         noteBrowserPageAccess("startedOrOpened");
@@ -658,8 +635,6 @@ export function createProfileAvailability({
     }
     const warmupRetirement = prepareAddressWarmupForStart(state, runtime, options);
     if (capabilities.mode === "local-extension") {
-      // Gateway authentication needs a concurrent lease before it can send the
-      // hello this caller-owned, abortable readiness operation is waiting for.
       await withProfileOperationLease({
         state: state(),
         runtime,
@@ -707,8 +682,6 @@ export function createProfileAvailability({
               }
             },
           });
-        // Operations queued behind this wait keep their own clock: a short concurrent
-        // request can time out during a cold start and succeed on retry.
         if (managed || attachOnlyCdp) {
           const started = waitForBrowserStartup(start);
           await (warmupRetirement ? Promise.all([started, warmupRetirement]) : started);
@@ -720,8 +693,6 @@ export function createProfileAvailability({
         if (!isProfileRestartRequiredError(err)) {
           throw err;
         }
-        // A route may already hold an ordinary lease. Let its wrapper release
-        // and retry so a restart never waits on its own settlement lease.
         if (isWithinProfileOperationLease(runtime)) {
           throw err;
         }

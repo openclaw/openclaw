@@ -1,4 +1,3 @@
-// Synthetic Linux maintenance-owner proof; run only on an approved benchmark host.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -133,7 +132,6 @@ const results = [];
 try {
   for (let pass = 0; !values["prepare-only"] && pass < passes; pass++) {
     if (values.cold) {
-      // Evict only the explicitly named synthetic files; never drop host caches.
       execFileSync("python3", [
         "-c",
         "import os,sys\nfor p in sys.argv[1:]:\n f=os.open(p,os.O_RDONLY); os.posix_fadvise(f,0,0,os.POSIX_FADV_DONTNEED); os.close(f)",
@@ -217,7 +215,6 @@ try {
       cpuProfile = (await inspector.post("Profiler.stop")).profile;
       inspector.disconnect();
     }
-    // Drain observer delivery, without adding idle samples to the operation's loop histogram.
     await delay(0);
     observer.disconnect();
     if (heapProfile) {

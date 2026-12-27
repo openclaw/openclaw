@@ -1,5 +1,3 @@
-// Recording loopback GitHub fixture for transcript-broadcast-measure --github-volume-observe.
-// Source hooks label async request ancestry; no production diagnostics or real credentials.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";

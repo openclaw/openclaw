@@ -94,6 +94,8 @@ enum ChatContentBlockMetrics {
     }
     #endif
 
+    static let edgeShade: CGFloat = 14
+
     static func hiddenEdges(
         contentOffset: CGFloat,
         containerWidth: CGFloat,
@@ -116,38 +118,64 @@ extension View {
 
 @MainActor
 struct ChatContentBlockScroller<Content: View>: View {
-    let content: Content
-    @State private var fadesLeading = false
-    @State private var fadesTrailing = false
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
+    var shadesEdges = false
+    @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             self.content
                 .padding(.horizontal, ChatContentBlockMetrics.inset)
         }
-        .onScrollGeometryChange(for: [Bool].self) { geometry in
-            let edges = ChatContentBlockMetrics.hiddenEdges(
-                contentOffset: geometry.contentOffset.x + geometry.contentInsets.leading,
-                containerWidth: geometry.containerSize.width,
-                contentWidth: geometry.contentSize.width)
-            return [edges.leading, edges.trailing]
-        } action: { _, edges in
-            self.fadesLeading = edges[0]
-            self.fadesTrailing = edges[1]
-        }
-        .mask {
-            HStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: self.fadesLeading ? ChatContentBlockMetrics.fade : 0)
-                Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: self.fadesTrailing ? ChatContentBlockMetrics.fade : 0)
+        .modifier(ChatHorizontalOverflowFade(shadesEdges: self.shadesEdges))
+    }
+}
+
+struct ChatHorizontalOverflowFade: ViewModifier {
+    var shadesEdges = false
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var fadesLeading = false
+    @State private var fadesTrailing = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: [Bool].self) { geometry in
+                let edges = ChatContentBlockMetrics.hiddenEdges(
+                    contentOffset: geometry.contentOffset.x + geometry.contentInsets.leading,
+                    containerWidth: geometry.containerSize.width,
+                    contentWidth: geometry.contentSize.width)
+                return [edges.leading, edges.trailing]
+            } action: { _, edges in
+                self.fadesLeading = edges[0]
+                self.fadesTrailing = edges[1]
             }
-        }
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: self.fadesLeading ? ChatContentBlockMetrics.fade : 0)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: self.fadesTrailing ? ChatContentBlockMetrics.fade : 0)
+                }
+            }
+            .overlay {
+                if self.shadesEdges {
+                    HStack(spacing: 0) {
+                        self.shade(from: .leading, to: .trailing).opacity(self.fadesLeading ? 1 : 0)
+                        Spacer(minLength: 0)
+                        self.shade(from: .trailing, to: .leading).opacity(self.fadesTrailing ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private func shade(from edge: UnitPoint, to center: UnitPoint) -> some View {
+        LinearGradient(
+            colors: [.black.opacity(self.colorScheme == .dark ? 0.4 : 0.08), .clear],
+            startPoint: edge,
+            endPoint: center)
+            .frame(width: ChatContentBlockMetrics.edgeShade)
     }
 }
 

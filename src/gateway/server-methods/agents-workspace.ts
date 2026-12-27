@@ -1,6 +1,3 @@
-// Read-only agent workspace browsing for operator clients (mobile apps, UI).
-// Deliberately no write/delete/upload surface: mutations need their own
-// reviewed contract; see the allowlisted agents.files.* API for edits.
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import {
@@ -27,8 +24,6 @@ import {
   toWorkspaceBrowserEntry,
 } from "./workspace-fs.js";
 
-// Images bypass the text preview cap but stay far below the 25MB WS payload
-// limit even after base64 expansion (see payload-limits MAX_PAYLOAD_BYTES).
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_LIST_LIMIT = 250;
 const MAX_LIST_LIMIT = 500;
@@ -204,9 +199,6 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         size: read.stat.size,
         updatedAtMs: toUpdatedAtMs(read.stat.mtimeMs),
       };
-      // The extension only picks the byte cap; content decides what leaves the
-      // gateway. Magic-byte sniffing (no filename hints) keeps renamed binaries
-      // from riding the image path past the UTF-8 text gate.
       const mimeType = expectsImage ? await detectMime({ buffer: read.buffer }) : "text/plain";
       const content = expectsImage
         ? mimeType && SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)

@@ -108,7 +108,6 @@ suite.define(() => {
         "none",
       );
 
-      // A scroll must update the fade during the event, without waiting for another frame.
       expect(
         await viewport.evaluate((element) => {
           element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
@@ -139,7 +138,6 @@ suite.define(() => {
         title: `Boundary card ${index + 1}`,
         position: (index + 1) * 1000,
       }));
-      // Cross both directions between normal flow and the virtual spacer.
       for (const [revision, count] of [24, 25, 24].entries()) {
         const next = response(boundaryCards.slice(0, count));
         await gateway.setMethodResponse("workboard.boards.list", { boards: next.boards });

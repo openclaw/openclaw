@@ -154,7 +154,6 @@ it("keeps structurally equal Map keys and their values in every insertion order"
       [sameShape, second],
       [other, "other"],
     ] as const;
-    // The two object keys have identical JSON content but are distinct Map keys.
     const tiedPairs = [first, second].toSorted().map((value) => [shared, value]);
     const otherPair = [other, "other"];
     const canonical = shared === low ? [...tiedPairs, otherPair] : [otherPair, ...tiedPairs];

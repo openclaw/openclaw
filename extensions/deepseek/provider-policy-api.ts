@@ -2,8 +2,6 @@ import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-s
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-types";
 import { DEEPSEEK_MODEL_CATALOG } from "./models.js";
 
-// Onboarding wrote these prices with the 1M/384K limits into user config.
-// Refresh only exact snapshots; authored limits and prices remain overrides.
 const PREVIOUS_BUNDLED_COSTS: Record<string, ModelDefinitionConfig["cost"][]> = {
   "deepseek-v4-flash": [
     { input: 0.14, output: 0.28, cacheRead: 0.028, cacheWrite: 0 },
@@ -57,12 +55,6 @@ function isPreviousBundledMetadataSnapshot(raw: ModelDefinitionConfig): boolean 
   );
 }
 
-/**
- * Provider policy surface for DeepSeek.
- *
- * Hydrates missing `contextWindow`, `cost`, and `maxTokens` from the bundled
- * catalog for matching model ids. Explicit user overrides are preserved.
- */
 export function normalizeConfig(params: {
   provider: string;
   providerConfig: ModelProviderConfig;
@@ -83,8 +75,6 @@ export function normalizeConfig(params: {
     const hasPreviousBundledMetadata = isPreviousBundledMetadataSnapshot(model);
     const patched: Partial<ModelDefinitionConfig> = {};
 
-    // Refresh only whole snapshots written by prior releases. A partial match can
-    // be an intentional user cap, so per-field refresh would silently erase it.
     for (const key of ["contextWindow", "maxTokens"] as const) {
       if (
         (!isPositiveNumber(model[key]) ||

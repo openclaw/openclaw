@@ -27,7 +27,6 @@ export function mergeRetiredModelSettings(
 ): AgentModelEntryConfig | undefined;
 export function mergeRetiredModelSettings(params: RetiredModelSettings<unknown>): unknown;
 export function mergeRetiredModelSettings(params: RetiredModelSettings<unknown>): unknown {
-  // Local source policy outranks inherited successor settings; an authored local successor wins.
   return [
     params.retainSource
       ? modelSettingsWithoutAlias(params.inheritedSource)
@@ -40,7 +39,6 @@ export function mergeRetiredModelSettings(params: RetiredModelSettings<unknown>)
     .reduce<unknown>(mergeAgentModelEntryForConfig, undefined);
 }
 
-/** Read-only auth evaluation must see the settings the repair will preserve. */
 export function projectRetiredModelSuccessorConfig(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   agentId: string;
@@ -56,7 +54,6 @@ export function projectRetiredModelSuccessorConfig(params: {
   const retainSource = params.retirementScope === "route";
   let settings = models?.[successorModelRef];
   let matchedSource = false;
-  // Follow the writer's authored-key order: inherited copies precede local moves.
   for (const [modelRef, inherited] of Object.entries(inheritedModels ?? {})) {
     if (params.resolveModelRef(modelRef) !== sourceModelRef) {
       continue;

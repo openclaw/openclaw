@@ -1,4 +1,3 @@
-// Durable rolling transcript for the machine-wide OpenClaw conversation.
 import { randomUUID } from "node:crypto";
 import {
   createSqliteAuditRecordReader,
@@ -20,7 +19,6 @@ const SYSTEM_AGENT_TRANSCRIPT_MAX_ENTRIES = 1_000;
 
 type TranscriptOptions = { env?: NodeJS.ProcessEnv; assertCurrent?: () => void };
 
-/** Retain the turn's original store across inference, persistence, and publication. */
 export function createSystemAgentTranscriptStore(opts: TranscriptOptions = {}) {
   const options = {
     ...opts,
@@ -48,7 +46,6 @@ export function createSystemAgentTranscriptStore(opts: TranscriptOptions = {}) {
   };
 }
 
-/** Read the newest window in conversational order without exposing reset markers. */
 export async function readTranscriptTailAsync(
   limit: number,
   opts: TranscriptOptions & { afterLastReset?: boolean } = {},

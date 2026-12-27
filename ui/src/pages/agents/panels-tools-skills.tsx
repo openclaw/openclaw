@@ -1,4 +1,5 @@
 import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { ALL_SSH_MACHINES } from "../../../../src/shared/ssh-nodes.ts";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -6,6 +7,7 @@ import {
   SettingsSection,
   SettingsRow,
   SettingsSegmented,
+  SettingsToggleRow,
   SettingsLoadingSkeleton,
 } from "../../components/solid/settings-ui.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
@@ -88,8 +90,8 @@ export function AgentTools(
     return Array.isArray(tools.allow) && tools.allow.length > 0;
   };
   const hasConfig = () => params.canReadConfig && params.configForm !== null;
-  const canEdit = () =>
-    hasConfig() && params.canUpdateConfig && !hasAgentAllow() && !params.rawDraftPending;
+  const canWrite = () => hasConfig() && params.canUpdateConfig && !params.rawDraftPending;
+  const canEdit = () => canWrite() && !hasAgentAllow();
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
   const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
     agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
@@ -125,6 +127,77 @@ export function AgentTools(
   ) {
     const { alsoAllow, deny } = policy.change(ids, enabled);
     params.onOverridesChange(params.agentId, alsoAllow, deny);
+  }
+
+  function MachineAccess() {
+    const saved = () => config().ssh;
+    const own = () => agentTools().exec?.allowMachines;
+    const allowed = () => own() ?? globalTools().exec?.allowMachines ?? [];
+    const allowsAll = () => allowed().includes(ALL_SSH_MACHINES);
+    const names = createMemo(() =>
+      [...new Set([...Object.keys(saved() ?? {}), ...allowed()])].toSorted(),
+    );
+    const disabled = () => !canWrite() || params.configLoading || params.configSaving;
+    const hint = () => {
+      const inherited = own() === undefined;
+      if (allowsAll()) {
+        return t(inherited ? "agentTools.sshDefaultAll" : "agentTools.sshAllHint");
+      }
+      if (allowed().some((name) => Object.hasOwn(saved() ?? {}, name))) {
+        return t(inherited ? "agentTools.sshDefaultSelected" : "agentTools.sshSelectedHint");
+      }
+      return t(inherited ? "agentTools.sshDefaultNone" : "agentTools.sshNone");
+    };
+    return (
+      <SettingsSection title={t("agentTools.sshMachines")}>
+        <SettingsRow
+          setting="agent.tools.ssh"
+          title={t("agentTools.sshAccess")}
+          description={hint()}
+          stackedOnNarrow
+          control={
+            <SettingsSegmented
+              mode="buttons"
+              ariaLabel={t("agentTools.sshAccess")}
+              value={own() === undefined ? "default" : allowsAll() ? "all" : "selected"}
+              options={[
+                { value: "default", label: t("agentTools.sshDefault") },
+                { value: "all", label: t("agentTools.sshAll") },
+                { value: "selected", label: t("agentTools.sshSelected") },
+              ]}
+              disabled={disabled()}
+              onChange={(mode) =>
+                params.onMachinesChange(
+                  params.agentId,
+                  mode === "default" ? undefined : mode === "all" ? [ALL_SSH_MACHINES] : [],
+                )
+              }
+            />
+          }
+        />
+        <Show when={!allowsAll()}>
+          <For each={names()}>
+            {(name) => (
+              <SettingsToggleRow
+                setting={`agent.tools.ssh.${encodeURIComponent(name)}`}
+                title={<bdi translate="no">{name}</bdi>}
+                description={
+                  Object.hasOwn(saved() ?? {}, name) ? undefined : t("agentTools.sshRemoved")
+                }
+                checked={allowed().includes(name)}
+                disabled={disabled()}
+                onChange={(enabled) =>
+                  params.onMachinesChange(
+                    params.agentId,
+                    enabled ? [...allowed(), name] : allowed().filter((entry) => entry !== name),
+                  )
+                }
+              />
+            )}
+          </For>
+        </Show>
+      </SettingsSection>
+    );
   }
 
   function Configuration(props: {
@@ -288,7 +361,6 @@ export function AgentTools(
                   reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
-                    // Rows mount lazily when their group opens.
                     onSettled(() => {
                       for (const [details, summary] of toolDetails) {
                         if (details.id === anchorId && details.isConnected) {
@@ -307,7 +379,6 @@ export function AgentTools(
                 setToolGroups((current) => [...current, entry]);
                 return () => setToolGroups((current) => current.filter((item) => item !== entry));
               });
-              // Name order, so a row never moves when its toggle or the preview changes.
               const sortedTools = createMemo(() =>
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );
@@ -514,6 +585,9 @@ export function AgentTools(
             <Configuration catalog={params.readCatalog()} />
           </Loading>
         </Errored>
+      </Show>
+      <Show when={hasConfig()}>
+        <MachineAccess />
       </Show>
       <ToolRuntime
         preview={preview()}

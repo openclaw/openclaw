@@ -13,7 +13,6 @@ import {
 const GRACE_MS = 15 * 60_000;
 const NAMESPACE = /^sqlite-[a-f0-9]{24}$/u;
 
-/** Updater roots stay offline; copies outside this namespace are reclaimed only after a day idle. */
 export async function reclaimSqliteSnapshotInstallationInProcess(): Promise<SqliteSnapshotReclamation> {
   const root = resolvePrivateSqliteSnapshotStagingRoot();
   const result = { removed: 0, bytes: 0, skipped: 0 };
@@ -27,9 +26,6 @@ export async function reclaimSqliteSnapshotInstallationInProcess(): Promise<Sqli
     result.skipped += swept.skipped;
   };
   await sweep(root);
-  // Runs staged under another state directory (Doctor's private state copy, older
-  // releases) left copies in sibling namespaces or the shared parent. Nothing else
-  // reclaims them; lifetime tokens still fence every live owner and reader.
   const parent = path.dirname(root);
   try {
     const siblings: string[] = [];
@@ -54,7 +50,6 @@ async function reclaimSnapshotDirectory(
   own: string,
 ): Promise<SqliteSnapshotReclamation> {
   const stat = fs.lstatSync(root);
-  // Accept this installation's namespace, a sibling namespace, or their shared parent.
   const stranded =
     root === path.dirname(own) ||
     (path.dirname(root) === path.dirname(own) && NAMESPACE.test(path.basename(root)));
@@ -67,12 +62,9 @@ async function reclaimSnapshotDirectory(
     throw new Error("SQLite snapshot reclamation requires an install-scoped private root");
   }
   const result = { removed: 0, bytes: 0, skipped: 0 };
-  // Another installation may still be between allocation and first use, so
-  // copies outside our namespace must be idle for a full day.
   const cutoff = Date.now() - (root === own ? GRACE_MS : SQLITE_SNAPSHOT_LEGACY_AGE_MS);
   const entries = await fs.promises.opendir(root);
   for await (const entry of entries) {
-    // A fixed prefix budget would revisit retained entries forever and starve later copies.
     await setImmediate();
     if (!entry.isDirectory() || !entry.name.startsWith(SQLITE_SNAPSHOT_PREFIX)) {
       continue;
@@ -91,7 +83,6 @@ async function reclaimSnapshotDirectory(
         retirement.release();
       }
     } catch {
-      // Busy, young, missing-token and unknown layouts remain for the next pass or operator.
       result.skipped++;
     }
   }

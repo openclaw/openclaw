@@ -1,4 +1,3 @@
-// Covers CLI turn compaction lifecycle and external CLI resume-state cleanup.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -252,7 +251,6 @@ describe("runCliTurnCompactionLifecycle", () => {
     const scenario = await prepareScenario("no-compactable-entries", {
       provider: "test-provider",
       model: "test-model",
-      // Over the 1,000-token window: a failed compaction must fail the command.
       sessionEntry: { totalTokens: 1_200 },
       compact: async () => result,
       deps: {
@@ -273,7 +271,6 @@ describe("runCliTurnCompactionLifecycle", () => {
     await expect(run(false, "contradictory result", true)).rejects.toThrow(
       "CLI transcript compaction failed for test-provider/test-model: contradictory result",
     );
-    // Under the window, the same failure only skips maintenance.
     const soft = await prepareScenario("no-compactable-entries-soft", {
       provider: "test-provider",
       model: "test-model",
@@ -661,8 +658,6 @@ describe("runCliTurnCompactionLifecycle", () => {
     const { nativeCompact, calls, record, sessionEntry, sessionKey, sessionStore } = scenario;
     const result = await scenario.run();
 
-    // Codex owns automatic compaction; the ownership skip must not fall back to
-    // context-engine compaction (OAuth-only sessions have no direct API key).
     expect(nativeCompact).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
     expect(record).not.toHaveBeenCalled();

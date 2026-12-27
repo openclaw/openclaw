@@ -87,7 +87,6 @@ function resolveMatrixPreviewToolProgressEnabled(streaming: MatrixStreamingInput
     return false;
   }
   if (mode === "progress") {
-    // Progress drafts are quiet unless the operator opts into the tool log.
     return streaming?.progress?.toolProgress ?? streaming?.preview?.toolProgress ?? false;
   }
   return streaming?.preview?.toolProgress ?? true;
@@ -107,7 +106,6 @@ function formatSyncLifecycleError(state: MatrixSyncState, error?: unknown): Erro
 const DEFAULT_MEDIA_MAX_MB = 20;
 
 export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promise<void> {
-  // Fast-cancel callers should not pay the full Matrix startup/import cost.
   if (opts.abortSignal?.aborted) {
     return;
   }
@@ -330,14 +328,9 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       settleFatal(fatalErrorLocal);
       return;
     }
-    // Fatal sync failures are sticky for telemetry; later SDK state churn during
-    // cleanup or reconnect should not overwrite the first recorded error.
     if (fatalError) {
       return;
     }
-    // Operator-initiated shutdown can still emit transient sync states before
-    // the final STOPPED. Ignore that churn so intentional stops do not look
-    // like runtime failures.
     if (isStopping() && !isMatrixTerminalSyncState(state)) {
       return;
     }
@@ -549,8 +542,6 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     });
     disposeSyncIngress = await client.bindSyncIngress(ingress.admitSync);
 
-    // Register Matrix thread bindings before the client starts syncing so threaded
-    // commands during startup never observe Matrix as "unavailable".
     logVerboseMessage("matrix: starting client");
     await clientLease.start(monitorLifecycleSignal);
     if (monitorSetupClosed) {

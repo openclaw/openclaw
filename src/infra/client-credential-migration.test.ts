@@ -350,7 +350,6 @@ describe("local client credential extraction", () => {
         {
           using local = openMigrationCredentials(env);
           const stored = readClientCredentialReceipt(local.database)!;
-          // Older bootstraps persisted only a file binding, including after completion.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -365,7 +364,6 @@ describe("local client credential extraction", () => {
             phase: "complete",
             receipt: { source: { kind: "canonical", engine: "sqlite" } },
           });
-          // An unproven older receipt must still reject replacement before enrichment.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -397,8 +395,70 @@ describe("local client credential extraction", () => {
     },
   );
 
+  it.each([
+    { createdAtOffset: 0, repaired: true },
+    { createdAtOffset: 1, repaired: false },
+  ])(
+    "repairs a receipt an older restore bound to its staging path only for the same database (%j)",
+    async ({ createdAtOffset, repaired }) => {
+      const root = dirs.make("client-staged-restore-");
+      const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+      const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(17), 19);
+      runClientCredentialOperation(env, { kind: "identity.create", identity });
+      try {
+        openOpenClawStateDatabase({ env });
+        await closeOpenClawStateDatabaseAsync();
+        const createdAt = (() => {
+          using shared = openNodeSqliteDatabase(path.join(root, "state", "openclaw.sqlite"));
+          return Number(
+            shared.prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'").get()
+              ?.created_at,
+          );
+        })();
+        const stagedShared = path.join(
+          "/var/tmp/restore/payload",
+          root,
+          "state",
+          "openclaw.sqlite",
+        );
+        {
+          using local = openMigrationCredentials(env);
+          const stored = readClientCredentialReceipt(local.database)!;
+          stored.receipt.source!.identity = `${stagedShared}:${createdAt + createdAtOffset}`;
+          writeClientCredentialReceipt(local.database, stored.receipt, "complete");
+        }
+        const storedRow = () => {
+          using local = openMigrationCredentials(env);
+          return String(
+            local.database.prepare("SELECT source_store FROM client_credential_migration").get()
+              ?.source_store,
+          );
+        };
+        const read = () =>
+          runClientCredentialOperation(env, { kind: "identity.read", identity_key: "primary" });
+        expect(read).toThrow("invalid relative source identity");
+        const before = storedRow();
+
+        const repair = repairOpenClawStateDatabaseSchema({ env, versionMigrationOnly: true });
+
+        if (!repaired) {
+          expect(repair.warnings).toEqual([
+            expect.stringContaining("Local credentials do not match the shared database"),
+          ]);
+          expect(storedRow()).toBe(before);
+          return;
+        }
+        expect(read()).toEqual({ kind: "identity", identity });
+        expect(JSON.parse(storedRow()).source.identity).toBe(
+          `./state/openclaw.sqlite:${createdAt}`,
+        );
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    },
+  );
+
   it("migrates large credential stores without losing identities, tokens, or gateway scopes", async () => {
-    // Each table exceeds SQLite's 32766-parameter limit when copied in one INSERT.
     const rowCount = 7_000;
     await using f = await fixture(false, rowCount);
     const snapshots = [
@@ -579,7 +639,6 @@ it("checks the Swift receipt fixture against actual canonical migration output",
   const actual = readClientCredentialReceipt(target.database)!;
   expect(actual.receipt.source!.generation).toBe(f.maintenance.capture.generation);
   expect(actual.receipt.source!.generation).toMatch(/^[a-f0-9]{64}$/u);
-  // Physical backup bytes vary across SQLite builds; keep the logical source hash exact.
   actual.receipt.source!.generation = "0".repeat(64);
   actual.receipt.sharedFile = { path: "/fixture/state/openclaw.sqlite", dev: "1", ino: "2" };
   actual.receipt.source!.identity = "/fixture/state/openclaw.sqlite:123";
@@ -756,7 +815,6 @@ it("rebuilds large changed native sources without reimporting revoked JSON crede
 
 it("decrypts a pre-cutover public-session token with the exactly migrated identity", async () => {
   await using f = await fixture();
-  // Minted by the v1 codec with the fixture's RFC 8032 private seed before storage cutover.
   const token =
     "v1.BwcHBwcHBwcHBwcHwqVwqlDFAwNPJ4TDoOKwRBzmmVH2zD4hlWSM9INXdYUuW35wvupzTDJq6OCFmLkD2varXqKRCJOHZq6zmCs_5a138mgvyTNU00swEQPLnTdZ5VEr2n-115k4EmS30yAm0EtylQ6rpbzjqNtSCCySwtnlYtDQrzcc-uV3cucEmEgsYpLSIf4qFVHiP0Ohc6JxVSv1xofWUQBR29jEQWdv9PyiJix1YE7n4vNCcEZA";
   f.migrate();

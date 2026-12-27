@@ -1,21 +1,31 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { mayConfigureLocalGateway } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -24,9 +34,19 @@ import {
 } from "../infra/update-managed-service-handoff-lease.js";
 import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-legacy-store.js";
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
+import { inspectUpdateRepairDriverAdmission } from "../infra/update-repair-driver-admission.js";
+import { recordedUpdateRunDrivers, updateRunLastActivity } from "../infra/update-run-activity.js";
+import { getUpdateRun } from "../infra/update-run-reader.js";
+import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
+import { finishUpdateRun } from "../infra/update-run-write.js";
+import { loadNodeHostConfig } from "../node-host/config.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { resolvePrefix } from "./store.js";
+import { defaultRuntime } from "../runtime.js";
+import { VERSION } from "../version.js";
+import { usesProfileLauncher } from "./attach-launcher.js";
+import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -41,7 +61,6 @@ async function resolveUpdateGitCommonDir(root: string) {
   return git?.code === 0 ? git.stdout.trim() : undefined;
 }
 
-/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
 export async function detectUpdateInstall(
   runningRoot: string,
 ): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
@@ -62,7 +81,6 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
   }
 }
 
-/** Git releases are linked worktrees; their common directory, not their root, is stable. */
 export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -72,13 +90,7 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return path.resolve(resolvePrefix(env));
-  });
-  // Package releases and their original forwarding installation share the launcher's slot.
+  const prefix = await realpathOrResolve(resolvePrefix(env));
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -87,53 +99,122 @@ export async function resolveUpdateInstallationIdentity(
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
-/** Refuse before creating a run or changing the one launcher slot shared by the state directory. */
 export async function updateInstallationMismatch(
   checkout: CheckoutIdentity,
   installedRoot: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
   const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
-  const matches =
-    "gitCommonDir" in checkout && "gitCommonDir" in installed
-      ? checkout.gitCommonDir === installed.gitCommonDir
-      : "packageRoot" in checkout &&
-        "packageRoot" in installed &&
-        checkout.packageRoot === installed.packageRoot;
-  if (matches) {
+  if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
-  const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry, "update"]
+  const command = [process.execPath, entry]
     .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
     .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
-/** A node-only package stays with its installer; no Gateway can activate a release trial. */
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  const gateway = resolveGatewayService();
-  if (
-    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) !== false
-  ) {
+  const ig = ignoreNonCleanupCommandError;
+  if ((await resolveGatewayService().hasInstalledDefinition?.({ env }).catch(ig)) !== false) {
     return false;
   }
-  if (
-    (await resolveNodeService()
-      .hasInstalledDefinition?.({ env })
-      .catch(ignoreNonCleanupCommandError)) !== true
-  ) {
-    return false;
-  }
+  const savedNode = await loadNodeHostConfig(env)
+    .then((c) => Boolean(c?.gateway))
+    .catch(ig);
   return (
+    ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
+      (savedNode === true && !(await mayConfigureLocalGateway(env)))) &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
-      .catch(ignoreNonCleanupCommandError)) === true
+      .catch(ig)) === true
   );
+}
+
+export async function readNodeOnlyPendingTrial(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+  receipt?: Trial | null,
+): Promise<Trial | undefined> {
+  const prefix = resolvePrefix(env);
+  const trial = receipt === undefined ? await readTrial(prefix) : receipt;
+  if (
+    trial?.v !== 2 ||
+    trial.phase !== "pending" ||
+    trial.attempts !== 0 ||
+    readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))
+  ) {
+    return undefined;
+  }
+  const [previous, current] = await Promise.all(
+    [path.resolve(prefix, trial.previous), root].map((entry) =>
+      fs.realpath(entry).catch(ignoreMissingPath),
+    ),
+  );
+  return previous && previous === current && (await isNodeOnlyUpdateInstallation(env))
+    ? trial
+    : undefined;
+}
+
+export function admitNodeOnlyTrialRetirement(
+  trial: Trial | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Trial | undefined {
+  const run = trial && getUpdateRun(trial.runId, { env });
+  if (run?.status !== "running") {
+    return trial;
+  }
+  const admission = inspectUpdateRepairDriverAdmission([run], undefined);
+  if (admission.kind !== "conflict") {
+    return trial;
+  }
+  const retryAt = new Date(updateRunLastActivity(run) + ABANDONED_UPDATE_RUN_MS).toISOString();
+  throw new UpdatePreMutationError(
+    "update-running",
+    recordedUpdateRunDrivers(run).length
+      ? admission.message
+      : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatCliCommand("openclaw update", env)} again after ${retryAt}.`,
+  );
+}
+
+export async function retireNodeOnlyPendingTrial(
+  trial: Trial,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const prefix = resolvePrefix(env);
+  try {
+    const lock = await acquireUpdateLock({ runId: randomUUID(), deadlineMs: 10_000 }, prefix);
+    if (!lock.acquired) {
+      throw new Error(`update ${lock.lock.runId} is running`);
+    }
+    try {
+      if (
+        !isDeepStrictEqual(await readTrial(prefix), trial) ||
+        readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))
+      ) {
+        defaultRuntime.error(
+          "OpenClaw was updated. Another Gateway update now owns this installation and was left in place.",
+        );
+        return;
+      }
+      if (getUpdateRun(trial.runId, { env })?.status === "running") {
+        finishUpdateRun(trial.runId, { status: "failed", reason: "interrupted" }, { env });
+      }
+      await removeTrial(prefix);
+    } finally {
+      await lock.release();
+    }
+  } catch (error) {
+    defaultRuntime.error(
+      `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatCliCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatCliCommand("openclaw update status", env)} before starting a Gateway.`,
+    );
+  }
 }
 
 async function sameUpdateStateDirectory(left: string, right: string): Promise<boolean> {
@@ -142,7 +223,6 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
   if (a === b) {
     return true;
   }
-  // Bind mounts can expose the same slot under different canonical names.
   const stat = (dir: string) => fs.stat(dir, { bigint: true }).catch(ignoreMissingPath);
   const [first, second] = await Promise.all([stat(a), stat(b)]);
   return Boolean(
@@ -175,10 +255,8 @@ export async function checkUpdateInstallationSlot(
     try {
       observed = store.read(key);
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        continue;
-      }
-      throw error;
+      ignoreMissingPath(error); // A missing lease database holds no lease.
+      continue;
     }
     if (observed.kind === "absent") {
       continue;
@@ -193,15 +271,16 @@ export async function checkUpdateInstallationSlot(
       );
     }
   }
+  await inspectInstallationOwner(root, env);
+}
+
+async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
+  const prefix = resolvePrefix(env);
   const target = await fs
-    .realpath(path.join(resolvePrefix(env), "openclaw"))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+    .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
+    .catch(ignoreMissingPath);
   const installedRoots: string[] = [];
+  let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
     installedRoots.push(target);
   } else {
@@ -209,7 +288,6 @@ export async function checkUpdateInstallationSlot(
       .readCommand(env, { requireEffective: true })
       .catch(ignoreNonCleanupCommandError);
     const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
-    // A unit serving another state directory does not own this update's installation slot.
     const serviceEnv = mergeGatewayServiceEnv(env, command);
     if (
       layout?.packageRootReal &&
@@ -217,7 +295,9 @@ export async function checkUpdateInstallationSlot(
     ) {
       installedRoots.push(layout.packageRootReal);
     }
-    const owner = await readActiveGatewayLockIdentity({
+  }
+  if (!target || forPin) {
+    owner = await readActiveGatewayLockIdentity({
       env,
       requireInspection: true,
       timeoutMs: 10_000,
@@ -238,8 +318,9 @@ export async function checkUpdateInstallationSlot(
       }
     }
   }
-  if (installedRoots.length === 0) {
-    return;
+  const servingRoot = installedRoots.at(-1);
+  if (!servingRoot) {
+    return undefined;
   }
   const checkout = await resolveUpdateInstallationIdentity(root, env);
   for (const installedRoot of installedRoots) {
@@ -248,47 +329,77 @@ export async function checkUpdateInstallationSlot(
       throw new Error(mismatch);
     }
   }
+  return { root: servingRoot, owner };
 }
 
-/** Explicit local package adoption is not installation identity and never admits an RPC caller. */
-export async function resolveInstalledPackageFrontend(root: string) {
+export function gitPinDowngradeRisk(
+  current: string | null | undefined,
+  target: string | null | undefined,
+) {
+  const order = current && target ? compareSemverStrings(current, target) : null;
+  return order === null ? null : order > 0;
+}
+
+export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEnv = process.env) {
+  const installation = await inspectInstallationOwner(root, env, true);
+  if (!installation) {
+    return undefined;
+  }
+  const { owner } = installation;
+  if (!owner) {
+    return { root: installation.root, version: await readServingBuildVersion(installation.root) };
+  }
+  if (owner.pid === process.pid) {
+    return { root: installation.root, version: VERSION };
+  }
+  const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
+  const hello = await confirmGatewayReachable({
+    port: owner.port,
+    env,
+    allowHttpVerification: false,
+  }).catch(ignoreNonCleanupCommandError);
+  return { root: installation.root, version: hello?.gatewayVersion ?? null };
+}
+
+export async function resolveInstalledPackageFrontend(
+  root: string,
+  opts: { serviceRoot?: string; tag?: string; channel?: string; sha?: string } = {},
+  action?: "start" | "restart",
+) {
   const prefix = resolvePrefix();
-  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
-  if (!selected) {
-    return undefined;
-  }
-  if (!(await fs.stat(root)).isDirectory()) {
-    return undefined;
-  }
-  const [frontend, resident] = await Promise.all([
-    resolveUpdateInstallationIdentity(root),
-    resolveUpdateInstallationIdentity(selected),
-  ]);
+  const active = readPackageReleaseSlotSync(path.join(prefix, "openclaw"));
+  const installed = active && (await fs.stat(root));
   if (
-    !("packageRoot" in frontend) ||
-    !("packageRoot" in resident) ||
-    frontend.packageRoot === resident.packageRoot ||
-    !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
-    (await resolveUpdateInstallKind(root)) !== "package"
+    !active ||
+    !installed?.isDirectory() ||
+    (opts.serviceRoot && (await realpathOrResolve(opts.serviceRoot)) !== active.releaseRoot) ||
+    (await resolveUpdateInstallKind(root)) !== "package" ||
+    (await resolveUpdateGitCommonDir(active.releaseRoot)) ||
+    isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), { packageRoot: active.slot })
   ) {
     return undefined;
   }
   const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
-  if (manager !== "npm" && manager !== "bun") {
+  const scoped = await usesProfileLauncher(path.join(prefix, "openclaw-launcher.mjs"));
+  const followSelection =
+    scoped &&
+    (manager === "pnpm" || installed.birthtimeMs <= (await fs.lstat(active.slot)).ctimeMs);
+  if (!manager || (manager === "pnpm" && !scoped) || (action && followSelection)) {
     return undefined;
   }
-  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
-    readPackageVersion(root),
-    readPackageVersion(selected),
+  const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
+    readInstalledPackageTarget(root),
+    readPackageVersion(active.releaseRoot),
     readBuiltGatewayBuildId(root),
-    readBuiltGatewayBuildId(selected),
+    readBuiltGatewayBuildId(active.releaseRoot),
   ]);
-  return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
-    : undefined;
+  if (!target || !selectedVersion) {
+    return undefined;
+  }
+  const order = compareSemverStrings(target.version, selectedVersion);
+  const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
+  const automatic = !followSelection && !opts.tag && !opts.channel && !opts.sha;
+  const newer = order === 1 || (order === 0 && !sameBuild && !action);
+  const installedTarget = automatic && newer ? `file:${path.resolve(root)}` : undefined;
+  return { root, ...target, active, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

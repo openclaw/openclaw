@@ -39,7 +39,6 @@ export function createSessionCapabilityFixture(
     captureReconcile: (): ReturnType<SessionCapability["captureReconcile"]> =>
       overrides.reconcile ?? (() => false),
     subscribe: () => () => undefined,
-    // Synthetic capabilities have no supplemental roster unless the test supplies one.
     observeRow: (): SessionRowObservation => ({
       row: null,
       sessionId: null,
@@ -53,6 +52,7 @@ export function createSessionCapabilityFixture(
     deletionState: () => undefined,
     acknowledgeHiddenRuns: async () => [],
     think: () => undefined,
+    isModelPatchPending: () => false,
     settingsPreview: () => undefined,
     archiveVisibility: archiveState.visibility,
     beginArchive: archiveState.beginPending,

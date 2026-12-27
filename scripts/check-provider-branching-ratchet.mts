@@ -4,10 +4,6 @@ import path from "node:path";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { loadRatchetSources, runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
 
-// Request and history shaping must follow declared capability (model compat, catalog rows,
-// transcript policy), never a guess from a provider id, model id, API name or URL. This is a
-// tripwire on spelling, not a parser: each comparison, predicate or probe below counts once per
-// occurrence, and the per-file allowlist may only shrink.
 const BASELINE_PATH = "config/provider-branching-allowlist.txt";
 const BASELINE_HEADER = [
   "# Provider, model, API and URL branches on the request/history path, per file.",
@@ -15,7 +11,6 @@ const BASELINE_HEADER = [
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");
-// `glob` magic: without it, `**/` needs at least one directory and top-level files escape.
 const PATHSPECS = [
   "src/agents/**/*.ts",
   "src/plugins/provider-replay*.ts",
@@ -34,8 +29,6 @@ const EXCLUDE = [
   "**/test-harness/**",
   "**/test-helpers/**",
   "**/*.generated.ts",
-  // Provider identity is these owners' subject, not request shaping: CLI backend adapters,
-  // per-provider credentials and model selection.
   "src/agents/cli-output*",
   "src/agents/cli-runner*",
   "src/agents/cli-runner/**",
@@ -52,35 +45,28 @@ const VENDOR_NAMES =
 const IDENTITY = String.raw`(?:\w*[pP]rovider(?:Id)?|\w*[mM]odelId|\w*[mM]odelApi|\bapi|model\.id|endpointClass|hostname)`;
 const NOT_DECLARATION = String.raw`(?<!function\s{1,4})`;
 const PATTERNS = [
-  // An identity field compared with a literal.
   new RegExp(String.raw`${IDENTITY}\s*[!=]==?\s*["'\x60]`, "gu"),
-  // A named provider, model or URL predicate, called (declarations do not count).
   new RegExp(
     String.raw`${NOT_DECLARATION}\b(?:is|uses|supports|needs|requires|should|has)\w*?(?:${VENDOR_NAMES})\w*\s*\(`,
     "gu",
   ),
-  // URL and model-size guesses read as flags or named without a vendor word.
   new RegExp(
     String.raw`${NOT_DECLARATION}\b(?:usesExplicitProxyLikeEndpoint\b(?!\s*\()|isLocalModelLeanEnabled\b|isSmallModel\b)`,
     "gu",
   ),
   new RegExp(String.raw`\bcase\s+["'][\w./-]*(?:${VENDORS})[\w./-]*["']`, "gu"),
-  // Substring probes of model ids, provider ids and hosts.
   new RegExp(
     String.raw`\.(?:startsWith|endsWith|includes)\(\s*["'\x60][^"'\x60\n]*(?:${VENDORS}|localhost|127\.0\.0\.1)`,
     "giu",
   ),
   new RegExp(String.raw`/\^?[^/\n]*(?:${VENDORS})[^/\n]*/[a-z]*\.test\(`, "giu"),
-  // Declared v2 applicability is data. Other identity membership still counts.
   new RegExp(
     String.raw`(?:\.has|(?<!\.appliesTo\??\.providers\??)\.includes)\(\s*[\w.?]*${IDENTITY}\s*\)`,
     "gu",
   ),
 ];
-// Type checks and imports name no branch.
 const IGNORED = [/\btypeof\s+[\w$.?]+\s*[!=]==?\s*["'`]\w+["'`]/gu, /^import\s[^;]*;/gmu];
 
-/** Counts provider, model, API and URL branches in one source file. */
 export function countProviderBranches(source: string) {
   const text = IGNORED.reduce((rest, pattern) => rest.replace(pattern, " "), source);
   return PATTERNS.reduce((sum, pattern) => sum + (text.match(pattern)?.length ?? 0), 0);

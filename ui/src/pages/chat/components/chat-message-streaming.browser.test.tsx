@@ -356,7 +356,6 @@ describe("streaming Markdown DOM", () => {
       vi.useFakeTimers();
       try {
         draw(initial);
-        // Native refs deliver mutations before the queued enhancement scan.
         await new Promise<void>(queueMicrotask);
         const wrapper = container.querySelector<HTMLElement>(".code-block-wrapper")!;
         const copy = wrapper.querySelector<HTMLButtonElement>(".code-block-copy")!;
@@ -642,7 +641,6 @@ describe("streaming Markdown DOM", () => {
       );
     drawDiagram("First", "Growing");
     const block = container.querySelector(".markdown-mermaid")!;
-    // mountMermaidBlocks hands all children to the diagram renderer.
     const diagram = document.createElement("span");
     diagram.textContent = "Enhanced diagram";
     block.replaceChildren(diagram);

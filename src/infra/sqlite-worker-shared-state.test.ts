@@ -288,7 +288,6 @@ describe("canonical shared-state worker admission", () => {
       const captured = captureOpenClawStateWorkerContext(databaseOptions(seeded));
       await inspectProvenance(captured);
       const before = statSync(databasePath, { bigint: true });
-      // macOS can change birth time without reallocating the inode.
       execFileSync("/usr/bin/SetFile", ["-d", "01/02/2000 03:04:05", databasePath]);
       const after = statSync(databasePath, { bigint: true });
       expect([after.dev, after.ino]).toEqual([before.dev, before.ino]);
@@ -405,13 +404,11 @@ describe("canonical shared-state worker admission", () => {
             captureOpenClawStateWorkerContext({ path: aliasPath, env: seeded.environment }),
           );
           if (healthyActor) {
-            // C opens the actor before A receives its secondary client.
             expect(await inspectProvenance(survivingAlias)).toEqual([]);
           }
         }
         const relocate = () => {
           const relocatedRoot = dirs.make("openclaw-worker-relocated-");
-          // Relocation keeps the real inode while ending the old path's admission.
           renameSync(path.dirname(originalPath), path.join(relocatedRoot, "state"));
           const relocated = relocatedMaintenance.run(() =>
             captureOpenClawStateWorkerContext({
@@ -434,7 +431,6 @@ describe("canonical shared-state worker admission", () => {
             expect(await scope.execute(readProvenance)).toEqual([]);
             if (ownership === "active callback") {
               const relocated = relocate();
-              // The old callback cannot await its own retirement through a new caller.
               await expect(write(relocated)).rejects.toMatchObject({
                 code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
               });
@@ -443,7 +439,6 @@ describe("canonical shared-state worker admission", () => {
             }
             if (ownership === "active secondary alias") {
               const relocated = relocate();
-              // B shares A's scope but must not wait for this callback to close its stale client.
               await write(relocated);
               return relocated;
             }
@@ -493,14 +488,12 @@ describe("canonical shared-state worker admission", () => {
           expect(original.admission.assertCurrent).toThrow(/read admission changed/);
         }
         if (!healthyActor) {
-          // Relocation ends the old actor; reopen explicitly after its callbacks settle.
           await closeOpenClawStateDatabaseAsync();
           const current = relocatedMaintenance.run(() =>
             captureOpenClawStateWorkerContext(databaseOptions(relocated)),
           );
           await write(current);
         }
-        // Checkpoint the actor's opening path before inspecting its hardlink through B.
         await closeOpenClawStateDatabaseAsync();
         const database = openOpenClawStateDatabase(databaseOptions(relocated));
         expect(

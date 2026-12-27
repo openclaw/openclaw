@@ -141,7 +141,6 @@ it("preserves exact compressed payloads in label and header repair snapshots", (
         CASE WHEN seq = 2 THEN '{"type":"metadata"}' ELSE NULL END,
         NULL, event_utf8_bytes, navigation_json FROM transcript_events;
   `);
-  // Even exceptional inline rows belong to the archive, not Doctor's hot repairs.
   expect(reader.sessionIds()).toEqual(["compressed"]);
   const errors: string[] = [];
   expect(reader.headerlessSessionIds((id) => errors.push(id))).toEqual(["compressed"]);
@@ -172,7 +171,6 @@ it("closes a rejected header snapshot before the next database operation", () =>
     createdAt: [],
     snapshot: { count: 0 },
   });
-  // A live native cursor would keep this schema write locked.
   expect(() => database.exec("DROP TABLE transcript_events")).not.toThrow();
 });
 
@@ -181,8 +179,6 @@ it.each([
   { stage: "nested label snapshot", header: false, failingSeq: 1 },
   { stage: "header snapshot", header: true, failingSeq: 1 },
 ])("isolates a $stage step failure from the next session", ({ header, failingSeq }) => {
-  // json() fails during native stepping. The primary key lets the first row
-  // reach detection before a later row fails in the complete snapshot.
   tables("source_rows", ", PRIMARY KEY (session_id, seq)");
   database.exec(`
         CREATE VIEW transcript_events AS

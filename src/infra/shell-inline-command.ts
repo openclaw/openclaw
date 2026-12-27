@@ -1,8 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 
-// Shell inline-command parsing recognizes POSIX, cmd, and PowerShell command
-// flags so approval surfaces can distinguish wrapper argv from executed text.
 export const POSIX_INLINE_COMMAND_FLAGS = new Set([
   "-lc",
   "-c",
@@ -91,8 +89,6 @@ const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
 
-// Bash recognizes these words with one or two dashes, but only before its
-// first short option. In particular, a later -rcfile is a short-option cluster.
 const BASH_LONG_OPTIONS = new Set([
   "debug",
   "debugger",
@@ -114,13 +110,10 @@ const BASH_LONG_OPTIONS = new Set([
   "wordexp",
 ]);
 
-/** Preserve Bash's leading long-option phase when walking shell argv. */
-export function createPosixShellOptionNormalizer(
-  argv: readonly string[],
-): (token: string, index: number) => string {
+export function createShellOptionScanner(argv: readonly string[], posix = true) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
+  let shOptionLetters = false;
   let prefixEnd = 1;
-  // `sh` may be Bash; other sh implementations reject these long words.
   if (shell === "bash" || shell === "sh") {
     while (prefixEnd < argv.length) {
       const token = argv[prefixEnd] ?? "";
@@ -135,30 +128,54 @@ export function createPosixShellOptionNormalizer(
       prefixEnd += name === "init-file" || name === "rcfile" ? 2 : 1;
     }
   }
-  return (token, index) =>
-    index < prefixEnd && token.startsWith("-") && !token.startsWith("--") ? `-${token}` : token;
+  return (index: number, raw = argv[index] ?? "") => {
+    if (!posix) {
+      return { token: raw, terminator: raw === "--" };
+    }
+    const token =
+      index < prefixEnd && raw.startsWith("-") && !raw.startsWith("--") ? `-${raw}` : raw;
+    const terminator =
+      token === "--" ||
+      token === "-" ||
+      (token === "+" && (shell === "zsh" || shell === "ksh" || shell === "mksh")) ||
+      (shell === "zsh" &&
+        (/^[+-][^-o]*-$/u.test(token) || (!shOptionLetters && /^[+-][^-o]*b/u.test(token))));
+    let enabledOption: string | undefined;
+    if (shell === "zsh" && !terminator) {
+      const named = /^(?:[+-]-|[+-][^-o]*o)(.*)$/u.exec(token);
+      if (named) {
+        const name = (named[1] || argv[index + 1] || "").toLowerCase().replaceAll(/[_-]/gu, "");
+        const negated = name.startsWith("no");
+        const option = negated ? name.slice(2) : name;
+        const enabled = token.startsWith("-") !== negated;
+        enabledOption = enabled ? option : undefined;
+        if (option === "shoptionletters") {
+          shOptionLetters = enabled;
+        }
+      }
+    }
+    return { token, terminator, enabledOption };
+  };
 }
 
-// zsh, ksh, mksh, and yash bind a -o/+o option name to the rest of the option word
-// (-obadpattern); only a trailing bare o (-o, -xo) reads the next argv token.
 const POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES = new Set(["ksh", "mksh", "yash", "zsh"]);
+const POSIX_SHELLS_WITH_PLUS_COMMAND = new Set(["bash", "dash", "sh", "zsh"]);
 
-function countSeparateValueOptionChars(token: string, shell: string): number {
+function countSeparateValueOptionChars(
+  token: string,
+  shell: string,
+  visit?: (flag: string, offset: number, attached?: string) => void,
+): number {
   const attachedValues = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell);
   let count = 0;
   for (let index = 1; index < token.length; index += 1) {
-    const char = token[index];
-    if (char === "o") {
-      if (attachedValues) {
-        // The remainder of the word is the option name; no further letters are flags.
-        return index === token.length - 1 ? count + 1 : count;
-      }
-      count += 1;
-      continue;
+    const char = token.charAt(index);
+    if (char === "o" && attachedValues && index + 1 < token.length) {
+      visit?.(char, count, token.slice(index + 1));
+      break;
     }
-    // zsh -O/+O toggle CORRECT_ALL and take no value; bash -O/+O read a shopt name.
-    // ksh, mksh, and yash reject -O before running a script, so it never reads a value.
-    if (char === "O" && !attachedValues) {
+    visit?.(char, count);
+    if (char === "o" || (char === "O" && !attachedValues)) {
       count += 1;
     }
   }
@@ -169,12 +186,11 @@ function parseCombinedCommandFlag(
   token: string,
   shell: string,
 ): { attachedCommand: string | null; separateValueCount: number } | null {
-  if (token.length < 2 || token[0] !== "-" || token[1] === "-") {
+  const plusCommand = token[0] === "+" && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
+  if (token.length < 2 || (token[0] !== "-" && !plusCommand) || token[1] === "-") {
     return null;
   }
   const optionChars = token.slice(1);
-  // For shells with attached option names, everything after an o is the name (-oxtrace),
-  // not further flags, so a c inside it is not the command flag.
   const attachedNameIndex = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
     ? optionChars.indexOf("o")
     : -1;
@@ -207,11 +223,6 @@ function combinedSeparateValueOptionCount(token: string, shell: string): number 
   return countSeparateValueOptionChars(token, shell);
 }
 
-function isPosixShortOption(token: string, option: string): boolean {
-  return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
-}
-
-/** Return how many argv tokens a POSIX shell option consumes while scanning. */
 export function advancePosixInlineOptionScan(token: string, shell: string): number {
   const combinedValueCount = combinedSeparateValueOptionCount(token, shell);
   if (combinedValueCount > 0) {
@@ -227,7 +238,6 @@ function isPowerShellOptionToken(token: string): boolean {
   return token.startsWith("-") || /^\/[A-Za-z][A-Za-z0-9]*$/.test(token);
 }
 
-/** Find the inline command payload for a shell wrapper argv. */
 export function resolveInlineCommandMatch(
   argv: readonly string[],
   flags: ReadonlySet<string>,
@@ -240,14 +250,11 @@ export function resolveInlineCommandMatch(
   } = {},
 ): { command: string | null; valueTokenIndex: number | null } {
   const shell = normalizeExecutableToken(argv[0] ?? "");
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv, options.allowCombinedC === true);
+  const scanAfterC = options.allowCombinedC && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
   for (let i = 1; i < argv.length;) {
-    const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
-    const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
-    if (
-      options.allowCombinedC &&
-      (!token || token === "-" || token === "+" || (shell === "zsh" && token === "+-"))
-    ) {
+    const { token, terminator } = scan(i, options.allowCombinedC ? argv[i] : argv[i]?.trim());
+    if (options.allowCombinedC && (!token || (token === "+" && !scanAfterC))) {
       break;
     }
     if (!token) {
@@ -255,9 +262,6 @@ export function resolveInlineCommandMatch(
       continue;
     }
     const lower = normalizeLowercaseStringOrEmpty(token);
-    if (lower === "--") {
-      break;
-    }
     const comparableToken = options.allowCombinedC ? token : lower;
     const exact = flags.has(comparableToken);
     const combined =
@@ -266,7 +270,19 @@ export function resolveInlineCommandMatch(
       if (combined && combined.attachedCommand !== null) {
         return { command: combined.attachedCommand.trim() || null, valueTokenIndex: i };
       }
-      const commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
+      let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
+      if (scanAfterC) {
+        while (commandIndex < argv.length) {
+          const next = scan(commandIndex);
+          if (!next.token.startsWith("-") && !next.token.startsWith("+")) {
+            break;
+          }
+          commandIndex += advancePosixInlineOptionScan(next.token, shell);
+          if (next.terminator) {
+            break;
+          }
+        }
+      }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
       const command =
         exact && options.restValueFlags?.has(comparableToken)
@@ -278,8 +294,7 @@ export function resolveInlineCommandMatch(
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
     }
-    // zsh -b/+b ends options after this word; an attached -o name is not flags.
-    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+    if (terminator) {
       break;
     }
     if (options.valueOptions?.has(lower)) {
@@ -299,7 +314,6 @@ export function resolveInlineCommandMatch(
   return { command: null, valueTokenIndex: null };
 }
 
-/** Return true when an inline shell payload directly dispatches positional args. */
 export function isDirectShellPositionalCarrierCommand(command: string): boolean {
   const trimmed = command.trim();
   const shellWhitespace = String.raw`[^\S\r\n]+`;
@@ -311,7 +325,6 @@ export function isDirectShellPositionalCarrierCommand(command: string): boolean 
   ).test(trimmed);
 }
 
-/** Find the PowerShell inline command payload and value token index. */
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {
   command: string | null;
   valueTokenIndex: number | null;
@@ -324,14 +337,11 @@ export function resolvePowerShellInlineCommandMatch(argv: string[]): {
   });
 }
 
-/** Detect default PowerShell profiles or OS login startup before a command. */
 export function hasPowerShellProfileStartupBeforeInlineCommand(
   argv: string[],
   valueTokenIndex: number | null = resolvePowerShellInlineCommandMatch(argv).valueTokenIndex,
 ): boolean {
   let profilesDisabled = false;
-  // Positional scripts and bare sessions have no reviewable inline payload;
-  // never bind mutable script contents or future stdin to a command approval.
   const commandFlagIndex = valueTokenIndex === null ? argv.length : valueTokenIndex - 1;
   for (let index = 1; index < commandFlagIndex;) {
     const rawToken = argv[index] ?? "";
@@ -354,65 +364,119 @@ export function hasPowerShellProfileStartupBeforeInlineCommand(
     index += POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(token) ? 2 : 1;
   }
 
-  // A switch-only PowerShell invocation remains an interactive stdin reader.
   return valueTokenIndex === null || !profilesDisabled;
 }
 
-/** Return true when a PowerShell flag consumes the rest of argv as command text. */
 export function isPowerShellInlineRestCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_REST_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
-/** Return true when a PowerShell flag treats the next token as script file text. */
 export function isPowerShellInlineFileCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_FILE_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
-/** Return true when a PowerShell flag executes an opaque encoded command. */
 export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
+}
+
+export function resolvePosixShellOptions(
+  argv: readonly string[],
+  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+) {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const scan = createShellOptionScanner(argv);
+  let autoExport = initial?.autoExport ?? false;
+  let errexit = initial?.errexit ?? false;
+  let nounset = initial?.nounset ?? false;
+  const apply = (flag: string, enabled: boolean, name?: string) => {
+    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
+    if (flag === "a" || option === "allexport") {
+      autoExport = enabled;
+    } else if (flag === "e" || option === "errexit") {
+      errexit = enabled;
+    } else if (flag === "u" || option === "nounset") {
+      nounset = enabled;
+    }
+  };
+  for (let i = 1; i < argv.length;) {
+    const { token, terminator } = scan(i);
+    if (terminator || !/^[+-]/u.test(token)) {
+      break;
+    }
+    let advance;
+    if (token.startsWith("--")) {
+      apply("o", true, token.slice(2));
+      advance = advancePosixInlineOptionScan(token, shell);
+    } else {
+      advance =
+        1 +
+        countSeparateValueOptionChars(token, shell, (flag, offset, attached) => {
+          apply(
+            flag,
+            token[0] === "-",
+            flag === "o" ? (attached ?? argv[i + 1 + offset]) : undefined,
+          );
+        });
+    }
+    if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
+      break;
+    }
+    i += advance;
+  }
+  return { autoExport, errexit, nounset };
 }
 
 export function hasPosixInteractiveStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--interactive", "i");
+  return hasPosixStartupMode(argv, flags, "--interactive", "i");
 }
 
 export function hasPosixLoginStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--login", "l");
+  return hasPosixStartupMode(argv, flags, "--login", "l");
 }
 
-function hasPosixStartupModeBeforeInlineCommand(
+export function hasPosixLoginStartupBeforeScript(argv: readonly string[]): boolean {
+  return hasPosixStartupMode(argv, null, "--login", "l");
+}
+
+function hasPosixStartupMode(
   argv: readonly string[],
-  flags: ReadonlySet<string>,
+  flags: ReadonlySet<string> | null,
   longOption: string,
   shortOption: string,
 ): boolean {
   const shell = normalizeExecutableToken(argv[0] ?? "");
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv);
   let sawStartupMode = false;
   for (let i = 1; i < argv.length;) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      i += 1;
-      continue;
-    }
-    if (token === "--") {
-      return false;
-    }
-    if (token === longOption || isPosixShortOption(token, shortOption)) {
-      sawStartupMode = true;
-    }
-    if (flags.has(token) || parseCombinedCommandFlag(token, shell) !== null) {
+    const { token, terminator, enabledOption } = scan(i);
+    if (!token.startsWith("-") && !token.startsWith("+")) {
       return sawStartupMode;
     }
-    if (!token.startsWith("-") && !token.startsWith("+")) {
+    if (flags === null && token === "--noprofile" && shell === "bash") {
       return false;
+    }
+    const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
+    const named = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell) ? short.indexOf("o") : -1;
+    const switches = named < 0 ? short : short.slice(0, named);
+    if (
+      token === longOption ||
+      switches.includes(shortOption) ||
+      enabledOption === longOption.slice(2)
+    ) {
+      sawStartupMode = true;
+    }
+    if (
+      terminator ||
+      ((sawStartupMode || !POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell)) &&
+        (flags?.has(token) || parseCombinedCommandFlag(token, shell) !== null))
+    ) {
+      return sawStartupMode;
     }
     i += advancePosixInlineOptionScan(token, shell);
   }
@@ -438,7 +502,6 @@ function hasFishOption(argv: string[], matches: (token: string) => boolean): boo
   return false;
 }
 
-/** Detect fish init-command options that run before the inline command. */
 export function hasFishInitCommandOption(argv: string[]): boolean {
   return hasFishOption(
     argv,
@@ -447,7 +510,6 @@ export function hasFishInitCommandOption(argv: string[]): boolean {
   );
 }
 
-/** Detect fish attached `-cCOMMAND` forms that should not be rebound. */
 export function hasFishAttachedCommandOption(argv: string[]): boolean {
   return hasFishOption(argv, (token) => token.startsWith("-c") && token !== "-c");
 }

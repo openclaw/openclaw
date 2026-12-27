@@ -90,9 +90,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       kind: "internal_system",
       sourceTool: PROGRESS_CARD_REFRESH_SOURCE_TOOL,
     });
-    // A direct completion saves only its reply, under the announce run id.
     await reply(3, "announce:v1:agent:main:subagent:child:run-2");
-    // A stopped reply's partial is the model's own output; a Gateway notice is not.
     const gatewayRow = (tick: number, text: string, stopped: boolean) =>
       append(tick, {
         ...buildAssistantMessage({
@@ -126,7 +124,6 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     await turn(4, "What did the review find?");
     expect(await preserved()).toBeUndefined();
 
-    // The newest eight are carried; older ones stay in saved history.
     for (let index = 5; index < 14; index++) {
       await reply(index, `announce:v1:agent:main:subagent:child:run-${index}`);
     }
@@ -140,8 +137,10 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
 
+    const request = "Review the notes. ".padEnd(3_000, "x") + "Delegate the ORCHID-123 lookup";
     const requester = await append(31, {
-      ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
+      ...makeUserMessage("Delegate the lookup", 31_000),
+      __openclaw: { modelPromptProjection: { version: 1, text: request } },
       idempotencyKey: "channel-message-42",
     });
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -179,34 +178,65 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { type: "image", data: png.toString("base64"), mimeType: "image/png" },
     ]);
     const child = await forkFrom(requester.messageId);
-    const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
+    const rootInput = { role: "user", content: request };
     expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
-    const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
-    for (const sessionId of [forkBinding.sessionId, "native-child"]) {
-      const leaf = await preserved({
-        nativeSessionId: sessionId,
-        forkRequesterUserEntryId: task.messageId,
-        cliSessionBinding: { ...forkBinding, sessionId },
-        liveForkRequester: {
-          runId: "child-run",
-          opening: child.forkReplay && {
-            ...child.forkReplay,
-            sourceSessionId: forkBinding.sessionId,
-            successorSessionId: "native-child",
+    const taskInstruction = "Report NOTEBOOK-321";
+    for (const [index, content] of [
+      "Inspect the notebook",
+      "Inspect the notebook. ".padEnd(10_289 - taskInstruction.length, "y") + taskInstruction,
+    ].entries()) {
+      const tick = 32.125 + index / 16;
+      const task = await append(tick, makeUserMessage(content, tick * 1000));
+      for (const sessionId of [forkBinding.sessionId, "native-child"]) {
+        const leaf = await preserved({
+          nativeSessionId: sessionId,
+          forkRequesterUserEntryId: task.messageId,
+          cliSessionBinding: { ...forkBinding, sessionId },
+          liveForkRequester: {
+            runId: "child-run",
+            opening: child.forkReplay && {
+              ...child.forkReplay,
+              sourceSessionId: forkBinding.sessionId,
+              successorSessionId: "native-child",
+            },
           },
-        },
-      });
-      expect(leaf).toContain(
-        JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
-      );
+        });
+        if (index === 0) {
+          expect(leaf).toContain(JSON.stringify([rootInput, { role: "user", content }]));
+        } else {
+          expect(leaf).toContain(JSON.stringify({ role: "user", content }));
+          expect(leaf).toContain("Review the notes.");
+          expect(leaf).toContain("…[truncated]");
+          expect(leaf).not.toContain(request);
+        }
+      }
     }
     await append(32.25, {
       ...makeUserMessage("Stopped question", 32_250),
       idempotencyKey: "stopped-32.5:user",
     });
+    await append(32.375, {
+      ...makeUserMessage("Use South instead", 32_375),
+      idempotencyKey: "correction-1:user",
+      __openclaw: { steerTargetRunId: "stopped-32.5" },
+    });
+    await append(32.4, {
+      ...makeUserMessage("Keep the revised region in the title too", 32_400),
+      idempotencyKey: "correction-2:user",
+      __openclaw: { steerTargetRunId: "stopped-32.5" },
+    });
     await gatewayRow(32.5, "Stopped partial", true);
+    expect(await preserved({ cliSessionBinding: forkBinding })).toContain(
+      JSON.stringify([
+        { role: "user", content: "Stopped question" },
+        { role: "user", content: "Use South instead" },
+        { role: "user", content: "Keep the revised region in the title too" },
+        { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
+      ]),
+    );
+    const guidance = "Review the notes. ".padEnd(3_000, "x") + "Use the confirmed guidance";
     const opening = await append(33, {
-      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      ...makeUserMessage(guidance, 33_000),
       idempotencyKey: "channel-user:v1:spawning-input",
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
@@ -222,6 +252,10 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     }
     const bounded = (await forkContext("spawning-run")) ?? "";
     expect(bounded.includes("Stopped partial")).toBe(bounded.includes("Stopped question"));
+    expect(bounded.includes("Use South instead")).toBe(bounded.includes("Stopped question"));
+    expect(bounded.includes("Keep the revised region in the title too")).toBe(
+      bounded.includes("Stopped question"),
+    );
     await steer(40, "Use notebook 7", "spawning-run");
     await steer(41, "Use notebook 8", "spawning-run");
     await steer(42, "Unrelated guidance", "other-run");
@@ -229,7 +263,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     const fork = await forkContext("spawning-run");
     expect(fork).toContain(
       JSON.stringify([
-        { role: "user", content: "Use the confirmed guidance" },
+        { role: "user", content: guidance },
         ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
       ]),
     );

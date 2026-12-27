@@ -3,7 +3,6 @@ import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.j
 import { preparePendingInputStore, type PendingInputScope } from "./session-pending-input-store.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 
-/** Retire only this durable input; never turn its bytes into model input or borrow an operator. */
 export async function retireLegacyOwedOutput(
   target: PendingInputScope & { storePath: string },
   input: SessionPendingInputRow | { idempotencyKey: string },

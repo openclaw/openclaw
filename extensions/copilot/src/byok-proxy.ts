@@ -1,4 +1,3 @@
-// Copilot BYOK transport proxy keeps OpenClaw in charge of outbound network policy.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -31,8 +30,6 @@ export async function createCopilotByokProxy(
   const nonce = randomBytes(12).toString("hex");
   const targetPathPrefix = targetBaseUrl.pathname.replace(/\/+$/, "");
   const proxyPathPrefix = `/${nonce}${targetPathPrefix}`;
-  // Azure rebuilds nonce-less /openai paths, so carry the same per-proxy secret
-  // in an SDK provider header and validate it before accepting request bytes.
   const acceptsAzureSdkPaths = providerConfig.type === "azure";
   const proxyCredentialHeader = acceptsAzureSdkPaths
     ? `${PROXY_CREDENTIAL_HEADER_PREFIX}${randomBytes(12).toString("hex")}`
@@ -88,7 +85,6 @@ export async function createCopilotByokProxy(
         res.end();
         return;
       }
-      // Own errors and cancellation on both streams so interrupted responses cannot crash the host.
       await pipeline(
         Readable.fromWeb(guarded.response.body as unknown as NodeReadableStream<Uint8Array>),
         res,
@@ -168,8 +164,6 @@ export async function createCopilotByokProxy(
       }
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
-        // The proxy is private and ephemeral. Do not let a client's keep-alive
-        // socket delay shutdown after every upstream request has been aborted.
         server.closeAllConnections();
       });
     },
@@ -222,9 +216,6 @@ function buildProxyRequestHeaders(
   }
   out["accept-encoding"] = "identity";
   if (params.upstreamBearerAuthorization && !hasHeader(out, "authorization")) {
-    // The SDK declares bearerToken as Authorization auth, but some BYOK
-    // adapter paths can omit it before reaching our loopback proxy. The proxy
-    // owns the final guarded hop, so inject only when the SDK left it absent.
     out["authorization"] = params.upstreamBearerAuthorization;
   }
   return out;

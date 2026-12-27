@@ -20,13 +20,9 @@ export function recordUpdateRunVerificationRecord(
   verification: UpdateRunRecord["verification"],
   options: { onlyIfRunning?: true } = {},
 ): void {
-  // Startup observations cannot revise a terminal result, including one
-  // committed after the Gateway read the run but before this transaction.
   if (options.onlyIfRunning && record.status !== "running") {
     return;
   }
-  // Preserve post-stop liveness independently of readiness and a later operator
-  // stop. Pre-handoff snapshots and patches without a running observation do not count.
   if (verification.serviceRunning === true && hasUpdateGatewayStopIntent(record)) {
     upsertStep(record, {
       step: "service-running",
@@ -34,7 +30,6 @@ export function recordUpdateRunVerificationRecord(
       endedAtMs: Date.now(),
     });
   }
-  // A skipped observer cannot revoke the durable receipt of a delivered notice.
   let observedVerification = verification;
   if (record.verification.noticeDelivered === true && verification.noticeDelivered === false) {
     observedVerification = { ...verification };
@@ -42,7 +37,6 @@ export function recordUpdateRunVerificationRecord(
   }
   record.verification = {
     ...record.verification,
-    // A released observer's readiness verdict cannot inherit a newer core proof.
     ...(verification.readyz !== undefined && verification.coreReady === undefined
       ? { coreReady: undefined }
       : {}),

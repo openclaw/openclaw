@@ -38,6 +38,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    let cacheDecoder = JSONDecoder()
+    let decodedTranscriptMessages = DecodedTranscriptMessages()
     public let mediaCache: OpenClawChatMediaCache?
     let historyPageQueue: DatabaseQueue?
     let stateQueue: DatabaseQueue
@@ -45,6 +47,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let unreadLegacyDatabase = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnreadLegacyDatabase: Bool {
+        self.unreadLegacyDatabase.withLock { $0 }
+    }
+
     private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
@@ -75,6 +82,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             self.historyPageQueue = nil
             databaseLogger.error("history page cache unavailable")
         }
+        self.cacheQueue.add(transactionObserver: self.decodedTranscriptMessages)
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
         importLegacyDatabases(registeredGatewayIDs: exactRegisteredGatewayIDs)
@@ -121,6 +129,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 """)
                 return .commit
             }
+            self.decodedTranscriptMessages.entries.removeAllObjects()
             // Deletion committed even if a full disk prevents compaction.
             do {
                 try db.execute(sql: "VACUUM")
@@ -500,6 +509,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         self.outboxChangeHub.finish()
         try self.mediaCache?.close()
         try self.cacheQueue.close()
+        self.decodedTranscriptMessages.entries.removeAllObjects()
         try self.historyPageQueue?.close()
         try self.stateQueue.close()
     }
@@ -795,6 +805,7 @@ extension OpenClawClientDatabases {
                     Self.removeDatabaseFiles(at: legacyURL)
                 }
             } catch {
+                self.unreadLegacyDatabase.withLock { $0 = true }
                 // The new stores remain usable, but unknown/corrupt durable
                 // bytes stay untouched for a future compatible importer.
                 let filename = legacyURL.lastPathComponent

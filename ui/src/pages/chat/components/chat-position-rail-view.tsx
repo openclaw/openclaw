@@ -21,7 +21,6 @@ export function syncPositionRailVisibility(
   if (!rail || rail.hasAttribute("data-overflow") === overflowing) {
     return false;
   }
-  // A resize can make the whole conversation fit while its rail has focus.
   if (!overflowing && rail.contains(rail.ownerDocument.activeElement)) {
     rail.closest<HTMLElement>(".chat-thread")?.focus({ preventScroll: true });
   }
@@ -75,11 +74,9 @@ export type PositionRailViewParams = {
   onMarkerSelect: (anchorId: string) => void;
 };
 
-/** Presentation only; the rail owner manages windowing, interaction, and DOM lifetime. */
 export function ChatPositionRailView(props: PositionRailViewParams) {
   let scroller!: HTMLDivElement;
   onSettled(() => {
-    // The first rail model can still be staged when the DOM ref runs.
     props.bindScroller(scroller);
     const stopInput = ["wheel", "touchstart", "touchmove"].map((type) =>
       listen(scroller, type, props.stopScrollInput, { passive: true }),
@@ -89,7 +86,6 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
   const assistantLabel = createMemo(
     () => props.assistant?.name.trim() || t("chat.thread.positionAssistantMessage"),
   );
-  // Live preview text changes independently of the retained marker window.
   const markers = createMemo(() => props.markers);
   const renderedIndexes = createMemo(() => props.renderedIndexes);
   const count = () => markers().length;
@@ -107,7 +103,6 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
       return {
         index,
         marker: markers()[index]!,
-        // A retained offscreen marker must not bridge a gap in the visible window.
         hoverDistance:
           hovered >= 0 &&
           distance > 0 &&

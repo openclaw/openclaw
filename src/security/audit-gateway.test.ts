@@ -85,7 +85,6 @@ describe("security audit gateway config findings", () => {
     };
     const findings = collect(cfg);
     expect(findings).toContainEqual(finding(`gateway.${credential}_placeholder_value`, "critical"));
-    // The placeholder finding replaces the misleading length-only warning.
     expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
   });
 
@@ -135,6 +134,25 @@ describe("security audit gateway config findings", () => {
       expect(result?.detail.includes(field)).toBe(weakenedFields.some((weak) => weak === field));
     }
   });
+
+  it.each(["off", "serve", "funnel"] as const)(
+    "scores weak auth rate limits for custom loopback with Tailscale %s",
+    (mode) => {
+      const findings = collect({
+        gateway: {
+          bind: "custom",
+          customBindHost: "127.0.0.1",
+          tailscale: { mode },
+          auth: { mode: "password", password: "test-password", rateLimit: { maxAttempts: 11 } },
+        },
+      });
+      if (mode === "off") {
+        expect(findings).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
+      } else {
+        expect(findings).toContainEqual(finding("gateway.auth_no_rate_limit", "warn"));
+      }
+    },
+  );
 
   it.each([
     { bind: "loopback", auth: { mode: "token", token: "secret" } },

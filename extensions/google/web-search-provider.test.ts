@@ -1,10 +1,9 @@
-// Google tests cover web search provider plugin behavior.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import * as providerWebSearch from "openclaw/plugin-sdk/provider-web-search";
 import { withEnvAsync, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as planOAuth from "./plan-oauth.js";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
 
 type TestModelProviderConfig = NonNullable<
@@ -744,7 +743,6 @@ describe("Google plan grounding", () => {
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("GOOGLE_API_KEY", "");
     vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue(planAuth());
-    vi.spyOn(planOAuth, "requestGooglePlanReconsent").mockResolvedValue();
   });
 
   it.each([
@@ -783,6 +781,9 @@ describe("Google plan grounding", () => {
       model: expected,
       input: expect.stringContaining("Prioritize web sources published in the last 24 hours."),
       tools: [{ type: "google_search" }],
+      generation_config: {
+        thinking_level: "low",
+      },
       stream: false,
       store: false,
     });
@@ -793,6 +794,118 @@ describe("Google plan grounding", () => {
     for (const name of ["x-goog-api-key", "x-goog-user-project", "dpop"]) {
       expect(headers).not.toHaveProperty(name);
     }
+  });
+
+  it("uses a raw OAuth access token for plan search", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: "synthetic-raw-token",
+    });
+    const fetch = installGeminiFetch(response);
+    await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Raw plan token",
+    });
+    expect(getFetchHeaders(fetch).authorization).toBe("Bearer synthetic-raw-token");
+    expect(getFetchHeaders(fetch)).not.toHaveProperty("x-goog-api-key");
+  });
+
+  it("deduplicates repeated citation annotations before resolving redirects", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup-a";
+    const redirectB = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup-b";
+    const resolveRedirect = vi
+      .spyOn(providerWebSearch, "resolveCitationRedirectUrl")
+      .mockImplementation(async (url) => url);
+    installGeminiFetch({
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: "Grounded answer with repeated citations",
+              annotations: [
+                { type: "url_citation", url: redirectA, title: "   " },
+                { type: "url_citation", url: redirectA, title: "Docs A" },
+                { type: "url_citation", url: redirectB, title: "Docs B" },
+                { type: "url_citation", url: redirectA, title: "Ignored later title" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const result = await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe repeated plan citations",
+    });
+    expect(resolveRedirect).toHaveBeenCalledTimes(2);
+    expect(result?.citations).toEqual([
+      { url: redirectA, title: "Docs A" },
+      { url: redirectB, title: "Docs B" },
+    ]);
+  });
+
+  it("deduplicates citations that resolve to the same destination URL", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/alias-a";
+    const redirectB = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/alias-b";
+    const finalUrl = "https://example.com/canonical-doc";
+    vi.spyOn(providerWebSearch, "resolveCitationRedirectUrl").mockResolvedValue(finalUrl);
+    installGeminiFetch({
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            {
+              type: "text",
+              text: "Grounded answer with aliased redirects",
+              annotations: [
+                { type: "url_citation", url: redirectA },
+                { type: "url_citation", url: redirectB, title: "Canonical Doc" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const result = await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe resolved alias citations",
+    });
+    expect(result?.citations).toEqual([{ url: finalUrl, title: "Canonical Doc" }]);
+  });
+
+  it("deduplicates repeated API-key grounding chunks before resolving redirects", async () => {
+    const redirectA = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/key-a";
+    const resolveRedirect = vi
+      .spyOn(providerWebSearch, "resolveCitationRedirectUrl")
+      .mockResolvedValue("https://example.com/key-doc");
+    installGeminiFetch(
+      geminiAnswer("Grounded key answer", {
+        groundingChunks: [
+          { web: { uri: redirectA, title: "  " } },
+          { web: { uri: redirectA, title: "Key Doc" } },
+        ],
+      }),
+    );
+    const result = await createGeminiTool({}, { cacheTtlMinutes: 0 })?.execute({
+      query: "Dedupe API-key grounding chunks",
+    });
+    expect(resolveRedirect).toHaveBeenCalledTimes(1);
+    expect(result?.citations).toEqual([{ url: "https://example.com/key-doc", title: "Key Doc" }]);
+  });
+
+  it("rejects a malformed OAuth wrapper before sending a plan request", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: '{"token":null}',
+    });
+    const fetch = installGeminiFetch(response);
+    await expect(
+      createGeminiTool({ apiKey: undefined })?.execute({
+        query: "Invalid plan wrapper",
+      }),
+    ).rejects.toThrow("plan sign-in is unavailable");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("keeps a configured key on GenerateContent even with a plan sign-in", async () => {
@@ -854,6 +967,19 @@ describe("Google plan grounding", () => {
       error: expect.stringMatching(/^unsupported_/),
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not retry plan search with a non-OAuth credential", async () => {
+    const fetch = installGeminiFetch(response);
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { message: "Expired access token" } }, { status: 401 }),
+    );
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider)
+      .mockResolvedValueOnce(planAuth())
+      .mockResolvedValueOnce({ ...planAuth(), mode: "api-key", apiKey: "synthetic-key" });
+    const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+    await expect(tool?.execute({ query: "Plan credential changed" })).rejects.toThrow();
+    expect(postedCalls(fetch)).toHaveLength(1);
   });
 
   it("renews a rejected plan token through the auth owner and retries the same search", async () => {

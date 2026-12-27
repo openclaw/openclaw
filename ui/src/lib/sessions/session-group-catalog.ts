@@ -37,7 +37,6 @@ function readLegacyStoredGroups(): string[] {
     );
     return normalizeUniqueTrimmedStringList(parsed);
   } catch {
-    // Malformed optional browser data must not block the canonical Gateway catalog.
     return [];
   }
 }
@@ -117,7 +116,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
       }
       let settings = listed.groups;
       let sectionOrder = listed.sectionOrder ?? [];
-      // Browser-local catalogs predate the gateway store and migrate exactly once.
       const legacy = readLegacyStoredGroups();
       if (
         legacy.length > 0 &&
@@ -138,9 +136,7 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
         }
         try {
           getSafeLocalStorage()?.removeItem(LEGACY_GROUPS_STORAGE_KEY);
-        } catch {
-          // The gateway catalog is canonical even when browser cleanup fails.
-        }
+        } catch {}
         if (!isCurrentLoad()) {
           return null;
         }
@@ -153,8 +149,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
         publishCatalog(settings, sectionOrder, "ready");
         return settings;
       }
-      // The path-free catalog is independently useful to the sidebar. Defaults
-      // readiness only gates group-target routes and must not erase those names.
       publishCatalog(settings, sectionOrder, "loading");
       const defaults = await scope.client.request<SessionsGroupsDefaultsResult>(
         GROUPS_DEFAULTS_METHOD,
@@ -171,7 +165,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     }
   };
 
-  /** Share catalog loads per connection. */
   const load = async (): Promise<readonly SessionGroupSettings[] | null> => {
     const scope = host.connection.capture();
     if (!scope) {
@@ -186,7 +179,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
       defaultsStatus = "loading";
       host.publish({ ...host.readState() });
     }
-    // A catalog write retires older list/defaults reads before publishing its receipt.
     const promise: Promise<readonly SessionGroupSettings[] | null> = loadAttempt(
       scope,
       () => pendingLoad === promise,
@@ -203,8 +195,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     groupSettings: readonly SessionGroupSettings[],
     sectionOrder: readonly string[],
   ) => {
-    // Catalog mutations do not carry authoritative defaults. Retire any older
-    // defaults read and keep group routes blocked until a fresh read completes.
     invalidate();
     publishCatalog(groupSettings, sectionOrder, "loading");
     void load();
@@ -264,8 +254,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     if (!scope) {
       return "stale";
     }
-    // Show every drop immediately, but send replacement orders in gesture order.
-    // The saved catalog stays untouched until the Gateway replies.
     const next = () => (host.connection.isCurrent(scope) ? send() : ("stale" as const));
     const write =
       reorder && host.connection.isCurrent(reorder.scope) ? reorder.write.then(next, next) : send();
@@ -300,7 +288,6 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
           group.name === from ? (targetExists ? [] : [{ ...group, name: to }]) : [group],
         );
         applyCatalogMutation(result, renamedDefaults);
-        // Mutation response commits before a background member-row reconciliation.
         void host.refreshRows();
       },
     );

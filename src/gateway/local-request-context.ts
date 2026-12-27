@@ -1,9 +1,7 @@
-// Lets local agent paths reuse Gateway server methods without starting a server.
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withLocalAgentCronJobsRemoved } from "../cron/local-service.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   bindLegacyPluginSdkResourceHost,
@@ -39,9 +37,6 @@ import { resolveSessionRequestTargets } from "./session-request-targets.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-// Embedded/local agent calls need enough GatewayRequestContext to reuse server
-// methods without starting the full gateway. Unsupported subsystems fail loudly
-// so local command paths do not silently enqueue cron/channel work.
 type LocalGatewayRequestContextParams = {
   deps: CliDeps;
   getRuntimeConfig: () => OpenClawConfig;
@@ -73,6 +68,7 @@ const unavailableCron: GatewayCronServiceContract = {
   waitForManualRun: cronUnavailable,
   getJob: () => undefined,
   acceptsScriptPayload: () => false,
+  recordReview: cronUnavailable,
   getLoadedJobs: () => undefined,
   readJob: async () => undefined,
   readScratch: cronUnavailable,
@@ -81,19 +77,18 @@ const unavailableCron: GatewayCronServiceContract = {
   wake: async () => ({ ok: false, reason: "unwakeable-session-key" }),
 };
 
-/** Creates the minimal gateway context used by embedded local agent execution. */
 async function createLocalGatewayRequestContext(
   params: LocalGatewayRequestContextParams,
 ): Promise<GatewayRequestContext> {
   const logGateway = createSubsystemLogger("gateway/local");
-  // A Gateway hosting this process (BOOT.md runs local commands inside it) keeps owning dispatch
-  // facts, execution lifetime and lifecycle reads; only a one-shot process supplies its own.
   const hostingGateway = getGatewayLifecycleRuntime();
   const resourceHost = getLegacyPluginSdkResourceHost();
   const cron: GatewayCronServiceContract = {
     ...unavailableCron,
-    removeAgentJobsTransactional: async (agentId, commit) =>
-      await withLocalAgentCronJobsRemoved(agentId, params.getRuntimeConfig, commit),
+    removeAgentJobsTransactional: async (agentId, commit) => {
+      const { withLocalAgentCronJobsRemoved } = await import("../cron/local-service.js");
+      return await withLocalAgentCronJobsRemoved(agentId, params.getRuntimeConfig, commit);
+    },
   };
   const sessionEvents = new Set<string>();
   const chatRunState = createChatRunState();
@@ -117,14 +112,9 @@ async function createLocalGatewayRequestContext(
     ...(hostingGateway
       ? {}
       : {
-          // No Gateway publishes dispatch facts here; admission prepares the target agent's run.
           loadReplyDispatchRuntime: (loadParams) =>
             loadRunReplyDispatchRuntime({ ...loadParams, config: params.getRuntimeConfig() }),
         }),
-    // In a one-shot process, admitted turns (spawned children, completion continuations) outlive
-    // the caller's turn. Each is root work for its own run, so the process keeps its databases
-    // open until it settles; detached follow-up admits its own root. A closed caller scope still
-    // refuses new execution.
     trackExecution: hostingGateway
       ? trackAsyncWork
       : (run) =>
@@ -139,7 +129,6 @@ async function createLocalGatewayRequestContext(
     validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     resolveSessionRequestTargets: (request) =>
       resolveSessionRequestTargets({ ...request, context }),
-    // Embedded calls have no running Gateway application owner.
     isConfigReloadSettled: () => false,
     resolveTerminalLaunchPolicy: () => ({ ok: false, block: { kind: "disabled" } }),
     isTerminalEnabled: () => false,
@@ -172,7 +161,7 @@ async function createLocalGatewayRequestContext(
     broadcastToConnIds: () => {},
     nodeSendToSession: () => {},
     nodeSendToAllSubscribed: () => {},
-    nodeSubscribe: () => {},
+    nodeSubscribe: () => false,
     nodeUnsubscribe: () => {},
     nodeUnsubscribeAll: () => {},
     hasConnectedTalkNode: async () => false,
@@ -228,16 +217,10 @@ async function createLocalGatewayRequestContext(
       const release = async () => {
         await initializing?.catch(() => {});
         projection?.dispose();
-        // Disposing cancels the projection; its in-flight refresh still settles before close.
-        // That refresh can lose its history read to the agent databases closing in the same
-        // phase, and a disposed projection has no reader, so its outcome cannot fail the command.
         await projection?.ensureMaterialized().catch((error: unknown) => {
           logGateway.debug(`disposed session projection refresh ended: ${String(error)}`);
         });
       };
-      // Resident reads use the command's database maintenance scope, so it retires them
-      // before closing admission. Otherwise the same host retains embedded resources used
-      // by admitted work after its caller returns.
       const maintenance = getOpenClawDatabaseMaintenanceScope();
       if (maintenance) {
         maintenance.own(context, "agent-resources", release);
@@ -261,11 +244,6 @@ async function createLocalGatewayRequestContext(
     }
     return initializing;
   };
-  // The Gateway's own instance runtime serves agent turns and lifecycle reads (agent.wait,
-  // chat.history) through the shared method registry. It claims no process-global state and
-  // starts timers only on use, so late root work may still dispatch through it after the caller
-  // returns; it is collected with this context. Loaded on first use: most one-shot turns never
-  // dispatch another turn, and the runtime and method registry cost cold start.
   let instance: Promise<GatewayInstanceRuntime> | undefined;
   const loadInstance = () =>
     (instance ??= Promise.all([
@@ -292,17 +270,15 @@ async function createLocalGatewayRequestContext(
   return context;
 }
 
-/** Runs code inside a local gateway request scope unless an outer scope already exists. */
 export async function withLocalGatewayRequestScope<T>(
   params: LocalGatewayRequestContextParams,
-  run: () => T,
+  run: (localContext?: GatewayRequestContext) => T,
 ): Promise<Awaited<T>> {
   const existing = getPluginRuntimeGatewayRequestScope();
   if (existing?.context || existing?.resolveGatewayContext) {
     return await run();
   }
   const context = await createLocalGatewayRequestContext(params);
-  // Session admission retains the instance binding after dropping request context.
   const resolveGatewayContext = () => context;
   context.resolveGatewayContext = resolveGatewayContext;
   bindLegacyPluginSdkResourceHost(resolveGatewayContext, getLegacyPluginSdkResourceHost());
@@ -313,6 +289,6 @@ export async function withLocalGatewayRequestScope<T>(
       resolveGatewayContext,
       isWebchatConnect: existing?.isWebchatConnect ?? (() => false),
     },
-    run,
+    () => run(context),
   );
 }

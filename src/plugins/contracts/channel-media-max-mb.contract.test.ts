@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../config/bundled-channel-config-metadata.generated.js";
 import { validateJsonSchemaValue } from "../schema-validator.js";
 
-// These plugins load attachment bytes; URL-only transports do not gain a size setting.
 const CHANNELS = ["clickclack", "mattermost", "qa-channel", "sms", "tlon", "zalouser"];
 
 describe("media loader configuration", () => {

@@ -37,7 +37,6 @@ function getChannelMcpCapabilities(claudeChannelMode: ClaudeChannelMode) {
   };
 }
 
-/** Serve the channel MCP server over stdio until transport or process shutdown. */
 export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}): Promise<void> {
   const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
   const cfg = await captureRuntimeConfigAsyncReader()();
@@ -296,9 +295,7 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
     if (closePromise) {
       return;
     }
-    // Assign before cleanup starts so SDK transport-close reentry observes the same owner promise.
     closePromise = Promise.resolve().then(async () => {
-      // Both lifecycle owners must always close; one failure cannot strand the other.
       const results = await Promise.allSettled([bridge.close(), server.close()]);
       throwIfSettledRejected(results, "OpenClaw channel MCP shutdown failed");
     });

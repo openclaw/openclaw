@@ -6,17 +6,11 @@ import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { captureOpenAIResponses } from "./openai-responses-live-capture.test-support.js";
 
-// Unit tests cover cache selection and count/byte eviction. Only the native
-// api.openai.com endpoint can confirm that a cached entry still continues the
-// prior response via previous_response_id, with no compat opt-in.
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
 const LIVE_MODEL_ID = process.env.OPENCLAW_LIVE_RESPONSES_MODEL || "gpt-5.6-luna";
 const LIVE_TIMEOUT_MS = 120_000;
-// An immediate follow-up would pass under both the former 5-minute TTL and the
-// 90-minute default. Wait long enough between real requests for a five-minute
-// eviction timer to have fired.
 const PAST_FORMER_TTL_DELAY_MS = 6 * 60 * 1000;
 const DELAYED_TIMEOUT_MS = PAST_FORMER_TTL_DELAY_MS + LIVE_TIMEOUT_MS;
 
@@ -26,9 +20,6 @@ function userMessage(text: string, timestamp: number) {
 
 function model(): Model<"openai-responses"> {
   return makeProviderModel("openai-responses", "openai", LIVE_MODEL_ID, {
-    // No compat opt-in and no forward proxy: this is the plain native
-    // api.openai.com connection every real OpenClaw user gets by default --
-    // the exact path the idle-TTL default and cache-bound code changed.
     baseUrl: "https://api.openai.com/v1",
     contextWindow: 200_000,
   }) satisfies Model<"openai-responses">;
@@ -42,19 +33,11 @@ async function run(context: Context, sessionId: string): Promise<AssistantMessag
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
-    // Native transport defaults are stateless; this fixture opts into stored replies.
     onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
   } as never);
   return stream.result();
 }
 
-/** Runs the shared secret-recall two-turn proof, waiting `gapMs` of real
- * wall-clock time between the turns. A correct answer on turn 2 is only
- * possible if the real API resolved server-side state through
- * previous_response_id, not because the model got lucky on a self-contained
- * prompt -- and a captured trimmed input with no second copy of the secret
- * confirms the request genuinely omitted the full history, not just some
- * other, less telling field. */
 async function runSecretRecallProof(
   sessionId: string,
   secretCode: string,
@@ -95,9 +78,6 @@ async function runSecretRecallProof(
   });
   const requests = captured.requests;
 
-  // Exactly two requests reached the real API -- a rejected
-  // previous_response_id (the recovery path is a silent full-history
-  // resend) would show up as a third.
   expect(requests).toHaveLength(2);
   expect(requests[0]).not.toHaveProperty("previous_response_id");
   expect(requests[1]).toHaveProperty("previous_response_id");

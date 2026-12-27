@@ -1,5 +1,3 @@
-// Finish lazy SDK/worker fixture initialization during collection so a cold import
-// cannot outlive a test and resume against the next test's reset mocks.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -78,7 +76,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => {
     assertOkOrThrowHttpError: assertOkOrThrowHttpErrorMock,
     postJsonRequest: postJsonRequestMock,
     postMultipartRequest: postMultipartRequestMock,
-    // Pass-through: bounded-reader enforcement is tested via bounded-reader unit tests.
     readProviderJsonResponse: async (response: { json(): Promise<unknown> }) => response.json(),
     resolveProviderHttpRequestConfig: resolveProviderHttpRequestConfigMock,
     sanitizeConfiguredModelProviderRequest: sanitizeConfiguredModelProviderRequestMock,
@@ -619,8 +616,6 @@ describe("openai image generation provider", () => {
   });
 
   it("falls back to the provider baseUrl when the model catalog is omitted", async () => {
-    // Plugin-scoped runtime snapshots can carry a built-in provider overlay
-    // before its model catalog is present.
     const cfg = {
       models: {
         providers: {
@@ -751,6 +746,34 @@ describe("openai image generation provider", () => {
     expect(jsonRequestCall().headers?.get("authorization")).toBe("Bearer configured-openai-key");
     expect(logInfoMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["https://myresource.openai.azure.com/v1", "configured-key", "api-key", "configured-key"],
+    ["https://api.openai.com/v1", "configured-key", "authorization", "Bearer environment-key"],
+    ["https://myresource.openai.azure.com/v1", undefined, "api-key", "environment-key"],
+    ["https://myresource.openai.azure.com/v1", "", "api-key", "environment-key"],
+  ] as const)(
+    "selects image credentials for %s with apiKey %s",
+    async (baseUrl, apiKey, header, expected) => {
+      vi.stubEnv("OPENAI_API_KEY", "environment-key");
+      const store = createCodexApiKeyAuthStore();
+      const realAuth = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+      >("openclaw/plugin-sdk/provider-auth-runtime");
+      resolveApiKeyForProviderMock.mockImplementation((params) =>
+        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
+      );
+      await generateOpenAIImage("Endpoint credentials", {
+        cfg: openAIImageConfig({
+          baseUrl,
+          apiKey,
+          auth: apiKey === undefined ? "api-key" : undefined,
+        }),
+        authStore: store,
+      });
+      expect(jsonRequestCall().headers?.get(header)).toBe(expected);
+    },
+  );
 
   it.each(["https://openai-compatible.example.test/v1", "https://api.openai.com/v1?proxy=1"])(
     "does not send subscription credentials to %s",

@@ -192,10 +192,8 @@ export async function insertTextViaPlaywright(
   const page = await getPageForTargetId(opts);
   await runGuardedPageInteraction(page, opts, async () => {
     try {
-      // Native insertion preserves the focused frame and selection without reading the clipboard.
       await page.keyboard.insertText(opts.text);
     } catch {
-      // Playwright errors can contain the inserted text, including pasted passwords.
       throw new Error(
         "Unable to paste text into the browser. Focus an editable field and try again.",
       );
@@ -274,16 +272,7 @@ export async function evaluateViaPlaywright(
     opts.ref ? { argumentName: "el" } : undefined,
   );
   const page = await getRestoredPageForTarget(opts);
-  // Clamp evaluate timeout to prevent permanently blocking Playwright's command queue.
-  // Without this, a long-running async evaluate blocks all subsequent page operations
-  // because Playwright serializes CDP commands per page.
-  //
-  // NOTE: Playwright's { timeout } on evaluate only applies to installing the function,
-  // NOT to its execution time. We must inject a Promise.race timeout into the browser
-  // context itself so async functions are bounded.
   const outerTimeout = normalizeTimeoutMs(opts.timeoutMs, 20_000);
-  // Leave headroom for routing/serialization overhead so the outer request timeout
-  // doesn't fire first and strand a long-running evaluate.
   let evaluateTimeout = Math.max(1000, Math.min(120_000, outerTimeout - 500));
   evaluateTimeout = Math.min(evaluateTimeout, outerTimeout);
 

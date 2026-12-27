@@ -56,8 +56,6 @@ import {
   type SlackResponseUrlBudget as ResponseUrlBudget,
 } from "./response-url-budget.js";
 
-// Receipt-tracked Web API fallbacks stay at 4k, but response_url gets only five calls.
-// Repack its complete fallback parts up to Slack's hard text and block limits.
 function compactSlackResponseUrlFallback(
   messages: readonly SlackFormattingDisabledMessage[],
 ): SlackFormattingDisabledMessage[] {
@@ -132,24 +130,11 @@ export async function deliverReplies(params: {
   replyToMode: ReplyToMode;
   identity?: SlackSendIdentity;
   metadata?: MessageMetadata;
-  /** Logical conversation target used by lifecycle hooks when delivery uses a physical Slack id. */
   messageSentHookTarget?: string;
-  /**
-   * Canonical session key for the internal `message:sent` hook. When set, the
-   * internal hook fires alongside the plugin `message_sent` hook. The plugin
-   * hook fires regardless (self-gated on registered listeners).
-   */
   sessionKeyForInternalHooks?: string;
-  /** Whether the reply target is a group/channel (vs a DM). */
   isGroup?: boolean;
-  /** Group/channel id for the `message_sent` event when `isGroup` is true. */
   groupId?: string;
-  /**
-   * Defer hook emission to a caller that must resolve another delivery path
-   * before reporting the terminal outcome.
-   */
   deferMessageSentHooks?: true;
-  /** Validated non-serializable client scope for an enterprise listener turn. */
   eventScope?: SlackEventScope;
 }) {
   const deliverySession = getGroupThreadDeliverySession();
@@ -232,10 +217,6 @@ export async function deliverReplies(params: {
       });
     };
 
-    // Fire the `message_sent` hook(s) after delivery, mirroring Telegram's
-    // `emitMessageSentHooks` in `extensions/telegram/src/bot/delivery.replies.ts`.
-    // `emitSlackMessageSentHooks` self-gates on registered listeners, so this is
-    // a no-op when no plugin observes `message_sent`.
     const emitDelivery = (
       content: string,
       result: { success: true; messageId?: string } | { success: false; error: string },
@@ -315,8 +296,6 @@ export async function deliverReplies(params: {
     }
     if (delivered) {
       const hookContent = hookParts.join("\n\n") || textRaw || spokenText || "";
-      // Preserve the media hook contract even when a trailing block send has a
-      // message `ts`; the logical payload still spans multiple Slack objects.
       emitDelivery(hookContent, {
         success: true,
         messageId: reply.hasMedia ? undefined : lastResult?.messageId,
@@ -513,7 +492,6 @@ export async function deliverSlackSlashReplies(params: {
     return;
   }
 
-  // Slack slash command responses can be multi-part by sending follow-ups via response_url.
   const responseType = params.ephemeral ? "ephemeral" : "in_channel";
   const respond = async (message: SlashReplyMessage) =>
     await responseBudget.respond({

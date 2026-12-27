@@ -114,13 +114,13 @@ export async function runTtsConvert(params: {
   if (params.output && result.audioPath) {
     const buffer = await fs.readFile(result.audioPath);
     signal?.throwIfAborted();
-    // Match image/video outputs: the extension follows the audio actually returned.
     output = await writeOutputAsset({
       buffer,
       outputPath: params.output,
       outputIndex: 0,
       outputCount: 1,
       subdir: "tts",
+      noClobberDerived: true,
     });
   }
   return {
@@ -179,7 +179,6 @@ async function injectTtsAuthProfileApiKey(params: {
   const auth = await resolveApiKeyForProviderCore({
     provider: providerId,
     cfg,
-    credentialPrecedence: "profile-first",
   }).catch(() => undefined);
   if (!auth?.apiKey || auth.mode !== "api-key") {
     return cfg;

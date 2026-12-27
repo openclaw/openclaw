@@ -331,7 +331,6 @@ describe("Where chip", () => {
     const row = option(container, "device:macbook");
     expect(row?.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     expect(row?.querySelector(".session-menu__description")).toBeNull();
-    // Unavailable cards show only the actionable reason.
     expect(capacityCaption(row)).toBeUndefined();
     expect(hoverDetails(row)).toContain("This harness doesn’t support paired devices.");
   });
@@ -347,7 +346,7 @@ describe("Where chip", () => {
           headlessReconnectCommand: "openclaw node restart",
         },
       ],
-      /openclaw update.*openclaw node restart/i,
+      /stop its node, run openclaw update, then start the node again/i,
     ],
   ])("disables automatic selection with actionable remediation for %j", async (issues, reason) => {
     const container = await renderPicker(false, undefined, {

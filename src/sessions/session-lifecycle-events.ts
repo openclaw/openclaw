@@ -6,9 +6,7 @@ export type SessionLifecycleEvent = {
   parentSessionKey?: string;
   label?: string;
   displayName?: string;
-  /** Runtime events preserve stored rows; entry events preserve worker placement facts. */
   scope?: "runtime" | "session-entry";
-  /** The committed change affects model, account, or runtime catalog projection. */
   catalogChanged?: true;
 } & (
   | { reason: string; swarmGroupId?: never; kind?: never; text?: never }
@@ -21,9 +19,7 @@ export type SessionIdentityMutationTarget = {
 };
 
 export type SessionIdentityMutation = {
-  /** Physical source captured by the committing database owner. */
   databaseIdentity: string | symbol;
-  /** Resolved operation scope for bare keys; qualified keys retain their own agent. */
   agentId: string;
 } & (
   | {
@@ -65,7 +61,6 @@ export function emitSessionIdentityMutation(mutation: SessionIdentityMutation): 
   notifyListeners(SESSION_IDENTITY_MUTATION_LISTENERS, mutation);
 }
 
-/** A memory owner is already scoped by its sentinel root. Durable stores also carry their write target. */
 type MaintenanceArchiveStore = { agentId: string; selector?: string; databasePath: string };
 type MaintenanceArchiveListener = (event: {
   stateDir: string;

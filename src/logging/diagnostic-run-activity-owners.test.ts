@@ -54,11 +54,7 @@ describe("core model owner generations", () => {
     expect(activity.lastProgressAgeMs).toBe(360_000);
     expect(activity.repeatedRequestNoProgressAgeMs).toBeUndefined();
     expect(activity.activeModelCallRequestTimeoutMs).toBe(900_000);
-    expect(
-      // Progress keeps the full sliding quiet allowance, even after the
-      // request's initial allowance has elapsed.
-      resolveRunStaleThresholdMs(activity, 360_000, 360_000),
-    ).toBe(900_000);
+    expect(resolveRunStaleThresholdMs(activity, 360_000, 360_000)).toBe(900_000);
     closeDiagnosticEmbeddedRunOwner(owner);
   });
 
@@ -142,7 +138,6 @@ describe("core model owner generations", () => {
     closeDiagnosticEmbeddedRunOwner(first);
 
     await waitForDiagnosticEventsDrained();
-    // The first batch enqueues the second owner's start behind its captured prefix.
     await waitForDiagnosticEventsDrained();
 
     expect(newerFenceAtDelivery).toBe(true);

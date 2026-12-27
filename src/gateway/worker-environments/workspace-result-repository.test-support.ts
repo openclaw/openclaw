@@ -115,7 +115,6 @@ export function useRepositoryWorkspaceResultFixture() {
       originSeeds.set(runSetupScript, seed);
     }
     const origin = path.join(root, "origin");
-    // Only pristine source bytes are shared; checkpoints and Git refs stay case-owned.
     await fs.cp(seed, origin, { recursive: true });
     const store = getSessionRepositoryWorkspaceStore();
     const repository = await store.create({

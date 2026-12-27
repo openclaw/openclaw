@@ -17,7 +17,6 @@ import {
 import { resolvePinnedMainDmOwnerFromAllowlist } from "../security/dm-policy-shared.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 
-/** Routing policy derived from config and the source session for an event. */
 export type EventSessionRoutingPolicy = {
   mainKey?: string;
   sessionScope?: SessionScope;
@@ -44,7 +43,6 @@ function readDmAllowFrom(value: unknown): Array<string | number> | undefined {
   return readAllowFrom(asOptionalRecord(value)?.dm);
 }
 
-/** Parse an agent direct-session key into channel/account/peer routing parts. */
 function parseDirectAgentSessionTarget(
   sessionKey: string | undefined | null,
 ): DirectSessionTarget | null {
@@ -71,7 +69,6 @@ function parseDirectAgentSessionTarget(
   };
 }
 
-/** Resolve the configured DM allowlist that applies to an event session. */
 function resolveEventSessionAllowFrom(params: {
   cfg?: OpenClawConfig;
   target: DirectSessionTarget | null;
@@ -123,8 +120,6 @@ function shouldPreserveDirectSessionKeyFromRoute(params: {
     });
     const { baseSessionKey } = parseThreadSessionSuffix(params.sessionKey);
     const normalizedRouteSessionKey = normalizeLowercaseStringOrEmpty(route.sessionKey);
-    // If the configured route already chose this direct session, keep it rather
-    // than collapsing to main-session scope.
     return (
       route.lastRoutePolicy === "session" &&
       (normalizedRouteSessionKey === normalizeLowercaseStringOrEmpty(params.sessionKey) ||
@@ -136,7 +131,6 @@ function shouldPreserveDirectSessionKeyFromRoute(params: {
   }
 }
 
-/** Build the routing policy used by session events. */
 export function resolveEventSessionRoutingPolicy(params: {
   cfg?: OpenClawConfig;
   sessionKey?: string | null;
@@ -169,7 +163,6 @@ export function resolveEventSessionRoutingPolicy(params: {
   };
 }
 
-/** Resolve a direct DM event session to the configured main session when allowed. */
 export function resolveMainScopedEventSessionKey(params: {
   cfg?: OpenClawConfig;
   sessionKey: string;
@@ -221,7 +214,6 @@ export function resolveMainScopedEventSessionKey(params: {
   });
 }
 
-/** Apply event routing policy to a raw session key. */
 export function resolveEventSessionKeyForPolicy(
   sessionKey: string,
   policy?: EventSessionRoutingPolicy,

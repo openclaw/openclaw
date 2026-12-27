@@ -1,5 +1,5 @@
 ---
-summary: "Pause or resume active memory per session or globally, and surface its status, debug summary, and raw hidden prefix in a chat."
+summary: "Pause or resume active memory for one chat or globally, and see what it added to a reply."
 read_when:
   - You want to pause active memory for one conversation
   - You want to see what active memory injected
@@ -8,8 +8,7 @@ title: "Session controls"
 
 ## Session toggle
 
-Pause or resume active memory for the current chat session without editing
-config:
+Check, pause, or resume active memory in the current chat:
 
 ```text
 /active-memory status
@@ -17,13 +16,10 @@ config:
 /active-memory on
 ```
 
-This only affects the current session; it does not change
-`plugins.entries.active-memory.config.enabled`, an agent's
-`memory.search.rememberAcrossConversations` setting, or other global
-configuration.
+This changes only the current session, not your config.
 
-To pause/resume for all sessions instead, use the global form (requires
-owner or `operator.admin`):
+To change it for all sessions, add `--global`. This requires owner or
+`operator.admin`:
 
 ```text
 /active-memory status --global
@@ -31,39 +27,20 @@ owner or `operator.admin`):
 /active-memory on --global
 ```
 
-The global form writes `plugins.entries.active-memory.config.enabled` but
-leaves `plugins.entries.active-memory.enabled` on, so the command stays
-available to turn active memory back on later.
+The global form writes `plugins.entries.active-memory.config.enabled`. The
+plugin stays loaded, so you can use the command to turn it back on.
 
 ## How to see it
 
-By default, active memory injects a hidden untrusted prompt prefix that is
-not shown in the normal reply. Turn on the session toggles that match the
-output you want:
+Recalled memory is added as hidden context, so you do not see it in the reply.
+To show what happened, turn on one or both:
 
 ```text
 /verbose on
 /trace on
 ```
 
-With those on, OpenClaw appends diagnostic lines after the normal reply (as a
-follow-up, so channel clients do not flash a separate pre-reply bubble):
-
-- `/verbose on` adds a status line: `🧩 Active Memory: status=ok elapsed=842ms query=recent summary=34 chars`
-- `/trace on` adds a debug summary: `🔎 Active Memory Debug: Lemon pepper wings with blue cheese.`
-
-An eligible chat turn allowed to use memory clears the previous Active Memory status before
-preflight. A stale `status=policy-disabled` line therefore disappears even when
-that turn intentionally skips recall or preflight cannot finish. An absent status
-line does not mean that recall succeeded.
-
-Example flow:
-
-```text
-/verbose on
-/trace on
-what wings should i order?
-```
+OpenClaw then sends extra lines after the reply:
 
 ```text
 ...normal assistant reply...
@@ -72,8 +49,11 @@ what wings should i order?
 🔎 Active Memory Debug: Lemon pepper wings with blue cheese.
 ```
 
-With `/trace raw`, the traced `Model Input (User Role)` block shows the raw
-hidden prefix:
+`/verbose on` adds the status line. `/trace on` adds the debug summary. No status
+line means recall did not report a result; it does not mean recall succeeded.
+
+`/trace raw` shows the hidden text itself, inside the `Model Input (User Role)`
+block:
 
 ```text
 Context:
@@ -82,6 +62,5 @@ Context:
 </active_memory_plugin>
 ```
 
-By default the blocking sub-agent's transcript is temporary and deleted after
-the run completes; see [Transcript persistence](/concepts/active-memory/advanced-options#transcript-persistence) to
-keep it.
+To keep the recall transcripts, see
+[Transcript persistence](/concepts/active-memory/advanced-options#transcript-persistence).

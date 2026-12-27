@@ -76,7 +76,6 @@ it.for(["allow", "deny", "cancel", "always-only"] as const)(
           allowAlwaysOnly: kind === "always-only",
         });
         const attempt = await attemptFor(state, config, "qwen", "full");
-        // Keep the full-access harness, but explicitly require approval for this test.
         attempt.input.execOverrides = { ask: "always" };
         bindGatewayContextResolver(attempt.input.admittedRunContext, () => context);
         const entered = createDeferred<string>();
@@ -133,7 +132,6 @@ it.for(["allow", "deny", "cancel", "always-only"] as const)(
           if (kind === "cancel") {
             abort.abort();
           }
-          // A late allow cannot revive the cancelled native permission request.
           const resolution = await manager.resolveDetailed(
             approvalId,
             kind === "deny" || kind === "always-only" ? "deny" : "allow-once",
@@ -174,7 +172,6 @@ it.for(["allow", "deny", "cancel", "always-only"] as const)(
         await manager.drain();
         await gatewayWork.drain();
       }
-      // Inspect after shutdown so a late native permission reply cannot race this assertion.
       if (kind !== "allow") {
         await expect(readEffect()).rejects.toMatchObject({ code: "ENOENT" });
       } else {

@@ -31,7 +31,6 @@ const modelPolicySnapshots = new WeakMap<
   { snapshot: OperatorModelPolicySnapshot; membership: string }
 >();
 
-/** Preserve resolved identities and wildcard predicates, not only discovered default choices. */
 export function captureOperatorModelPolicySnapshot(
   policy: PreparedOperatorModelPolicy | undefined,
 ) {
@@ -48,8 +47,6 @@ export function restoreOperatorModelPolicySnapshot(
   const captured = freezeJsonSnapshot(structuredClone(snapshot));
   const allowed = prepare(captured.allowed);
   const denied = prepare(captured.denied);
-  // The snapshot does not record a missing allow list, so a restored ceiling admits only its
-  // recorded set: recovered work uses configured defaults only when that set includes them.
   return recordPreparedPolicy(
     captured,
     (ref) => matches(allowed, ref) && !matches(denied, ref),
@@ -65,7 +62,6 @@ function recordPreparedPolicy(
   const policy = Object.freeze({ models: captured.models, allows });
   modelPolicySnapshots.set(policy, {
     snapshot: captured,
-    // An explicit allow list refuses configured defaults that a policy without one admits.
     membership: JSON.stringify([
       captured.allowed.exact,
       captured.allowed.wildcards,
@@ -77,20 +73,17 @@ function recordPreparedPolicy(
   return policy;
 }
 
-/** Comparison uses the original predicate, including models outside concrete discovery choices. */
 export function readOperatorModelPolicyMembership(
   policy: PreparedOperatorModelPolicy | undefined,
 ): string | undefined {
   return policy ? modelPolicySnapshots.get(policy)?.membership : "unrestricted";
 }
 
-/** Preserve the already-selected default when allowed, otherwise use the first compatible source choice. */
 export function resolveOperatorModelDefault(
   params: {
     cfg: OpenClawConfig;
     agentId?: string;
     policy: PreparedOperatorModelPolicy | undefined;
-    /** The configured or selected model; undefined when none is configured. */
     model: ModelRef | undefined;
     allows: (ref: ModelRef) => boolean;
   } & ModelManifestNormalizationContext,
@@ -129,8 +122,6 @@ function preparedConfigModels({
   cfg,
   manifestPlugins,
 }: { cfg: OpenClawConfig } & ModelManifestNormalizationContext): PreparedConfigModels | undefined {
-  // Owned metadata and published/frozen config identify stable selection facts.
-  // Caller-owned manifest arrays and unbound mutable configs remain live inputs.
   if (manifestPlugins && "owners" in manifestPlugins) {
     const current = runtimeConfigPublication.current;
     const publication = current?.config === cfg ? current.revision : undefined;
@@ -143,7 +134,6 @@ function preparedConfigModels({
       let prepared = cached.byMetadata.get(manifestPlugins);
       if (!prepared) {
         prepared = { byAgent: new Map(), byPolicy: new WeakMap() };
-        // Only config-owned role objects share this publication's lifetime.
         for (const { modelPolicy } of Object.values(cfg.gateway?.roles?.definitions ?? {})) {
           if (modelPolicy) {
             prepared.byPolicy.set(modelPolicy, undefined);
@@ -223,7 +213,6 @@ function matches(
   );
 }
 
-/** Prepare once per current role/config view; row and execution checks consume only these facts. */
 export function prepareOperatorModelPolicy(
   params: {
     cfg: OpenClawConfig;
@@ -255,7 +244,6 @@ export function prepareOperatorModelPolicy(
         }
       : prepareRefs(policy.allow, resolve);
   const denied = prepareRefs(policy.deny ?? [], resolve);
-  // Without an allow list, models the caller took from config pass unless denied.
   const allows: PreparedOperatorModelPolicy["allows"] = (ref) =>
     ((policy.allow === undefined && ref.configuredDefault === true) || matches(allowed, ref)) &&
     !matches(denied, ref);

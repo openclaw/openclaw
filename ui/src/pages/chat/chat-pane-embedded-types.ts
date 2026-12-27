@@ -1,6 +1,4 @@
 import type { ControlUiFocusBuildTarget } from "@openclaw/session-url-contract";
-import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { ControlUiSessionPullRequest } from "../../../../src/gateway/control-ui-contract.js";
 import type { ControlUiPanel } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ControlUiLinkReaderDescriptor } from "../../../../src/shared/control-ui-link-reader.js";
 import type {
@@ -9,17 +7,11 @@ import type {
 } from "../../components/browser/browser-target.ts";
 import type { DesktopTarget } from "../../components/desktop/desktop-source.ts";
 import type { HostDesktopRuntimeConfig } from "../../components/desktop/host-desktop-setup.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import type { ControlUiRegistration } from "../../plugins/control-ui-capability.ts";
 import type { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import type { ChatBoardPanelSource, ChatDiscussionPanelSource } from "./chat-pane-panel-source.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
-import type {
-  ChatSessionCompanionModelSelection,
-  ChatSessionCompanionThread,
-  ChatSessionCompanionTurn,
-} from "./chat-session-companion.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view-frame.ts";
 import type { ChatContextPanelProps } from "./components/chat-context-panel.tsx";
@@ -102,18 +94,6 @@ export type SidebarPanelDefinitionParams = {
   workspaceAttachmentSource?: () => Parameters<PaneAttachmentCatalog["read"]>[0];
   workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
-  digest: SessionObserverDigest | null;
-  activeRunId: string | null;
-  pullRequests: ControlUiSessionPullRequest[];
-  companion: ChatSessionCompanionThread;
-  onCompanionModelSelect?: (patch: ChatSessionCompanionModelSelection) => void;
-  companionPresented: PresentationValue;
-  companionFocusRequest: (() => boolean) | undefined;
-  onCompanionSubmit: (question: string | ChatSessionCompanionTurn) => void;
-  onCompanionDraftChange: (draft: string) => void;
-  onCompanionAttachmentsChange?: (attachments: ChatAttachment[]) => boolean | void;
-  connected: boolean;
-  onClearCompanion: () => Promise<boolean>;
   discussion: ChatDiscussionPanelSource | null;
   discussionAvailable: boolean;
   discussionOpenUrl: string | null;
@@ -122,7 +102,6 @@ export type SidebarPanelDefinitionParams = {
   isPluginPanelPresented: (slot: SidebarSlotId) => PresentationValue;
 };
 
-/** The retained panel chooses its native view from the existing sidebar slot. */
 export type SidebarPanelData = SidebarPanelDefinitionParams & {
   workspaceState: SessionWorkspaceState;
   detailContent: SidebarSelection | null;

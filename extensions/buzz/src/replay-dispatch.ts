@@ -141,7 +141,6 @@ export function createBuzzReplayDispatchQueue(params: { onTaskError: (error: unk
   };
 }
 
-/** Coalesce overflow into one active recovery and one pending time range per room. */
 export function createBuzzDroppedEventRecovery(params: {
   recover: (channelId: string, range: { since: number; until: number }) => Promise<void>;
   signal: AbortSignal;
@@ -174,7 +173,6 @@ export function createBuzzDroppedEventRecovery(params: {
         void run(channelId, next);
       }
     },
-    // Initial subscription history can overflow before the tracker is ready.
     start() {
       started = true;
       for (const [channelId, range] of dropped) {

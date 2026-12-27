@@ -76,8 +76,6 @@ ${JSON.stringify(review)}`;
             (review.trustWarning ?? ""),
         );
       }
-      // These are the installer's exact-artifact consent owners, not a second
-      // approval policy. The host still authorizes the whole proposal afterward.
       bindTemplatePluginInstallConsent(
         review.pluginReviews,
         operation.acknowledgeCapabilities,

@@ -21,6 +21,8 @@ vi.mock("./terminal-interactivity.js", async (importOriginal) => ({
 vi.mock("../commands/doctor.js", () => ({ doctorCommand: mocks.runDoctor }));
 
 beforeEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.isInteractive.mockReset().mockReturnValue(true);
   mocks.runDoctor.mockReset().mockResolvedValue(undefined);
@@ -55,6 +57,46 @@ describe("offerInvalidConfigRecovery", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.runDoctor).not.toHaveBeenCalled();
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it("gives a launcher child's unanswered prompt back to the launcher after 30 seconds", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    mocks.confirm.mockImplementation(
+      (_question: string, _defaultYes: boolean, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("prompt aborted")));
+        }),
+    );
+    const runtime = createTestRuntime();
+    const recovery = offerInvalidConfigRecovery({ runtime, retry: vi.fn() });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(recovery).resolves.toBe(false);
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
+    expect(mocks.runDoctor).not.toHaveBeenCalled();
+  });
+
+  it("runs doctor when a launcher child answers before the deadline", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    const retry = vi.fn(async () => {});
+    await expect(offerInvalidConfigRecovery({ runtime: createTestRuntime(), retry })).resolves.toBe(
+      true,
+    );
+    expect(mocks.runDoctor).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits for an answer without a deadline outside the launcher", async () => {
+    vi.useFakeTimers();
+    const answer = Promise.withResolvers<boolean>();
+    mocks.confirm.mockReturnValue(answer.promise);
+    const recovery = offerInvalidConfigRecovery({ runtime: createTestRuntime(), retry: vi.fn() });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining("doctor --fix"), true);
+    expect(vi.getTimerCount()).toBe(0);
+    answer.resolve(true);
+    await expect(recovery).resolves.toBe(true);
   });
 
   it("reports one failed retry without running doctor again", async () => {

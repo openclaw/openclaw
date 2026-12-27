@@ -1,4 +1,3 @@
-/** Rewrites transcript entries by branching and re-appending the active suffix. */
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type {
@@ -76,7 +75,6 @@ async function appendBranchEntry(params: {
         entry.tokensBefore,
         entry.details,
         entry.fromHook,
-        // An unknown historical run must not inherit the rewriting run's identity.
         { runId: identity?.runId, ...identity },
         entry.tokensAfter,
       );
@@ -128,10 +126,6 @@ async function appendBranchEntry(params: {
   }
 }
 
-/**
- * Safely rewrites transcript message entries on the active branch by branching
- * from the first rewritten message's parent and re-appending the suffix.
- */
 export async function rewriteTranscriptEntriesInSessionManager(params: {
   sessionManager: SessionManager;
   replacements: TranscriptRewriteReplacement[];
@@ -145,7 +139,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  // Matching and replay only read entries; keep sealed payloads shared through rewrite snapshots.
   const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
   if (activeBranch.length === 0) {
     return unchangedRewrite("empty session");
@@ -173,7 +166,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
   const firstMatchedIndex = matchedIndices.at(0);
   const firstMatchedEntry =
     firstMatchedIndex === undefined ? undefined : branch.at(firstMatchedIndex);
-  // matchedIndices only contains indices of branch "message" entries.
   if (!firstMatchedEntry || firstMatchedEntry.type !== "message") {
     return unchangedRewrite("invalid first rewrite target");
   }
@@ -184,10 +176,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     await rewriteManager.branchAsync(firstMatchedEntry.parentId);
   }
 
-  // Maintenance rewrites should preserve the exact requested history without
-  // re-running persistence hooks or size truncation on replayed messages.
   const rawAppendMessage = getRawSessionAppendMessageAsync(rewriteManager);
-  // Deliberate copies retain ingress keys without adopting their old branch entries.
   const appendMessage: RewriteMessageAppender = async (message) => {
     const entryId = await rawAppendMessage(message, { idempotencyLookup: "caller-checked" });
     if (entryId === undefined) {
@@ -197,7 +186,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
   };
   const rewrittenEntryIds = new Map<string, string>();
   let turnStartedAt = performance.now();
-  // Every re-appended message follows the rewritten prefix, so its prefix-bound checkpoint is stale.
   for (const entry of branch.slice(firstMatchedIndex)) {
     const newEntryId = await appendBranchEntry({
       sessionManager: rewriteManager,
@@ -207,7 +195,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       replacement: entry.type === "message" ? replacementsById.get(entry.id) : undefined,
     });
     rewrittenEntryIds.set(entry.id, newEntryId);
-    // Detached appends settle in microtasks; long rewrites must also admit socket I/O.
     if (performance.now() - turnStartedAt >= 4) {
       await nextTurn();
       turnStartedAt = performance.now();

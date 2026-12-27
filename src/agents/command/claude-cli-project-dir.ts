@@ -2,20 +2,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 
 const MAX_SANITIZED_PROJECT_LENGTH = 200;
 
-export function resolveClaudeCliProjectsDir(homeDir?: string): string {
-  // An explicit home scopes offline reads; ordinary runs share Claude's selected config root.
-  const configuredDir = homeDir === undefined ? process.env.CLAUDE_CONFIG_DIR?.trim() : undefined;
+export function resolveClaudeCliProjectsDir(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configuredDir =
+    homeDir === undefined ? resolveEnvironmentValue(env, "CLAUDE_CONFIG_DIR")?.trim() : undefined;
   const configDir = configuredDir
     ? path.resolve(configuredDir)
-    : path.join(normalizeOptionalString(homeDir) || process.env.HOME || os.homedir(), ".claude");
+    : path.join(
+        normalizeOptionalString(homeDir) || resolveEnvironmentValue(env, "HOME") || os.homedir(),
+        ".claude",
+      );
   return path.join(configDir.normalize("NFC"), "projects");
 }
 
-// Claude CLI stores project state under a sanitized workspace key. Add a stable
-// hash when the key is truncated so long paths do not collide silently.
 function simpleHash36(input: string): string {
   let hash = 0;
   for (let index = 0; index < input.length; index += 1) {
@@ -32,8 +37,6 @@ function sanitizeClaudeCliProjectKey(workspaceDir: string): string {
   return `${sanitized.slice(0, MAX_SANITIZED_PROJECT_LENGTH)}-${simpleHash36(workspaceDir)}`;
 }
 
-// Realpath when possible so symlinked workspaces reuse the same Claude project
-// directory as their canonical path.
 function canonicalizeWorkspaceDir(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir).normalize("NFC");
   try {
@@ -47,12 +50,13 @@ export function resolveClaudeCliProjectDirForWorkspace(params: {
   workspaceDir: string;
   homeDir?: string;
   configDir?: string;
+  env?: NodeJS.ProcessEnv;
 }): string {
   const canonicalWorkspaceDir = canonicalizeWorkspaceDir(params.workspaceDir);
   return path.join(
     params.configDir
       ? path.resolve(params.configDir, "projects")
-      : resolveClaudeCliProjectsDir(params.homeDir),
+      : resolveClaudeCliProjectsDir(params.homeDir, params.env),
     sanitizeClaudeCliProjectKey(canonicalWorkspaceDir),
   );
 }

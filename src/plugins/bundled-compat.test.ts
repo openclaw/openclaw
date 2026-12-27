@@ -1,4 +1,3 @@
-/** Covers bundled plugin compatibility modes and their activation defaults. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";

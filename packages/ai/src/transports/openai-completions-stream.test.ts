@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { streamOpenAICompletions } from "../providers/openai-completions.js";
 import { processCompletionsStream } from "./openai-completions-stream.js";
 import { streamFixture } from "./openai-completions-suite.test-support.js";
+import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import {
   type OpenAICompletionsOutput,
   createAssistantOutput,
@@ -48,6 +50,71 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 }
 
 describe("openai completions stream", () => {
+  it.each([
+    { endpoint: "https://api.openai.com/v1", billed: undefined, expected: 8.758432 },
+    { endpoint: "https://proxy.example/v1", billed: undefined, expected: 4.379216 },
+    { endpoint: "https://api.openai.com/v1", billed: 0, expected: 0 },
+  ])(
+    "prices Fast at $endpoint with billed total $billed",
+    async ({ endpoint, billed, expected }) => {
+      const standard = { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 };
+      const model = makeCompletionsModel({
+        id: "gpt-6.3-astra",
+        baseUrl: "",
+        contextWindow: 1_050_000,
+        cost: {
+          ...standard,
+          tieredPricing: [
+            { range: [0, 272_001], ...standard },
+            { range: [272_001, Infinity], input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 },
+          ],
+        },
+      });
+      const chunks = [
+        makeCompletionsChunk({ content: "ok" }, "stop", { service_tier: "fast" }),
+        makeCompletionsChunk({}, null, {
+          choices: [],
+          usage: {
+            prompt_tokens: 272_001,
+            prompt_tokens_details: { cached_tokens: 4_000, cache_write_tokens: 7_000 },
+            completion_tokens: 1_000,
+            total_tokens: 273_001,
+            cost: billed,
+          },
+        }),
+      ];
+      vi.stubEnv("OPENAI_BASE_URL", endpoint);
+      let url: string | undefined;
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        url = new Request(input, init).url;
+        return new Response(
+          chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        );
+      });
+      try {
+        const stream =
+          billed === undefined
+            ? streamOpenAICompletions
+            : createOpenAICompletionsTransportStreamFn();
+        const output = await (
+          await stream(
+            model,
+            { messages: [{ role: "user", content: "OK", timestamp: 0 }] },
+            { apiKey: "synthetic-test-key" },
+          )
+        ).result();
+        expect(url).toBe(`${endpoint}/chat/completions`);
+        expect(output.usage.cost.total).toBeCloseTo(expected, 10);
+      } finally {
+        fetch.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each([
     { name: "reasoning field", reasoning: true, delta: { reasoning_content: "private thought" } },
     { name: "inline tags", reasoning: true, delta: { content: "<think>private thought</think>" } },
@@ -337,7 +404,30 @@ describe("openai completions stream", () => {
     ]);
   });
 
+  const emoji = "🙂";
+  const atLimit = "x".repeat(256_000 - Buffer.byteLength(emoji)) + emoji;
+
+  it("counts a split emoji once at the post-tool-call buffer limit", async () => {
+    const { output, run } = streamFixture(routerMiniMax);
+    await run([
+      makeCompletionsChunk(toolDelta("{}", "lookup", "call_1")),
+      makeCompletionsChunk({ content: atLimit.slice(0, -1) }),
+      makeCompletionsChunk({ content: atLimit.slice(-1) }),
+      makeCompletionsChunk({}, "tool_calls"),
+    ]);
+    expect(collectVisibleText(output)).toBe(atLimit);
+  });
+
   it.each([
+    {
+      name: "counts separate blocks independently at the post-tool-call buffer limit",
+      makeChunks: () => [
+        makeCompletionsChunk(toolDelta("{}", "lookup", "call_1")),
+        makeCompletionsChunk({ content: atLimit.slice(0, -1) }),
+        makeCompletionsChunk({ reasoning_content: atLimit.slice(-1) }),
+      ],
+      expectedError: "Exceeded post-tool-call delta buffer limit",
+    },
     {
       name: "fails fast when post-tool-call buffering grows beyond the safety cap",
       makeChunks: () => [
@@ -376,6 +466,111 @@ describe("openai completions stream", () => {
       expect.objectContaining(expectedToolCall("call_1", "lookup", { query: "weather" })),
       expect.objectContaining({ type: "text", text: "Working on it." }),
     ]);
+  });
+
+  it("treats a tool call that opens with null arguments as a missing value", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: '{"path":"."}' } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("keeps a tool call that arrives with its finish reason when it started as null", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk(
+        { tool_calls: [{ index: 0, function: { arguments: '{"path":"."}' } }] },
+        "tool_calls" as const,
+      ),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("counts an object continuation after null as received arguments", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: { path: "." } } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("counts an empty object continuation after null as received arguments", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: {} } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", {})]);
+  });
+
+  it("rejects a tool call that settles with null arguments on a clean stream end", async () => {
+    const { run } = streamFixture();
+
+    await expect(
+      run([
+        makeCompletionsChunk({
+          tool_calls: [
+            { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+          ],
+        }),
+      ]),
+    ).rejects.toThrow("malformed JSON arguments");
+  });
+
+  it("rejects a tool call that settles with null arguments", async () => {
+    const { run } = streamFixture();
+
+    await expect(
+      run([
+        makeCompletionsChunk({
+          tool_calls: [
+            { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+          ],
+        }),
+        makeCompletionsChunk({}, "tool_calls" as const),
+      ]),
+    ).rejects.toThrow("malformed JSON arguments");
   });
 });
 

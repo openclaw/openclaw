@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 // mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
-// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+
 vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
   prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
@@ -32,7 +32,6 @@ it("retains an exited host source whose process-tree cleanup is uncertain", asyn
     };
     fake.exits[0]!(exitResult());
     await observed.promise;
-    // Joining the owner queue proves an exited root cannot admit a replacement.
     await expect(watchers.start(streamJob)).rejects.toThrow("job-unavailable");
     expect(watchers.inspect(streamJob.id)).toMatchObject({
       state: "stopping",

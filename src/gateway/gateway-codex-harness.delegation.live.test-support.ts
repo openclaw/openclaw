@@ -239,7 +239,6 @@ async function seedNativeChildResults(params: {
   } = params;
   const token = randomBytes(4).toString("hex");
   const results = [`FIRST-${token}`, `SECOND-${token}`];
-  // Seed an existing V2 family natively. Gateway turns must keep their managed delegation policy.
   const seed = await runCommandWithTimeout(
     [
       process.execPath,
@@ -268,6 +267,8 @@ async function seedNativeChildResults(params: {
     ],
     {
       ...nativeOptions,
+      // The prompt is in argv; close stdin so Codex does not wait for extra context.
+      input: "",
       baseEnv: { ...nativeOptions.baseEnv, CODEX_API_KEY: instance.env.OPENAI_API_KEY },
     },
   );
@@ -368,7 +369,6 @@ async function verifyNativeChildTakeoverRefusal(params: {
         "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
       ],
     });
-    // No thread ID is supplied: only the retained parent binding can route this native turn.
     await params.command({
       client,
       events,
@@ -450,7 +450,6 @@ export async function runNativeChildTakeoverProbe({
     const socket = instance.state.path("codex.sock");
     const url = `unix://${socket}`;
     await configure({ ...config, nativeControl: { transport: "unix", url, homeScope: "user" } });
-    // Both Gateway clients need the same writer, including when an ordinary turn follows review.
     const spawn = await loadManagedChildSpawner();
     const startNativeServer = async () => {
       const child = spawn(process.execPath, [nativeHome.codex, "app-server", "--listen", url], {

@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
 import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
@@ -268,11 +269,9 @@ describe("worker placement idle suspension", () => {
           coordinated.isPlacementOperationInFlight(sessionId),
       });
       const active = await harness.service.dispatch(REQUEST);
-      const operationStarted = createDeferredCore();
-      const releaseOperation = createDeferredCore();
+      const operationGate = createEnteredGate();
       const blockedOperation = async () => {
-        operationStarted.resolve();
-        await releaseOperation.promise;
+        await operationGate.hold();
         return active;
       };
       const coordinated = coordinateWorkerPlacementDispatch(
@@ -298,7 +297,7 @@ describe("worker placement idle suspension", () => {
             });
 
       try {
-        await operationStarted.promise;
+        await operationGate.entered;
         nowMs += 60_000;
         expect(coordinated.isPlacementOperationInFlight(active.sessionId)).toBe(true);
 
@@ -309,7 +308,7 @@ describe("worker placement idle suspension", () => {
         expect(info).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
       } finally {
-        releaseOperation.resolve();
+        operationGate.release();
         await inFlight;
       }
       expect(coordinated.isPlacementOperationInFlight(active.sessionId)).toBe(false);
@@ -434,12 +433,10 @@ describe("worker placement idle suspension", () => {
   it.each(["activity", "disabled policy", "longer timeout"])(
     "rechecks %s after delayed automatic reclaim preparation",
     async (change) => {
-      const reclaimStarted = createDeferredCore();
-      const releaseReclaim = createDeferredCore();
+      const reclaimGate = createEnteredGate();
       const { harness, idleSweep, profile, expectNotSuspended } = await createIdleFixture({
         reclaim: async (request, authorize, beforeDrain) => {
-          reclaimStarted.resolve();
-          await releaseReclaim.promise;
+          await reclaimGate.hold();
           return harness.service.reclaim(request, authorize, beforeDrain);
         },
         getSessionWorkAdmissionCheck: async () => () => false,
@@ -448,7 +445,7 @@ describe("worker placement idle suspension", () => {
       nowMs += 60_000;
       const sweeping = idleSweep.sweep();
       try {
-        await reclaimStarted.promise;
+        await reclaimGate.entered;
 
         if (change === "activity") {
           const claim = await placements.claimTurn(
@@ -463,7 +460,7 @@ describe("worker placement idle suspension", () => {
         } else {
           profile.suspendAfter = change === "disabled policy" ? undefined : "2m";
         }
-        releaseReclaim.resolve();
+        reclaimGate.release();
         await sweeping;
 
         expect(placements.get(REQUEST.sessionId)).toMatchObject({
@@ -479,7 +476,7 @@ describe("worker placement idle suspension", () => {
         expect(placements.get(REQUEST.sessionId)?.state).toBe("reclaimed");
         expect(harness.environments.destroy).toHaveBeenCalledOnce();
       } finally {
-        releaseReclaim.resolve();
+        reclaimGate.release();
         await Promise.allSettled([sweeping]);
       }
     },

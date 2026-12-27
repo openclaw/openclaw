@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as nativeSections from "../../packages/worker-runtime/src/worker-task-native-sections.js";
 import { resolveSessionHistoryUnavailableMessage } from "../gateway/session-history-error.js";
@@ -460,6 +461,22 @@ it.each(["preparation-first", "exit-first"] as const)(
   },
 );
 
+it("drops abandoned input during preparation without retiring the warm worker", async () => {
+  const pool = createPool();
+  await pool.run("warm", {});
+  const worker = expectDefined(workers[0], "warm worker");
+  const pending = new Preparation(pool);
+  const reason = new WorkerTaskQueueAbortError("no readers");
+  const rejected = expect(pending.active).rejects.toBe(reason);
+  pending.controller.abort(reason);
+  pending.preparation.resolve();
+  await rejected;
+  await pool.run("fresh", {});
+  expect(postedInputs(worker)).toEqual(["warm", "fresh"]);
+  expect(worker.terminate).not.toHaveBeenCalled();
+  expectReleased(pending, pool);
+});
+
 it("retains preparation custody across failed mocked stops until the same worker exits", async () => {
   const pool = createPool({ sharedCompute: true, maxPendingBytes: 8 });
   await pool.run("warm", {});
@@ -618,7 +635,6 @@ it("settles cancellation when native work finishes before its settlement wait is
     .spyOn(nativeSections, "areWorkerNativeSectionsSettled")
     .mockImplementationOnce((sections) => {
       const settled = isSettled(sections);
-      // The worker can release its last section after the parent's atomic read.
       release();
       return settled;
     });
@@ -632,7 +648,6 @@ it("settles cancellation when native work finishes before its settlement wait is
   } finally {
     observed.mockRestore();
     release();
-    // Explicit servicing also cleans up the deliberately stalled pre-fix owner.
     const rotation = pool.startRotate();
     rotation.service();
     await rotation.result;
@@ -885,7 +900,6 @@ it("serves point reads on a reserved worker ahead of bulk work that fills the po
       code: "overloaded",
       message: expect.stringContaining("worker task capacity reached"),
     });
-    // The reserved worker is busy too: a later point read still runs before queued bulk work.
     const accessGate = createDeferredCore<string>();
     const first = pool.run(() => accessGate.promise, { pointRead: true, timeoutMs: 1_000 });
     await nextTurn();

@@ -11,7 +11,7 @@ import {
   sanitizeCommandDescriptorDescription,
 } from "../cli/program/command-descriptor-utils.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { isRecord } from "../utils.js";
 import {
@@ -84,19 +84,27 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
 export function normalizeChannelAccountKeyPolicies(
   value: unknown,
   channels: readonly string[],
-): Record<string, ChannelAccountKeyPolicy> | undefined {
+): Record<string, ChannelAccountKeyPolicyInput> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const policies: Record<string, ChannelAccountKeyPolicy> = Object.create(null);
+  const policies: Record<string, ChannelAccountKeyPolicyInput> = Object.create(null);
   for (const channel of channels) {
     if (isBlockedObjectKey(channel) || !Object.hasOwn(value, channel)) {
       continue;
     }
     const entry = value[channel];
-    const field = isRecord(entry)
-      ? normalizeOptionalString(entry.canonicalAliasesRequireOwnField)
-      : undefined;
+    if (!isRecord(entry)) {
+      continue;
+    }
+    if (
+      entry.canonicalAliases === "always" &&
+      !Object.hasOwn(entry, "canonicalAliasesRequireOwnField")
+    ) {
+      policies[channel] = { canonicalAliases: "always" };
+      continue;
+    }
+    const field = normalizeOptionalString(entry.canonicalAliasesRequireOwnField);
     if (field && !isBlockedObjectKey(field)) {
       policies[channel] = { canonicalAliasesRequireOwnField: field };
     }
@@ -236,7 +244,6 @@ export function normalizeManifestDashboard(value: unknown): DashboardManifestRes
     return { ok: false, error: "dashboard must be an object" };
   }
   const groups: Array<{ field: keyof PluginManifestDashboard; entries: unknown[] }> = [];
-  // Validate both containers before entries to retain manifest error precedence.
   for (const field of ["dataBindings", "actionVerbs"] as const) {
     const entries = value[field];
     if (entries !== undefined && !Array.isArray(entries)) {

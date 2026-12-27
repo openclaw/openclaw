@@ -149,7 +149,6 @@ describe("Codex prompt continuity", () => {
       dynamicToolsFingerprint: scenario.tools,
     });
     if (scenario.tokenPressure) {
-      // The bound native rollout reports a full context, so connection setup rotates it.
       const rolloutDir = path.join(agentDir, "codex-home", "sessions");
       await fs.mkdir(rolloutDir, { recursive: true });
       await fs.writeFile(

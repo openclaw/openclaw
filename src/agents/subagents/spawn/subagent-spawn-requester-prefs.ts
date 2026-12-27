@@ -53,7 +53,6 @@ export function resolveRequesterPreferences(params: RequesterPreferencesContext)
   const { defaultModel, selectedModel } = resolveRequesterModel(params);
   const model = selectedModel ?? defaultModel;
   if (!model) {
-    // No requester model leaves no thinking preference to inherit.
     return { model: undefined, thinkingLevel: undefined, thinkingExplicit: false };
   }
   const thinkingParams = {
@@ -72,12 +71,6 @@ export function resolveRequesterPreferences(params: RequesterPreferencesContext)
   };
 }
 
-/**
- * Explicit child Access wins. Otherwise a same-agent child on the requester's
- * model keeps the requester's saved session Access; a different agent or model
- * starts at its own default because programs are advertised per account and model.
- * The child's runtime still checks the program before every model request.
- */
 export function resolveSubagentCyberAccessProgram(
   params: RequesterPreferencesContext & {
     requested?: CyberAccessProgram;

@@ -48,7 +48,6 @@ export class LinkReaderPrefetchOwner {
   #claimReaders: HoverPreviewOwner["readers"] | undefined;
   readonly #claims = new Map<string, LinkReaderTarget | null>();
   readonly #resolveClaim = (href: string, readers: HoverPreviewOwner["readers"]) => {
-    // Only URL claims are memoized; DOM exclusions stay live on every scan.
     if (readers !== this.#claimReaders) {
       this.#claims.clear();
       this.#claimReaders = readers;
@@ -141,8 +140,6 @@ export class LinkReaderPrefetchOwner {
     if (this.#cancelScan || this.#attempted.size >= PREFETCH_LIMIT) {
       return;
     }
-    // The caller can mount before its children. Discover links after paint;
-    // the mutation observer owns subsequent row and href changes.
     const scan = () => {
       this.#cancelScan = undefined;
       if (this.#canPrefetch() && this.#attempted.size < PREFETCH_LIMIT) {
@@ -181,7 +178,6 @@ export class LinkReaderPrefetchOwner {
       });
       this.#observer = observer;
       this.#mutations = new MutationObserver((records) => {
-        // Streaming text and formatting edits cannot change link membership or hrefs.
         if (
           records.some(
             (record) =>
@@ -247,8 +243,6 @@ export class LinkReaderPrefetchOwner {
     if (!this.#canPrefetch()) {
       return;
     }
-    // Select distinct previews from current visibility, not a capped anchor queue:
-    // repeated links must not crowd out other items or retain an offscreen slot.
     for (const [anchor, { key, visible }] of this.#observed) {
       if (!visible || !this.#root?.contains(anchor) || this.#attempted.has(key)) {
         continue;
@@ -259,7 +253,6 @@ export class LinkReaderPrefetchOwner {
       try {
         await prefetchLinkReader(anchor, scope.signal);
       } catch {
-        // Hover still presents cached errors; speculative work never opens UI.
       } finally {
         if (scope === this.#scope) {
           this.#pendingKey = undefined;

@@ -17,13 +17,11 @@ import { upsertAuthProfileAsync } from "../../agents/auth-profiles/profiles.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import { writeFixtureJson } from "../../cli/cli-fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createTestModelDefinition } from "../test-runtime-config-helpers.js";
 import { runModelsAuthLoginFlowCore } from "./auth.js";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 function stubXaiDeviceCodeFetch(tokens: () => object, catalog?: object) {
   vi.stubGlobal(
@@ -232,7 +230,6 @@ it.each([
           openUrl: async () => {},
         });
       const initial = await login();
-      // The legacy device-code request now resolves to the canonical OAuth method.
       expect(initial.methodId).toBe("oauth");
       const profile = initial.profiles[0];
       if (!profile) {

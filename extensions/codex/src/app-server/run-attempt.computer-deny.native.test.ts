@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import zlib from "node:zlib";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -10,22 +9,24 @@ import {
 import type * as SsrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
-import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import {
+  createNativeRunFixture,
+  readNativeRequest,
+  nativeResponse,
+  nativeAnswer,
+  nativeToolCalls,
+  callOutput,
+} from "./run-attempt-native-fixtures.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
-  createParams,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
-  tempDir,
 } from "./run-attempt-test-harness.js";
 import { setAgentWorkspaceForTest } from "./run-attempt-workspace.test-support.js";
-import {
-  createIsolatedCodexAppServerClient,
-  type CodexAppServerClientFactory,
-} from "./shared-client.js";
+import type { CodexAppServerClientFactory } from "./shared-client.js";
 
 const upstream = vi.hoisted(() => ({
   bodies: [] as JsonObject[],
@@ -33,8 +34,6 @@ const upstream = vi.hoisted(() => ({
 }));
 
 vi.unmock("node:child_process");
-// The Responses endpoint is the only synthetic hop. A turn's first request
-// answers with `upstream.calls`; a request that carries their outputs ends the turn.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof SsrfRuntime>();
   return {
@@ -43,63 +42,28 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (args.url !== "https://api.openai.com/v1/responses") {
         return actual.fetchWithSsrFGuard(args);
       }
-      // Codex compresses request bodies with zstd under ChatGPT auth.
-      const bytes = Buffer.from(await new Response(args.init?.body).arrayBuffer());
-      const zstd = bytes.readUInt32LE(0) === 0xfd2fb528;
-      const body: unknown = JSON.parse((zstd ? zlib.zstdDecompressSync(bytes) : bytes).toString());
-      assert(isJsonObject(body));
+      const body = await readNativeRequest(args.init?.body, "zstd-or-json");
       upstream.bodies.push(body);
       args.beforeRequest?.();
       const id = `computer-deny-${upstream.bodies.length}`;
       const answered = JSON.stringify(body.input).includes('"function_call_output"');
       const items =
         !answered && upstream.calls.length > 0
-          ? upstream.calls.map((call, index) => ({
-              type: "function_call",
-              id: `fc-${index}`,
-              call_id: `call-${index}`,
-              ...call,
-              arguments: "{}",
-            }))
-          : [
-              {
-                type: "message",
-                role: "assistant",
-                id: `${id}-answer`,
-                content: [{ type: "output_text", text: "DONE" }],
-              },
-            ];
-      const events = [
-        { type: "response.created", response: { id } },
-        ...items.map((item) => ({ type: "response.output_item.done", item })),
-        {
-          type: "response.completed",
-          response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
-        },
-      ];
-      return {
-        response: new Response(
-          events
-            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-            .join(""),
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-        release: async () => {},
-      };
+          ? nativeToolCalls(upstream.calls)
+          : [nativeAnswer(`${id}-answer`)];
+      return nativeResponse(id, items);
     },
   };
 });
 
 setupRunAttemptTestHooks();
 
-const MODEL = "gpt-5.6-luna";
 const LEGACY_PLUGIN = "computer-use@openai-bundled";
 const UNIFIED_PLUGIN = "unified-computer-use@openai-bundled";
 const REMOTE_PLUGIN = "unified-computer-use@openai-curated-remote";
 const WORKSPACE_PLUGIN = "computer-use@workspace-directory";
 const PROJECT_PLUGIN = "computer-use@team-marketplace";
 
-// Minimal MCP stdio server: one tool named by argv[2].
 const MCP_SERVER = `
 import readline from "node:readline";
 const tool = process.argv[2];
@@ -119,8 +83,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-// Installed plugins as Codex lays them out: plugins/cache/<marketplace>/<name>/<version>.
-// Codex defers plugin MCP tools and lists each server as an `mcp__<server>` namespace.
 const PLUGINS = [
   {
     id: LEGACY_PLUGIN,
@@ -129,14 +91,12 @@ const PLUGINS = [
     namespace: "mcp__computer_use",
   },
   { id: UNIFIED_PLUGIN, server: "cua_repl", tool: "fixture_run", namespace: "mcp__cua_repl" },
-  // Stands in for chrome-internal, whose node_repl server must stay.
   {
     id: "chrome-internal@openai-bundled",
     server: "node_repl",
     tool: "fixture_eval",
     namespace: "mcp__node_repl",
   },
-  // Installed from the remote catalog: listed by the ChatGPT backend, not in config.toml.
   {
     id: REMOTE_PLUGIN,
     server: "cua_remote",
@@ -144,7 +104,6 @@ const PLUGINS = [
     namespace: "mcp__cua_remote",
     remote: { scope: "GLOBAL" },
   },
-  // A workspace directory install, also from the remote catalog.
   {
     id: WORKSPACE_PLUGIN,
     server: "cua_workspace",
@@ -152,7 +111,6 @@ const PLUGINS = [
     namespace: "mcp__cua_workspace",
     remote: { scope: "WORKSPACE", discoverability: "LISTED" },
   },
-  // Enabled only by the trusted project's .codex/config.toml at the thread cwd.
   {
     id: PROJECT_PLUGIN,
     server: "cua_team",
@@ -162,10 +120,6 @@ const PLUGINS = [
   },
 ];
 
-/**
- * Deferred namespaces visible in the request's latest step. Codex sends the full
- * list once, then added/removed diffs (codex-rs/core/src/context/world_state/tools.rs).
- */
 function deferredNamespaces(body: JsonObject | undefined): string[] {
   const visible = new Set<string>();
   const blocks = JSON.stringify(body).matchAll(
@@ -187,32 +141,9 @@ function deferredNamespaces(body: JsonObject | undefined): string[] {
   return [...visible];
 }
 
-function callOutput(body: JsonObject | undefined, callId: string): string {
-  const input = Array.isArray(body?.input) ? body.input : [];
-  const output = input.find(
-    (entry) =>
-      isJsonObject(entry) && entry.type === "function_call_output" && entry.call_id === callId,
-  );
-  return isJsonObject(output) && typeof output.output === "string"
-    ? output.output
-    : JSON.stringify(output);
-}
-
-// Real OpenClaw run, real Codex app-server binary, real plugin and MCP loading.
 describe("native Codex computer deny", () => {
   it("disables installed Computer Use plugins from the next turn and keeps shell, view_image and node_repl", async () => {
-    const native = await createCodexNativeTestState(path.join(tempDir, "native"));
-    const childEnv = Object.fromEntries(
-      Object.entries(native.env).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined,
-      ),
-    );
-    for (const [name, value] of Object.entries(native.env)) {
-      if (name !== "PATH") {
-        vi.stubEnv(name, value);
-      }
-    }
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+    const { native, startClient, runParams, writeConfig } = await createNativeRunFixture();
     await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
     const serverScript = path.join(native.tmp, "mcp-fixture.mjs");
     await fs.writeFile(serverScript, MCP_SERVER);
@@ -239,8 +170,6 @@ describe("native Codex computer deny", () => {
         }),
       );
     }
-    // The ChatGPT backend's installed-plugins list. The bundle is already in the cache,
-    // because release binaries only download bundles over https.
     const backend = http.createServer((request, response) => {
       response.setHeader("content-type", "application/json");
       if (request.url?.startsWith("/ps/plugins/installed")) {
@@ -280,7 +209,6 @@ describe("native Codex computer deny", () => {
     await listening.promise;
     const backendAddress = backend.address();
     assert(backendAddress && typeof backendAddress === "object");
-    // ChatGPT auth turns on Codex's remote plugin catalog; the tokens are unsigned fixtures.
     const jwtPart = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const idToken = [
       jwtPart({ alg: "none", typ: "JWT" }),
@@ -308,40 +236,27 @@ describe("native Codex computer deny", () => {
         last_refresh: new Date().toISOString(),
       }),
     );
-    await fs.writeFile(
-      path.join(native.codexHome, "config.toml"),
-      [
-        `model="${MODEL}"`,
-        'model_provider="computer-deny-fixture"',
-        `chatgpt_base_url="http://127.0.0.1:${backendAddress.port}"`,
-        'cli_auth_credentials_store="file"',
-        'web_search="disabled"',
-        'approval_policy="never"',
-        'sandbox_mode="read-only"',
-        "allow_login_shell=false",
-        "[features]",
-        "shell_snapshot=false",
-        "plugins=true",
-        "remote_plugin=true",
-        "[analytics]",
-        "enabled=false",
-        "[feedback]",
-        "enabled=false",
-        ...PLUGINS.flatMap((plugin) =>
-          plugin.remote || plugin.project ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
-        ),
-        `[projects."${await fs.realpath(native.cwd)}"]`,
-        'trust_level="trusted"',
-        "[model_providers.computer-deny-fixture]",
-        'name="OpenAI"',
-        'base_url="https://api.openai.com/v1"',
-        'wire_api="responses"',
-        "requires_openai_auth=false",
-        "supports_websockets=false",
-        "request_max_retries=0",
-        "stream_max_retries=0",
-      ].join("\n"),
-    );
+    await writeConfig("computer-deny-fixture", [
+      `chatgpt_base_url="http://127.0.0.1:${backendAddress.port}"`,
+      'cli_auth_credentials_store="file"',
+      'web_search="disabled"',
+      'approval_policy="never"',
+      'sandbox_mode="read-only"',
+      "allow_login_shell=false",
+      "[features]",
+      "shell_snapshot=false",
+      "plugins=true",
+      "remote_plugin=true",
+      "[analytics]",
+      "enabled=false",
+      "[feedback]",
+      "enabled=false",
+      ...PLUGINS.flatMap((plugin) =>
+        plugin.remote || plugin.project ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
+      ),
+      `[projects."${await fs.realpath(native.cwd)}"]`,
+      'trust_level="trusted"',
+    ]);
     await fs.mkdir(path.join(native.cwd, ".codex"), { recursive: true });
     await fs.writeFile(
       path.join(native.cwd, ".codex/config.toml"),
@@ -350,29 +265,13 @@ describe("native Codex computer deny", () => {
 
     const threadRequests: Array<{ method: string; params: JsonObject }> = [];
     let managedPin = false;
-    // One app-server owns the thread across turns, as the shared client does in production.
     let client: CodexAppServerClient | undefined;
     const factory: CodexAppServerClientFactory = async (options) => {
       if (client) {
         return client;
       }
-      const startOptions = options?.startOptions;
-      assert(startOptions);
-      const created = await createIsolatedCodexAppServerClient({
-        ...options,
-        startOptions: {
-          ...startOptions,
-          managedCommandOrder: "package-only",
-          transport: "stdio",
-          args: startOptions.args ?? ["app-server"],
-          cwd: native.cwd,
-          headers: {},
-          env: childEnv,
-          clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
-        },
-      });
+      const created = await startClient(options);
       const request = created.request.bind(created);
-      // A desktop client syncs remote installs before threads start; do the same here.
       for (const method of ["plugin/installed", "plugin/reconcile"]) {
         await (request as (...args: unknown[]) => Promise<unknown>)(method, {});
       }
@@ -391,8 +290,6 @@ describe("native Codex computer deny", () => {
           method,
           ...rest,
         );
-        // /etc/codex/managed_config.toml needs root, so the managed layer is added to
-        // the real config/read reply in the shape Codex reports for that file.
         if (
           managedPin &&
           method === "config/read" &&
@@ -426,16 +323,9 @@ describe("native Codex computer deny", () => {
     };
 
     const run = async (deny: string[]) => {
-      const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
-        prompt: "Reply DONE.",
-      });
-      params.modelId = MODEL;
-      params.model = { ...params.model, id: MODEL, name: MODEL };
-      params.timeoutMs = 60_000;
-      params.permissionMode = "full";
+      const params = runParams("session.jsonl", "Reply DONE.");
       assert(params.config);
       params.config = { ...params.config, tools: { ...params.config.tools, deny } };
-      // `computer` is an audited safe deny: the turn stays unrestricted.
       params.pluginHarnessToolPolicyRestricted = false;
       params.pluginHarnessToolPolicySafeDeniedTools = deny.length > 0 ? deny : undefined;
       setCodexTestModelSupportsTools(params, true);
@@ -454,7 +344,6 @@ describe("native Codex computer deny", () => {
     };
 
     try {
-      // Turn 1, nothing denied: the fixture plugins are live on the native surface.
       upstream.calls = [];
       upstream.bodies = [];
       expect((await run([])).assistantTexts.join("\n").trim()).toBe("DONE");
@@ -463,8 +352,6 @@ describe("native Codex computer deny", () => {
       );
       expect(threadRequests.map((entry) => entry.method)).toEqual(["thread/start"]);
 
-      // Turn 2, same session, `computer` denied: the thread resumes with every
-      // Computer Use plugin disabled, and only those tools leave.
       upstream.calls = [
         { name: "computer" },
         { namespace: "mcp__computer_use", name: "fixture_click" },
@@ -499,7 +386,6 @@ describe("native Codex computer deny", () => {
       expect(callOutput(upstream.bodies[1], "call-0")).toMatch(/^unsupported call/);
       expect(callOutput(upstream.bodies[1], "call-1")).toMatch(/^unsupported call/);
 
-      // A managed layer that pins Computer Use on fails closed before the turn.
       managedPin = true;
       upstream.calls = [];
       upstream.bodies = [];

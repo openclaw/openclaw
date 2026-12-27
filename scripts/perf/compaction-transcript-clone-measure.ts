@@ -1,15 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/compaction-transcript-clone-measure.ts
- *   --scratch /isolated/proof --output /isolated/result.json [--owner-file /isolated/base.ts]
- * Run five counterbalanced A/A and A/B pairs, allocation separately. Acceptance:
- * identical context/rewrite bytes, lower rewrite CPU/allocation, no >20% p95 regression.
- * Measures initial-context publication and a two-entry rewrite of hydrated 1,700-message
- * history. SQL setup/hydration is outside timing; rewrite commit is included.
- * Generated IDs and ISO timestamps are fixed so persistedDigests compare raw stored
- * event bytes.
- * --initial-context measures publication alone and replaces immutable-data.ts with
- * --owner-file. Require lower initial CPU/allocation and no >20% pooled p95 regression.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,7 +39,6 @@ const ownerUrl = new URL(
   import.meta.url,
 );
 const replaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
-// Deterministic fixture IDs and event timestamps permit raw persisted-byte comparisons.
 const idUrl = new URL("../../src/agents/sessions/session-manager-id.ts", import.meta.url).href;
 let fixedIdsLoaded = false;
 const idFixture = registerHooks({

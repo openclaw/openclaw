@@ -20,6 +20,7 @@ import { prefetchClawHubSource, type PrefetchedClawHubSource } from "./clawhub-s
 import { digestTemplateValue } from "./digest.js";
 import { createTemplateAgentFromChat, selectChatTemplateAgentId } from "./gateway-add-chat.js";
 import {
+  resumeTemplateCheckpoint,
   refuseAdmittedTemplateAgent,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
@@ -81,14 +82,11 @@ export async function applyTemplateAddForGateway(
     return {
       ...context,
       config: withoutAdmission(context.config),
-      // A receipt without a device zone keeps the declared zones, not the retrying device's.
       ...(admitted
         ? { admittedWorkspace: admitted.workspace, deviceTimeZone: admitted.deviceTimeZone }
         : {}),
     };
   };
-  // A first chat-based Add reads the registry while its agent and chat are admitted.
-  // Nothing fetched is read before admission settles; every other outcome discards it.
   let prefetched: PrefetchedClawHubSource | undefined;
   try {
     if (input.mode === "chat" && !input.resume && input.prepareAgentChat) {
@@ -108,10 +106,6 @@ export async function applyTemplateAddForGateway(
         return resumed;
       }
     }
-    // A reviewed UI target is an ordinary creation request, not trust in Template bytes.
-    // Local durable identity and an empty guarded chat precede all remote source reads.
-    // Local archives retain reviewed-plan installation: never persist upload bytes
-    // or a host path in the registry-only chat continuation.
     if (
       !("kind" in input.source) &&
       input.agentId &&
@@ -119,8 +113,6 @@ export async function applyTemplateAddForGateway(
       input.waitForAgentRuntime
     ) {
       const registrySource = input.source;
-      // Policy discovery has no persistent effects and does not depend on the
-      // deletion lease. Join it before creation, retaining failures through lease cleanup.
       const admissionContext = input.getPlanningContext().then(
         (value) => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -261,7 +253,6 @@ export async function applyTemplateAddForGateway(
     }
 
     if (input.mode === "chat") {
-      // That path settles or removes its own admission; the handling below is plan-based.
       const admission = admitted;
       admitted = undefined;
       return await createTemplateAgentFromChat(
@@ -457,10 +448,12 @@ export async function applyTemplateAddForGateway(
                           config: withoutAdmission(getCurrentTemplatesConfig()),
                         };
                         assertCurrent();
-                        const persistedPlan = await buildGatewayTemplateAddPlan(persisted, {
-                          ...persistedContext,
-                          agentId: initialPlan.agent.finalId,
-                        });
+                        const buildPlan = (verified: typeof persisted) =>
+                          buildGatewayTemplateAddPlan(verified, {
+                            ...persistedContext,
+                            agentId: initialPlan.agent.finalId,
+                          });
+                        const persistedPlan = await buildPlan(persisted);
                         const persistedProjection = projectGatewayTemplateAddPlan(
                           persistedPlan,
                           persisted,
@@ -520,8 +513,6 @@ export async function applyTemplateAddForGateway(
                             );
                           }
                         };
-                        // Release planning's plugin lease before the shared installer's
-                        // requirement batch activates its runtime.
                         let currentConfig = getCurrentTemplatesConfig();
                         const refreshPolicy = async () => {
                           await prepareEffect();
@@ -573,6 +564,13 @@ export async function applyTemplateAddForGateway(
                                     ),
                                 )
                             : undefined;
+                        const checkpoint = await resumeTemplateCheckpoint(
+                          admitted,
+                          persistedPlan,
+                          input.stateDir,
+                          buildPlan,
+                        );
+                        assertCurrent();
                         const applyOptions: StatelessTemplateAddOptions = {
                           stateMode: "worker",
                           assertCurrent,
@@ -586,10 +584,7 @@ export async function applyTemplateAddForGateway(
                                 admittedAgent: {
                                   config: admitted.config,
                                   workspaceIdentity: admitted.workspaceIdentity,
-                                  preparing: admitted.preparing,
-                                  ...(admitted.configured
-                                    ? { phase: "configured" as const, ...admitted.configured }
-                                    : {}),
+                                  ...checkpoint,
                                   assertCurrent: async () => {
                                     input.assertCurrent();
                                     await admitted!.chat.assertCurrent?.();

@@ -183,7 +183,6 @@ suite.define(() => {
         history.pushState(null, "", url);
         window.dispatchEvent(new PopStateEvent("popstate"));
       }, `${suite.server.baseUrl}cron?from=synthetic-link`);
-      // A search without a job target keeps the open editor but retires its action feedback.
       await expect.poll(() => notice.count()).toBe(0);
       expect(await page.locator(".cron-detail-title").textContent()).toContain(alpha.name);
     });
@@ -193,7 +192,6 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const alpha = { ...job("feedback-alpha", "Alpha synthetic automation"), agentId: "main" };
       const gateway = await installMockGateway(page, {
-        // The agent panel gates its automation reads and Run now on the advertised methods.
         featureMethods: [...defaultControlUiFeatureMethods, "cron.list", "cron.status", "cron.run"],
         methodResponses: {
           "agents.list": createAgentRoster({ main: "Main agent" }, "main", "agent"),

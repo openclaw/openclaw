@@ -6,7 +6,6 @@ import type { CallMode, VoiceCallConfig, VoiceCallTtsConfig } from "./config.js"
 const ProviderNameSchema = z.enum(["telnyx", "twilio", "plivo", "mock"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
-/** Internal call identifier (UUID) */
 export type CallId = string;
 
 const EndReasonSchema = z.enum([
@@ -37,13 +36,11 @@ export const TerminalStates = new Set<CallState>(EndReasonSchema.options);
 
 export type NormalizedEvent = {
   id: string;
-  // Stable provider-derived key for idempotency/replay dedupe.
   dedupeKey?: string | undefined;
   callId: string;
   providerCallId?: string | undefined;
   timestamp: number;
   answeredBy?: string | undefined;
-  // Optional per-turn nonce for speech events (Twilio <Gather> replay hardening).
   turnToken?: string | undefined;
   direction?: "inbound" | "outbound" | undefined;
   from?: string | undefined;
@@ -66,6 +63,7 @@ export type NormalizedEvent = {
   | { type: "call.amd"; answeredBy: string }
   | { type: "call.ended"; reason: EndReason }
   | { type: "call.error"; error: string; retryable?: boolean | undefined }
+  | { type: "call.media-failed"; error: string }
 );
 
 const CallDirectionSchema = z.enum(["outbound", "inbound"]);
@@ -86,7 +84,6 @@ export const CallRecordSchema = z.object({
   from: z.string(),
   to: z.string(),
   sessionKey: z.string().optional(),
-  /** Agent selected when the call was created; optional only for retained history. */
   agentId: z.string().optional(),
   startedAt: z.number(),
   answeredAt: z.number().optional(),
@@ -101,16 +98,12 @@ export type CallRecord = z.infer<typeof CallRecordSchema>;
 export type WebhookVerificationResult = {
   ok: boolean;
   reason?: string;
-  /** Signature is valid, but request was seen before within replay window. */
   isReplay?: boolean;
-  /** Stable key derived from authenticated request material. */
   verifiedRequestKey?: string;
-  /** Release only this delivery's replay reservation when processing fails. */
   releaseReplay?: () => void;
 };
 
 export type WebhookParseOptions = {
-  /** Stable request key from verifyWebhook. */
   verifiedRequestKey?: string;
 };
 
@@ -140,18 +133,9 @@ export type InitiateCallInput = {
   from: string;
   to: string;
   webhookUrl: string;
-  /** Inline TwiML to execute without fetching webhook TwiML. */
   inlineTwiml?: string;
-  /** TwiML to serve once before normal webhook-driven call handling resumes. */
   preConnectTwiml?: string;
-  /**
-   * Optional `wss://` URL the carrier should open for bidirectional Media
-   * Streaming on call connect. Used by carriers (e.g. Telnyx) that attach
-   * streaming at dial time. Twilio learns the URL from TwiML so it ignores
-   * this field.
-   */
   streamUrl?: string;
-  /** Per-call auth token the carrier echoes back on the WS upgrade. */
   streamAuthToken?: string;
   voicemail?: Omit<VoiceCallConfig["voicemail"], "holdOpeningMaxMs">;
 };
@@ -171,26 +155,15 @@ export type HangupCallInput = CallControlInput & {
 };
 
 export type AnswerCallInput = CallControlInput & {
-  /**
-   * Optional `wss://` URL the carrier should open for bidirectional Media
-   * Streaming on answer. Used by carriers (e.g. Telnyx) that attach
-   * streaming at answer time. Twilio learns the URL from TwiML so it ignores
-   * this field.
-   */
-  streamUrl?: string;
-  /** Per-call auth token the carrier echoes back on the WS upgrade. */
-  streamAuthToken?: string;
+  issueStream?: () => { streamUrl: string; streamAuthToken: string } | undefined;
 };
 
 export type PlayTtsInput = CallControlInput & {
   text: string;
   voice?: string;
-  /** The call's TTS config, with any number route merged over the global voice-call TTS. */
   tts?: VoiceCallTtsConfig;
   locale?: string;
-  /** Keep collecting speech after playback when the provider owns the listening XML. */
   listenAfterPlayback?: boolean;
-  /** Correlate speech gathered after playback with an explicit conversation turn. */
   turnToken?: string;
 };
 
@@ -200,7 +173,6 @@ export type SendDtmfInput = CallControlInput & {
 
 export type StartListeningInput = CallControlInput & {
   language?: string;
-  /** Optional per-turn nonce for provider callbacks (replay hardening). */
   turnToken?: string;
 };
 
@@ -209,32 +181,25 @@ export type StopListeningInput = CallControlInput;
 export type GetCallStatusInput = Pick<CallControlInput, "providerCallId">;
 
 export type GetCallStatusResult = {
-  /** Provider-specific status string (e.g. "completed", "in-progress") */
   status: string;
-  /** True when the provider confirms the call has ended */
   isTerminal: boolean;
-  /** True when the status could not be determined (transient error) */
   isUnknown?: boolean;
 };
 
 export type OutboundCallOptions = {
-  /** Task, facts and permissions for this call only. */
   brief?: CallBrief;
-  /** Message to speak when call connects */
   message?: string;
-  /** Call mode (overrides config default) */
   mode?: CallMode;
-  /** DTMF digits to send after the call is connected */
   dtmfSequence?: string;
-  /** Session that initiated the call, used for agent context/delegated message routing */
   requesterSessionKey?: string;
-  /** Agent selected for this call instead of the plugin default. */
+  /** The live call whose agent turn is placing this call. */
+  placingCallId?: string;
+  /** Trusted placing turn; only an explicit non-owner restriction carries forward. */
+  senderIsOwner?: boolean;
   agentId?: string;
-  /** Required sandbox of whoever placed the call; its turns' session must carry it. */
   sessionCreation?: CallSessionCreation;
 };
 
-/** Creator and required sandbox a call's agent session owes whoever placed the call. */
 export type CallSessionCreation = {
   actor?: SessionEntry["createdActor"];
   sandbox: "required";

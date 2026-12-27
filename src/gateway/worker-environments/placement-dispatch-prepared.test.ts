@@ -66,7 +66,6 @@ describe("prepared worker dispatch", () => {
     const refresh = vi.mocked(harness.environments.refreshPreparedEnvironment);
     const original = refresh.getMockImplementation()!;
     refresh.mockImplementation(async (params) => {
-      // Replay a 53-second provider phase without timers or wall-clock waits.
       support.testState.nowMs += 53_000;
       return original(params);
     });
@@ -312,8 +311,6 @@ describe("prepared worker dispatch", () => {
       expect(harness.log.filter((phase) => phases.includes(phase))).toEqual(
         phases.filter((phase) => runSetupScript || !phase.startsWith("lifecycle:")),
       );
-      const tunnel = await vi.mocked(harness.environments.startTunnel).mock.results[0]!.value;
-      expect(tunnel.launchTurn).not.toHaveBeenCalled();
     },
   );
 

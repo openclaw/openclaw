@@ -87,7 +87,6 @@ describe("state-dir-gateway-check", () => {
       const gatewayStateDir = path.join(root, ...suffix.map(renderCase));
       const cliConfigPath = path.join(cliStateDir, "OpenClaw.json");
       const gatewayConfigPath = path.join(gatewayStateDir, renderCase("OpenClaw.json"));
-      // Missing suffixes retain input spelling after the existing ancestor is resolved.
       await expect(fs.lstat(cliStateDir)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.lstat(gatewayStateDir)).rejects.toMatchObject({ code: "ENOENT" });
       const params = {
@@ -167,8 +166,7 @@ describe("state-dir-gateway-check", () => {
       process.platform === "darwin"
         ? resolveGatewayLaunchAgentLabel("beta")
         : process.platform === "win32"
-          ? // Root prefixes and casing name the same task.
-            `\\${resolveGatewayWindowsTaskName("beta").toUpperCase()}`
+          ? `\\${resolveGatewayWindowsTaskName("beta").toUpperCase()}`
           : resolveGatewaySystemdServiceName("beta");
     vi.stubEnv(selectorKey, selector ?? ownService);
     serviceEnv({ OPENCLAW_STATE_DIR: path.join(canonicalRoot, "production") });

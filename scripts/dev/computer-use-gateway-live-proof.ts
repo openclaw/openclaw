@@ -30,6 +30,7 @@ import {
   type ComputerActResult,
 } from "../../src/plugins/computer-use-contract.js";
 import { killProcessTree } from "../../src/process/kill-tree.js";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const { values } = parseArgs({
   options: {
@@ -90,10 +91,7 @@ async function bounded<T>(work: Promise<T>, timeoutMs: number, label: string): P
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   assert(address && typeof address !== "string");
   await new Promise<void>((resolve, reject) => {

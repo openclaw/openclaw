@@ -60,7 +60,6 @@ export function childTermination(child: ChildProcess, event: "exit" | "close" = 
 }
 
 export function captureWatchdog<T>(start: () => T) {
-  // Only the watchdog retains this clock; native I/O and process joins use real timers.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { clock } = setTimeout as typeof setTimeout & { clock: { tick(ms: number): void } };
   try {

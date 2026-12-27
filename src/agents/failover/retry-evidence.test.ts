@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyRateLimitWindow,
   hasOrganizationTpmRateLimitEvidence,
+  hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "./retry-evidence.js";
 
@@ -15,7 +16,61 @@ const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
   error: { details: [{ retryDelay, "@type": `type.googleapis.com/google.rpc.${type}` }] },
 });
 
+it.each([
+  ["Organization-wide monthly usage limit reached", true],
+  ["Organization-wide monthly allowance exhausted", true],
+  ["Project monthly limit reached", true],
+  ["Organization spending limit exceeded", true],
+  ["Your organization has reached its monthly usage limit", true],
+  ["Your project exceeded the daily quota", true],
+  ["Your workspace has exhausted its allowance", true],
+  ["Your organization has a member who reached their monthly usage limit", false],
+  ["Workspace spend limit reached", true],
+  ["Account spending limit reached", false],
+  ["Project daily request limit", true],
+  ["Workspace's weekly quota exceeded", true],
+  ["Monthly usage limit reached", false],
+  ["Your monthly allowance is exhausted", false],
+  ["Project limitations apply", false],
+  ["This account has reached its monthly quota for the project", false],
+] as const)("recognizes shared rate limits in %s", (message, shared) => {
+  expect(hasSharedRateLimitEvidence(message)).toBe(shared);
+});
+
 describe("resolveRetryAfterMs", () => {
+  it.each([
+    ["2026-11-29T17:55Z", "session limit · resets 12:10am (Asia/Dhaka)", "2026-11-29T18:10Z"],
+    ["2026-11-29T17:55Z", "limit · resets 12pm (UTC)", "2026-11-30T12:00Z"],
+    [
+      "2026-11-29T17:55Z",
+      "individual usage limit · your session limit resets 3:45pm (America/New_York)",
+      "2026-11-29T20:45Z",
+    ],
+    ["2026-03-09T03:00Z", "session limit · resets 2:30am (America/New_York)", "2026-03-09T06:30Z"],
+    ["2026-11-29T17:55Z", "weekly limit · resets Mon 12:00am (Asia/Dhaka)", "2026-11-29T18:00Z"],
+    ["2026-11-30T01:00Z", "weekly limit · resets Mon 12:00am (UTC)", "2026-12-07T00:00Z"],
+    [
+      "2026-11-29T17:55Z",
+      "Fable limit · resets Dec 6 at 4am (Europe/Amsterdam)",
+      "2026-12-06T03:00Z",
+    ],
+    ["2026-12-31T23:55Z", "5-hour limit · resets Jan 1, 12am (UTC)", "2027-01-01T00:00Z"],
+    ["2026-10-25T00:00Z", "limit · resets 2:30am (Europe/Oslo)", "2026-10-25T00:30Z"],
+    ["2026-10-25T00:45Z", "limit · resets 2:30am (Europe/Oslo)", "2026-10-25T01:30Z"],
+  ])("uses the next Claude Code reset from %s: %s", (start, notice, end) => {
+    const now = Date.parse(start);
+    expect(resolveRetryAfterMs(`You've hit your ${notice}`, now)).toBe(Date.parse(end) - now);
+  });
+
+  it.each([
+    "5-hour limit · resets 4pm",
+    "session limit · resets 9:02pm",
+    "individual usage limit · your session limit resets 4pm",
+  ])("ignores resets outside the five-hour window: %s", (notice) => {
+    const now = Date.parse("2026-11-29T16:01Z");
+    expect(resolveRetryAfterMs(`You've hit your ${notice} (UTC)`, now)).toBeUndefined();
+  });
+
   it.each<[string, number | undefined, unknown?]>([
     ["Retry-After: 1.25 seconds", 1250],
     ["Retry-After: 0.5 days", 43_200_000],

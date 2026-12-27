@@ -27,13 +27,10 @@ import {
 
 type DatabaseOptions = ReturnType<typeof captureMemoryAgentDatabaseOptions>;
 type MaintenanceSchedule = (path: string, nextDueAt: number | null) => void;
-// Queue, committed-absence facts, and the selected scheduler share one process owner.
 const maintenance = resolveGlobalSingleton<{
   schedule: MaintenanceSchedule | undefined;
   owners: Map<MaintenanceSchedule, () => void>;
   lifecycleFacts: Map<string, { empty: boolean }>;
-  // Deadlines learned from completed operations survive a service reload, so reloading for one
-  // agent does not sweep every other agent database again.
   knownDueAt: Map<string, number>;
   sweeps: { active: number; waiting: Array<() => void> };
   operationQueues: Map<string, StoreWriterQueue>;
@@ -46,7 +43,6 @@ const maintenance = resolveGlobalSingleton<{
   operationQueues: new Map<string, StoreWriterQueue>(),
 }));
 const { lifecycleFacts, knownDueAt, sweeps, operationQueues } = maintenance;
-// Startup and unknown deadlines make every agent due at once; bound how many sweeps open a store.
 const MAX_CONCURRENT_SWEEPS = 2;
 
 function recordDueAt(path: string, nextDueAt: number | null): void {
@@ -60,7 +56,6 @@ function recordDueAt(path: string, nextDueAt: number | null): void {
 
 async function withSweepSlot<T>(run: () => Promise<T>): Promise<T> {
   if (sweeps.active >= MAX_CONCURRENT_SWEEPS) {
-    // A released slot is handed to the next waiter without being freed in between.
     await new Promise<void>((resolve) => {
       sweeps.waiting.push(resolve);
     });
@@ -118,8 +113,6 @@ async function executeStandingIntent(
       if (command.type === "match" && facts?.empty) {
         return [];
       }
-      // Sweeps only maintain stored rows. Opening a missing SQLite agent database would
-      // create and prepare it during Gateway startup, before any agent has used it.
       if (command.type === "sweep" && (await isMissingSqliteAgentDatabase(options.path))) {
         assertCurrent?.();
         if (facts) {
@@ -128,7 +121,6 @@ async function executeStandingIntent(
         recordDueAt(options.path, Infinity);
         return undefined;
       }
-      // Keep committed absence in owner order with creates and lifecycle transitions.
       if (facts) {
         facts.empty = false;
       }
@@ -149,9 +141,6 @@ async function executeStandingIntent(
         recordDueAt(options.path, result.nextDueAt);
         return result.value;
       } catch (error) {
-        // A failed or uncertain write may have committed; forget the learned deadline and let the
-        // current owner sweep. Only the first failure reschedules, so repeated failures keep the
-        // sweep retry backoff instead of sweeping at request rate.
         if (knownDueAt.has(options.path)) {
           recordDueAt(options.path, null);
         }
@@ -210,8 +199,6 @@ export function startStandingIntentMaintenance(params: {
       }),
     );
   };
-  // Known deadlines are already overdue-safe: a past deadline runs immediately. Only databases
-  // without one (first start, added agents, failed sweeps) need a recovery sweep now.
   const scheduleKnown = (path: string) => schedule(path, knownDueAt.get(path) ?? null);
   maintenance.owners.set(schedule, () => {
     for (const path of targets.keys()) {

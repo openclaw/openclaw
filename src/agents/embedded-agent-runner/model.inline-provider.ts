@@ -1,11 +1,12 @@
-/**
- * Converts inline provider model config into runtime model definitions.
- */
 import { normalizeResolvedPricing, omitNullRequestHeaders } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
+import {
+  hasDefaultedReasoning,
+  projectModelThinkingDefaults,
+} from "../../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.js";
 import { normalizeGoogleApiBaseUrl } from "../../infra/google-api-base-url.js";
@@ -13,7 +14,7 @@ import type { Api } from "../../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { isStringOption } from "../../utils/string-readers.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
+import { DEFAULT_CONTEXT_TOKENS, resolveRuntimeContextWindow } from "../defaults.js";
 import { isSecretRefHeaderValueMarker } from "../model-auth-markers.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
@@ -24,9 +25,6 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "../provider-request-config.js";
 
-/**
- * Normalizes inline `models.providers` config into runtime model entries.
- */
 export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindow" | "input"> & {
   api?: Api;
   contextWindow?: number;
@@ -34,6 +32,7 @@ export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindo
   provider: string;
   baseUrl?: string;
   headers?: Record<string, string>;
+  reasoningSource?: "default";
 };
 
 export type InlineProviderConfig = {
@@ -50,14 +49,12 @@ export type InlineProviderConfig = {
   localService?: ModelProviderConfig["localService"];
 };
 
-/** Returns a supported transport API id from raw config values. */
 export function normalizeResolvedTransportApi(
   api: unknown,
 ): ModelDefinitionConfig["api"] | undefined {
   return isStringOption(api, MODEL_APIS) ? api : undefined;
 }
 
-/** Sanitizes configured provider/model headers before they enter runtime model metadata. */
 export function sanitizeModelHeaders(headers: unknown): Record<string, string> | undefined {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
     return undefined;
@@ -65,8 +62,6 @@ export function sanitizeModelHeaders(headers: unknown): Record<string, string> |
   const next: Record<string, string> = {};
   for (const [headerName, headerValue] of Object.entries(headers)) {
     if (typeof headerValue !== "string" || isSecretRefHeaderValueMarker(headerValue)) {
-      // Catalog/runtime model records are inspectable. Secret-ref markers are resolved later during
-      // auth setup, so inline provider discovery must not expose them as literal headers.
       continue;
     }
     next[headerName] = headerValue;
@@ -92,7 +87,6 @@ function isLegacyFoundryVisionModelCandidate(params: {
   );
 }
 
-/** Resolves model input modalities with Foundry legacy vision-model compatibility. */
 export function resolveProviderModelInput(params: {
   provider?: string;
   modelId?: string;
@@ -125,7 +119,6 @@ export function buildInlineProviderModels(
     }
     const providerHeaders = sanitizeModelHeaders(entry?.headers);
     const providerRequest = sanitizeConfiguredModelProviderRequest(entry?.request);
-    // Provider defaults must not mask omissions before exact duplicate rows merge.
     const models = resolveMergedModelProviderModels({
       models: projectOmlxModelDefaults(trimmed, entry, options.useListing === true).models,
       normalizeModelId: (modelId) => modelId.trim(),
@@ -152,13 +145,14 @@ export function buildInlineProviderModels(
         capability: "llm",
         transport: "stream",
       });
-      const { input, ...configuredRow } = model;
+      const { input, ...configuredRow } = projectModelThinkingDefaults(model, trimmed, entry);
       const maxTokens = model.maxTokens ?? entry?.maxTokens;
       return attachModelProviderRequestRouteFacts(
         attachModelProviderLocalService(
           attachModelProviderRequestTransport(
             {
               ...configuredRow,
+              ...(hasDefaultedReasoning(model) ? { reasoningSource: "default" as const } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
               ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
                 ? {}
@@ -185,7 +179,6 @@ export function buildInlineProviderModels(
   });
 }
 
-/** Completes captured inline definitions with the same contract used by static catalogs. */
 export function completeInlineProviderModel(
   model: InlineModelEntry,
   providerConfig: ModelProviderConfig,
@@ -198,8 +191,7 @@ export function completeInlineProviderModel(
     baseUrl: model.baseUrl ?? "",
     reasoning: model.reasoning ?? false,
     cost: model.cost ?? normalizeResolvedPricing({}),
-    contextWindow:
-      model.contextWindow ?? Math.max(model.contextTokens ?? 0, DEFAULT_CONTEXT_TOKENS),
+    contextWindow: resolveRuntimeContextWindow(model),
     ...(model.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
     contextTokens: model.contextTokens,
     maxTokens: model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,

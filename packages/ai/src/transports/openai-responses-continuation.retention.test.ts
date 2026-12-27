@@ -56,7 +56,6 @@ it("keeps reusable responses without retaining completed callers or prior baseli
       completeTurn(index);
     }
     const control = new WeakRef({ unowned: true });
-    // End the creation job before GC; leave the real 90-minute timers and ALS enabled.
     await nextTurn();
     queryObjects(WeakRef);
     expect(control.deref()).toBeUndefined();
@@ -358,7 +357,6 @@ it.each([0, 1])("preserves the exact serialized byte budget (overflow=%s)", (ove
     assert.ok(claim);
     try {
       claim.commit(request, response);
-      // Reorder, truncate and append admitted entries, and mutate an image publication.
       request.input = [
         input,
         ...history.slice(8),

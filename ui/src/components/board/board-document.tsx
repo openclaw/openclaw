@@ -59,7 +59,6 @@ export type BoardDocumentProps = {
   passive?: boolean;
 };
 
-// The provider binding remains synchronous; Solid observes its presentation facts.
 function createBoardDocument(
   props: BoardDocumentProps,
   readPresentationScope: () => object | undefined,
@@ -225,7 +224,6 @@ function createBoardDocument(
         observesSession,
       };
       if (observesSession && sessions && session.agentId) {
-        // Archived descriptors need an observer even when the primary roster excludes them.
         nextBinding.observation = sessions.observeRow(
           { key: session.sessionKey, agentId: session.agentId },
           (row) => {
@@ -264,7 +262,6 @@ function createBoardDocument(
       ownedProvider = provider;
       providerLease = lease;
       ownedBinding = nextBinding;
-      // Reconcile tab intent from provider receipts and preserve ordered focus commands.
       providerSubscriptions.push(
         provider.snapshot$.subscribe(() => reconcileProvider(provider)),
         provider.loadError$.subscribe(() => reconcileProvider(provider)),
@@ -352,7 +349,6 @@ function createBoardDocument(
           }
         : {}),
     } satisfies BoardViewCallbacks;
-    // Previews admit only saved HTML and declared pure core widgets.
     const renderSnapshot = passive
       ? {
           ...snapshot,
@@ -413,7 +409,6 @@ function BoardDocumentContent(
       });
     };
     inputUpdates.set(host, scheduleUpdate);
-    // Gateway receipts rebind the provider lease and its admitted capabilities after settlement.
     const unsubscribeGateway = context?.gateway.subscribe(scheduleUpdate);
     document.update();
     return () => {

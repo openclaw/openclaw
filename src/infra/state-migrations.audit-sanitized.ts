@@ -61,8 +61,6 @@ export async function writeRecoveredSanitizedAuditArchive(params: {
       );
       return false;
     }
-    // The caller already removed checkpointed raw records. For merge-intent,
-    // this sanitized prefix also contains that previously materialized batch.
     desired = Buffer.concat([
       checkpointedPrefix,
       Buffer.from(params.candidateRecordsJsonl, "utf8"),
@@ -83,8 +81,6 @@ export async function writeRecoveredSanitizedAuditArchive(params: {
       return false;
     }
   } else {
-    // A checkpointless unscrubbed raw archive is authoritative. Replacing from
-    // the complete sanitized projection is idempotent before checkpoint commit.
     desired = Buffer.from(params.allRecordsJsonl, "utf8");
     if (current?.rawBytes.equals(desired)) {
       return true;

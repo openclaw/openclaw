@@ -57,7 +57,6 @@ export class MatrixMessageWireDispatchGuards {
   ): (() => void) | undefined {
     const dispatch = resolveMessageWireDispatch(resource, init);
     const entry = dispatch ? this.guards.get(dispatch.transactionId) : undefined;
-    // The SDK scheduler can process another sender's event in the first sender's context.
     if (!entry) {
       return fallback;
     }

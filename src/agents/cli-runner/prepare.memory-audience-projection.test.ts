@@ -39,7 +39,6 @@ afterEach(async () => {
   await fixture.cleanup();
 });
 
-// A sessionless run resolves no turn audience, so its grant's own session resolves one.
 it.each([
   ["the turn's own session", AUDIENCE_CHILD_KEY],
   ["a session the grant resolves itself", undefined],
@@ -47,7 +46,6 @@ it.each([
   await withChildAudience(true, async ({ audience: memoryAudience }) => {
     const release = vi.fn();
     const resolveAudience = vi.fn(async () => ({ memoryAudience, release }));
-    // Like a memory slot plugin, the gated tool exists only when its factory gets the audience.
     const projectTools = (scope: Parameters<typeof resolveMcpLoopbackScopedTools>[0]) => ({
       agentId: "main",
       tools: ["exec", "memory_probe"]
@@ -76,7 +74,6 @@ it.each([
       }),
     );
     await context.preparedBackend.cleanup?.();
-    // The grant that carries the audience is revoked before its lease ends.
     expect(release).toHaveBeenCalledOnce();
     expect(revokeMinted.mock.invocationCallOrder[0]).toBeLessThan(
       release.mock.invocationCallOrder[0] ?? 0,

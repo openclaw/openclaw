@@ -117,6 +117,7 @@ it.each(ownerChanges)(
     try {
       await waitForFast(() => expect(authButton(page, "selected-provider")).not.toBeNull());
       authButton(page, "selected-provider")!.click();
+      await import("../../components/wizard-step-controls.tsx");
       await waitForElement(page, "#model-setup-wizard-text-input");
       await answerWizard(page, "synthetic-provider-key");
       await answerStarted.promise;
@@ -135,7 +136,6 @@ it.each(ownerChanges)(
         replacementReceipt = pendingReceipt();
         expect(replacementReceipt).not.toBe(receipt);
       }
-      // Real reconnect callbacks own revision and authority changes.
       if (change.startsWith("same-client")) {
         original.testOptions.onClose?.({
           code: 1006,
@@ -203,7 +203,6 @@ it.each(ownerChanges)(
         ).toHaveLength(0),
       );
       if (authorityLost) {
-        // Reauthorization must not revive a discarded wizard or replay its answer.
         replacement.testOptions.onHello?.(hello());
         await waitForElement(page, ".model-setup__recovery");
         expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();

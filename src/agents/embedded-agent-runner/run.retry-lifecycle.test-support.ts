@@ -116,6 +116,7 @@ describe("direct embedded retry lifecycle", () => {
           itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
         });
       });
+      const retryReasons: unknown[] = [];
       const config = session.runParams.config;
       const result = await run({
         ...session.runParams,
@@ -123,6 +124,14 @@ describe("direct embedded retry lifecycle", () => {
         model,
         prompt,
         agentHarnessRuntimeOverride: "openclaw",
+        onAgentEvent: async ({ stream, data }) => {
+          if (stream === "run_status" && data.phase === "retrying") {
+            retryReasons.push(data.reason);
+            if (mode === "finish") {
+              throw new Error("Retry status delivery failed");
+            }
+          }
+        },
         config: {
           ...config,
           agents: {
@@ -139,6 +148,7 @@ describe("direct embedded retry lifecycle", () => {
           },
         },
       });
+      expect(retryReasons).toEqual(mode === "default" ? [] : ["openclaw_repetitive_output"]);
       expect(attempts).toBe(mode === "default" ? 1 : 2);
       if (mode === "finish") {
         expect(result.meta.error).toBeUndefined();
@@ -231,7 +241,6 @@ describe("direct embedded retry lifecycle", () => {
               source: "prompt",
               error: new Error("server_is_overloaded"),
             },
-            // An explicit host count takes precedence over a legacy SDK result.
             providerRetryMaxRetries: 9,
             assistantTexts: [],
             messagesSnapshot: messages,
@@ -408,7 +417,6 @@ describe("direct embedded retry lifecycle", () => {
         mockedRunEmbeddedAttempt.mockImplementation(async () => {
           attempts += 1;
           if (attempts === 2) {
-            // A resumed task can complete model/tool work for minutes before another outage.
             nowMs += 130_000;
           }
           const failed = attempts < 3;
@@ -472,7 +480,6 @@ describe("direct embedded retry lifecycle", () => {
         const failed = attempts < 40;
         const assistant = makeRetryAssistant(failed, providerError);
         return session.makeAttemptResult({
-          // Three failures per outage also exercise the outer run-loop guard.
           hasSuccessfulModelResponse: progress && attempts > 1 && attempts % 3 === 1,
           assistantTexts: failed ? [] : ["Recovered reply"],
           lastAssistant: assistant,
@@ -520,8 +527,6 @@ describe("direct embedded retry lifecycle", () => {
   it.each(["assistant", "prompt"] as const)(
     "explains exhausted rate-limit retries through the replay-safe %s failure path",
     async (source) => {
-      // The shared harness normally disables coercion; exercise the real terminal
-      // owner here so its structured exhaustion context reaches the thrown error.
       const failover = await import("../failover-error.js");
       const actualFailover =
         await vi.importActual<typeof import("../failover-error.js")>("../failover-error.js");
@@ -594,7 +599,6 @@ describe("direct embedded retry lifecycle", () => {
         let attempts = 0;
         mockedRunEmbeddedAttempt.mockImplementation(async (params) => {
           attempts += 1;
-          // Each model attempt keeps its own budget; caller cancellation spans them.
           expect(params.timeoutMs).toBe(30_000);
           params.onAttemptDeadlineChanged?.({
             kind: "bounded",
@@ -711,7 +715,6 @@ describe("direct embedded retry lifecycle", () => {
         const failed = ++attempts === 1 || outcome === "exhausted";
         const assistant = makeRetryAssistant(failed, "provider failure");
         await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-        // Harnesses defer their attempt terminal when the logical-run owner requests it.
         await params.onAgentEvent?.({
           stream: "lifecycle",
           data: {

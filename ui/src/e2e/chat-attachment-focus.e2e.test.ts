@@ -58,7 +58,6 @@ suite.define(() => {
         async ({ page }) => {
           await installAttachmentBrowserIdentity(page, fixture);
           await installMockGateway(page);
-          // Arm interception before raw keyboard input can open a chooser.
           page.on("filechooser", () => {});
           await page.goto(suite.server.baseUrl + "chat");
           const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
@@ -100,7 +99,6 @@ suite.define(() => {
           expect(chooser.isMultiple()).toBe(true);
           await chooser.setFiles([]);
           expect(await page.locator(".chat-attachment-thumb").count()).toBe(0);
-          // Keep the second opening in flight while selecting from retained rows.
           await trigger.press("Enter");
           await menu.evaluate((element) => {
             for (const animation of element.getAnimations()) {

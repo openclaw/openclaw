@@ -89,7 +89,6 @@ it("keeps channel work from an account-scheduled reconnect alive after its job s
         id: "reconnect",
         delayMs: 0,
         run: () => {
-          // The connection outlives this callback; its inbound turns arrive later.
           void inbound.promise.then(() => reply.resolve(trackAsyncWork(async () => "reply")));
         },
       });
@@ -106,7 +105,6 @@ it("keeps channel work from an account-scheduled reconnect alive after its job s
     await manager.startChannels();
     const job = await reconnect.promise;
     await clock.wake();
-    // Settling the job drains and closes its work scope.
     await job.stop();
     inbound.resolve();
     await expect(reply.promise).resolves.toBe("reply");

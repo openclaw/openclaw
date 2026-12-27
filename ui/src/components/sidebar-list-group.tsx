@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { Icon } from "./solid/icon.tsx";
 
-/** A collapsible group of a section sidebar's rows, under the Sessions sidebar's group heading. */
 export function SidebarListGroup(props: {
   label: string;
   indicator?: JSX.Element;

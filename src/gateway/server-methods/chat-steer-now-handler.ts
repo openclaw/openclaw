@@ -40,7 +40,6 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
         sessionAccessAuthority.assertCurrent();
       };
       assertCurrent();
-      // A reset stops the run and cancels waiting input, so an old steer is already settled.
       const target = sessionAccessAuthority.target;
       const projection = getSessionRowProjection(context);
       const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
@@ -49,7 +48,6 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
         ? { status: "settled" }
         : { status: "settled", tools: [] };
       if (source) {
-        // The run's controller entry is the chat; its captured session id goes stale.
         const inChat =
           chat &&
           getRpcSourceForGateway(

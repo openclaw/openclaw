@@ -21,6 +21,7 @@ import { createWorkerPlacementMoveService } from "../worker-environments/placeme
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "../worker-environments/placement-record.js";
 import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-store.js";
 import type { WorkerPlacementDispatchRequest } from "../worker-environments/service-contract.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import {
   dispatchTestSessionId as sessionId,
@@ -96,7 +97,6 @@ function capturePlacementChanges() {
   const changes = vi.fn();
   onTestFinished(
     sessionChanges.subscribe((change) => {
-      // Exclude qualified owner publications and fixture preparation writes.
       if ("sessionKey" in change && change.agentId === undefined) {
         changes(change);
       }
@@ -106,11 +106,12 @@ function capturePlacementChanges() {
 }
 
 function expectMoveResult(respond: RespondFn, state: string, generation: number) {
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    { ok: true, key: sessionKey, sessionId, placement: { state, generation } },
-    undefined,
-  );
+  expectRpcResult(respond, {
+    ok: true,
+    key: sessionKey,
+    sessionId,
+    placement: { state, generation },
+  });
 }
 
 function expectDispatchError(
@@ -118,11 +119,7 @@ function expectDispatchError(
   message: unknown,
   code: string = ErrorCodes.INVALID_REQUEST,
 ) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code, message }),
-  );
+  expectRpcError(respond, { code, message });
 }
 
 function reclaimActivePlacement(): WorkerSessionPlacementRecord {
@@ -144,10 +141,9 @@ function reclaimContext(
 }
 
 function expectReclaimed(respond: unknown, state = "reclaimed") {
-  expect(respond).toHaveBeenCalledWith(
-    true,
+  expectRpcResult(
+    respond,
     expect.objectContaining({ ok: true, placement: expect.objectContaining({ state }) }),
-    undefined,
   );
 }
 
@@ -206,14 +202,10 @@ describe("sessions.dispatch", () => {
       params,
     );
     expect(dispatch).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        ...(message === undefined ? {} : { message }),
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      ...(message === undefined ? {} : { message }),
+    });
   });
 
   it("rejects a per-project mapping to an unknown profile as invalid", async () => {
@@ -238,15 +230,11 @@ describe("sessions.dispatch", () => {
     );
 
     expect(dispatch).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        message:
-          "cloudWorkers.projectProfiles mapping github.com/acme/app references unconfigured profile missing",
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message:
+        "cloudWorkers.projectProfiles mapping github.com/acme/app references unconfigured profile missing",
+    });
   });
 
   it.each([
@@ -571,19 +559,23 @@ describe("sessions.dispatch", () => {
           sessionId,
           sessionKey,
           agentId: "main",
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           profileId,
           machineClass: "large",
           os: "os-a",
-          devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+          devicePlacement: {
+            requiredNodeCommands: [],
+            consumesWorkerSlot: false,
+            sandboxExec: true,
+          },
         }),
         expect.any(Function),
         expect.any(Function),
         undefined,
       );
       expect(changes.mock.calls).toEqual(Array.from({ length: 5 }, () => [{ sessionKey }]));
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({
           ok: true,
           key: sessionKey,
@@ -594,7 +586,6 @@ describe("sessions.dispatch", () => {
             activeOwnerEpoch: 2,
           }),
         }),
-        undefined,
       );
     },
   );
@@ -666,18 +657,14 @@ describe("sessions.dispatch", () => {
 
       const writeRespond = await request("operator.write");
 
-      expect(writeRespond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: ErrorCodes.FORBIDDEN,
-          details: {
-            code: "MISSING_SCOPE",
-            missingScope: "operator.admin",
-            requiredScopes: ["operator.admin"],
-          },
-        }),
-      );
+      expectRpcError(writeRespond, {
+        code: ErrorCodes.FORBIDDEN,
+        details: {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.admin",
+          requiredScopes: ["operator.admin"],
+        },
+      });
       expect(mocks.resolveTarget).not.toHaveBeenCalled();
       expect(mocks.runCommandWithTimeout).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
@@ -694,15 +681,14 @@ describe("sessions.dispatch", () => {
         expect.any(Function),
         controller.signal,
       );
-      expect(adminRespond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        adminRespond,
         expect.objectContaining({
           ok: true,
           key: sessionKey,
           sessionId,
           placement: expect.objectContaining({ state: "active" }),
         }),
-        undefined,
       );
     });
   });
@@ -962,7 +948,6 @@ describe("required-sandbox placement", () => {
   beforeEach(() => {
     mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
   });
-  // "paired" is a configured profile on the paired-device provider.
   const getRuntimeConfig = () => ({
     cloudWorkers: {
       profiles: { paired: { provider: "device", settings: { device: "device-1" } } },

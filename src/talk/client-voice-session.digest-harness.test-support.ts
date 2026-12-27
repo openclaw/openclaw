@@ -125,7 +125,6 @@ export function useClientVoiceDigestHarness() {
   };
 }
 
-/** Give each delivery attempt its real settlement barrier without sealing later test phases. */
 export async function withClientVoiceDigestSettlement(
   run: (settle: () => Promise<void>) => Promise<void>,
 ): Promise<void> {

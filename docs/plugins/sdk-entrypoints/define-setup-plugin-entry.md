@@ -7,9 +7,7 @@ read_when:
   - You need the narrow setup, archive, or secret-file helper imports
 ---
 
-The entry helper for the lightweight `setup-entry.ts` file, and the narrow
-setup helper families that pair with it. Part of the
-[Plugin entry points](/plugins/sdk-entrypoints) reference.
+Part of the [Plugin entry points](/plugins/sdk-entrypoints) reference.
 
 ## `defineSetupPluginEntry`
 
@@ -25,15 +23,13 @@ export default defineSetupPluginEntry(myChannelPlugin);
 ```
 
 OpenClaw loads this instead of the full entry when a channel is disabled or
-unconfigured. See
-[Setup and Config](/plugins/sdk-setup#setup-entry) for when this matters.
+unconfigured. See [Setup and Config](/plugins/sdk-setup#setup-entry). Keep heavy
+SDKs, CLI registration, and long-lived runtime services in the full entry.
 
-Doctor also inspects this public setup entry when finishing a deferred plugin
-upgrade. It uses `plugin.lifecycle.detectLegacyStateMigrations` when provided.
-Keep the detector on this lightweight entry while a released version may still
-need a legacy migration; omitting it does not prove that the full entry has no
-migration, so Doctor keeps the upgrade obligation pending. Missing or broken
-setup entries also keep the obligation pending.
+Doctor also loads this entry to finish a deferred plugin upgrade and uses
+`plugin.lifecycle.detectLegacyStateMigrations` when provided. Keep the detector
+here while a released version may still need the migration. If the entry or the
+detector is missing or broken, Doctor keeps the upgrade pending.
 
 Pair `defineSetupPluginEntry(...)` with the narrow setup helper families:
 
@@ -48,24 +44,21 @@ Pair `defineSetupPluginEntry(...)` with the narrow setup helper families:
 | `openclaw/plugin-sdk/secret-file`       | Pinned secret reads and first-writer-wins creation                                                                                                                                 |
 
 `inspectTarArchive({ archivePath, timeoutMs, limits, entryFilter, onFiltered })`
-returns a bounded, frozen list of accepted `{ path, kind, size }` TAR/gzip members
-without creating an extracted tree. It uses fs-safe's complete admission and
-zero-strip extraction policy, not tar display output. Paths use the existing
-normalized archive identity; LF and Unicode spelling are preserved. Use matching
-filter/limit settings and retain or verify the same archive bytes for subsequent
-extraction: inspection results are not reusable write authority. Only the resolved
-result is complete-admission evidence; a filter callback can precede a later
-policy failure. The member manifest does not synthesize implicit parent directories,
-so whole-tree consumers must authorize those parent paths separately.
+returns a bounded, frozen list of accepted `{ path, kind, size }` members from a
+TAR or gzip archive without extracting it.
 
-Keep heavy SDKs, CLI registration, and long-lived runtime services in the
-full entry.
+- Wait for the resolved result. A filter callback can run before a later policy
+  failure.
+- Extract the same archive bytes with the same filter and limits. An inspection
+  result does not authorize a later write.
+- The list does not include implicit parent directories. Authorize those paths
+  separately if you process the whole tree.
+
+### Bundled channels
 
 Bundled workspace channels that split setup and runtime surfaces can use
 `defineBundledChannelSetupEntry(...)` from
-`openclaw/plugin-sdk/channel-entry-contract` instead. It lets the setup
-entry keep setup-safe plugin/secrets exports while still exposing a runtime
-setter:
+`openclaw/plugin-sdk/channel-entry-contract` instead:
 
 ```typescript
 import { defineBundledChannelSetupEntry } from "openclaw/plugin-sdk/channel-entry-contract";

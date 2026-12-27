@@ -146,7 +146,6 @@ export function registerNodesPairingCommands(nodes: Command) {
                 : await callNodesGatewayCli("node.pair.reject", opts, { requestId });
             } catch (error) {
               if (isUnknownNodePairRequestIdError(error)) {
-                // Preserve the gateway error without appending its raw cause.
                 error.name = "Error";
                 error.message = buildUnknownNodePairRequestIdMessage(requestId, opts);
               }

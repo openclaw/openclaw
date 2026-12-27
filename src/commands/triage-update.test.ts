@@ -41,7 +41,6 @@ describe("update failure triage diagnostics", () => {
     write({ reason: "post-update-plugins", postUpdate: { plugins } });
 
   it("preserves the stable release's compact Doctor receipt when importing a temporary failure", async () => {
-    // Exact output of the 2026.11.13 npm package's artifact serializer for 40 synthetic warnings.
     const raw = await fs.readFile(
       new URL("../../test/fixtures/triage-update-2026.11.13.jsonl", import.meta.url),
       "utf8",
@@ -75,13 +74,11 @@ describe("update failure triage diagnostics", () => {
   });
 
   it.runIf(process.platform !== "win32")("rejects a writerless FIFO without blocking", async () => {
-    // This directory must outlive afterEach so the deadline cleanup can release the FIFO.
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-triage-fifo-"));
     const inputPath = path.join(directory, "failure.fifo");
     execFileSync("mkfifo", [inputPath]);
     const reading = readTriageUpdateArtifact(inputPath, { env, stateDir });
     onTestFinished(async () => {
-      // Release a regressed blocking open after the deadline so cleanup can finish.
       const release = await fs.open(inputPath, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
       try {
         await reading.catch(() => undefined);
@@ -337,7 +334,6 @@ describe("update failure triage diagnostics", () => {
           message: `${name} fact ${index}`.padEnd(190, "."),
           affectedKey: `${name}.key.${index}`.padEnd(120, "k"),
           location: `${name}/location/${index}`.padEnd(150, "l"),
-          // Sized so the artifact budget forces exactly one record out.
           packageSpec: `${name}-package@${index}`.padEnd(128, "p"),
         })),
       });

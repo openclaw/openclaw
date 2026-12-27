@@ -65,7 +65,6 @@ suite.define(() => {
     async ({ catalog, gesture }) => {
       await suite.withPage(pageOptions, async ({ context, page }) => {
         const scenario = catalog ? catalogSessionsMock() : sessionsMock();
-        // Browser-created tabs need the fixture before their first document loads.
         await context.route("**" + CONTROL_UI_BOOTSTRAP_CONFIG_PATH, (route) =>
           route.fulfill({ json: createControlUiMockBootstrapConfig(scenario) }),
         );

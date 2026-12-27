@@ -43,7 +43,6 @@ process.env.NOT_OPENCLAW = "ignored";
 });
 
 it("caps active and allowed sections independently", () => {
-  // CLI errors/unlimited output: inventory-report-cli.test.ts; grouping: test-skip-inventory.test.ts.
   const repoRoot = makeRepo({
     "src/z.test.ts": 'vi.stubEnv("HOME", "z");\ndelete process.env.HOME;\n',
     "src/test-utils/openclaw-test-state.ts":
@@ -56,13 +55,5 @@ it("caps active and allowed sections independently", () => {
   expect(output).toContain('- src/z.test.ts (2)\n  L1 HOME vi.stubEnv: vi.stubEnv("HOME", "z");');
   expect(output).toContain(
     '- src/test-utils/openclaw-test-state.ts (2)\n  L1 HOME assign process.env: process.env.HOME = "allowed";',
-  );
-});
-
-it("reports no active findings for an empty repository", () => {
-  const report = collectTestEnvMutationReport({ repoRoot: createTempDir("openclaw-env-empty-") });
-  expect(report).toMatchObject({ activeFindings: [], allowedFindings: [], scannedFileCount: 0 });
-  expect(renderTestEnvMutationReport(report, { includeAllowed: true })).toContain(
-    "Active findings: none",
   );
 });

@@ -1,4 +1,3 @@
-// Covers plugin CLI command behavior and output paths.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -270,7 +269,6 @@ describe("registerPluginCommand", () => {
     {
       name: "rejects invalid command names",
       command: {
-        // Runtime plugin payloads are untyped; guard at boundary.
         name: undefined as unknown as string,
       },
       expected: {
@@ -393,6 +391,29 @@ describe("registerPluginCommand", () => {
     expect(registerPluginCommand("demo-plugin", createVoiceCommand(command as never))).toEqual(
       expected,
     );
+  });
+
+  it("lists plugin commands with the names and channels one chat app supports", () => {
+    const handler = async () => ({ text: "ok" });
+    registerPluginCommand("pairing", {
+      name: "pair",
+      nativeNames: { telegram: "pair_device" },
+      description: "Pair",
+      handler,
+    });
+    registerPluginCommand("voice", {
+      name: "voice",
+      channels: ["discord"],
+      description: "Voice",
+      handler,
+    });
+    const listed = (channel?: string) =>
+      listPluginCommands(channel)
+        .map(({ name }) => name)
+        .toSorted();
+    expect(listed("telegram")).toEqual(["pair_device"]);
+    expect(listed("discord")).toEqual(["pair", "voice"]);
+    expect(listed()).toEqual(["pair", "voice"]);
   });
 
   it("normalizes command metadata for downstream consumers", () => {

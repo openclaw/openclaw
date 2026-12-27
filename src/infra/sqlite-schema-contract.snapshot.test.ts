@@ -82,7 +82,6 @@ it.each(["inspection callback", "exclusive writer"] as const)(
       const failure = new Error("inspection failed");
       expect(() =>
         schemaIssues(reader, recordsSchema, {}, () => {
-          // DELETE mode proves a real read lock exists, not just an autocommit flag.
           expect(() => writer.exec("INSERT INTO records VALUES (1)")).toThrow(/locked/iu);
           throw failure;
         }),

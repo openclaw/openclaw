@@ -1,4 +1,3 @@
-// Failure alerts must describe only cron outcomes that survived durable persistence.
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";
@@ -76,6 +75,28 @@ function alertFixture(
   return { store, job, state, send, outcome, finalize, quiet, persist, durable, failDelivery };
 }
 
+it.each(["trigger", "payload"] as const)(
+  "keeps a %s incident scoped through a skip until a quiet check",
+  async (source) => {
+    let now = Date.parse("2026-08-01T14:49:00Z");
+    const { job, send, outcome, quiet } = alertFixture(() => now);
+    job.delivery = structuredClone(alertDelivery);
+    await outcome({
+      status: "error",
+      error: "script failed",
+      ...cronScriptFailureMetadata(source, "internal_error"),
+    });
+    expect(send).toHaveBeenCalledOnce();
+    now += 60_000;
+    await outcome({ status: "skipped" });
+    now += 60_000;
+    await quiet();
+    expect(job.state.failureAlertIncident?.scope).toBe(source === "trigger" ? undefined : "run");
+    expect(job.state.lastFailureAlertAtMs).toBe(source === "trigger" ? undefined : now - 120_000);
+    expect(send).toHaveBeenCalledOnce();
+  },
+);
+
 it("shares cooldown across alternating execution and delivery failures", async () => {
   let now = Date.parse("2026-08-01T14:49:00Z");
   const { job, send, outcome, failDelivery } = alertFixture(() => now);
@@ -152,6 +173,51 @@ it.each([
     expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a recovered skip alert in cooldown after a healthy trigger check", async () => {
+  let now = Date.parse("2026-08-01T14:49:00Z");
+  const { state, job, send, outcome, quiet } = alertFixture(() => now);
+  job.delivery = structuredClone(alertDelivery);
+  job.failureAlert = { after: 1, cooldownMs: 60_000, includeSkipped: true };
+  await outcome({
+    status: "error",
+    error: "check failed",
+    ...cronScriptFailureMetadata("trigger", "internal_error"),
+  });
+  expect(job.state.failureAlertIncident?.scope).toBe("trigger");
+  expect(send).toHaveBeenCalledOnce();
+  now += 65_000;
+  const notifications: DeferredCronNotifications = [];
+  restoreFinalizedStartupRun({
+    state,
+    job,
+    runningAtMs: now - 10,
+    deferredNotifications: notifications,
+    entry: {
+      ts: now,
+      jobId: job.id,
+      action: "finished",
+      runAtMs: now - 10,
+      status: "skipped",
+      completionStatus: "failed",
+      failureNotificationDelivery: { status: "unknown" },
+    },
+  });
+  expect(notifications).toEqual([]);
+  expect(job.state.lastFailureAlertAtMs).toBe(now);
+  now += 1_000;
+  await quiet();
+  now += 1_000;
+  await outcome({ status: "skipped" });
+  expect(send).toHaveBeenCalledOnce();
+  now += 60_000;
+  await outcome({
+    status: "error",
+    error: "check failed",
+    ...cronScriptFailureMetadata("trigger", "internal_error"),
+  });
+  expect(send).toHaveBeenCalledTimes(2);
+});
 
 it("resumes skipped alerts after a clock rollback only after durable persistence", async () => {
   const dueAt = Date.parse("2026-08-01T14:52:00.000Z");

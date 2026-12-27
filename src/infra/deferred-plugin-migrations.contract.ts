@@ -15,7 +15,6 @@ export const deferredPluginMigrationSchema = z.object({
 
 export type DeferredPluginMigration = z.infer<typeof deferredPluginMigrationSchema>;
 
-/** Discovery order and Doctor guidance do not change the requirements protecting retained inputs. */
 export function sameDeferredPluginMigrationInputs(
   current: readonly DeferredPluginMigration[],
   expected: readonly DeferredPluginMigration[],

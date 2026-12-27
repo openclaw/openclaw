@@ -1,18 +1,17 @@
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import * as records from "./session-row-projection-record.js";
 
-// Exact reads retain a small cache; larger list pages need their whole backfill window.
 const DEFAULT_ARCHIVED_MATERIALIZED_ROWS = 100;
 
 export function isColdArchivedSessionRow(row: records.Row) {
   return row.entry?.archivedAt !== undefined && !row.materialized;
 }
 
-/** Archived metadata outlives its bounded, reader-populated materialization cache. */
 export function createSessionRowProjectionArchive(params: {
-  rows: ReadonlyMap<string, records.Row>;
+  rows: Map<string, records.Row>;
   indexes: {
     byParent: ReadonlyMap<string, Set<string>>;
     byKey: ReadonlyMap<string, Set<string>>;
@@ -27,6 +26,7 @@ export function createSessionRowProjectionArchive(params: {
   referenced: NonNullable<Parameters<typeof records.readSessionRowLineage>[4]>;
 }) {
   const materialized = new Map<string, number>();
+  const live = new Set<string>();
   const readPins = new Map<symbol, ReadonlySet<string>>();
   const pinCounts = new Map<string, number>();
   let evictable = new Set<string>();
@@ -36,6 +36,35 @@ export function createSessionRowProjectionArchive(params: {
   function forget(id: string) {
     materialized.delete(id);
     evictable.delete(id);
+    live.delete(id);
+  }
+  function touchLive(row: records.Row | undefined, id: string) {
+    if (
+      row?.entry &&
+      row.entry.archivedAt === undefined &&
+      row.materialized &&
+      !pinCounts.has(id)
+    ) {
+      live.delete(id);
+      live.add(id);
+    }
+  }
+  function trimLive() {
+    for (const id of live) {
+      if (live.size <= MAX_SESSION_ROW_FACTS_KEYS) {
+        break;
+      }
+      live.delete(id);
+      const row = params.rows.get(id);
+      if (row?.entry && row.entry.archivedAt === undefined) {
+        params.rows.set(id, {
+          ...row,
+          materialized: undefined,
+          materializedSequence: undefined,
+          facts: undefined,
+        });
+      }
+    }
   }
   function demote(row: records.Row): records.Row {
     const id = records.identity(row);
@@ -43,8 +72,7 @@ export function createSessionRowProjectionArchive(params: {
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
-    // Eviction releases display custody, not unresolved database-fact preparation.
-    if (cold.unresolvedDatabaseFacts === "category") {
+    if (!cold.storedEntry || records.hasPendingSessionRowMetadata(cold)) {
       params.dirty.add(id);
     }
     return cold;
@@ -54,7 +82,6 @@ export function createSessionRowProjectionArchive(params: {
       return;
     }
     if (orderChanged) {
-      // Rows released by readers keep the recency of their last display touch.
       evictable = new Set(
         [...evictable].toSorted((a, b) => materialized.get(a)! - materialized.get(b)!),
       );
@@ -82,6 +109,8 @@ export function createSessionRowProjectionArchive(params: {
         if (order !== undefined) {
           evictable.add(id);
           orderChanged ||= order !== recency;
+        } else {
+          touchLive(params.rows.get(id), id);
         }
       }
     }
@@ -95,10 +124,20 @@ export function createSessionRowProjectionArchive(params: {
         pinCounts.set(id, count + 1);
         if (count === 0) {
           evictable.delete(id);
+          live.delete(id);
         }
       }
     }
     readPins.set(reader, next);
+  }
+  function countArchives(ids: ReadonlySet<string>) {
+    let count = 0;
+    for (const id of ids) {
+      if (params.rows.get(id)?.entry?.archivedAt !== undefined) {
+        count++;
+      }
+    }
+    return count;
   }
   function markRelated(row: records.Row, relations: records.RelatedRows = "all") {
     const { byKey, byParent } = params.indexes;
@@ -110,7 +149,6 @@ export function createSessionRowProjectionArchive(params: {
             continue;
           }
           if (current.materialized.rowPatched) {
-            // Full refresh restores the builder's wire field order after incremental patches.
             params.dirty.add(id);
           } else if (current.subagentRevision !== undefined) {
             current.subagentRevision = undefined;
@@ -124,7 +162,6 @@ export function createSessionRowProjectionArchive(params: {
     }
     const related = new Set(records.dependents(row, byParent));
     if (parseAgentSessionKey(row.key)) {
-      // A new literal parent must wake children still indexed under its absent-row alias.
       const alias = records.parentReference(params.config(), row.key, row.agentId);
       for (const id of byParent.get(alias) ?? []) {
         related.add(id);
@@ -146,7 +183,6 @@ export function createSessionRowProjectionArchive(params: {
         if (current.parents === lineage.parents && current.entry === lineage.entry) {
           continue;
         }
-        // Cold children retain metadata/indices; both parents must drop stale child links.
         const next = {
           ...current,
           ...lineage,
@@ -176,12 +212,14 @@ export function createSessionRowProjectionArchive(params: {
       candidates: Iterable<records.Row>,
     ) {
       const catalogOnly = change.scope === "catalog" && !change.factsInvalidated;
-      for (const row of candidates) {
+      function invalidate(row: records.Row) {
+        if (!catalogOnly && row.entryAcquisitionPending === "config") {
+          row.entryAcquisitionPending = true;
+        }
         if (change.factsInvalidated) {
           params.invalidateFacts(row);
         }
         if (change.runtimeOwnershipChanged && resolveSessionPinnedHarnessId(row.entry)) {
-          // Completed policy changes expire native ownership; queued work keeps accepted facts.
           records.invalidateDatabaseFacts(
             row,
             row.retainedDatabaseFacts && {
@@ -208,7 +246,6 @@ export function createSessionRowProjectionArchive(params: {
           if (!catalogOnly) {
             records.invalidateDatabaseFacts(current);
           }
-          // Catalog policy can expire native ownership while retaining ACP and Board facts.
           if (
             current.preparedAcpMeta === undefined ||
             current.preparedRuntimeOwnership === undefined ||
@@ -216,45 +253,92 @@ export function createSessionRowProjectionArchive(params: {
           ) {
             params.dirty.add(records.identity(current));
           }
-          continue;
+          return;
         }
         params.dirty.add(records.identity(row));
+      }
+      if (change.scope === "config" && !change.factsInvalidated) {
+        params.rows.forEach((row, id) => {
+          if (
+            !row.configDependency ||
+            row.configDependency === "pinned" ||
+            row.unresolvedDatabaseFacts ||
+            row.pendingDatabaseFacts ||
+            row.sharingEntry !== row.storedEntry ||
+            row.entryAcquisitionPending === true ||
+            (row.entryAcquisitionPending !== "config" && params.dirty.has(id))
+          ) {
+            row.entryAcquisitionPending = true;
+            invalidate(row);
+            return;
+          }
+          const current =
+            row.entry?.archivedAt !== undefined && row.materialized ? demote(row) : row;
+          current.databaseFactsRevision++;
+          if (
+            current.configDependency === "stored-title" &&
+            !current.entryAcquisitionPending &&
+            current.entry === current.storedEntry &&
+            current.parents.size === 0 &&
+            records.hasCurrentUnmaterializedFacts(current)
+          ) {
+            return;
+          }
+          current.entryAcquisitionPending = "config";
+          params.dirty.add(id);
+        });
+      } else {
+        for (const row of candidates) {
+          invalidate(row);
+        }
       }
     },
     setPageSize: (size: number) => {
       limit = Math.max(DEFAULT_ARCHIVED_MATERIALIZED_ROWS, size);
       trim();
     },
-    // Disjoint prepared pages retain their own rows across worker and placement yields.
     retainRows(this: void) {
-      const reader = Symbol("archive read");
+      const reader = Symbol("row read");
       return {
         update(ids: readonly string[]) {
           const pins = new Set(ids);
           setPins(reader, pins);
-          limit = Math.max(limit, pins.size);
+          limit = Math.max(limit, countArchives(pins));
           trim();
+          trimLive();
         },
         release() {
           setPins(reader);
           limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
           for (const pins of readPins.values()) {
-            limit = Math.max(limit, pins.size);
+            limit = Math.max(limit, countArchives(pins));
           }
           trim();
+          trimLive();
         },
       };
     },
     forget,
     clear() {
       materialized.clear();
+      live.clear();
       readPins.clear();
       pinCounts.clear();
       evictable.clear();
       orderChanged = false;
     },
+    retainLive(row: records.Row) {
+      if (row.entry?.archivedAt === undefined) {
+        touchLive(row, records.identity(row));
+        trimLive();
+      }
+    },
     describe(row: records.Row | undefined) {
       if (row?.entry?.archivedAt === undefined) {
+        if (row && records.ready(row)) {
+          touchLive(row, records.identity(row));
+          trimLive();
+        }
         return row;
       }
       if (records.ready(row)) {

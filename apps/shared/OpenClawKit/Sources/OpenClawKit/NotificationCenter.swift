@@ -68,7 +68,6 @@ public struct LiveNotificationCenter: NotificationCentering, @unchecked Sendable
 
     public func add(_ request: UNNotificationRequest) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            // Permission reads do not cancel with their caller; retire its effect before enqueueing.
             guard !Task.isCancelled else {
                 cont.resume(throwing: CancellationError())
                 return

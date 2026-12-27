@@ -34,6 +34,7 @@ it.each([
   const host = privateHost({
     sessionKey: key,
     hasPendingInitialTurn: () => initialTurnPending,
+    hasPendingStoredInitialTurn: () => initialTurnPending,
     chatMessage: "Keep this unsent text",
     requestHandlers: {
       "chat.history": () => response.promise,
@@ -92,7 +93,7 @@ it("leaves a failed private input available without retrying an expired target",
   };
   const host = privateHost({ chatQueue: [failed] });
   await loadChatHistory(host);
-  await retryQueuedChatMessage(host, failed.id);
+  await retryQueuedChatMessage(host, failed.id, { source: "user" });
   expect(host.chatQueue).toEqual([failed]);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
 });

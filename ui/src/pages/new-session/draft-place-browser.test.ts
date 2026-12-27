@@ -51,7 +51,6 @@ function createBrowser(
     request,
     recoveryScope: recoveryReady ? "principal-a" : "",
     recoveryScopeReady: recoveryReady,
-    // The real client retains hello identity before browser recovery migration settles.
     offlineRecoveryScope: "principal-a",
   };
   const onCloudState = vi.fn();
@@ -370,7 +369,6 @@ describe("DraftPlaceBrowser", () => {
             browserProjectPath: null,
           });
         } else {
-          // Flush request continuations while the directory debounce is still pending.
           await Promise.resolve();
         }
       } else if (change === "reopen") {
@@ -379,7 +377,6 @@ describe("DraftPlaceBrowser", () => {
         await waitForFast(() => expect(browser.browserProjectPath).toBe("/workspace"));
       } else if (change === "connection loss") {
         context.gateway.snapshot.phase = "reconnecting";
-        // The write must not publish even before the browser observes this disconnect.
         gateway.synchronize(context.gateway);
       }
       const stillBusy = browser.browserRegistering;
@@ -526,7 +523,6 @@ describe("DraftGatewayState", () => {
       }
       const current = createDeferred<Awaited<typeof pending.promise>>();
       request.mockReturnValue(current.promise);
-      // Retirement must happen in synchronize, before the next view update.
       fixture.gateway.synchronize(fixture.context.gateway);
       pending.resolve({
         projects: [{ id: "retired" }],
@@ -553,7 +549,6 @@ describe("DraftGatewayState", () => {
     fixture.hello.auth.scopes.push("operator.write");
     fixture.browser.browser.setDraft("/draft-folder");
     fixture.update();
-    // Adding write access retires the old policy scope, independently of recovery migration.
     expect(fixture.onInvalidate).toHaveBeenCalledWith(true, "gateway-changed");
     fixture.onInvalidate.mockClear();
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
@@ -603,7 +598,6 @@ describe("DraftGatewayState", () => {
     );
     fixture.update();
     oldName.resolve({ machineName: "Retired Gateway" });
-    // Flush the retired request's promise continuations before checking the active owner.
     await nextTask();
     expect(fixture.gateway.gatewayName).toBe("");
     newName.resolve({ machineName: "Active Gateway" });

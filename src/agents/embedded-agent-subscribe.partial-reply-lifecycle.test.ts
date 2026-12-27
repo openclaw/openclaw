@@ -152,8 +152,6 @@ describe("subscribeEmbeddedAgentSession partial reply lifecycle", () => {
     });
     h.emit({ type: "agent_end", messages: [], willRetry: false });
     const events = 1_000;
-    // A promise spy observes returned promises recursively. Count only synchronous
-    // enqueue work with the native method, restoring it before any await.
     /* eslint-disable no-extend-native, unicorn/no-thenable, @typescript-eslint/unbound-method */
     const then = Promise.prototype.then;
     let continuations = 0;
@@ -228,7 +226,6 @@ describe("subscribeEmbeddedAgentSession partial reply lifecycle", () => {
     emitDeltas(h.emit);
     const drained = vi.fn<() => void>();
     const broadDrain = h.subscription.waitForPendingEvents().then(drained);
-    // Timeout salvage joins only handlers that mutate the raw text buffer.
     await rawDrain(h.subscription);
     expect(drained).not.toHaveBeenCalled();
     expect(h.onPartialReply).toHaveBeenCalledOnce();
@@ -517,7 +514,6 @@ it("keeps native reasoning prefix comparison work linear", async ({ signal }) =>
         comparedPrefixChars += search.length;
       }
     }
-    // Keeping every argument would itself retain all historical prefixes.
     probe.mockClear();
   };
   const off = onAgentEventForRun(runId, collectPrefixWork);

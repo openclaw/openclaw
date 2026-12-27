@@ -81,7 +81,7 @@ ${run}`;
       if (curlExit === 0) {
         expect(read("checksum-args")).toBe("--check\0-\0");
         expect(read("checksum-input")).toBe(
-          `64000b75aaf7d23763ad43aef6d9d6386325cba7bb636a64539a13ce98f88108  ${packagePath}\n`,
+          `523f1dc8b7fce84fc7da5cfe868728eb95273b392168aa907fb85ec0bfe84825  ${packagePath}\n`,
         );
       }
       if (curlExit === 0 && checksumExit === 0) {

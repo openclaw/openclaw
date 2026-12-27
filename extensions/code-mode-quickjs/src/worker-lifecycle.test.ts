@@ -219,7 +219,6 @@ describe("Code Mode worker lifecycle", () => {
         vm.global.setProp("__openclawMaxPendingToolCalls", handle),
       );
       vm.evalCode(CODE_MODE_CONTROLLER_SOURCE, "openclaw-code-mode:controller.js").dispose();
-      // The previous worker wrapped the same program without recording its source coordinates.
       vm.evalCode(
         'globalThis.__openclawResult = (async () => {\nawait yield_control();\nthrow new Error("legacy failure");\n})()',
         "openclaw-code-mode:user.js",
@@ -259,8 +258,6 @@ describe("Code Mode worker lifecycle", () => {
       vm.hostToHandle(config.maxPendingToolCalls).consume((handle) =>
         vm.global.setProp("__openclawMaxPendingToolCalls", handle),
       );
-      // The controller hides this callback; the alias stands in for a guest that reached it.
-      // On resume the worker binds the restored function to its real request handler.
       vm.evalCode("globalThis.hostRequest = __openclawHostRequest;").dispose();
       vm.evalCode(CODE_MODE_CONTROLLER_SOURCE, "openclaw-code-mode:controller.js").dispose();
       vm.evalCode(
@@ -486,7 +483,6 @@ describe("Code Mode worker lifecycle", () => {
           ? "let total = 0; for (let index = 0; index < 100_000; index++) total += index; return total;"
           : "while (true) {}";
       const task = await executionInput(source, kind, limits);
-      // Shift the real worker's clock only after its VM deadline starts.
       const workerUrl = await instrumentedWorker(
         "code-mode-worker-clock-",
         `
@@ -698,7 +694,6 @@ describe("Code Mode live VM", () => {
         return response({ kind: "checkpoint" });
       },
     );
-    // Finish cold startup before queueing the work that pressures existing waiters.
     await secondEntered.promise;
     const quick = runCell(workers, "return 3;", undefined, 2000);
     const outcomes = Promise.allSettled([first, second, quick]);

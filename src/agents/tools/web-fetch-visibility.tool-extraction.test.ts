@@ -116,8 +116,6 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
         truncated: path === "/oversized",
       });
       for (const pattern of patterns) {
-        // This JSON fixture has no whitespace inside strings; compare its source
-        // tokens without parsing (which would round the expected numeric values).
         expect(
           extractor === "json" && typeof pattern === "string" ? text.replace(/\s+/gu, "") : text,
         ).toEqual(
@@ -141,7 +139,6 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
     maxChars?: number,
   ) {
     const fetch = { cacheTtlMinutes: 0, ssrfPolicy: { allowedHostnames: ["127.0.0.1"] } };
-    // Force basic extraction through the real tool, without plugin extractors.
     const tool = expectDefined(
       createWebFetchTool({
         config: { plugins: { enabled: false }, tools: { web: { fetch } } },
@@ -153,7 +150,6 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
       result.content.find((block) => block.type === "text"),
       "text result",
     );
-    // Decode only the envelope; parsing its source document would round the oracle too.
     const envelope: unknown = JSON.parse(textBlock.text);
     assert(isRecord(envelope) && typeof envelope.text === "string", "wrapped source document");
     if (isRecord(envelope.spill) && typeof envelope.spill.path === "string") {

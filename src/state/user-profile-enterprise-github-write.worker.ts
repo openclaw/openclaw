@@ -19,7 +19,6 @@ import { userProfilesDb } from "./user-profiles-internal.js";
 import { ensureUserProfilesSchema, UserProfileOwnerError } from "./user-profiles-schema.js";
 import { normalizeInitialDisplayName } from "./user-profiles.js";
 
-/** Only current authenticated Enterprise GitHub metadata can establish this host-scoped credit binding. */
 function applyEnterpriseGitHubIdentity(
   db: EngineConnection,
   params: {
@@ -55,7 +54,6 @@ function applyEnterpriseGitHubIdentity(
   if (params.metadata.email !== undefined && !email) {
     throw new Error("Enterprise GitHub verified email is invalid");
   }
-  // Historical payloads and moved aliases cannot confer credit. Reauthentication writes this binding.
   const proof = JSON.stringify({
     version: 1,
     profileId: params.profileId,
@@ -111,7 +109,6 @@ function applyEnterpriseGitHubIdentity(
   return now;
 }
 
-/** Creation, display adoption, and verified credit settle in the profile writer's transaction. */
 export function ensureEnterpriseGitHubProfile(
   principal: string,
   name: string,

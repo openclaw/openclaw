@@ -5,6 +5,10 @@ import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { warmReloadProbe } from "../../../scripts/lib/control-ui-warm-reload-probe.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiE2eWaitTimeoutMs } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -40,10 +44,7 @@ suite.define(() => {
       const { parentKey, childKeys } = fixture.sidebarPersistentChildren!;
       const owner = fixture.sidebarListInput.rows[0]!.owner!;
       const ownerMatch = { ownerId: owner.actor.id };
-      // Involving me excludes off-window child links. Keep an owned roster
-      // larger than a boot page so its children still require a separate read.
       const ownedRoots = fixture.sidebarListInput.rows.slice(0, fixture.counts.firstPage + 1);
-      // The warm-reload comparison needs the pinned rows and their PR badges in this filter.
       const pinsAndChildren = fixture.sidebarListInput.rows.filter(
         (row) => row.pinned || childKeys.includes(row.key),
       );
@@ -128,7 +129,6 @@ suite.define(() => {
                       .querySelector(".session-row-aside")!
                       .getBoundingClientRect()
                       .toJSON(),
-                    // This pin has stable display facts; the selected row gains live viewers.
                     title:
                       row.getAttribute("data-session-key") === titleKey
                         ? row
@@ -188,8 +188,6 @@ suite.define(() => {
           await viewport.evaluate((element) => {
             element.scrollTop = 0;
           });
-          // The selected pin is retained offscreen; wait for an unretained top
-          // row to prove the scroll event has published the new visible window.
           await sidebar.locator(`[data-session-key="${fixture.pinnedKeys[1]}"]`).waitFor();
           await sidebar.locator(".session-row-badge--pull-request").nth(6).waitFor();
           await page.mouse.move(1000, 700);
@@ -218,8 +216,6 @@ suite.define(() => {
           await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
           await capture("cached");
           const cachedGeometry = await geometry();
-          // Connection status owns a footer while the Gateway reconnects. Keep
-          // exact content and geometry proof over the viewport both states share.
           const commonTop = Math.max(beforeReload.top, cachedGeometry.top);
           const commonBottom = Math.min(
             beforeReload.top + beforeReload.height,
@@ -246,10 +242,11 @@ suite.define(() => {
               { top: commonTop, bottom: commonBottom },
             );
           const childMatch = { spawnedBy: parentKey };
-          await gateway.deferNext("sessions.list", childMatch);
           await gateway.deferNext("sessions.list", ownerMatch);
           if (rootLast) {
             await gateway.deferNext("sessions.list", { ownerFirst: true });
+          } else {
+            await gateway.deferNext("sessions.list", childMatch);
           }
           await gateway.waitForRequest("connect");
           await pauseVirtualClock(page);
@@ -259,6 +256,15 @@ suite.define(() => {
           const canonical = await gateway.waitForRequest("sessions.list", {
             match: { ownerFirst: true },
           });
+          await expect
+            .poll(
+              async () => {
+                await page.clock.runFor(20);
+                return (await gateway.getRequests("sessions.list", ownerMatch)).length;
+              },
+              { timeout: controlUiE2eWaitTimeoutMs },
+            )
+            .toBeGreaterThan(0);
           const owned = await gateway.waitForRequest("sessions.list", {
             match: ownerMatch,
           });
@@ -278,7 +284,6 @@ suite.define(() => {
           await expect
             .poll(
               async () => {
-                // Reply delivery can outlive a clock jump. Drain the frame that discovers children.
                 await page.clock.runFor(20);
                 return (await gateway.getRequests("sessions.list", childMatch)).length;
               },
@@ -286,15 +291,18 @@ suite.define(() => {
             )
             .toBeGreaterThan(0);
           const childRequest = await gateway.waitForRequest("sessions.list", { match: childMatch });
-          const childResult = lists.list(asRecord(childRequest.params)!).result;
           await page.clock.runFor(3200);
           await capture("awaiting-live");
           expect(await sidebar.getAttribute("data-snapshot-state")).toBe("cached");
           let childReleased = false;
           const releaseChildren = async () => {
-            if (!childReleased) {
+            if (!rootLast && !childReleased) {
               childReleased = true;
-              await gateway.resolveDeferred("sessions.list", childResult, { match: childMatch });
+              await gateway.resolveDeferred(
+                "sessions.list",
+                lists.list(asRecord(childRequest.params)!).result,
+                { match: childMatch },
+              );
             }
           };
           const cachedVisibleRows = await sidebar.evaluateHandle((element, keys) => {
@@ -304,7 +312,6 @@ suite.define(() => {
             const host = element.closest("openclaw-app-sidebar")!;
             const parent = host.parentNode!;
             const next = host.nextSibling;
-            // Native layout moves preserve the same host and its cached children.
             host.remove();
             parent.insertBefore(host, next);
             return rows;
@@ -315,11 +322,7 @@ suite.define(() => {
             expect(
               await cachedVisibleRows.evaluate((rows) => rows.every((row) => row.isConnected)),
             ).toBe(true);
-            if (rootLast) {
-              await releaseChildren();
-            }
             await page.clock.runFor(1000);
-            // Either roster can remain pending after the foreground is ready.
             const beforeChildren = {
               state: await sidebar.getAttribute("data-snapshot-state"),
               rows: await rowKeys(),
@@ -399,7 +402,6 @@ suite.define(() => {
                   ...(reason === "delete" ? {} : { session: row, ancestorSessions: [] }),
                 });
               }
-              // Advance the list owner's five-second invalidation collection window.
               await pauseVirtualClock(page);
               await page.clock.runFor(5001);
               await page.clock.resume();
@@ -440,13 +442,24 @@ suite.define(() => {
               );
             }
 
-            await releaseChildren();
             if (rootLast) {
+              const childRows = await evaluateControlUiContext(
+                page,
+                (context, scope) =>
+                  context.sessions.listSnapshot(scope).result?.sessions.map((row) => row.key),
+                {
+                  ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+                  source: "sidebar" as const,
+                },
+              );
+              expect(childRows).toEqual(expect.arrayContaining(childKeys));
               await gateway.resolveDeferred(
                 "sessions.list",
                 lists.list(asRecord(canonical.params)!).result,
                 { match: { ownerFirst: true } },
               );
+            } else {
+              await releaseChildren();
             }
             await page.clock.resume();
             await saved().waitFor();

@@ -58,12 +58,13 @@ async function withOllamaServer(
     baseUrl: string,
     chatRequests: Record<string, unknown>[],
     requests: string[],
-    canceled: string[],
   ) => Promise<void>,
   options?: {
     models: Array<Record<string, unknown>>;
     loadedModels?: Array<Record<string, unknown>> | false;
     stallPath?: string;
+    onStall?: (path: string) => void;
+    onCanceled?: (path: string) => void;
     stallCount?: number;
     delays?: Partial<Record<string, number>>;
     onRequest?: (path: string) => void;
@@ -73,7 +74,6 @@ async function withOllamaServer(
 ): Promise<void> {
   const chatRequests: Record<string, unknown>[] = [];
   const requests: string[] = [];
-  const canceled: string[] = [];
   let stalls = 0;
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
@@ -84,9 +84,10 @@ async function withOllamaServer(
       stalls++;
       response.once("close", () => {
         if (!response.writableFinished) {
-          canceled.push(path);
+          options.onCanceled?.(path);
         }
       });
+      options.onStall?.(path);
       return;
     }
     const bodyText = options?.delays && path !== "/api/tags" ? await text(request) : undefined;
@@ -149,7 +150,7 @@ async function withOllamaServer(
     (request, response) => {
       void handleRequest(request, response);
     },
-    (baseUrl) => run(baseUrl, chatRequests, requests, canceled),
+    (baseUrl) => run(baseUrl, chatRequests, requests),
   );
 }
 
@@ -315,8 +316,10 @@ async function withAbortTestServer(
   }) => Promise<void>,
   options?: { stallCount?: number },
 ): Promise<void> {
+  const stalled = createDeferred<string>();
+  const canceled = createDeferred<string>();
   await withOllamaServer(
-    (baseUrl, _chats, requests, canceled) => {
+    (baseUrl, _chats, requests) => {
       const controller = new AbortController();
       const context = { sendNodeEvent: async () => undefined, signal: controller.signal };
       const command = commandByName(baseUrl, MODELS);
@@ -333,10 +336,18 @@ async function withAbortTestServer(
           ),
         }),
         cancel: async (inference, reason) => {
-          await vi.waitFor(() => expect(requests).toContain(stallPath));
+          // Keep the server alive through preflight, but surface an early inference failure.
+          const arrived = await Promise.race([
+            stalled.promise,
+            inference.then(() => {
+              throw new Error(`Inference completed before reaching ${stallPath}`);
+            }),
+          ]);
+          expect(arrived).toBe(stallPath);
+          expect(requests).toContain(stallPath);
           controller.abort(new Error(reason));
           await expect(inference).rejects.toThrow(reason);
-          await vi.waitFor(() => expect(canceled).toContain(stallPath));
+          expect(await canceled.promise).toBe(stallPath);
         },
       });
     },
@@ -346,6 +357,8 @@ async function withAbortTestServer(
       showContextWindow: 8192,
       chatContent: "node-only inference",
       stallPath,
+      onStall: stalled.resolve,
+      onCanceled: canceled.resolve,
       ...options,
     },
   );
@@ -388,9 +401,6 @@ describe("node-local Ollama inference cancellation", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  // Go through ollama.models without a timeout, because a timeout bypasses the
-  // cache on its own. Keep the cache key stable and prove both cancellation
-  // isolation and later successful reuse.
   it("does not poison shared model metadata after a canceled show request", async () => {
     await withAbortTestServer(
       "/api/show",

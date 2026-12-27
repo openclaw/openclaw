@@ -37,17 +37,11 @@ import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizar
 
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
-  /** First-run setup opens local discovery on request; discovery alone is always open. */
   discoveryOpen?: boolean;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  /**
-   * First-run state the Models page consumes: an unresolved activation fences catalog sign-in,
-   * and the first finished discovery decides where detected models render.
-   */
   onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
-  /** The catalog painted before discovery finished; late results render below it. */
   resultsBelow?: boolean;
 };
 
@@ -55,7 +49,6 @@ export function createModelSetup(
   props: ModelSetupPageProps & { host: HTMLElement },
   context: ApplicationContext,
 ) {
-  // Leaving setup retires its owner even while a saving action holds the displayed frame.
   const routeData = () => latest(() => props.routeData);
   const projection = observeState(createModelSetupState());
   const state = projection.state;
@@ -119,7 +112,6 @@ export function createModelSetup(
     getClient: () => context.gateway.snapshot.client,
     getAgentId: () => agentSelection().state.selectedId,
     onChange: (next) => {
-      // Show the next server step while the admitted write still reconciles config.
       wizardSaving.retire();
       if (next.phase !== "starting" && next.phase !== "done") {
         state.activationState = { phase: "idle" };
@@ -159,8 +151,6 @@ export function createModelSetup(
   const runDetection = createModelSetupDetectRequest({
     getHello: () => context.gateway.snapshot.hello,
     onOptions: (outcome) => {
-      // Known choices become usable now; discovery still owns readiness and
-      // first-run recovery, so the ready connection waits for its result.
       if (ownsDetection(outcome) && state.pageState.phase !== "ready" && !firstRun.awaitsRecovery) {
         state.pageState = { phase: "ready", result: outcome.value };
       }
@@ -213,7 +203,6 @@ export function createModelSetup(
     }
     iconLoader.reconcile();
     firstRun.start();
-    // The Models page fences catalog sign-in on unresolved recovery and places late results.
     const next = {
       unresolved: firstRun.unresolved,
       detected:
@@ -241,7 +230,6 @@ export function createModelSetup(
     }
     const connection = observation.connection;
     observedConnection = connection;
-    // A pending agent roster keeps its prior connection fields; read the live phase.
     const suspendedNotice =
       snapshot.phase !== "connected" && state.wizardMode === "auth"
         ? t("modelSetup.wizard.gatewayReconnecting")
@@ -259,8 +247,6 @@ export function createModelSetup(
     const setupAuthorityLost =
       connection.connected && !hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
     if (authenticatedOwnerLost || setupAuthorityLost) {
-      // A changed identity or reduced authority cannot cancel the old wizard.
-      // Retire local handles and expose the existing access/recovery state.
       wizard.close({ retireOwner: true });
     }
     if (ownerChanged) {
@@ -278,8 +264,6 @@ export function createModelSetup(
       }
       return;
     }
-    // The router refreshes cached loader objects during the same visit. Only
-    // a mode change or mounted/connection lifecycle can retire setup ownership.
     if (connection.firstRun !== previous?.firstRun) {
       firstRun.routeChanged(currentRoute.firstRun);
     } else {
@@ -320,14 +304,10 @@ export function createModelSetup(
       return null;
     }
     resetVerify();
-    // Only a cold load replaces the content. Same-owner rescans keep forms and
-    // focus mounted; a changed connection clears them in synchronizeGateway.
     const cold = state.pageState.phase !== "ready";
     if (cold) {
       state.pageState = { phase: "loading" };
     }
-    // Setup actions may run during discovery. A refresh they request replaces
-    // the older scan, whose result could predate their change.
     const token = {};
     state.detectionRequest = token;
     const completion = runDetection([
@@ -436,7 +416,6 @@ export function createModelSetup(
       return;
     }
     if (wizard.state.phase === "idle") {
-      // Disabling the initiating control can blur it before the modal opens.
       const active = props.host.ownerDocument.activeElement;
       wizardReturnFocus =
         active instanceof HTMLElement && props.host.contains(active) ? active : null;
@@ -488,8 +467,6 @@ export function createModelSetup(
       }
       const completion = mutation.value;
       if (completion) {
-        // The coordinated wizard action has settled; follow-up activation owns
-        // its own mutation lane and must not be blocked by the prior busy flag.
         wizardMutationActive = false;
         wizardSaving.retire();
         const prepareOption = pendingPrepareOption;
@@ -563,7 +540,6 @@ export function createModelSetup(
       },
       detecting: state.detectionRequest !== null,
       detectionIdentity,
-      // Outside first run, setup is the Models page's local discovery dialog.
       embedded: routeData()?.firstRun !== true,
       discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
       resultsBelow: props.resultsBelow === true,
@@ -678,7 +654,6 @@ export function createModelSetup(
       ] as const;
     },
     ([currentRoute, selection]) => {
-      // Selection receipts retire wizard ownership before another setup action can run.
       const stop = selection.subscribe(synchronizeCurrentGateway);
       synchronizeGateway(currentRoute);
       notify();
@@ -688,13 +663,8 @@ export function createModelSetup(
   onSettled(() => {
     const stopAfterRender = projection.subscribe(() => onSettled(afterRender));
     connected = true;
-    // Connection authority changes synchronously suspend or retire the admitted wizard.
     const stopGateway = context.gateway.subscribe(synchronizeCurrentGateway);
-    // Receipt-clear events retire restored wizard work before another activation can start.
     const stopFirstRun = firstRun.subscribe(notify);
-    // Models on the same page (catalog sign-in, keys) can configure a model; rescan so
-    // first run offers its verification and onboarding handoff without a reload. A newer
-    // scan replaces one that began before the change; setup actions rescan when they settle.
     const stopCatalog = subscribeModelCatalogChanges(context.gateway, () => {
       if (!actionsDisabled()) {
         void detect();

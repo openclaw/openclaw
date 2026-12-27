@@ -33,7 +33,6 @@ export function ensureLegacyAcpMigrationProvenanceColumn(database: EngineConnect
   }
   const rememberSchema = () => provenanceSchemas.add(database);
   if (database.isTransaction) {
-    // An outer rollback must not leave this connection claiming the column exists.
     deferSqlitePostCommitPublication(database, rememberSchema);
   } else {
     rememberSchema();

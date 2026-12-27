@@ -14,6 +14,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 type TestPluginRegistry = Omit<PluginRegistry, "sessionCatalogs"> & {
   sessionCatalogs: Array<{ provider: SessionCatalogProvider }>;
@@ -138,14 +139,10 @@ function locator(threadId: string, extra: Record<string, unknown> = {}) {
 }
 
 function expectForbidden(respond: ReturnType<typeof vi.fn>, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: ErrorCodes.FORBIDDEN,
-      ...(message ? { message } : {}),
-    }),
-  );
+  expectRpcError(respond, {
+    code: ErrorCodes.FORBIDDEN,
+    ...(message ? { message } : {}),
+  });
 }
 
 function expectCatalog(respond: ReturnType<typeof vi.fn>, listedHost: ReturnType<typeof host>) {

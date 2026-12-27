@@ -177,7 +177,6 @@ describe("mcp show redaction e2e", () => {
         expectRedacted(listText);
         expect(listText).not.toContain("second-env-secret-value");
 
-        // CLI preserves JSON argv arrays; chat normalization requires the array-free payload below.
         const argvRestored = await cliSet({
           command: "uvx",
           args: serverArgs(true),

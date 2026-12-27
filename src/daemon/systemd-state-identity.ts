@@ -3,10 +3,15 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
-export async function readSystemdAccountHome(user: string): Promise<string | undefined> {
+export async function readSystemdAccountHome(
+  user: string,
+  remainingMs = Infinity,
+): Promise<string | undefined> {
   try {
     const key = user || "0";
-    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], { timeout: 1_000 });
+    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], {
+      timeout: Math.min(1_000, remainingMs),
+    });
     const fields = result.stdout.trim().split(":");
     const name = fields[0];
     const uid = fields[2];
@@ -20,12 +25,29 @@ export async function readSystemdAccountHome(user: string): Promise<string | und
       ? home
       : undefined;
   } catch {
-    // NSS failures are uncertainty, never proof that the service has separate state.
     return undefined;
   }
 }
 
-/** Host paths cannot identify state when systemd supplies selectors or remaps storage. */
+export const SYSTEMD_FILESYSTEM_MAPPINGS = {
+  RootDirectory: "s",
+  RootImage: "s",
+  BindPaths: "a(ssbt)",
+  BindReadOnlyPaths: "a(ssbt)",
+  TemporaryFileSystem: "a(ss)",
+  MountImages: "a(ssba(ss))",
+  ExtensionImages: "a(sba(ss))",
+  ExtensionDirectories: "as",
+};
+
+export function usesHostFilesystem(values: unknown[]) {
+  const types = Object.values(SYSTEMD_FILESYSTEM_MAPPINGS);
+  return (
+    values.length === types.length &&
+    values.every((v, i) => (types[i] === "s" ? v === "" : Array.isArray(v) && v.length === 0))
+  );
+}
+
 export async function canResolveSystemdStateFromHost(
   query: SystemdBusQuery,
   destination: string,
@@ -39,32 +61,12 @@ export async function canResolveSystemdStateFromHost(
         unitPath,
         "org.freedesktop.systemd1.Service",
         "PAMName",
-        "RootDirectory",
-        "RootImage",
-        "BindPaths",
-        "BindReadOnlyPaths",
-        "TemporaryFileSystem",
-        "MountImages",
-        "ExtensionImages",
-        "ExtensionDirectories",
+        ...Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS),
         "PrivateTmp",
         "ProtectHome",
         "PassEnvironment",
       ],
-      [
-        "s",
-        "s",
-        "s",
-        "a(ssbt)",
-        "a(ssbt)",
-        "a(ss)",
-        "a(ssba(ss))",
-        "a(sba(ss))",
-        "as",
-        "b",
-        "s",
-        "as",
-      ],
+      ["s", ...Object.values(SYSTEMD_FILESYSTEM_MAPPINGS), "b", "s", "as"],
     );
     const managerEnvironment = (
       await query(
@@ -83,8 +85,8 @@ export async function canResolveSystemdStateFromHost(
     const passEnvironment = isolation?.[11];
     return (
       isolation?.length === 12 &&
-      isolation.slice(0, 3).every((value) => value === "") &&
-      isolation.slice(3, 9).every((value) => Array.isArray(value) && value.length === 0) &&
+      isolation[0] === "" &&
+      usesHostFilesystem(isolation.slice(1, 9)) &&
       isolation[9] === false &&
       (isolation[10] === "no" || isolation[10] === "read-only") &&
       isStringArray(passEnvironment) &&
@@ -93,7 +95,6 @@ export async function canResolveSystemdStateFromHost(
       !managerEnvironment.some(selectsState)
     );
   } catch {
-    // Unsupported properties and denied inspection do not establish separate state.
     return false;
   }
 }

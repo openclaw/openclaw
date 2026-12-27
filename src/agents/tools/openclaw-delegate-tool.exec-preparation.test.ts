@@ -47,7 +47,9 @@ function construct(assertCurrent?: () => void) {
 }
 
 async function expectDelegation(pending: ReturnType<typeof construct>, fullPermission: boolean) {
-  const [tool] = await pending;
+  const {
+    tools: [tool],
+  } = await pending;
   vi.mocked(callInProcessGatewayTool).mockImplementation(async () => {
     expect(getGatewayToolCallerIdentity()?.fullPermission).toBe(fullPermission);
     return { reply: fullPermission ? "Done." : "Approval required.", sessionId: "delegate" };

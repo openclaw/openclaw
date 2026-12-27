@@ -10,7 +10,6 @@ export function buildGoogleRealtimeSystemInstruction(
   if (!name) {
     return instructions;
   }
-  // Live exposes no detection confidence or reply-language setting; guide the model once per session.
   const preference =
     `Reply language: ${name}. Respond in ${name} even when an utterance is transcribed as ` +
     "another language, because short or noisy audio can be mistranscribed. " +

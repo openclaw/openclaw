@@ -19,6 +19,7 @@ import {
   withExistingOpenClawStateSchema,
 } from "../state/openclaw-state-db-schema-policy.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import * as nodeTunnel from "./openclaw-id-transport.js";
 import {
   expectCalls,
@@ -118,10 +119,7 @@ function enableSkills() {
 
 describe("runNodeHost", () => {
   beforeEach(resetRunnerTestState);
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("retains managed state admission while an external signal closes the runtime", async () => {
     mocks.useFakeRuntime = true;
@@ -318,7 +316,6 @@ describe("runNodeHost", () => {
       mocks.loadDeviceIdentityIfPresent.mockResolvedValue(deviceIdentity);
       await expect(loadResumableNodeHostGateway()).resolves.toEqual(gateway);
 
-      // A failed first enrollment saves the endpoint without issuing a device token.
       mocks.loadDeviceAuthTokenReadOnly.mockResolvedValue(null);
       await expect(loadResumableNodeHostGateway()).resolves.toBeUndefined();
       expect(mocks.configureNodeHost).not.toHaveBeenCalled();
@@ -393,7 +390,6 @@ describe("runNodeHost", () => {
           deviceToken: "paired-node-token",
           bootstrapToken: undefined,
         });
-        // GatewayClient rereads native auth when connecting; the token can be gone by then.
         const stored = await mocks.loadDeviceAuthTokenReadOnly({
           deviceId: "device-test",
           role: "node",

@@ -2,7 +2,6 @@ import type { CompactionReadCounts } from "./session-compaction-read-counts.type
 import type { SessionCompactionPreparation } from "./session-history-read.types.js";
 import type { SessionTranscriptHydrationWorkerInput } from "./session-transcript-hydration.types.js";
 
-/** Gateway preflight: session facts and whether the active branch has anything to compact. */
 export type SessionPreparedCompactionInput = Omit<
   SessionTranscriptHydrationWorkerInput,
   | "kind"

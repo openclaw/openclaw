@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   makeRegistryRun,
@@ -240,7 +239,6 @@ it("refreshes a warm reader after another writer persists a result", async () =>
       runId: "catchup-other-writer",
       requesterStorePath: resolvePhysicalSessionStorePath({ sessionKey: PARENT }),
     });
-    // Use the real durable writer without this reader process's publication/cache bridge.
     saveSubagentRegistryToSqlite(new Map([[child.runId, child]]));
     expect(subagentRuns.size).toBe(0);
     const facts = await buildRuntimeFactsContext(params);

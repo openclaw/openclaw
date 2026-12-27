@@ -79,7 +79,6 @@ export async function runCronAdmissionCase(
         expect([...authority.scopes].toSorted()).toEqual([...WRITER].toSorted());
         if (isOccurrence) {
           expect(params.attempt.runId).not.toBe(creatorRunId);
-          // The same writer's fresh turn is not the owner; a parent-bound replay matches it.
           expect(authority.grant.owner).toBe(false);
           expect(params.attempt.senderIsOwner).toBe(false);
         } else {
@@ -291,8 +290,6 @@ export async function runCronAdmissionCase(
       expect(await c.wait(c.terminal(running).promise)).toBe("aborted");
       c.releaseRecovered.resolve();
     } else if (scenario === "before-start") {
-      // This is the receipt capability's next-use boundary, not operator
-      // admission; removing a job must retire the receipt.
       await admin.request("cron.remove", { id: job.id });
       jobRemoved = true;
       assert(standingAuthority);

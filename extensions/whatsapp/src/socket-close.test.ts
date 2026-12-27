@@ -1,4 +1,3 @@
-// Whatsapp tests cover transport-confirmed Baileys socket shutdown.
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { closeWhatsAppSocketAndWait } from "./socket-close.js";

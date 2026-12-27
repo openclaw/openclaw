@@ -19,7 +19,7 @@ import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
@@ -43,10 +43,7 @@ import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-
 
 const MAX_RETAINED_CALLS = 1024;
 
-// One invalidation token per client also covers panels opened during the fresh read.
 const historyRevisions = new WeakMap<GatewayBrowserClient, string>();
-// Gateway frames carry a per-connection sequence. Unsequenced transports
-// still deliver the same publication payload to all of their consumers.
 const unsequencedChanges = new WeakMap<object, number>();
 let nextChange = 0;
 function historyRevision(event: GatewayEventFrame): string {
@@ -65,7 +62,6 @@ function historyRevision(event: GatewayEventFrame): string {
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
-  /** Visible beside the provider's mark; `modelLabel` stays the title and accessible name. */
   modelCompactLabel?: string;
   modelProvider?: string;
   depth?: number;
@@ -77,7 +73,7 @@ export type SubagentsPanelRow = {
   stopAccess: SessionMethodAccess;
 };
 
-export type SubagentsPanelInput = {
+type SubagentsPanelInput = {
   sessionKey: string;
   agentId: string;
   presented: boolean;
@@ -103,7 +99,6 @@ export class SubagentsPanelData {
   nativeError: string | null = null;
   loading = false;
   private failure: { kind: "read" | "stop"; message: string } | null = null;
-  // A stopped child's partial is saved after the Stop answers; a failed save arrives as its event.
   private saveFailure: string | null = null;
   private readonly stoppedRunIds = new Set<string>();
   get error(): string | null {
@@ -190,7 +185,6 @@ export class SubagentsPanelData {
         await context.sessions.unsubscribeMessages(subscription);
       },
     };
-    // Until disposal, keep rows synchronous and retire connection scopes before observer events.
     this.unsubscribe = [
       this.narration.subscribe(() => this.publish()),
       context.gateway.subscribe(() => {
@@ -292,8 +286,6 @@ export class SubagentsPanelData {
     );
     return {
       ...childSessionListQuery(parent.sessionKey),
-      // Global aliases require their physical agent scope. Canonical parents
-      // must retain children spawned on other configured agents.
       ...(parent.sessionKey === "global" ? { agentId: parent.agentId } : {}),
     };
   }
@@ -338,8 +330,6 @@ export class SubagentsPanelData {
         if (!this.current(generation)) {
           return;
         }
-        // Parent authorization and native generation are owned by this read.
-        // Absence is not a saved-history assertion and never creates sessions.
         this.nativeSnapshot = result.session ? result.nativeSubagents : undefined;
         this.nativeError = null;
         this.changed();
@@ -353,7 +343,6 @@ export class SubagentsPanelData {
         if (this.nativeRead === pending) {
           this.nativeRead = null;
           if (this.current(generation)) {
-            // Completion-paced and non-overlapping; hidden/disconnected owners retire.
             this.nativeRefreshTimer = setTimeout(() => void this.readNative(), 5_000);
           }
         }
@@ -363,8 +352,6 @@ export class SubagentsPanelData {
     return pending;
   }
 
-  // A child can leave a working window before its finished window answers.
-  // Keep its last sample through that read without presenting a stale row.
   private previousRows(snapshot: SubagentsPanelChildrenSnapshot): Map<string, GatewaySessionRow> {
     const previous = new Map(this.sessions.map((row) => [row.key, row]));
     for (const [key, held] of this.transferring) {
@@ -408,7 +395,6 @@ export class SubagentsPanelData {
       if (!sameRun) {
         const metrics = this.metrics.get(row.key);
         if (metrics && row.sessionId && row.sessionId === held?.sessionId) {
-          // Call counts span runs of the same transcript; the current step does not.
           this.endMetricCoverage(metrics);
           if (!held?.activeRunIds?.some((id) => row.activeRunIds?.includes(id))) {
             metrics.unidentifiedCall = false;
@@ -549,7 +535,6 @@ export class SubagentsPanelData {
           return;
         }
         const snapshot = readSubagentActivitySnapshot(history);
-        // A complete persisted page can still carry only a byte-bounded suffix of live events.
         const fullPage = snapshot.complete && !history.inFlightRun;
         snapshot.complete = fullPage && snapshot.calls.size <= MAX_RETAINED_CALLS;
         for (const id of snapshot.calls.keys()) {
@@ -581,7 +566,6 @@ export class SubagentsPanelData {
             }
             continue;
           }
-          // History owns the label unless this inspector saw a new update while waiting.
           if (previous.get(id) !== item && (recorded.phase !== "end" || item.phase === "end")) {
             const prepared = metrics.preparedCalls.has(id);
             const update = readSubagentToolEvent(
@@ -601,9 +585,7 @@ export class SubagentsPanelData {
         metrics.tool = snapshot.tool;
         metrics.history = "ready";
       })
-      .catch(() => {
-        // Counts are optional. A new inspection or explicit refresh may retry.
-      })
+      .catch(() => {})
       .finally(() => {
         if (this.metricsRead?.controller !== controller) {
           return;
@@ -622,7 +604,6 @@ export class SubagentsPanelData {
     if (!this.current(this.generation)) {
       return;
     }
-    this.selection.handleEvent(event);
     if (event.event === "chat") {
       const payload = asOptionalRecord(event.payload);
       if (
@@ -638,7 +619,8 @@ export class SubagentsPanelData {
       return;
     }
     if (event.event === "sessions.changed") {
-      const info = parseSessionChangedEvent(event.payload)?.[0];
+      const info = readSessionChangedEvent(event.payload);
+      this.selection.handleSessionChange(event.payload, info);
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
@@ -709,8 +691,6 @@ export class SubagentsPanelData {
     }
     metrics.liveToolObserved = true;
     if (!item.toolCallId?.trim()) {
-      // An item identity is not an invocation identity. A later promoted frame
-      // cannot prove whether it aliases a previously observed call.
       metrics.unidentifiedCall = true;
       metrics.complete = false;
       this.publish();

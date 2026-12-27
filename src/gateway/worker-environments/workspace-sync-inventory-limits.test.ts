@@ -46,7 +46,6 @@ it.each([
     const memo = cached
       ? [[workspaceStatIdentity("worker", await fs.stat(first, { bigint: true })), digest]]
       : [];
-    // Keep real descriptors and hashing; resize only after inventory, at open.
     const prelude = String.raw`{
       Date.now = () => ${Date.now() + 60_000};
       const io = require("node:fs");
@@ -70,7 +69,6 @@ it.each([
       ));
     }
     `;
-    // Scale the existing limit so this race uses bytes, not GiB of I/O.
     const script = REMOTE_WORKSPACE_MANIFEST_JS.replace(
       `const MAX_WORKSPACE_INVENTORY_TOTAL_BYTES = ${MAX_WORKSPACE_INVENTORY_TOTAL_BYTES};`,
       "const MAX_WORKSPACE_INVENTORY_TOTAL_BYTES = 24;",

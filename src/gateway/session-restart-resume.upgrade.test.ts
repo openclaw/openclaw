@@ -50,8 +50,6 @@ it.for(["message", "interrupted", "shared-message"] as const)(
           abortedLastRun: false,
         };
         replaceSessionEntrySync(target, session);
-        // Literal stable writer shapes, not current fixture factories or serialization.
-        // v2026.11.2 (b556fdf457b0) has neither resumeAfterRestart nor requesterRunId.
         database.db
           .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
           .run(JSON.stringify(session), target.sessionKey);
@@ -157,7 +155,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
               event.type === "custom_message" &&
               event.customType === "openclaw.system-note" &&
               event.content ===
-                "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+                "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           );
           expect(notices).toHaveLength(1);
           expect(JSON.stringify(notices[0])).not.toContain(completion.resultText);

@@ -17,7 +17,6 @@ const ClaimOccurrence = Type.Object(
   },
   { additionalProperties: false, minProperties: 2 },
 );
-/** An unrecognized authored field is opaque. Null identifies a malformed Knowledge claim block. */
 export function readClaimOccurrence(metadata: Pick<Envelope, "kind" | "claim_occurrence">) {
   const value = metadata.claim_occurrence;
   if (metadata.kind !== "claim" || !isObject(value) || value.format !== OCCURRENCE_FORMAT) {
@@ -29,7 +28,6 @@ export function readClaimOccurrence(metadata: Pick<Envelope, "kind" | "claim_occ
   return value.originalPeriod && !(value.citation && value.excerptSha256) ? null : value;
 }
 
-/** Use the same known day as Chronicle before falling back to a source's partial period. */
 export function recordOccurrence(
   metadata: Envelope,
   statement = readClaimOccurrence(metadata),

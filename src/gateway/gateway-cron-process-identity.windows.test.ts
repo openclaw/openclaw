@@ -37,27 +37,31 @@ it.skipIf(process.platform !== "win32")(
         signal.throwIfAborted();
         await instance.startGateway();
         signal.throwIfAborted();
-        client = await connectGatewayClient({
-          url: instance.url,
-          token: instance.gatewayToken,
-          requestTimeoutMs: 30_000,
-          signal,
-          verifyCleanup,
-          onEvent: (event) => {
-            if (
-              event.event === "cron" &&
-              isRecord(event.payload) &&
-              typeof event.payload.jobId === "string" &&
-              event.payload.action === "finished"
-            ) {
-              if (event.payload.jobId === jobId) {
-                finished.resolve(event.payload);
-              } else if (!jobId) {
-                earlyFinishes.set(event.payload.jobId, event.payload);
+        try {
+          client = await connectGatewayClient({
+            url: instance.url,
+            token: instance.gatewayToken,
+            requestTimeoutMs: 30_000,
+            signal,
+            verifyCleanup,
+            onEvent: (event) => {
+              if (
+                event.event === "cron" &&
+                isRecord(event.payload) &&
+                typeof event.payload.jobId === "string" &&
+                event.payload.action === "finished"
+              ) {
+                if (event.payload.jobId === jobId) {
+                  finished.resolve(event.payload);
+                } else if (!jobId) {
+                  earlyFinishes.set(event.payload.jobId, event.payload);
+                }
               }
-            }
-          },
-        });
+            },
+          });
+        } catch (error) {
+          throw new Error(`${String(error)}\n${await instance.diagnose()}`, { cause: error });
+        }
         signal.throwIfAborted();
         const job = await client.request<{ id: string }>(
           "cron.add",
@@ -69,7 +73,6 @@ it.skipIf(process.platform !== "win32")(
             schedule: { kind: "at", at: new Date().toISOString() },
             sessionTarget: "main",
             wakeMode: "next-heartbeat",
-            // Exercise receipt ownership without waiting for a session to adopt a reminder.
             payload: { kind: "script", script: "return {};", toolsAllow: [] },
           },
           { signal },
@@ -77,7 +80,6 @@ it.skipIf(process.platform !== "win32")(
         jobId = job.id;
         signal.throwIfAborted();
 
-        // History is recorded before receipt finalization; the finished event follows its commit.
         const terminal = earlyFinishes.get(jobId) ?? (await withinTest(finished.promise, signal));
 
         signal.throwIfAborted();

@@ -16,6 +16,7 @@ import {
 } from "./client-runtime.js";
 import { CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS } from "./client-thread-closure.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
+import { parseCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { assertCodexThreadAcceptsDirectInput } from "./protocol-validators.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
 import {
@@ -28,7 +29,6 @@ import {
 import { captureCodexAppServerClientLifetime } from "./shared-client.js";
 import { shouldRotateCodexMultiAgentBinding } from "./thread-binding-policy.js";
 import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
-import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
   CodexAdoptedThreadActiveError,
   CodexThreadBindingConflictError,
@@ -54,7 +54,6 @@ import {
   assertCodexSupervisionThreadLineage,
 } from "./thread-policy.js";
 
-/** All bound preparation follows attach's native-queue-before-binding-lease order. */
 export async function withCodexThreadLifecycleBinding(
   params: CodexStartOrResumeThreadParams,
   run: (
@@ -99,7 +98,6 @@ export async function withCodexThreadLifecycleBinding(
       async () => {
         const binding = await params.bindingStore.readAsync(identity);
         assertCodexSessionRuntimeOwnership(binding, params.params.expectedSessionRuntimeOwnership);
-        // Never prepare a replacement under the queue selected for an obsolete snapshot.
         if (binding?.threadId !== snapshot?.threadId || binding?.clientId !== snapshot?.clientId) {
           throw new CodexThreadBindingConflictError(
             binding?.threadId ?? snapshot?.threadId ?? params.params.sessionId,
@@ -111,8 +109,6 @@ export async function withCodexThreadLifecycleBinding(
       },
       { assertCurrent, authority },
     );
-  // Ordinary resumes own their binding key even when a legacy row omits sessionId.
-  // Foreign-owner rejection belongs to adoption, not an upgrade of that same binding.
   try {
     return snapshot?.pendingResumeConfiguration
       ? await withExclusiveCodexAppServerThread({
@@ -125,7 +121,6 @@ export async function withCodexThreadLifecycleBinding(
         ? await withCodexAppServerThreadMutation(snapshot.threadId, runWithLease)
         : await runWithLease();
   } catch (error) {
-    // Failed publication still owns cleanup, including failures settling the lease.
     if (onFailure) {
       return await onFailure(error);
     }
@@ -140,7 +135,6 @@ type PendingResumeContext = CodexThreadRequestContext & {
   transientRestriction: boolean;
 };
 
-/** Completes manual attachment only under the native queue and exact binding lease. */
 export async function resumePendingCodexThread(
   params: CodexStartOrResumeThreadParams,
   context: PendingResumeContext,
@@ -196,7 +190,6 @@ export async function resumePendingCodexThread(
   return resumed;
 }
 
-/** Manual attachment is intent, never evidence that loaded native overrides took effect. */
 async function preparePendingCodexThreadResume(
   params: CodexStartOrResumeThreadParams,
   binding: CodexAppServerThreadBinding,
@@ -239,13 +232,9 @@ async function preparePendingCodexThreadResume(
     if (!metadata) {
       throw fail("its native tool catalog could not be read from the selected Codex home");
     }
-    // Codex restores absent/null dynamic_tools as [], and thread/resume cannot
-    // replace that immutable catalog. Equality also rejects malformed tool shapes.
-    const recordedTools = metadata.dynamic_tools ?? [];
-    if (
-      !Array.isArray(recordedTools) ||
-      codexDynamicToolsFingerprint(recordedTools) !== dynamicToolsFingerprint
-    ) {
+    try {
+      parseCodexNativeToolCatalog(metadata, binding.threadId, dynamicToolsFingerprint);
+    } catch {
       throw fail("its immutable native tool catalog does not match the current OpenClaw tools");
     }
     assertCurrent();
@@ -256,7 +245,6 @@ async function preparePendingCodexThreadResume(
   }
 }
 
-/** Observe teardown before release; a successful resume alone can acknowledge ignored overrides. */
 export async function prepareCodexThreadResume(
   params: CodexStartOrResumeThreadParams,
   binding: CodexAppServerThreadBinding,
@@ -277,10 +265,8 @@ export async function prepareCodexThreadResume(
       assertCurrent,
     );
   } finally {
-    // A failed read cannot authorize recovery after its physical or host owner closes.
     assertCurrent();
   }
-  // Reuse the lifecycle read so a missing unused thread reaches its recovery owner.
   if (
     params.inferenceRoute &&
     binding.clientId === params.client.getInstanceId() &&
@@ -289,8 +275,6 @@ export async function prepareCodexThreadResume(
   ) {
     throw new Error("Codex loaded thread has no owned inference route; reconnect before retrying");
   }
-  // Known supervision keeps its native home; manual adoption's stricter home and catalog
-  // checks remain in preparePendingCodexThreadResume, before this common handoff.
   assertCodexSupervisionThreadLineage(binding, thread);
   return { ...observeCodexThreadConfiguration(params, thread, assertCurrent), assertCurrent };
 }
@@ -318,7 +302,6 @@ function isCodexThreadNonRunning(
   return status?.type === "idle" || status?.type === "notLoaded" || status?.type === "systemError";
 }
 
-// Allow for the bundled Codex idle delay. A remote server can retain the thread longer.
 const CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS = 60_000;
 
 function remoteCodexRecoveryError(
@@ -333,8 +316,6 @@ function observeCodexThreadConfiguration(
   thread: CodexThread,
   assertCurrent: () => void,
 ) {
-  // Codex keeps systemError after a failed turn completes; it is loaded but not running.
-  // It still requires the same observed teardown before resume can change configuration.
   if (!isCodexThreadNonRunning(thread.status)) {
     throw new CodexAdoptedThreadActiveError();
   }
@@ -357,7 +338,6 @@ function observeCodexThreadConfiguration(
       isJsonObject(notification.params) &&
       notification.params.threadId === thread.id &&
       (isClosed ||
-        // Native idle-override reload inside resume emits notLoaded, without closed.
         (!managedThreadUnloading &&
           notification.method === "thread/status/changed" &&
           isJsonObject(notification.params.status) &&
@@ -368,11 +348,8 @@ function observeCodexThreadConfiguration(
       onUnload?.();
     }
   });
-  // Unsubscribe acknowledges removal of our subscription. Teardown is asynchronous,
-  // including with a zero post-unsubscribe retention delay.
   const waitForUnload = async (requireClosed = false) => {
     assertCurrent();
-    // One budget covers teardown and a closing rejection; a replay cannot renew it.
     const timeoutMs =
       CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS +
       (remoteSystemError ? CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS : 0);
@@ -405,8 +382,6 @@ function observeCodexThreadConfiguration(
     if (!remoteSystemError) {
       return;
     }
-    // External servers retain their process and idle policy across socket replacement.
-    // Guard writes on this connection without disturbing another subscriber or thread.
     const assertReleaseCurrent = () => {
       assertCurrent();
       if (isCodexAppServerLiveThreadProtected(params.client, thread.id)) {
@@ -449,8 +424,6 @@ function observeCodexThreadConfiguration(
         );
         assertReleaseCurrent();
       }
-      // The exact read covers missed notifications and verifies a closure receipt
-      // still describes the current native thread.
       if (await readUnloaded()) {
         unloaded = true;
       } else {
@@ -472,8 +445,6 @@ function observeCodexThreadConfiguration(
         "Codex still retains the previous remote thread runtime. The saved thread is preserved. Close it in other Codex clients and retry after the app-server unloads it.",
       );
     }
-    // The resume response cannot prove that native applied all requested settings.
-    // End this failed-runtime attempt before acquiring a new subscription.
     throw remoteCodexRecoveryError(
       "Codex unloaded the failed remote runtime. Retry your message to continue the saved conversation.",
     );
@@ -490,9 +461,6 @@ function observeCodexThreadConfiguration(
     waitForUnload,
     assertConfigured: () => {
       assertCurrent();
-      // Native resume can acknowledge ignored overrides when another subscriber
-      // or failed shutdown retains the session. An initially cold thread or its
-      // close receipt permits admission, without reserving against native reloads.
       if (!unloaded) {
         throw new Error(
           "Codex did not confirm unloading its previous configuration. The thread is preserved; stop competing native work and reconnect before retrying.",

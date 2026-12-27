@@ -30,9 +30,7 @@ export function createContext(
     methods?: string[];
     scopes?: string[];
     runtimeConfig?: ReturnType<typeof createRuntimeConfigStub>;
-    /** Route query, e.g. "?skill=deploy" from a chat notice link. */
     search?: string;
-    /** A Gateway without the skill-workshop plugin advertises none of its methods. */
     withoutPlugin?: boolean;
   },
 ): ApplicationContext {
@@ -50,7 +48,6 @@ export function createContext(
     sessionKey: "global",
   });
   const subscribe = () => () => undefined;
-  // Workshop pages live in the route's query (?skill= / ?draft=); keep it like the router does.
   const location = { pathname: "/skills/workshop", search: options?.search ?? "" };
   const routeListeners = new Set<() => void>();
   const go = (route: string, next?: { search?: string }) => {

@@ -1,4 +1,4 @@
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
 import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
@@ -16,7 +16,6 @@ export function unsupportedIsolatedCompletionError(
   );
 }
 
-/** Keep all CLI transports bound to the same reply-operation identity and terminal contract. */
 export function attachCliReplyBackend(
   params: RunCliAgentParams,
   cancel: () => void,
@@ -37,9 +36,6 @@ export function attachCliReplyBackend(
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     terminalReplyExpectation: resolveReplyExpectation(params),
     supportsUserReplyPromotion: true,
-    // Admission compares these against the arriving message: a handle that
-    // omits them rejects message-tool-only and gateway task-suggestion turns,
-    // which then wait for the turn to end instead of joining it.
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     cancel,
@@ -47,7 +43,6 @@ export function attachCliReplyBackend(
     get turnStatus() {
       return capabilities?.turnStatus;
     },
-    // The runtime registers its input sink after attach; read its image support at admission.
     get supportsQueueMessageImages() {
       return capabilities?.supportsQueueMessageImages;
     },
@@ -56,14 +51,12 @@ export function attachCliReplyBackend(
   return () => params.replyOperation?.detachBackend(handle);
 }
 
-/** Preparation and execution must agree on the owner of private prompt context. */
 export function resolveCliExecutionTarget(context: {
   params: Pick<RunCliAgentParams, "sessionEntry" | "controlOperation">;
   backendId: string;
-  execute?: CliBackendExecute;
+  execute?: CliBackendExecuteV2;
 }): CliExecutionTarget {
   const entry = context.params.sessionEntry;
-  // Claude placement owns its CLI, auth, transcript, and exec tools together.
   if (context.backendId === "claude-cli" && entry?.execHost === "node") {
     const nodeId = entry.execNode?.trim();
     if (!nodeId) {
@@ -79,15 +72,8 @@ export function resolveCliExecutionTarget(context: {
     : { kind: "process" };
 }
 
-/**
- * A plugin hot reload retires the previous backend instance after a bounded call
- * drain and then rejects its calls, which discarded turns that finished later.
- * A retained consumer keeps every plugin call of one prepared turn (execution
- * stream, lifecycle parser, text transforms, cleanup) admitted on that instance
- * until the turn's cleanup releases it; the owner's physical cleanup waits for it.
- */
 export function retainCliPluginExecutionConsumer(
-  execute: CliBackendExecute | undefined,
+  execute: CliBackendExecuteV2 | undefined,
 ): PluginInstanceConsumer | undefined {
   const owner = execute ? getPluginValueInstance(execute) : undefined;
   if (!owner) {
@@ -96,7 +82,6 @@ export function retainCliPluginExecutionConsumer(
   try {
     return owner.retainConsumer();
   } catch {
-    // The owner is already retiring; the ordinary call path reports that itself.
     return undefined;
   }
 }

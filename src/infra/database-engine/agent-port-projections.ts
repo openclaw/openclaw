@@ -15,9 +15,11 @@ import {
 } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import type { PortEndpoint } from "./port-types.js";
 
-// Mirror jsonObjectFieldsForScan: validate before JSON enumeration and preserve exceptional raw text.
+const PORT_FTS_BATCH_MAX_BYTES = 256 * 1024;
+
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
   "CASE",
   "WHEN navigation_json IS NOT NULL THEN (navigation_json::jsonb -> 'navigation')::text",
@@ -33,28 +35,23 @@ const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
 ].join(" ");
 
 export const AGENT_PORT_PROJECTION_TABLES = [
-  // Payload encoding and predicate materialization change across engines; absence keeps fallback exact.
   "session_transcript_active_event_facts",
   "session_transcript_fts_rows",
   "session_transcript_fts",
   "standing_intents_fts",
-  // Keep chunk vectors and their identity in the verified copy, even when the cache evicted them.
   ...MEMORY_INDEX_DERIVED_TABLES.filter(
     (table) =>
       table !== MEMORY_EMBEDDING_CACHE_TABLE &&
       table !== MEMORY_INDEX_META_TABLE &&
       table !== "memory_index_chunks",
   ),
-  // SQLite-only usage report rows; a SQLite destination rebuilds them from usage partitions.
   ...SESSION_USAGE_TABLES,
 ] as const;
 
-/** Navigation rows stay exact; hot search is rebuilt and active facts remain unknown. */
 export async function rebuildAgentPortProjections(target: PortEndpoint): Promise<void> {
   const sessions =
     target.engine === "sqlite"
-      ? // sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection.
-        target.db
+      ? target.db /* sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection. */
           .prepare(`SELECT session_id FROM session_windows AS session
           WHERE NOT EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive
             WHERE archive.session_id = session.session_id) ORDER BY session_id`)
@@ -127,12 +124,33 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       continue;
     }
     if (target.engine === "sqlite") {
-      const insertFts = createSessionTranscriptFtsInserter(target.db, sessionId);
+      const db = target.db;
+      const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
+      const batch: TranscriptIndexEntry[] = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) {
+          return;
+        }
+        runSqliteImmediateTransactionSync(db, () => insertFts(batch), {
+          operationLabel: "agent-port.rebuild-transcript-fts",
+        });
+        batch.length = 0;
+        bytes = 0;
+      };
       for (const row of plan.ftsRows) {
-        insertFts([row]);
+        const size = Buffer.byteLength(row.text);
+        if (bytes + size > PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
+        }
+        batch.push(row);
+        bytes += size;
+        if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE || bytes >= PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
+        }
       }
+      flush();
     } else {
-      // The port runs over the network, so each bounded batch costs one round trip, not one per row.
       let batch: TranscriptIndexEntry[] = [];
       const flush = async () => {
         if (batch.length === 0) {
@@ -151,8 +169,6 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       await flush();
     }
   }
-  // The command invokes the selected memory owner after publishing and releasing port custody.
-  // The owner force-rebuilds from sources, reusing the preserved cache and compatible chunk vectors.
   const seed =
     "INSERT INTO memory_index_state (id, revision) VALUES (1, 0) ON CONFLICT (id) DO NOTHING";
   if (target.engine === "sqlite") {

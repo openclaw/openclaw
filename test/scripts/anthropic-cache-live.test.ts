@@ -61,6 +61,29 @@ it.each([false, true])(
   },
 );
 
+it("rejects a retained breakpoint on the 2026.11.34 transient carrier", async () => {
+  vi.resetModules();
+  process.argv = [
+    process.execPath,
+    "anthropic-cache-live.mts",
+    "--mock",
+    "--provider",
+    "anthropic",
+  ];
+  vi.doMock(import("../../package.json"), async (importOriginal) => {
+    const actual = await importOriginal();
+    return { ...actual, default: { ...actual.default, version: "2026.11.34" } };
+  });
+  try {
+    // The current transport caches the carrier. It must not pass as the legacy transport.
+    await expect(import("../../scripts/e2e/anthropic-cache-live.mts")).rejects.toThrow(
+      /breakpoint must end immediately before transient runtime context/,
+    );
+  } finally {
+    vi.doUnmock("../../package.json");
+  }
+});
+
 it.each([401, 429, 200, undefined])(
   "reports only the HTTP status for a failed cache probe (%s)",
   async (status) => {

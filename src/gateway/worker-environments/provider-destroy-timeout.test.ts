@@ -23,7 +23,6 @@ async function waitForProviderStart(
   operation: Promise<unknown>,
   signal: AbortSignal,
 ) {
-  // Keep timer turns moving while real SQLite I/O prepares the provider call.
   vi.setTimerTickMode("interval");
   try {
     await racePromiseWithAbortSignal(
@@ -48,7 +47,6 @@ it.for([
     const finish = createDeferred();
     const destroy = vi.fn(async () => {
       started.resolve();
-      // A test timeout does not unwind finally; release provider ownership on cancellation.
       await racePromiseWithAbortSignal(finish.promise, signal);
     });
     const resolveDestroyTimeoutMs = vi.fn(() => {
@@ -62,7 +60,6 @@ it.for([
       support.createProvider({ destroy, resolveDestroyTimeoutMs }),
       override ? { providerCallTimeoutMs: 1_000 } : undefined,
     );
-    // Keep the monotonic clock shared with real SQLite workers on its native epoch.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let settled = false;
     const operation = run(service)
@@ -136,7 +133,6 @@ it("keeps timed-out teardown queued and rejects a stale owner before retry side 
   const service = support.createService(
     support.createProvider({ destroy, resolveDestroyTimeoutMs }),
   );
-  // Keep the monotonic clock shared with real SQLite workers on its native epoch.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const first = service.destroy(initial.environmentId).catch((error: unknown) => error);
   let second: Promise<unknown> | undefined;

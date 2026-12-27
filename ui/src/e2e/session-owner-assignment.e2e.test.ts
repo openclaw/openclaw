@@ -319,7 +319,6 @@ suite.define(() => {
         await openSessionActions(page, surface);
         const { assignTo, panel } = ownerControls(page);
         const sibling = menuItem(page, "Move to group");
-        // Settle the opening animation before freezing raw pointer coordinates.
         await assignTo.click({ trial: true });
         const anchor = await assignTo.boundingBox();
         const target = await sibling.boundingBox();
@@ -333,7 +332,6 @@ suite.define(() => {
         const me = assignee(panel, "Me");
         await expectBrowser(me).toBeVisible();
 
-        // Native pointer steps matter: locator.hover retries around intercepting overlays.
         await page.mouse.move(target!.x + target!.width - 24, target!.y + target!.height / 2, {
           steps: 12,
         });
@@ -358,11 +356,7 @@ suite.define(() => {
         await expectBrowser(advanced).toHaveAttribute("aria-expanded", "false");
         await expectBrowser(me).toBeVisible();
 
-        // Follow a paced diagonal from the submenu-facing edge into a non-first
-        // choice. The native menu owner must keep the destination usable.
         const choice = assignee(panel, "Carol");
-        // Resolve animation/layout actionability before freezing pointer coordinates;
-        // the trial does not click or move the pointer into the submenu.
         await choice.click({ trial: true });
         const destination = await choice.boundingBox();
         const origin = await assignTo.boundingBox();
@@ -379,7 +373,6 @@ suite.define(() => {
             fromX + ((toX - fromX) * step) / 12,
             fromY + ((toY - fromY) * step) / 12,
           );
-          // This delay models pointer travel, not a wait for application readiness.
           await page.waitForTimeout(25);
         }
         await expectBrowser(assignTo).toHaveAttribute("aria-expanded", "true");
@@ -659,7 +652,6 @@ suite.define(() => {
           await assignee(page, "Teammate 0500", compact).scrollIntoViewIfNeeded();
           await expect.poll(() => requestedPaths.has(middleAvatar)).toBe(true);
           await search.fill("Teammate 0999");
-          // Escape clears the query and keeps the field; the next Escape leaves the list.
           await search.press("Escape");
           await expectBrowser(search).toHaveValue("");
           await page.keyboard.press("Escape");

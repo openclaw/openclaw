@@ -57,6 +57,22 @@ it.each([
   expect(resolveSidebarUpdateAttention(context) !== null).toBe(visible);
 });
 
+it.each(["completion", "manual"] as const)(
+  "keeps %s check errors out of Inbox attention",
+  (mode) => {
+    const context = contextWithGitStatus("current");
+    const snapshot = context.overlays.snapshot;
+    snapshot.updateStatusCheckBanner = { mode, tone: "warn", text: "Update check timed out" };
+    expect(resolveSidebarUpdateAttention(context)).toBeNull();
+
+    snapshot.updateStatusBanner = { tone: "danger", text: "Update failed" };
+    expect(resolveSidebarUpdateAttention(context)).toMatchObject({
+      severity: "error",
+      requiresAction: true,
+    });
+  },
+);
+
 it("keeps explicit dev update progress and errors visible", () => {
   const context = contextWithGitStatus("behind");
   context.overlays.snapshot.updateSchedule!.channel = "dev";

@@ -24,6 +24,37 @@ enum GatewayLaunchAgentManager {
             CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: self.prefix + ["gateway"])
         }
 
+        func usesBundledPackage(stateDirectory: URL) -> Bool {
+            guard let entry = self.prefix.last else { return false }
+            if GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                appManaged: true, installedRuntimePath: entry, stateDirectory: stateDirectory) == nil
+            { return true }
+
+            guard self.selectsRelease, let executable = self.prefix.first,
+                  URL(fileURLWithPath: executable).lastPathComponent == "bun",
+                  GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                      appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
+            else { return false }
+            guard let package = GatewayLaunchAgentManager.selectedReleasePackage(stateDirectory: stateDirectory),
+                  entry == package.appendingPathComponent("openclaw.mjs").path
+            else { return false }
+
+            struct InstallOwner: Decodable {
+                let schemaVersion: Int
+                let owner: String
+                let displayName: String
+                let updateHint: String
+            }
+            let marker = package.appendingPathComponent("openclaw-install-owner.json")
+            guard (try? marker.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let file = try? FileHandle(forReadingFrom: marker) else { return false }
+            defer { try? file.close() }
+            guard let data = try? file.read(upToCount: 16385), data.count <= 16384,
+                  let owner = try? JSONDecoder().decode(InstallOwner.self, from: data) else { return false }
+            return owner.schemaVersion == 1 && owner.owner == "macos-app" &&
+                owner.displayName.nonEmpty != nil && owner.updateHint.nonEmpty != nil
+        }
+
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
             let concrete = GatewayLaunchAgentManager.concreteServicePrefix(self.prefix)
@@ -158,7 +189,7 @@ enum GatewayLaunchAgentManager {
                     at: marker.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
                 if !FileManager().fileExists(atPath: marker.path) {
-                    FileManager().createFile(atPath: marker.path, contents: nil)
+                    try Data().write(to: marker)
                 }
             } else if FileManager().fileExists(atPath: marker.path) {
                 try FileManager().removeItem(at: marker)
@@ -493,6 +524,32 @@ enum GatewayLaunchAgentManager {
         return Array(command)
     }
 
+    static func runsDirectGateway(_ job: String, authority: ServiceAuthority, stateDirectory: URL) -> Bool {
+        let lines = job.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(of: "\targuments = {"),
+              let end = lines[start...].firstIndex(of: "\t}"),
+              lines[..<start].contains("\tpath = \(authority.plist.path)"),
+              lines[..<start].contains("\tstate = running")
+        else { return false }
+        let block = lines[(start + 1)..<end]
+        guard block.allSatisfy({ $0.hasPrefix("\t\t") }) else { return false }
+        let arguments = block.map { String($0.dropFirst(2)) }
+        guard let program = arguments.first, lines[..<start].contains("\tprogram = \(program)"),
+              let command = self.installedGatewayCommand(
+                  programArguments: arguments,
+                  environmentFile: authority.environment,
+                  environmentWrapper: authority.wrapper),
+              let gateway = command.firstIndex(of: "gateway"),
+              let entry = self.serviceCLIEntrypoint(Array(command[..<gateway]))?.resolvingSymlinksInPath()
+        else { return false }
+        let managed = ["runtime", "git-install/releases"].contains {
+            let root = stateDirectory.appendingPathComponent($0).resolvingSymlinksInPath()
+            return entry.path.hasPrefix(root.path + "/")
+        }
+        return self.bundledRuntimeReplacementError(
+            appManaged: managed, installedRuntimePath: command.first, stateDirectory: stateDirectory) == nil
+    }
+
     static func installedServiceCLI() -> InstalledServiceCLI? {
         let artifacts = self.generatedEnvironmentArtifacts(
             directory: self.generatedEnvironmentDirectoryURL, profile: .current)
@@ -536,7 +593,16 @@ enum GatewayLaunchAgentManager {
         return prefix.dropLast() + [slot.path]
     }
 
-    private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
+    static func selectedReleasePackage(stateDirectory: URL) -> URL? {
+        let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
+        let build = package.deletingLastPathComponent().lastPathComponent
+        let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
+        guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path
+        else { return nil }
+        return package
+    }
+
+    static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
         guard let executable = prefix.first,
               ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
         else { return nil }

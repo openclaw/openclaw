@@ -5,38 +5,37 @@ import {
   assertOperatorModelAllowed,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  resolveAgentConfig,
-  resolveAgentDir,
-} from "../../agents/agent-scope.js";
+import { resolveAgentConfig, resolveAgentDir } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
 import { assertModelSupportsChat } from "../../agents/failover/error.js";
-import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   normalizeProviderId,
-  normalizeModelRef,
   resolveModelRefFromString,
   type ModelAliasIndex,
   resolveModelAliasFromPair,
   resolveReasoningDefault,
-  resolveThinkingDefault,
 } from "../../agents/model-selection.js";
-import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
+import {
+  prepareModelThinkingPolicy,
+  resolveConfiguredThinkingDefault,
+} from "../../agents/model-thinking-default.js";
 import {
   createModelVisibilityPolicy,
+  needsSelectionCatalog,
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
-import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
+import {
+  isStaleStoredSelection,
+  resolveStoredSelection,
+} from "../../agents/stored-model-decision.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
@@ -58,6 +57,7 @@ import type { ThinkLevel } from "../thinking.shared.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
   findSelectedCatalogEntry,
+  prepareReplyThinkingProfile,
   mergePreparedConfiguredCatalog,
   resolveRuntimeNormalization,
 } from "./model-runtime-normalization.js";
@@ -82,12 +82,10 @@ type ResolvedReplyThinkingDefault = {
 
 type ModelSelectionState = {
   provider: string;
-  /** Undefined when nothing configured or selected a model; only inference needs one. */
   model: string | undefined;
   requestedRouteResolution: ModelFallbackRouteResolution;
   modelPolicy: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Caller-only selection; auth resolution must preserve shared session pins. */
   operatorModelOverride?: boolean;
   allowedModelKeys: Set<string>;
   allowedModelCatalog: ModelCatalog;
@@ -102,10 +100,9 @@ type ModelSelectionState = {
   resolveDefaultThinkingLevel: (selection?: ThinkingDefaultSelection) => Promise<ThinkLevel>;
   resolvePreparedThinkingDefault: (
     selection: ThinkingDefaultSelection,
-    preparedModelProfile: PreparedCandidateModelProfile,
+    preparedModelProfile?: PreparedCandidateModelProfile,
   ) => Promise<ResolvedReplyThinkingDefault>;
   hasConfiguredThinkingDefault?: boolean;
-  /** Default reasoning level from model capability: "on" if model has reasoning, else "off". */
   resolveDefaultReasoningLevel: (selection?: ThinkingDefaultSelection) => Promise<"on" | "off">;
   modelContextWindow?: number;
   modelContextTokens?: number;
@@ -118,7 +115,6 @@ const sessionPersistenceRuntimeLoader = createLazyImportLoader(
   () => import("./session-entry-persistence.js"),
 );
 
-/** Resolve a caller-owned model/profile choice without changing session preferences. */
 export function resolveTurnModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -164,16 +160,13 @@ export async function createModelSelectionState(params: {
   parentSessionKey?: string;
   storePath?: string;
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
   primaryProvider?: string;
   primaryModel?: string;
   provider: string;
-  /** Undefined when nothing configured or selected a model; only inference needs one. */
   model: string | undefined;
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
-  /** One-shot scheduled model selection never changes the stored session preference. */
   hasResolvedTurnModelOverride?: boolean;
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -235,25 +228,22 @@ export async function createModelSelectionState(params: {
   const hasConfiguredModels =
     Object.keys(agentCfg?.models ?? {}).length > 0 ||
     Object.keys(agentEntry?.models ?? {}).length > 0;
-  const defaultModelVisibleByWildcard =
-    defaultModel !== undefined &&
-    visibilityPolicy.allowsByWildcard({ provider: defaultProvider, model: defaultModel });
   const configuredModelCatalog = mergePreparedConfiguredCatalog({
     configured: [...visibilityPolicy.configuredCatalog],
     prepared: params.preparedModelCatalog?.entries,
   });
   const needsModelCatalog =
     params.hasModelDirective ||
-    (hasAllowlist && visibilityPolicy.hasProviderWildcards && !defaultModelVisibleByWildcard);
+    needsSelectionCatalog(
+      visibilityPolicy,
+      defaultModel === undefined ? undefined : { provider: defaultProvider, model: defaultModel },
+    );
 
   let allowedModelKeys = new Set<string>();
   let allowedModelCatalog: ModelCatalog = configuredModelCatalog;
   let modelCatalog: ModelCatalog | null = null;
-  // Whether the loaded catalog is a complete/live snapshot. A degraded catalog
-  // (discovery threw, static/empty fallback) must not destroy a pinned override.
   let catalogAuthoritative = true;
   let resetModelOverride = false;
-  // Refusing a pin for this run does not imply ownership of it or a successful persisted reset.
   let storedOverrideResetForRun = false;
   let resetModelOverrideRef: string | undefined;
   let resetModelOverrideReason: "disallowed" | "stale" | "temporarily-unavailable" | undefined;
@@ -268,57 +258,23 @@ export async function createModelSelectionState(params: {
       manifestPlugins: runtimeModelNormalization.manifestPlugins,
     });
   const effectiveStoredModelOverride = resolveStoredOverride();
-  const directStoredModelOverride =
-    effectiveStoredModelOverride?.source === "session" ? effectiveStoredModelOverride : null;
-  const primaryHarnessPolicy = resolveAgentHarnessPolicy({
-    provider: primaryProvider,
-    modelId: primaryModel,
-    config: cfg,
+  const selectionContext = {
+    cfg,
     agentId: params.agentId,
     sessionKey,
-  });
+    primary: { provider: primaryProvider, model: primaryModel },
+    incoming: { provider: params.provider, model: params.model },
+    normalization: runtimeModelNormalization,
+  };
   const storedOverrideRef = effectiveStoredModelOverride
     ? {
         provider: effectiveStoredModelOverride.provider ?? defaultProvider,
         model: effectiveStoredModelOverride.model,
       }
     : undefined;
-  const isStaleStoredOverride = (
-    entry: SessionEntry | undefined,
-    override: storedModelOverrides.StoredModelOverride | null,
-  ) => {
-    // Configured child selections carry self-origin metadata, not legacy fallback residue.
-    // Require explicit stored fields; the fallback helper defaults missing fields to the origin.
-    const overrideProvider = normalizeOptionalString(entry?.providerOverride);
-    const overrideModel = normalizeOptionalString(entry?.modelOverride);
-    const selfOriginSelection =
-      Boolean(overrideProvider && overrideModel) &&
-      overrideProvider === normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider) &&
-      overrideModel === normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
-    const staleLegacyOpenAICodexAutoOverride =
-      override?.source === "session" &&
-      entry?.modelOverrideSource === "auto" &&
-      !selfOriginSelection &&
-      normalizeProviderId(override.provider ?? "") === OPENAI_PROVIDER_ID &&
-      normalizeProviderId(primaryProvider) === OPENAI_PROVIDER_ID &&
-      primaryHarnessPolicy.runtime === "codex" &&
-      primaryModel !== undefined &&
-      normalizeModelRef(OPENAI_PROVIDER_ID, override.model, runtimeModelNormalization).model ===
-        normalizeModelRef(OPENAI_PROVIDER_ID, primaryModel, runtimeModelNormalization).model;
-    // Reapplying the current selection must not fight an explicit override.
-    const staleLegacyAutoFallbackWithoutOrigin =
-      override?.source === "session" &&
-      hasLegacyAutoFallbackWithoutOrigin(entry) &&
-      (params.provider !== (override.provider ?? defaultProvider) ||
-        params.model !== override.model);
-    return staleLegacyOpenAICodexAutoOverride || staleLegacyAutoFallbackWithoutOrigin;
-  };
-  const staleDirectStoredOverride = isStaleStoredOverride(sessionEntry, directStoredModelOverride);
-
   if (needsModelCatalog) {
     const catalogSnapshot = await loadRuntimeCatalogSnapshot();
     modelCatalog = catalogSnapshot.entries;
-    // Only an explicit false is degraded; absent means authoritative.
     catalogAuthoritative = catalogSnapshot.authoritative !== false;
     logStage(
       "catalog-loaded",
@@ -336,7 +292,6 @@ export async function createModelSelectionState(params: {
   }
 
   if (params.hasResolvedTurnModelOverride && model) {
-    // Scheduled payload choices are explicit, so re-admission must reject revoked models.
     const selection = { provider, model };
     if (!visibilityPolicy.allows(selection)) {
       throw new Error(
@@ -346,6 +301,17 @@ export async function createModelSelectionState(params: {
     assertOperatorModelAllowed(operatorAuthority, selection);
   }
 
+  const decision = storedOverrideRef
+    ? resolveStoredSelection({
+        ...selectionContext,
+        visibility: visibilityPolicy,
+        model: storedOverrideRef,
+        entry: effectiveStoredModelOverride?.source === "session" ? sessionEntry : undefined,
+        locked: modelSelectionLocked,
+        authoritative: catalogAuthoritative,
+      })
+    : undefined;
+  const staleDirectStoredOverride = decision?.stale === true;
   if (
     sessionEntry &&
     sessionStore &&
@@ -357,29 +323,16 @@ export async function createModelSelectionState(params: {
   ) {
     const key = buildModelCatalogRef(storedOverrideRef.provider, storedOverrideRef.model);
     if (!params.hasModelDirective && !params.hasResolvedTurnModelOverride) {
-      // Preserve the saved selection when discovery withdraws chat support.
-      assertModelSupportsChat(
-        findSelectedCatalogEntry({ catalog: visibilityPolicy.catalog, ...storedOverrideRef })
-          ?.inference?.chat,
-        storedOverrideRef,
-      );
+      assertModelSupportsChat(decision?.chat, storedOverrideRef);
     }
-    const overrideAllowed =
-      (effectiveStoredModelOverride?.source === "session" &&
-        hasSessionAutoModelSelection(sessionEntry)) ||
-      visibilityPolicy.allows(storedOverrideRef);
-    // A degraded catalog cannot prove a pin is disallowed. Preserve it while the turn falls back
-    // to primary, then re-evaluate after discovery recovers; config-proven stale pins still reset.
-    const shouldResetOverride =
-      (staleDirectStoredOverride || !overrideAllowed) && !modelSelectionLocked;
-    const overrideTemporarilyUnavailable =
-      shouldResetOverride && !staleDirectStoredOverride && !catalogAuthoritative;
+    const resetDecision = decision?.reset ?? "keep";
+    const shouldResetOverride = resetDecision !== "keep";
+    const overrideTemporarilyUnavailable = resetDecision === "defer";
     storedOverrideResetForRun = shouldResetOverride;
     if (overrideTemporarilyUnavailable) {
       resetModelOverrideRef = key;
       resetModelOverrideReason = "temporarily-unavailable";
     } else if (shouldResetOverride && effectiveStoredModelOverride?.source === "parent") {
-      // The child's policy cannot clear the parent's choice.
       resetModelOverrideRef = key;
       resetModelOverrideReason = "disallowed";
     } else if (shouldResetOverride && primaryModel !== undefined) {
@@ -425,15 +378,12 @@ export async function createModelSelectionState(params: {
       }
     }
   }
-  // Resolve refused pins from the primary, not catalog order, even when the pin must be preserved.
-  // Only replace a pin-seeded selection; explicit per-run choices keep their precedence.
   if (
     (storedOverrideResetForRun || staleDirectStoredOverride) &&
     params.provider === storedOverrideRef?.provider &&
     params.model === storedOverrideRef.model
   ) {
     if (primaryModel === undefined) {
-      // The refused pin was the only model; no configured primary can replace it.
       throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
     }
     provider = primaryProvider;
@@ -441,8 +391,6 @@ export async function createModelSelectionState(params: {
   }
 
   const storedOverride = resolveStoredOverride();
-  // Scheduled model choices stay turn-local. Ordinary
-  // turns retain stored choices except stale automatic fallback pins.
   const skipStoredOverride =
     params.skipStoredModelOverride === true ||
     params.hasResolvedTurnModelOverride === true ||
@@ -451,7 +399,11 @@ export async function createModelSelectionState(params: {
     !skipStoredOverride &&
     storedOverride?.source === "session" &&
     hasSessionAutoModelSelection(sessionEntry) &&
-    !isStaleStoredOverride(sessionEntry, storedOverride);
+    !isStaleStoredSelection({
+      ...selectionContext,
+      entry: sessionEntry,
+      model: { provider: storedOverride.provider ?? defaultProvider, model: storedOverride.model },
+    });
 
   if (storedOverride?.model && !skipStoredOverride) {
     const storedProvider = storedOverride.provider || defaultProvider;
@@ -473,7 +425,6 @@ export async function createModelSelectionState(params: {
             ...runtimeModelNormalization,
           })
         : null;
-    // A CLI provider names the execution route; a resume binding must not turn it into an API ref.
     const normalizedStoredOverride = storedAlias ?? {
       provider: storedProvider,
       model: storedOverride.model,
@@ -487,7 +438,6 @@ export async function createModelSelectionState(params: {
     }
   }
 
-  // With no model selected, policy has nothing to admit; commands still run and inference refuses.
   const skipResolveSelection =
     params.hasModelDirective || modelSelectionLocked || usesStoredAutomaticSelection;
   if (!skipResolveSelection && model) {
@@ -545,7 +495,6 @@ export async function createModelSelectionState(params: {
     logStage("auth-profile-store-loaded", `profiles=${Object.keys(store.profiles).length}`);
     const profile = store.profiles[authProfileId];
     const authConfig = resolveModelProviderAuthConfig({ config: cfg, provider, modelId: model });
-    // Provider aliases must preserve the same credential across native and embedded runtimes.
     const overrideStillEligible =
       profile != null &&
       isStoredCredentialCompatibleWithAuthProvider({
@@ -571,7 +520,6 @@ export async function createModelSelectionState(params: {
     };
     const missingPersonalProfile =
       !profile && isUserModelAuthProfileId(sessionEntry.authProfileOverride);
-    // Prepare only the missing explicit-pin path; personal and automatic selections keep their owners.
     const recordedProvider =
       !profile &&
       !missingPersonalProfile &&
@@ -645,7 +593,6 @@ export async function createModelSelectionState(params: {
         model: selection.model,
         agentRuntime,
       });
-      // An empty refresh cannot replace the admitted owner with a configuration-only row.
       if (findSelectedCatalogEntry({ catalog: preparedCatalog, ...selection })) {
         catalog = createVisibilityPolicy(preparedCatalog).catalog;
       }
@@ -660,7 +607,6 @@ export async function createModelSelectionState(params: {
     previous?: PreparedCandidateModelProfile,
   ): Promise<ResolvedReplyThinkingDefault> => {
     const previousContext = previous?.modelProfile.resolved.context;
-    // A filtered primary probe keeps its requested route while the allowed model supplies defaults.
     const selectedProfile =
       previousContext?.providerId === selection.provider &&
       previousContext.canonicalModelId === selection.model
@@ -673,19 +619,13 @@ export async function createModelSelectionState(params: {
       return { level: configured, preparedModelProfile: selectedProfile };
     }
     const catalog = await resolveThinkingCatalog(thinkingSelection);
-    // Reply inference and its ladder must use the same runtime-scoped row.
-    const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
-    const preparedModelProfile = selectedProfile
-      ? prepareCandidateModelProfile({
-          provider: selection.provider,
-          modelId: selection.model,
-          wireModelId: row?.id,
-          modelParams: row?.params,
-          runtime: thinkingSelection.agentRuntime,
-          policy: selectedProfile.policy,
-          previous: selectedProfile,
-        })
-      : undefined;
+    const row = findSelectedCatalogEntry({ ...selection, catalog });
+    const preparedModelProfile = prepareReplyThinkingProfile({
+      ...thinkingParams,
+      sessionEntry,
+      row,
+      previous: selectedProfile,
+    });
     const profile = preparedModelProfile?.modelProfile.resolved;
     const profileDefaultLevel = profile?.common?.behavior?.chat?.defaults?.reasoning?.level;
     const cacheKey = JSON.stringify([
@@ -695,6 +635,7 @@ export async function createModelSelectionState(params: {
       profile?.context.providerId,
       profile?.context.canonicalModelId,
       profile?.context.wireModelId,
+      profile?.context.modelSizeClass,
       profile?.context.runtime,
       preparedModelProfile?.catalogCanonicalModelId,
       profile?.profileId,
@@ -702,12 +643,12 @@ export async function createModelSelectionState(params: {
     ]);
     const level =
       defaultThinkingLevels.get(cacheKey) ??
-      resolveThinkingDefault({
+      prepareModelThinkingPolicy({
         ...thinkingParams,
         catalog,
         ...(row && profileDefaultLevel !== undefined ? { catalogResolver: () => row } : {}),
         preparedModelProfile,
-      });
+      }).select().requestedLevel;
     defaultThinkingLevels.set(cacheKey, level);
     return {
       level,

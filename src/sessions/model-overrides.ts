@@ -10,10 +10,8 @@ export {
   ModelSelectionLockedError,
 } from "./model-selection-error.js";
 
-/** User or automatic model/provider override selection for a session entry. */
 export type ModelOverrideSelection =
   | { provider: string; model: string; isDefault?: boolean }
-  /** Returning to the default when the agent has no configured model to name. */
   | { provider?: undefined; model?: undefined; isDefault: true };
 
 export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
@@ -25,7 +23,6 @@ export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean
   return entry?.modelSelectionLocked === true;
 }
 
-/** A locked harness owns both model selection and transcript lineage. */
 export function assertModelSelectionUnlocked(
   entry: SessionEntry,
   message = MODEL_SELECTION_LOCKED_MESSAGE,
@@ -58,7 +55,6 @@ function setField<K extends keyof SessionEntry>(
   return true;
 }
 
-/** Applies a model/auth-profile override to a session entry and clears stale runtime fields. */
 export function applyModelOverrideToSessionEntry(params: {
   entry: SessionEntry;
   selection: ModelOverrideSelection;
@@ -107,7 +103,6 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "model", "modelProvider") || updated;
   }
 
-  // Switching to the default may only replace steering/fallback runtime fields.
   if (selection.isDefault && runtimePresent && !runtimeAligned) {
     selectionUpdated = true;
   }
@@ -136,12 +131,8 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
   }
 
-  // Clear stale fallback notice when the user explicitly switches models.
   if (updated) {
     if ((selectionUpdated || profileUpdated) && params.markLiveSwitchPending) {
-      // Pending without modelOverride is the deliberate encoding for "switch
-      // back to the agent default": the default branch above also clears the
-      // runtime model fields so live-switch resolution lands on the default.
       entry.liveModelSwitchPending = true;
     }
     delete entry.fallbackNotice;
@@ -151,13 +142,6 @@ export function applyModelOverrideToSessionEntry(params: {
   return { updated };
 }
 
-/**
- * Repairs overrides where legacy provider/model fields were stored as provider/model strings.
- * `isKnownRoute` reports whether the stored pair is a real, selectable model on its own
- * provider; such a pair is a deliberate direct selection (e.g. `anthropic/claude-opus-5-5`
- * beside a `clawrouter/anthropic/claude-opus-5-5` default), not a split wrapper, and stays
- * untouched.
- */
 export function repairProviderWrappedModelOverride(params: {
   entry: SessionEntry;
   defaultProvider: string;

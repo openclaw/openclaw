@@ -14,7 +14,6 @@ describe("OpenClaw ID lifecycle with a stalled Discovery", () => {
       owner_account_id: "acct-owner",
       published_binding_seq: 1,
     });
-    // Discovery accepts the request and never answers until the signal aborts it.
     const cancelled: unknown[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (_url, init) =>
@@ -49,8 +48,6 @@ describe("OpenClaw ID lifecycle with a stalled Discovery", () => {
     config = { enabled: false };
     await service.reconcileRuntimePolicy();
     expect(service.status()).toEqual({ state: "off" });
-    // Stopping aborts the stalled publication and mailbox requests.
     await vi.waitFor(() => expect(cancelled.length).toBeGreaterThan(0));
-    // Well inside the 30-second Discovery request deadline: stop did not wait for it.
   }, 10_000);
 });

@@ -14,11 +14,16 @@ import {
   withStateMigrationBackupForTest,
 } from "../../state/openclaw-state-schema.test-support.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 import { insertRegistryWorktreeProvisionedChunk } from "./provisioned-snapshot.test-support.js";
 import {
   getRegistryWorktreeProvisionedChunk,
   prepareWorktreeRegistryGuard,
 } from "./registry-read.js";
+import { worktreeReadOperations } from "./registry-read.kernel.js";
 import {
   abortWorktreeRemovalRow,
   claimWorktreeRemovalRow,
@@ -193,6 +198,29 @@ it("persists, orders, and updates worktree rows through Kysely", async () => {
     .db.prepare("UPDATE worktrees SET provisioned_paths_json = ? WHERE id = ?")
     .run("not-json", "second");
   expect(await getRegistryWorktreeProvisionedPaths(env, "second")).toBeUndefined();
+});
+
+it("checks live and retired worktree owners without sorting the registry", async () => {
+  await insertRegistryWorktree(env, record);
+  await insertRegistryWorktree(env, {
+    ...record,
+    id: "retired",
+    path: path.join(root, "retired"),
+    removedAt: 30,
+    createdAt: 20,
+    lastActiveAt: 20,
+  });
+  const ordered = listRegistryWorktrees(env);
+  expect(ordered.map((entry) => entry.id)).toEqual(["retired", record.id]);
+
+  const { db } = openOpenClawStateDatabase({ env });
+  const queries: string[] = [];
+  using _ = observeQueries(/from\s+"?worktrees"?/i, (sql) => queries.push(sql));
+  const { value } = worktreeReadOperations["worktrees.list"]({ unordered: true }, db);
+  expect(value).toHaveLength(ordered.length);
+  expect(value).toEqual(expect.arrayContaining(ordered));
+  expect(queries).toHaveLength(1);
+  expect(explainQueryPlan(db, queries[0]!)).not.toContain("USE TEMP B-TREE FOR ORDER BY");
 });
 
 it("reads the provisioned-path ledger after captured shared-state migration", async () => {

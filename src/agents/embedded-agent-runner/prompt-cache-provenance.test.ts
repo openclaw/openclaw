@@ -23,7 +23,6 @@ it("ignores persistence-only envelope changes but still detects changed prompt t
     undefined,
   ];
   for (const [index, value] of provenance.entries()) {
-    // Transcript writers assign idempotency keys; providers never receive them.
     const message = {
       ...makeAgentUserMessage({ content: "Unchanged prompt" }),
       provenance: value,

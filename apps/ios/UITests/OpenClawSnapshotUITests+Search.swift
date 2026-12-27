@@ -6,12 +6,10 @@ extension OpenClawSnapshotUITests {
         let address = ProcessInfo.processInfo.environment["OPENCLAW_IOS_SEARCH_FIXTURE_URL"]
         try XCTSkipIf(address == nil, "Requires test-ios-shell-gateway.mjs --search-order")
         let fixture = try XCTUnwrap(address.flatMap(URL.init(string:)))
-        let app = try self.startPairedLiveGatewayApp(
+        let app = try self.launchPairedLiveGatewayApp(
             initialTab: "chat",
             initialDestination: "chat",
             appearance: appearance)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
         self.openSearch(in: app)
         let field = app.textFields["Search.Field"]
         field.typeText("ios")

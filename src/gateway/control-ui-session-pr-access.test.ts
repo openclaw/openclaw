@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { runExec } from "../process/exec.js";
@@ -46,6 +47,7 @@ import {
 } from "./control-ui-session-pr-subscriptions.test-support.js";
 import { githubJson, pullListItem, requestUrl } from "./control-ui-session-prs.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { controlUiHandlers } from "./server-methods/control-ui.js";
 import { createGatewayWsTestSocket } from "./server/ws-connection.test-helpers.js";
@@ -78,7 +80,6 @@ async function withFixture(
   if (isolated) {
     return withOpenClawTestState({ scenario: "minimal" }, runFixture);
   }
-  // Only physical stores survive; cases own their reader, projection and session rows.
   sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
   sharedState.applyEnv();
   const work = new AsyncWorkScope();
@@ -180,7 +181,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       signal,
     }) => {
       const callerContext = new AsyncLocalStorage<string>();
-      // Shared stores outlive this suite's brokers; only the PR owner captures one.
       sharedState ??= await createOpenClawTestState({ scenario: "minimal" });
       await runWithSpawnBroker(ownerBroker, () =>
         withFixture("operator.read", async (f) => {
@@ -236,10 +236,9 @@ it.each(["incarnation", "namespace", "repository"] as const)(
           "private-change",
         );
         const entry = { incognito: true as const, repositoryWorkspaceId: repository.workspaceId };
-        const entered = createDeferredCore();
+        const entered = createTestCheckpoint();
         const release = createDeferredCore();
         const exposed = vi.fn();
-        // Replacement targets may finish sooner than the retired load's caller.
         const retiredSnapshot = { ...snapshot, branch: { ...branch, branch: "retired" } };
         f.load.mockImplementationOnce(async (_params, _signal, read) => {
           read.assertCurrent();
@@ -251,11 +250,7 @@ it.each(["incarnation", "namespace", "repository"] as const)(
         });
         const loading = f.subscriptions.replace(f.client.connId!, [key]);
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            loading,
-            "Private PR read was not admitted",
-          );
+          await entered.waitBefore(loading, "Private PR read was not admitted");
           if (change === "repository") {
             await getSessionRepositoryWorkspaceStore().delete({
               workspaceId: repository.workspaceId,
@@ -338,7 +333,7 @@ it.each(["unchanged", "revoked"] as const)(
       f.socket.send.mockClear();
       const refreshed = { ...snapshot, branch: { ...branch, branch: "after-topology" } };
       f.load.mockResolvedValue(refreshed);
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
       const captureSource = stateReadWorker.captureOpenClawStateReadSource;
       let held = false;
@@ -370,8 +365,7 @@ it.each(["unchanged", "revoked"] as const)(
       sessionChanges.emit({ all: true, scope: "stores" });
       const polling = f.subscriptions.pollNow();
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
+        await entered.waitBefore(
           polling,
           "PR polling finished before its pending topology was prepared",
         );
@@ -499,7 +493,6 @@ it.each([false, true])(
         if (delayed) {
           await f.subscriptions.replace(f.client.connId!, [sessionKey], new Set([sessionKey]));
           await f.subscribe([sessionKey], peer.client);
-          // Admission precedes hydration; join the retained cell before measuring refresh delivery.
           await f.subscriptions.replace(peer.client.connId!, [sessionKey]);
           f.load.mockClear();
           f.socket.send.mockClear();
@@ -551,19 +544,13 @@ it("refuses the entire PR watch replacement when one requested session is hidden
       const hidden = "agent:main:foreign-publication";
       await fixture.seed(hidden, other.id, { visibility: "draft" });
       await fixture.subscribe();
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: "mixed-watch",
-          method: "controlUi.sessionPullRequests.subscribe",
-          params: { sessionKeys: [sessionKey, hidden] },
-        },
-        client,
-        context,
-        isWebchatConnect: () => false,
-        respond,
-      });
+      const { request, respond } = startExactAuthorizationRequest(
+        "controlUi.sessionPullRequests.subscribe",
+        { sessionKeys: [sessionKey, hidden] },
+        { client, context },
+        "mixed-watch",
+      );
+      await request;
       expect(respond).toHaveBeenCalledExactlyOnceWith(
         false,
         undefined,
@@ -770,7 +757,6 @@ it.each(["local", "repository"] as const)(
         f.load.mockImplementation(async (_params, _signal, current) =>
           current.target.source === null ? unavailable : snapshot,
         );
-        // Read before background preparation can replace the invalidated repository facts.
         const notifiedRead = vi.fn(read);
         const stop = sessionChanges.subscribe((change) => {
           if ("sessionKey" in change && change.sessionKey === sessionKey) {
@@ -787,7 +773,6 @@ it.each(["local", "repository"] as const)(
         } finally {
           stop();
         }
-        // Settle the replacement load, then verify another poll emits no stale snapshot.
         await f.subscriptions.pollNow();
         await f.subscriptions.pollNow();
         expect(previousCache?.aborted).toBe(true);
@@ -861,7 +846,6 @@ it("drops cached subscription hydration after physical database replacement", as
     ]);
     const requestsBeforeReplacement = provider.mock.calls.length;
     const source = await sessionSource(sessionKey);
-    // Checkpoint the native owner, then replace only the file identity; logical headers match.
     await closeOpenClawAgentDatabaseByPathAsync(source.path);
     const replacementPath = `${source.path}.replacement`;
     copyFileSync(source.path, replacementPath);

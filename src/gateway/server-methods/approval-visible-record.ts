@@ -45,17 +45,15 @@ export async function loadVisibleApproval(params: {
   guard: OperatorApprovalStoreGuard;
   [Symbol.dispose]: () => void;
 } | null> {
-  // Reconciliation can settle a live waiter, so authorization must precede
-  // every durable read and no unauthorized lookup may reach the bridge.
-  // A transport reference names its canonical approval only after the durable lookup.
   let participationId = params.id;
-  const participationAccess = () =>
-    params.allowApprovalRuntime
-      ? canResolveParticipationExecApproval(
-          params.execApprovalManager.getLiveSnapshot(participationId),
-          params.client,
-        )
-      : undefined;
+  const participationAccess = () => {
+    const access = canResolveParticipationExecApproval(
+      params.execApprovalManager.getLiveSnapshot(participationId) ??
+        params.pluginApprovalManager.getLiveSnapshot(participationId),
+      params.client,
+    );
+    return params.allowApprovalRuntime || access === true ? access : undefined;
+  };
   const authorized =
     participationAccess() ??
     (params.allowApprovalRuntime
@@ -93,7 +91,6 @@ export async function loadVisibleApproval(params: {
     },
   };
   params.authority.assertCurrent();
-  // Config and policy callbacks can reenter; defer source and reviewer reads to their use sites.
   const canAccess = (
     source: () => {
       sessionKey?: string | null;
@@ -229,8 +226,6 @@ export async function loadVisibleApproval(params: {
         : lookup.record.kind === "plugin"
           ? params.pluginApprovalManager
           : params.systemAgentApprovalManager;
-    // Durable truth can advance outside this manager. Settle only an existing
-    // same-kind waiter; reconcileDurableLookup never recreates executable state.
     if (lookup.record.status === "pending") {
       const current = manager?.getLocalSnapshot(lookup.record.id);
       if (current) {
@@ -247,7 +242,6 @@ export async function loadVisibleApproval(params: {
         ) {
           return null;
         }
-        // Transport refs become a canonical live binding only after the store resolves them.
         if (!admittedRecord) {
           bindingId = lookup.record.id;
           admittedRecord = current;

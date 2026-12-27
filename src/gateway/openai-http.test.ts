@@ -1,5 +1,3 @@
-// OpenAI-compatible HTTP tests cover chat completions, streaming, tool calls,
-// session context, auth scopes, and provider error mapping.
 import http from "node:http";
 import OpenAI from "openai";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -303,7 +301,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     "preserves the output-budget finish reason (stream=$stream, usage=$includeUsage)",
     async ({ stream, includeUsage }) => {
       const partialText = "Here is the first half of the answer";
-      // The terminal-resolution suite owns producing this result; this suite owns HTTP delivery.
       const result = {
         payloads: [{ text: partialText }, { text: TRUNCATED_REPLY_NOTICE_TEXT }],
         meta: { stopReason: "length" },
@@ -642,8 +639,33 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
         });
         expect(res.status).toBe(200);
 
-        expect(firstAgentCommandOptions()?.sessionKey).toBe("agent:beta:openai:custom");
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:openai:custom",
+        });
         await res.text();
+        mockAgentOnce();
+        const custom = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "conversation-42",
+        });
+        await custom.text();
+        expect(custom.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:conversation-42",
+        });
+        testState.agentsConfig = { entries: { beta: {} } };
+        resetConfigRuntimeState();
+        mockAgentOnce();
+        const alias = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "agent:main:main",
+        });
+        await alias.text();
+        expect(alias.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:main",
+        });
         testState.agentsConfig = { entries: { main: {} } };
         resetConfigRuntimeState();
       }
@@ -1393,6 +1415,64 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     },
   );
 
+  it.each([false, true])("returns recorded terminal errors when stream=%s", async (stream) => {
+    const message =
+      "OpenClaw stopped this turn: the model called session_status with the same arguments 20 times in a row. Send a new message to continue.";
+    const secret = ["sk", "abcdefghijklmnopqrstuv"].join("-");
+    for (const failure of [
+      { message, code: "tool_repeat_limit", recorded: message },
+      {
+        message: expect.stringContaining("Deferred provider failure."),
+        code: undefined,
+        recorded: `Deferred provider failure. Authorization: Bearer ${secret}`,
+      },
+    ]) {
+      mockAgentRun((runId) => {
+        emitAgentEvent({
+          runId,
+          stream: "lifecycle",
+          data: { phase: "error", error: "Agent run failed" },
+        });
+        return recordAgentRunTerminalOutcome(
+          {
+            payloads: [{ text: "partial work" }],
+            meta: {
+              stopReason: "error",
+              error: {
+                kind: "incomplete_turn",
+                message: "private provider detail",
+                code: failure.code,
+              },
+            },
+          },
+          "failed",
+          failure.recorded,
+        );
+      });
+      const response = await postChatCompletions(enabledPort, chatRequest({ stream }));
+      expect(response.status).toBe(stream ? 200 : 500);
+      const body = await response.text();
+      const expected = {
+        error: {
+          message: failure.message,
+          type: "api_error",
+          ...(failure.code ? { code: failure.code } : {}),
+        },
+      };
+      if (stream) {
+        const data = parseSseDataLines(body);
+        const chunks = parseChunks(data);
+        expect(chunks.filter((chunk) => "error" in chunk)).toEqual([expected]);
+        expect(streamChoices(chunks).some((choice) => choice.finish_reason !== null)).toBe(false);
+        expect(data.at(-1)).toBe("[DONE]");
+      } else {
+        expect(JSON.parse(body)).toEqual(expected);
+      }
+      expect(body).not.toContain("private provider detail");
+      expect(body).not.toContain(secret);
+    }
+  });
+
   it("forwards response_format into streamParams", async () => {
     const getStreamParams = () => firstAgentCommandOptions()?.streamParams;
 
@@ -1800,8 +1880,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
           return;
         }
         lifecycleTerminals.push(phase);
-        // Agent settlement schedules the terminal in a later microtask. The
-        // request must remain admitted until Node finishes the actual stream.
         const active = getActiveGatewayRootWorkCount();
         terminalAdmission.resolve({ active });
       });
@@ -2442,7 +2520,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     },
   );
 
-  // Keep this last: it verifies shutdown of the shared server.
   it("binds the Gateway lifecycle resolver to chat-completion runs", async () => {
     let resolveGatewayContext: ReturnType<typeof getGatewayContextResolver>;
     try {
@@ -2469,7 +2546,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
   });
 });
 
-// These configurations own their Gateway after the shared server has closed.
 describe("OpenAI-compatible HTTP API (e2e) with independent Gateways", () => {
   it("returns 429 for repeated failed auth when gateway.auth.rateLimit is configured", async () => {
     testState.gatewayAuth = {

@@ -42,8 +42,6 @@ export function createApplicationNavigationPreferences(
       if (patch.navCollapsed !== undefined) {
         navCollapsed = patch.navCollapsed;
       }
-      // Persist only this action's fields; a sibling tab may have saved other
-      // preferences before its storage event reaches this document.
       const persisted: Partial<UiSettings> = {};
       if (patch.navWidth !== undefined) {
         persisted.navWidth = patch.navWidth;
@@ -65,7 +63,6 @@ export function createApplicationNavigationPreferences(
     },
     subscribe(listener) {
       listeners.add(listener);
-      // Forward persisted preferences through the synchronous navigation owner.
       const stopPreferences = preferences.subscribe(() => listener(snapshot()));
       return () => {
         listeners.delete(listener);
@@ -75,7 +72,6 @@ export function createApplicationNavigationPreferences(
   };
 }
 
-/** Both agent settings and the switcher use the same browser-profile pin preference. */
 export function togglePinnedAgent(navigation: ApplicationNavigationPreferences, agentId: string) {
   const pinned = navigation.snapshot.pinnedAgentIds;
   const next = pinned.includes(agentId)
@@ -84,7 +80,6 @@ export function togglePinnedAgent(navigation: ApplicationNavigationPreferences, 
   navigation.update({ pinnedAgentIds: next });
 }
 
-/** Menu surfaces share the personal reference owner instead of patching session metadata. */
 export function togglePinnedSession(
   navigation: ApplicationNavigationPreferences,
   sessionKey: string,

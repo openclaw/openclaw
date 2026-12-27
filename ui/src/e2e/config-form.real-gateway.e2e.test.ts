@@ -10,6 +10,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -23,8 +24,6 @@ const suite = createControlUiE2eSuite({
   name: "Advanced Config form with a real built Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    // CI's prebuilt setup binds stamps to clean source and verifies the asset generation.
-    // Explicit entrypoint prevents a missing build from falling back to source preparation.
     for (const file of [
       "dist/index.js",
       "dist/.buildstamp",
@@ -110,7 +109,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (frame.type === "req") {
             if (
@@ -139,7 +140,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           if (
             frame.type === "res" &&
             typeof frame.id === "string" &&
@@ -198,7 +204,6 @@ suite.define(() => {
         expect(await lifetime.evaluate((element, original) => element === original, input)).toBe(
           true,
         );
-        // Reload through the existing config owner after the real server rejects its old hash.
         await evaluateControlUiContext(page, (app) => app.runtimeConfig.refresh());
         await expect.poll(() => save.isEnabled()).toBe(true);
         await save.click();
@@ -269,7 +274,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (
             frame.type === "req" &&
@@ -296,7 +303,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           const method = typeof frame.id === "string" ? requests.get(frame.id) : undefined;
           if (frame.type === "res" && method) {
             requests.delete(String(frame.id));
@@ -306,7 +318,6 @@ suite.define(() => {
             if (method === "config.schema" && frame.ok) {
               schemaReceived = true;
             }
-            // Delay only an actual server reply: no Gateway response is manufactured.
             if (method === "config.set" && hold === "ack") {
               hold = undefined;
               release = () => socket.send(message);
@@ -347,7 +358,6 @@ suite.define(() => {
         expect(await level.isEnabled()).toBe(true);
         await level.selectOption({ label: "Error" });
         releaseHeldFrame();
-        // Normal autosaves are silent; observe the existing owner's receipt, read-only.
         await expect
           .poll(() =>
             evaluateControlUiContext(page, (app) => ({
@@ -367,7 +377,6 @@ suite.define(() => {
         hold = "write";
         await level.selectOption({ label: "Debug" });
         await expect.poll(() => Boolean(release)).toBe(true);
-        // The fixture starts with error. This must be a real revision-changing writer.
         expect(await cliJson(["config", "get", "logging.consoleLevel", "--json"])).toBe("error");
         const external = await owner.cli(["config", "set", "logging.consoleLevel", "warn"]);
         expect(external.code, external.stderr).toBe(0);

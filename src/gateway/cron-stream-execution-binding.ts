@@ -12,7 +12,6 @@ import {
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
 
-/** Pins the proposal through approval and save; the committed watcher keeps its path-based lifecycle. */
 export async function prepareCronStreamExecutionBinding(params: {
   argv: readonly string[];
   cwd?: string;

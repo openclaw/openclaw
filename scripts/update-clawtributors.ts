@@ -13,8 +13,6 @@ const AVATAR_PROBE_SIZE = 40;
 const AVATAR_PROBE_MAX_BYTES = 256 * 1024;
 const AVATAR_PROBE_TIMEOUT_MS = 8000;
 const AVATAR_SIZE = 48;
-// The 5,000-PR history query can take about a minute; preserve healthy pagination
-// headroom while bounding a stalled GitHub CLI process.
 const GH_COMMAND_TIMEOUT_MS = 120_000;
 const CLAWTRIBUTORS_START = "<!-- clawtributors:start -->";
 const CLAWTRIBUTORS_END = "<!-- clawtributors:end -->";
@@ -67,7 +65,6 @@ for (const login of ensureLogins) {
 const linesByLogin = new Map<string, number>();
 const firstCommitByLogin = new Map<string, string>();
 
-// %x1f = unit separator to avoid collisions with author names containing "|"
 const log = run("git log --reverse --format=%aN%x1f%aE%x1f%aI --numstat");
 
 let currentName: string | null = null;
@@ -83,7 +80,6 @@ for (const line of log.split("\n")) {
     currentName = name?.trim() ?? null;
     currentEmail = email?.trim().toLowerCase() ?? null;
 
-    // Track first commit date per login (log is --reverse so first seen = earliest)
     if (currentName && date) {
       const login = resolveLogin(currentName, currentEmail);
       if (login) {
@@ -105,7 +101,6 @@ for (const line of log.split("\n")) {
     continue;
   }
 
-  // Skip docs paths so bulk-generated i18n scaffolds don't inflate rankings
   const filePath = expectDefined(parts[2], "git numstat file path");
   if (filePath.startsWith("docs/")) {
     continue;
@@ -163,8 +158,6 @@ const nowDate = new Date().toISOString().slice(0, 10);
 const now = new Date(nowDate).getTime();
 const repoAgeDays = Math.max(1, (now - repoEpoch) / 86_400_000);
 
-// Squared curve: only true early contributors get meaningful boost.
-// Day-1 = 1.5x, halfway through repo life = 1.125x, recent = ~1.0x.
 function computeTenure(firstDate: string): number {
   const daysIn = firstDate
     ? Math.max(0, (now - new Date(firstDate.slice(0, 10)).getTime()) / 86_400_000)
@@ -198,7 +191,6 @@ for (const seed of seedEntries) {
   }
   const loginKey = login?.toLowerCase();
   const userByLogin = loginKey ? apiByLogin.get(loginKey) : undefined;
-  // Avatar account IDs survive renames and cannot be claimed by a handle squatter.
   const user = accountId
     ? userByLogin?.id === accountId
       ? userByLogin
@@ -318,9 +310,6 @@ const markdownLines: string[] = [];
 for (let i = 0; i < visibleEntries.length; i += PER_LINE) {
   const chunk = visibleEntries.slice(i, i + PER_LINE);
   const parts = chunk.map((entry) => {
-    // Fixed 48px tiles: GitHub's avatar resizer sometimes ignores `s=48`
-    // (default identicons come back 420px) and never upscales tiny source
-    // avatars, so markdown images render off-grid without explicit sizing.
     const alt = escapeHtmlAttribute(entry.display);
     const image = `<img src="${entry.avatar_url}" width="48" height="48" alt="${alt}">`;
     return entry.html_url ? `<a href="${entry.html_url}">${image}</a>` : image;

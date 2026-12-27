@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -11,13 +10,6 @@ import { withSessionContextAdmission } from "../../config/sessions/session-trans
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 
-/**
- * Derive one UUID-shaped mutation identity from the source session incarnation
- * (session ID and lifecycle revision) and its pre-compaction count. The count
- * advances after each completed compaction, so retries within one cycle reuse
- * the ID and later cycles do not. A reset keeps the session ID and restarts the
- * count but rotates the lifecycle revision, so a new incarnation never reuses an ID.
- */
 export function deriveMemoryFlushId(params: {
   sourceSessionId: string;
   sourceLifecycleRevision: string | undefined;
@@ -30,14 +22,12 @@ export function deriveMemoryFlushId(params: {
     )
     .digest()
     .subarray(0, 16);
-  // UUIDv8 reserves application-defined hash layouts; SHA-256 is not UUIDv5's SHA-1.
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Memory inference owns a detached view; an admission excludes its waiting user. */
 export async function prepareMemoryFlushSession(params: {
   admission?: UserTurnTranscriptAdmissionReceipt;
   source: SessionTranscriptRuntimeTarget & { agentId: string; sessionKey: string };
@@ -83,11 +73,10 @@ export async function prepareMemoryFlushSession(params: {
   > & { sessionFile: string };
 }
 
-export async function ensureMemoryFlushTargetFile(params: {
+export function assertMemoryFlushTargetPath(params: {
   workspaceDir: string;
   relativePath: string;
-  assertCurrent: () => void;
-}): Promise<void> {
+}): void {
   const workspaceDir = normalizeOptionalString(params.workspaceDir);
   const relativePath = normalizeOptionalString(params.relativePath);
   if (!workspaceDir || !relativePath || path.isAbsolute(relativePath)) {
@@ -102,14 +91,5 @@ export async function ensureMemoryFlushTargetFile(params: {
     path.isAbsolute(targetRelativePath)
   ) {
     throw new Error("Memory flush target path must stay inside the workspace");
-  }
-  params.assertCurrent();
-  await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
-  params.assertCurrent();
-  const handle = await fs.promises.open(targetPath, "a");
-  try {
-    params.assertCurrent();
-  } finally {
-    await handle.close();
   }
 }

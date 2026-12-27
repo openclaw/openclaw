@@ -1,12 +1,58 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { getAiTransportHost } from "../host.js";
+import { getAiTransportHost, type AiTransportHost } from "../host.js";
+import { readResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
 import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanitizer.js";
 
 const canonicalFrozenJson = new WeakSet<object>();
 
-// Keep text by reference instead of encoding/parsing it solely for comparison.
-// Hook-provided opaque values still use native JSON, including the property's key.
+function isImmutableInputItem(item: object, immutable: AiTransportHost["immutableData"]): boolean {
+  return isSanitizedFrozenResponsesInput(item) || Boolean(immutable?.isDeeplyFrozenPlainData(item));
+}
+
+export function getResponsesInputOrigin(item: unknown): object | undefined {
+  if (!item || typeof item !== "object") {
+    return undefined;
+  }
+  return (
+    readResponsesInputOrigin(item) ??
+    (isImmutableInputItem(item, getAiTransportHost().immutableData) ? item : undefined)
+  );
+}
+
+export function matchesResponsesInputOrigin(item: unknown, origin: unknown): boolean {
+  if (item === origin) {
+    return true;
+  }
+  if (
+    !item ||
+    !origin ||
+    typeof item !== "object" ||
+    typeof origin !== "object" ||
+    isProxy(item) ||
+    Object.getPrototypeOf(item) !== Object.getPrototypeOf(origin) ||
+    Array.isArray(item) !== Array.isArray(origin)
+  ) {
+    return false;
+  }
+  const keys = Object.getOwnPropertyNames(origin);
+  return (
+    keys.length === Object.getOwnPropertyNames(item).length &&
+    keys.every((key) => {
+      const expected = Object.getOwnPropertyDescriptor(origin, key);
+      const actual = Object.getOwnPropertyDescriptor(item, key);
+      return (
+        expected &&
+        actual &&
+        "value" in expected &&
+        "value" in actual &&
+        actual.enumerable === expected.enumerable &&
+        matchesResponsesInputOrigin(actual.value, expected.value)
+      );
+    })
+  );
+}
+
 export function projectJsonValue(
   value: unknown,
   key: string,
@@ -29,7 +75,6 @@ export function projectJsonValue(
     "toJSON" in value ||
     ancestors.has(value)
   ) {
-    // Native JSON can invoke a dynamic serializer even for a frozen graph (for example BigInt).
     for (const ancestor of ancestors.keys()) {
       ancestors.set(ancestor, false);
     }
@@ -71,7 +116,6 @@ export function projectJsonValue(
         unchanged &&= member !== undefined && Object.is(member, source);
         if (member !== undefined) {
           if (name in result) {
-            // Match JSON's own data properties, including __proto__ and inherited setters.
             Object.defineProperty(result, name, {
               value: member,
               enumerable: true,
@@ -99,7 +143,6 @@ export function projectJsonValue(
 
 export function projectJsonObject(value: object, projections?: Map<object, unknown>): unknown {
   const projected = projectJsonValue(value, "", new Map(), projections);
-  // A root toJSON returning undefined was not valid JSON either.
   return projected === undefined ? JSON.parse("undefined") : projected;
 }
 
@@ -108,8 +151,6 @@ export function projectJsonPair(left: object, right: object): [unknown, unknown]
   return [projectJsonObject(left, projections), projectJsonObject(right, projections)];
 }
 
-// Projection already owns JSON semantics and rejects cycles. Comparing its data
-// needs no generic comparator's key arrays, descriptors or cycle bookkeeping.
 export function projectedJsonEqual(left: unknown, right: unknown): boolean {
   if (left === right) {
     return true;
@@ -153,7 +194,6 @@ export function jsonValuesEqual(left: object, right: object): boolean {
   return projectedJsonEqual(projectedLeft, projectedRight);
 }
 
-/** Conversion owns immutable wire items; an unchanged prefix keeps their identity. */
 export function hasSameResponsesInputPrefix(
   previous: readonly unknown[],
   current: readonly unknown[],
@@ -165,10 +205,7 @@ export function hasSameResponsesInputPrefix(
     if (!item || typeof item !== "object") {
       return false;
     }
-    if (
-      item !== next ||
-      !(isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
-    ) {
+    if (item !== next || !isImmutableInputItem(item, immutable)) {
       return false;
     }
   }

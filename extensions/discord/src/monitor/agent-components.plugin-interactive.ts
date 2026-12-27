@@ -47,7 +47,6 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
       ...(input.components !== undefined ? { components: input.components } : {}),
     };
     if (params.interaction.responseState === "replied") {
-      // The tap's update answered the interaction; @original is the source message.
       await params.interaction.editReply(payload);
       return;
     }
@@ -76,7 +75,6 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
       acknowledged = true;
       responded = true;
     },
-    // Deferred component replies edit the public source; follow-ups preserve reply visibility.
     reply: (payload) => replyWithText(acknowledged ? "followUp" : "reply", payload),
     followUp: (payload) => replyWithText("followUp", payload),
     editMessage: async (input) => {
@@ -97,9 +95,7 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
   const acknowledgeSilently = async () => {
     try {
       await respond.acknowledge();
-    } catch {
-      // An expired interaction must not prevent an admitted plugin handler from settling.
-    }
+    } catch {}
   };
   const conversationRuntime = await loadConversationRuntime();
   const pluginBindingApproval = conversationRuntime.parsePluginBindingApprovalCustomId(params.data);

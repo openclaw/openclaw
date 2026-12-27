@@ -4,6 +4,7 @@ import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import { prepareWorkerProviderProject } from "./provider-project-preparation.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import { requireWorkerProfile } from "./service-validation.js";
@@ -35,8 +36,6 @@ export function createPreparedWorkerRefresh(
     ),
   ) => {
     if (!request.idle) {
-      // The durable claim owns this reserve now. Release a repeat observation's
-      // queue slot before joining the environment owner, retaining its last fact.
       options.yieldInspection(request.environmentId, request.intent.providerId);
     }
     return options.withLock(request.environmentId, async () => {
@@ -44,6 +43,7 @@ export function createPreparedWorkerRefresh(
         ? AbortSignal.any([options.signal, request.signal])
         : options.signal;
       const provider = options.resolveProvider(request.intent.providerId);
+      assertWorkerProviderEnabled(provider, request.intent.profileSnapshot.executionMode);
       let idleRefreshing = false;
       const assertCurrent = () => {
         signal.throwIfAborted();
@@ -68,8 +68,6 @@ export function createPreparedWorkerRefresh(
         return current;
       };
       let record: WorkerEnvironmentRecord = assertCurrent();
-      // A restored reserve may never have been observed by this provider instance.
-      // Take custody even for an exact match that needs no workspace refresh.
       await options.confirmLease(record, signal);
       const project = request.intent.profileSnapshot.project;
       const previous = readWorkerProjectSnapshot(record.profileSnapshot.project);
@@ -127,13 +125,11 @@ export function createPreparedWorkerRefresh(
             phase: "begin",
             assertCurrent,
           });
-          // A dispatch may have consumed the reserve while source admission waited.
           if (!refreshing) {
             return record;
           }
           record = refreshing;
           idleRefreshing = true;
-          // Only the unclaimed baseline is retired; accepted sessions own independent copies.
           await removePreparedRepositoryArtifacts(record.environmentId);
         }
         await provider.refreshPreparedProject(
@@ -165,7 +161,6 @@ export function createPreparedWorkerRefresh(
         });
         await repositorySource?.revalidate(signal);
         assertCurrent();
-        // Keep the transport location recorded by the reserve; only its committed content changes.
         if (request.idle) {
           const ready = await options.store.refreshIdlePreparedProject({
             environmentId: record.environmentId,

@@ -84,7 +84,6 @@ async function openPeople(
   const online = page.locator(".sidebar-rail").getByRole("button", { name: "People", exact: true });
   await online[touch ? "tap" : "click"]();
   if (!touch) {
-    // On a desktop People opens Activity, which lists the people in its sidebar.
     await waitForControlUiRoute(page, { routeId: "activity" });
   }
   return gateway;
@@ -332,7 +331,6 @@ suite.define(() => {
       await person.hover();
       const card = activityCard(page);
       await card.waitFor({ state: "visible" });
-      // Presence reorders the row; keep focus in the card while its activity changes.
       await link(card, "View activity").focus();
       await expectText(card.locator(".person-activity-card__status"), "Idle");
       await expectText(card.locator(".person-activity-card__status"), "Idle for");
@@ -410,7 +408,6 @@ suite.define(() => {
             await person.press("Enter");
           } else if (touch) {
             if (action === "tap with loaded preview") {
-              // Warm the real card before a fresh touch gesture, not during its click.
               await page.keyboard.press("Tab");
               await person.focus();
               const card = activityCard(page);
@@ -524,10 +521,10 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await pollCount(card).toBe(0);
         expect(await focused(person)).toBe(true);
-        await page.mouse.click(1100, 200);
+        await page.locator("openclaw-activity-page .page-title").click();
         await person.hover();
         await card.waitFor({ state: "visible" });
-        await page.mouse.click(1100, 200);
+        await page.locator("openclaw-activity-page .page-title").click();
         await pollCount(card).toBe(0);
         await person.hover();
         await card.waitFor({ state: "visible" });
@@ -548,8 +545,6 @@ suite.define(() => {
         viewport: phone,
       },
       async ({ page }) => {
-        // A mouse click parks a hover pointer where the sliding drawer's header
-        // buttons pass; their tooltips then consume the card's Escape.
         await openPeople(page, scenario(), "tap");
         const person = personLink(page, "Alice");
         await page.keyboard.press("Tab");
@@ -614,7 +609,6 @@ suite.define(() => {
         ],
         methodResponses: { "sessions.list": sessions },
       });
-      // The session header shows both watchers; Activity lists them in its sidebar.
       await page.goBack();
       const headerFaces = page.locator(".chat-pane__presence [data-viewer-id]");
       await expect

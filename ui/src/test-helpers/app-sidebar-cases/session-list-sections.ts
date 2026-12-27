@@ -30,7 +30,6 @@ describe("AppSidebar session section visibility", () => {
     const { sidebar } = await mountSidebar(gateway, sessions.sessions);
     const category = sidebar.querySelector('[data-session-section="category:Alpha"]');
     const threads = sidebar.querySelector('[data-session-section="ungrouped"]');
-    // Show more renders once its lazy module loads.
     const expectSection = (section: Element | null, rows: number, paged: boolean) =>
       vi.waitFor(() => {
         expect(section?.querySelectorAll(".sidebar-recent-session")).toHaveLength(rows);
@@ -78,7 +77,6 @@ describe("AppSidebar session section visibility", () => {
     const toolbar = sidebar.querySelector(".sidebar-session-toolbar");
     expect(toolbar?.querySelector(".sidebar-panel-header__title")?.textContent).toBe("Sessions");
     const filter = toolbar?.querySelector<HTMLButtonElement>(".sidebar-session-sort");
-    expect(filter).not.toBeNull();
     expect(filter?.getAttribute("aria-label")).toBe("Filter & sort · Active");
     expect(toolbar?.querySelector('[aria-label="New session"]')).not.toBeNull();
     filter?.click();
@@ -135,14 +133,10 @@ describe("AppSidebar session section visibility", () => {
       sidebar.connected = true;
       await activateSessionMenuValue(sidebar, "empty-groups:never");
 
-      // Never keeps empty user-created groups as creation and drag targets;
-      // only the bare Other header disappears while nothing lives in it.
       const emptyCategory = sidebar.querySelector('[data-session-section="category:Empty"]');
       const emptyCategoryHeader = emptyCategory?.querySelector(
         ":scope > .sidebar-recent-sessions__head",
       );
-      expect(emptyCategory).not.toBeNull();
-      expect(emptyCategoryHeader).not.toBeNull();
       expect(emptyCategory?.querySelector(".sidebar-session-group-toggle")?.textContent).toContain(
         "Empty",
       );
@@ -191,7 +185,6 @@ describe("AppSidebar session section visibility", () => {
     expect(groupNames()).toEqual(["category:Alpha"]);
     expect(sidebar.querySelector('[data-session-key="agent:main:alpha"]')).toBeNull();
 
-    // Membership changes reveal and hide groups without changing the preference.
     const result = harness.sessions.state.result!;
     harness.publishList({
       result: {
@@ -220,7 +213,6 @@ describe("AppSidebar session section visibility", () => {
     (sidebar as unknown as { activeRouteId: string }).activeRouteId = "chat";
     await sidebar.updateComplete;
 
-    // The identity card is the main-session entry; the list stays empty.
     expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(0);
     expect(sidebar.querySelector("openclaw-sidebar-agent-card")).not.toBeNull();
   });

@@ -26,7 +26,6 @@ export type SettingsSidebarFallbackProps = Pick<
   | "nativeDeviceSettings"
 > & { canAdmin: boolean };
 
-/** Feedback waits on the Settings chunk without ever holding the page. */
 export function LazySettingsFeedback(
   props: Parameters<typeof import("./settings-sidebar-shell.tsx").ShellSettingsFeedback>[0],
 ) {

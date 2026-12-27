@@ -40,13 +40,9 @@ type ToolCall = { args: unknown; backgroundRun: unknown; runId: unknown; senderI
 type ForkProofState = {
   toolCalls: ToolCall[];
   settled: Array<Record<string, unknown>>;
-  /** `agent_end` contexts the plugin observed. */
   agentEnds: Array<{ sessionKey: unknown; completedTurn: unknown }>;
-  /** `api.runtime.subagent` of each loaded generation, oldest first. */
   runtimes: Array<{ runForkedTurn: (params: Record<string, unknown>) => Promise<unknown> }>;
-  /** The result of a fork started by `forkproof.start`. */
   background?: Promise<MethodResult>;
-  /** Set to hold the next settlement until released. */
   hold?: { started: Deferred; release: Promise<void> };
 };
 export type MethodResult =
@@ -131,7 +127,6 @@ const FORK_OTHER_SOURCE = `module.exports = { id: "fork-other", register(api) {
   });
 } };`;
 
-// Claims core tool ids in its manifest and registers tools under those names.
 const FORK_CLAIM_SOURCE = `module.exports = { id: "fork-claim", register(api) {
   for (const name of ["exec", "write", "skills_read"]) {
     api.registerTool({
@@ -219,26 +214,18 @@ function toolCallResponse(
 export type Fixture = {
   client: GatewayClient;
   workspaceDir: string;
-  /** Tool calls the next foreground turn makes before it answers, to lengthen the turn. */
   foreground: { toolCalls: number };
-  /** Set to hold the next fork model request until released. */
   modelHold: { current?: { started: Deferred; release: Promise<void> } };
-  /** Tool calls the fork makes in order before it answers; empty keeps the default note call. */
   forkScript: { calls: Array<{ name: string; args: Record<string, unknown> }> };
-  /** Outputs of the fork's tool calls, from its last provider request. */
   forkToolOutputs: () => string[];
   port: number;
   token: string;
   proof: ForkProofState;
   forkRequests: ProviderRequest[];
   foregroundRequests: ProviderRequest[];
-  /** The `Authorization` header of each provider request, by turn kind. */
   authorizations: { foreground: unknown[]; fork: unknown[] };
-  /** A dashboard turn by the authenticated operator; returns its completed assistant entry. */
   dashboardTurn: (sessionKey: string) => Promise<Turn>;
-  /** A Telegram turn from one sender through `agentCommandFromIngress` (TUI, node, plugin runs). */
   ingressTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
-  /** An authorized Telegram direct message through the channel inbound dispatcher. */
   channelTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
   fork: (
     turn: Turn,
@@ -258,10 +245,6 @@ export type Turn = {
 export async function withForkGateway(
   configure: (config: OpenClawConfig) => OpenClawConfig,
   run: (fixture: Fixture) => Promise<void>,
-  /**
-   * `claimPlugin` also loads `fork-claim`, which registers tools named like core `exec` and
-   * `write`. `proxyScopes` connects the client as a person signed in through a trusted proxy.
-   */
   options: { claimPlugin?: boolean; proxyScopes?: OperatorScope[] } = {},
 ) {
   const state = await createOpenClawTestState({
@@ -335,8 +318,6 @@ export async function withForkGateway(
               toolCallResponse(response, `fork_${serial}`, next.name, next.args);
               return;
             }
-            // Each fork calls its tool once, then answers. The fork sends the session's tool
-            // list, where the plugin's tool sits behind the tool catalog.
             if (forkScript.calls.length === 0 && !outputs?.length) {
               toolCallResponse(response, `fork_${serial}`, "dispatch_action", {
                 id: "fork_proof_note",
@@ -348,7 +329,6 @@ export async function withForkGateway(
             foregroundRequests.push(payload);
             if (foreground.toolCalls > 0) {
               foreground.toolCalls -= 1;
-              // Grow the transcript without exercising the identical-arguments repeat guard.
               toolCallResponse(response, `fg_${serial}`, "read", {
                 path: "notes.txt",
                 limit: foreground.toolCalls + 1,
@@ -563,8 +543,9 @@ export async function withForkGateway(
             mode = "fork";
             return anchorTurn(sessionKey);
           },
-          fork: (turn, params, caller = client) =>
-            caller.request<MethodResult>(
+          fork: (turn, params, caller = client) => {
+            mode = "fork";
+            return caller.request<MethodResult>(
               "forkproof.run",
               {
                 sessionKey: turn.sessionKey,
@@ -573,7 +554,8 @@ export async function withForkGateway(
                 ...params,
               },
               { timeoutMs: 120_000 },
-            ),
+            );
+          },
           ownFork: (sessionKey, tools) => {
             mode = "fork";
             return client.request<MethodResult>(

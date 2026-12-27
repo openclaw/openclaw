@@ -14,6 +14,7 @@ import {
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { labelRuntimeContextText } from "../llm/types.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -25,6 +26,11 @@ import { upsertAuthProfileAsync } from "./auth-profiles/profiles.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "./embedded-agent-runner/session-prompt-update.js";
+import {
+  GPT5_BEHAVIOR_CONTRACT,
+  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
+} from "./gpt5-prompt-overlay.js";
 import { prepareInternalSessionEffectsSession } from "./internal-session-effects.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
 
@@ -110,8 +116,17 @@ it.each([
         ...host,
         logInfo,
         buildModelFetch: () => async (input, init) => {
-          const payload = (await new Request(input, init).json()) as Record<string, unknown>;
-          assert(Array.isArray(payload.input));
+          const body = await new Request(input, init).text();
+          const payload: unknown = JSON.parse(body);
+          assert(isRecord(payload) && Array.isArray(payload.input));
+          // The normalized replay comparison sorts object keys. Check the actual
+          // tool bytes at both full requests so a reordered schema cannot hide.
+          if (mode === "healthy" && (requests.length === 0 || requests.length === 3)) {
+            const first = requests[0] ?? payload;
+            assert(Array.isArray(first.tools));
+            expect(first.tools.filter(isRecord).map((tool) => tool.name)).toContain("cache_probe");
+            expect(body).toContain(`"tools":${JSON.stringify(first.tools)}`);
+          }
           const inherited =
             typeof payload.previous_response_id === "string"
               ? history.get(payload.previous_response_id)
@@ -124,7 +139,6 @@ it.each([
             ((mode === "failed-repair" && requests.length === 5) ||
               (unsafe && requests.length === 5) ||
               (exhausted && requests.length === 5) ||
-              // Only cold replay resends this ciphertext; the repair drops rejected reasoning.
               payload.input.some((value) => {
                 const item = value as Record<string, unknown>;
                 return !unsafe && item.encrypted_content === "encrypted_response_1";
@@ -195,7 +209,6 @@ it.each([
                 }
               : responseMessage("msg_" + id, "synthetic answer"),
           ];
-          // A provider-owned empty message precedes encrypted reasoning in the last warm turn.
           if (requests.length === 1) {
             output.unshift(responseMessage("msg_empty", ""));
           }
@@ -222,7 +235,6 @@ it.each([
         },
       });
       try {
-        // Hook/skill refresh and warm reuse are covered by embedded-agent-runner.prompt-cache.test.ts.
         for (let turn = 1; turn <= (conflictingReplay ? 3 : 2); turn++) {
           turnRequests = 0;
           const deliveredBlocks: string[] = [];
@@ -359,9 +371,7 @@ it.each([
             undefined,
           );
         }
-        // The repair changes only the poisoned prefix once. Later cold turns retain it.
         for (let index = unsafe ? 5 : conflictingReplay ? 4 : 1; index < prefixes.length; index++) {
-          // The internal fork starts its own cache identity after the recovered turn.
           if (mode === "deferred-internal" && index === 6) {
             continue;
           }
@@ -382,10 +392,22 @@ it.each([
 
 it.each([
   {
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey: "synthetic-proof",
+  },
+  {
+    varyStyle: true,
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey: "synthetic-proof",
+  },
+  {
     api: "openai-chatgpt-responses",
     provider: "openai",
     baseUrl: "https://chatgpt.com/backend-api",
-    // ChatGPT sign-in authenticates through an OAuth profile, not a provider key.
     apiKey: undefined,
   },
   {
@@ -395,12 +417,31 @@ it.each([
     apiKey: "synthetic-azure-key", // pragma: allowlist secret
   },
 ] as const)(
-  "sends one cache identity across two $api turns",
-  async ({ api, provider, baseUrl, apiKey }) => {
+  "preserves cache identity across $api turns (case %#)",
+  async (scenario) => {
+    const { api, provider, baseUrl, apiKey } = scenario;
+    const varyStyle = "varyStyle" in scenario;
     await withOpenClawTestState({ label: `responses-family-${api}` }, async (state) => {
       await bindSessionMcpRuntimeTestScheduler();
       const sessionId = `responses-family-${api}`;
       const model = "gpt-5.5";
+      const alternate = "gpt-5.4";
+      const switched = api === "openai-responses" && !varyStyle;
+      const styles = [
+        { personality: "friendly" },
+        { personality: "off", update: "## Interaction Style\n(removed)" },
+        { personality: "off" },
+        {
+          personality: "on",
+          update: `${GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY}\n(Placed after the opening text.)`,
+        },
+        { personality: undefined },
+      ] as const;
+      const models = varyStyle
+        ? styles.map(() => model)
+        : switched
+          ? [model, alternate, alternate, model]
+          : [model, model];
       if (!apiKey) {
         await upsertAuthProfileAsync({
           profileId: "openai:chatgpt",
@@ -419,10 +460,21 @@ it.each([
         dir: state.path("plugins"),
         id: "cache-proof",
         filename: "index.cjs",
-        manifest: { activation: { onStartup: true } },
-        body: 'module.exports = { id: "cache-proof", register() {} };',
+        manifest: {
+          activation: { onStartup: true },
+          ...(varyStyle ? { contracts: { tools: ["cache_probe"] } } : {}),
+        },
+        body: varyStyle
+          ? `module.exports = { id: "cache-proof", register(api) {
+  api.registerTool({
+    name: "cache_probe", label: "Cache probe", description: "Return a synthetic record.",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "ok" }] })
+  });
+} };`
+          : 'module.exports = { id: "cache-proof", register() {} };',
       });
-      const config = cacheRunnerConfig({
+      const baseConfig = cacheRunnerConfig({
         api: api as never,
         provider,
         model,
@@ -431,20 +483,32 @@ it.each([
         pluginDir: state.path("plugins", "cache-proof"),
         apiKey: apiKey ?? "",
         input: ["text"],
-        tools: [],
+        tools: varyStyle ? ["cache_probe"] : [],
         modelSettings: { params: { transport: "sse", cacheRetention: "short" } },
         contextWindow: 131_072,
       });
-      const providerConfig = config.models!.providers![provider]!;
+      const providerConfig = baseConfig.models!.providers![provider]!;
       providerConfig.baseUrl = baseUrl;
+      if (switched) {
+        const original = providerConfig.models[0];
+        assert(original);
+        providerConfig.models.push({ ...original, id: alternate, name: alternate });
+        const ref = `${provider}/${alternate}`;
+        baseConfig.agents!.defaults!.models![ref] = {
+          params: { transport: "sse", cacheRetention: "short" },
+        };
+        baseConfig.agents!.entries!.main!.models = {
+          [ref]: { params: { cacheRetention: "long" } },
+        };
+      }
       if (!apiKey) {
         delete providerConfig.apiKey;
       }
-      config.plugins!.allow = ["openai", "cache-proof"];
-      await state.writeConfig(config);
-      setRuntimeConfigSnapshot(config);
+      baseConfig.plugins!.allow = ["openai", "cache-proof"];
+      await state.writeConfig(baseConfig);
+      setRuntimeConfigSnapshot(baseConfig);
       await loadAndActivateRootPluginRegistry({
-        config,
+        config: baseConfig,
         workspaceDir: state.workspaceDir,
         throwOnLoadError: true,
       });
@@ -459,12 +523,20 @@ it.each([
       const requests: Array<Record<string, unknown>> = [];
       const prefixes: ReturnType<typeof snapshotProviderPrefix>[] = [];
       const history = new Map<string, unknown[]>();
+      const styleInputs: unknown[][] = [];
       configureAiTransportHost({
         ...host,
         requiresManagedTransport: () => true,
         buildModelFetch: () => async (input, init) => {
-          const payload: unknown = await new Request(input, init).json();
+          const bytes = await new Request(input, init).text();
+          const payload: unknown = JSON.parse(bytes);
           assert(isRecord(payload) && Array.isArray(payload.input));
+          if (varyStyle) {
+            const first = requests[0] ?? payload;
+            assert(Array.isArray(first.tools));
+            expect(first.tools.filter(isRecord).map((tool) => tool.name)).toContain("cache_probe");
+            expect(bytes).toContain(`"tools":${JSON.stringify(first.tools)}`);
+          }
           requests.push(payload);
           const inherited =
             typeof payload.previous_response_id === "string"
@@ -472,6 +544,19 @@ it.each([
               : [];
           assert(inherited);
           const effectiveInput = [...inherited, ...payload.input];
+          if (varyStyle) {
+            expect(
+              /## Interaction Style|<persona_latch>/.test(
+                JSON.stringify(
+                  effectiveInput.filter(
+                    (item) => !JSON.stringify(item).includes("System prompt update."),
+                  ),
+                ),
+              ),
+              "style text appears only inside instruction updates",
+            ).toBe(false);
+            styleInputs.push(effectiveInput);
+          }
           prefixes.push(
             snapshotProviderPrefix(
               "openai-responses",
@@ -486,7 +571,7 @@ it.each([
           const id = `response_${requests.length}`;
           const { response, output } = providerResponse({
             api: "openai-responses",
-            model,
+            model: models[requests.length - 1]!,
             id,
             messageId: `msg_${requests.length}`,
             text: `answer ${requests.length}`,
@@ -497,7 +582,25 @@ it.each([
         },
       });
       try {
-        for (const turn of [1, 2]) {
+        for (const [index, selectedModel] of models.entries()) {
+          const turn = index + 1;
+          const config = varyStyle ? structuredClone(baseConfig) : baseConfig;
+          if (varyStyle) {
+            const personality = styles[index]?.personality;
+            if (personality) {
+              // The disabled style must persist across reopening and a change of key spelling.
+              const key = index === 1 ? "OpenAI" : "openai";
+              config.plugins!.entries![key] = { config: { personality } };
+            }
+            // Reopen from persisted state while style is disabled. The replay must keep both turns.
+            if (index === 2) {
+              clearEmbeddedSessionPromptStates([sessionId]);
+              await closeOpenClawAgentDatabasesAsync(state.stateDir);
+              cleanupSessionResources(sessionId);
+            }
+            await state.writeConfig(config);
+            setRuntimeConfigSnapshot(config);
+          }
           const runId = `${sessionId}-${turn}`;
           const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cache-proof");
           try {
@@ -515,29 +618,108 @@ it.each([
               workspaceDir: state.workspaceDir,
               config,
               provider,
-              model,
+              model: selectedModel,
               agentHarnessRuntimeOverride: "openclaw",
               modelSelectionLocked: true,
               codeModeOverride: false,
+              ...(varyStyle ? { toolsAllow: ["cache_probe"] } : {}),
               thinkLevel: "off",
               runId,
               timeoutMs: 60_000,
               prompt: `turn ${turn}`,
             });
             expect(result.meta.error).toBeUndefined();
+            expect(requests).toHaveLength(turn);
           } finally {
             admission.close();
           }
         }
-        // An Azure host is not a native OpenAI
-        // endpoint, so it sends no prompt_cache_key unless compat.supportsPromptCacheKey is set.
-        const [cacheKey] = requests.map((request) => request.prompt_cache_key);
+        const keys = requests.map((request) => request.prompt_cache_key);
+        const [cacheKey, otherKey] = keys;
+        if (varyStyle) {
+          const friendly = requests[0]?.instructions;
+          assert(typeof friendly === "string");
+          const style = GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY;
+          expect(friendly.split(style)).toHaveLength(2);
+          expect(friendly.split(GPT5_BEHAVIOR_CONTRACT)).toHaveLength(2);
+          expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
+          expect(keys).toEqual(styles.map(() => cacheKey));
+          expect(requests[2]?.previous_response_id).toBeUndefined();
+          const expectedStyleHistory: Array<{ role: string; text: unknown }> = [];
+          for (const [index, step] of styles.entries()) {
+            const turn = index + 1;
+            const messages = styleInputs[index]!.filter(isRecord).map(({ role, content }) => ({
+              role,
+              text: Array.isArray(content)
+                ? content
+                    .filter(isRecord)
+                    .map((part) => part.text)
+                    .join("\n")
+                : content,
+            }));
+            if (turn > 1) {
+              expectedStyleHistory.push({ role: "assistant", text: `answer ${turn - 1}` });
+            }
+            expectedStyleHistory.push({
+              role: "user",
+              text: expect.stringContaining(`turn ${turn}`),
+            });
+            if ("update" in step) {
+              expectedStyleHistory.push({
+                role: "system",
+                text: labelRuntimeContextText(`${SYSTEM_PROMPT_UPDATE_HEADER}\n\n${step.update}`),
+              });
+            }
+            expect(
+              messages.filter(
+                ({ role, text }) =>
+                  role === "user" ||
+                  role === "assistant" ||
+                  (typeof text === "string" && text.includes("System prompt update.")),
+              ),
+              `effective wire history at personality turn ${turn}`,
+            ).toEqual(expectedStyleHistory);
+            expect(
+              requests[index]?.instructions === friendly,
+              `pinned instructions at turn ${index + 1}`,
+            ).toBe(true);
+            if (index > 0) {
+              assertStableProviderPrefix(prefixes[index - 1]!, prefixes[index]!, {
+                label: `personality turn ${index + 1}`,
+              });
+            }
+          }
+          expect(JSON.stringify(requests[1]?.input)).not.toContain(
+            JSON.stringify(style).slice(1, 80),
+          );
+          return;
+        }
+        if (switched) {
+          expect(requests.map((request) => request.model)).toEqual(models);
+          expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
+          expect(otherKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
+          expect(otherKey).not.toBe(cacheKey);
+          expect(keys).toEqual([cacheKey, otherKey, otherKey, cacheKey]);
+          expect(requests.map((request) => request.prompt_cache_retention)).toEqual([
+            undefined,
+            "24h",
+            "24h",
+            undefined,
+          ]);
+          for (const request of requests) {
+            expect(request).not.toHaveProperty("prompt_cache_options");
+          }
+          assertStableProviderPrefix(prefixes[1]!, prefixes[2]!, {
+            label: "same model after switch",
+          });
+          return;
+        }
         if (api === "azure-openai-responses") {
           expect(cacheKey).toBeUndefined();
         } else {
           expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
         }
-        expect(requests.map((request) => request.prompt_cache_key)).toEqual([cacheKey, cacheKey]);
+        expect(keys).toEqual([cacheKey, cacheKey]);
         assertStableProviderPrefix(prefixes[0]!, prefixes[1]!, { label: `${api} turn 2` });
       } finally {
         configureAiTransportHost(host);

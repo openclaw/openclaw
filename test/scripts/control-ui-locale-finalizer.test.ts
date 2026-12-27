@@ -78,7 +78,6 @@ it.each([
       retranslatesKeep,
     );
     expect(translated(r, "keep")).toBe(expected);
-    // Forced replay must not overwrite this compatible sibling.
     expect(translated(r, "keep", "fr")).toBe("canonical::Keep locale proof");
   },
 );

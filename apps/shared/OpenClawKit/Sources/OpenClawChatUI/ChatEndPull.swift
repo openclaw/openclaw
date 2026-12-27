@@ -26,16 +26,20 @@ public struct OpenClawChatEndPull: Equatable {
 struct ChatEndPull: Equatable {
     /// How far past the end the transcript must be pulled, in points of on-screen travel.
     static let threshold: CGFloat = 96
+    private static let revealDistance: CGFloat = 44
     static let endTolerance: CGFloat = 1
 
     private(set) var isTracking = false
     /// After an early release, the ring follows the transcript as it settles back.
     private(set) var isSettling = false
-    private(set) var distance: CGFloat = 0
+    private var distance: CGFloat = 0
+
+    var indicatorDistance: CGFloat {
+        max(0, self.distance - Self.revealDistance)
+    }
 
     var progress: CGFloat {
-        guard self.isTracking || self.isSettling else { return 0 }
-        return min(max(self.distance / Self.threshold, 0), 1)
+        min(self.indicatorDistance / (Self.threshold - Self.revealDistance), 1)
     }
 
     var hasReachedThreshold: Bool {
@@ -51,7 +55,7 @@ struct ChatEndPull: Equatable {
     mutating func scrolled(overscroll: CGFloat) {
         guard self.isTracking || self.isSettling else { return }
         self.distance = max(0, overscroll)
-        if self.isSettling, self.distance == 0 {
+        if self.isSettling, self.indicatorDistance == 0 {
             self.isSettling = false
         }
     }
@@ -59,9 +63,9 @@ struct ChatEndPull: Equatable {
     /// Ends the drag and returns whether releasing here opens the destination.
     mutating func dragEnded() -> Bool {
         guard self.isTracking else { return false }
-        let opens = self.distance >= Self.threshold
+        let opens = self.hasReachedThreshold
         self.isTracking = false
-        self.isSettling = !opens && self.distance > 0
+        self.isSettling = !opens && self.indicatorDistance > 0
         if opens {
             self.distance = 0
         }
@@ -208,7 +212,7 @@ struct ChatEndPullIndicator: View {
                         // The ring keeps its size, so the largest text sizes would dwarf it.
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 }
-                .opacity(min(1, state.distance / Self.fadeDistance))
+                .opacity(min(1, state.indicatorDistance / Self.fadeDistance))
                 .padding(.bottom, 14)
             }
         }

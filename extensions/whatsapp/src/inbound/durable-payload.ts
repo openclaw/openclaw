@@ -24,13 +24,9 @@ export function serializeWhatsAppDurableInboundMessage(
     try {
       const numericTimestamp = Number(timestamp);
       if (Number.isFinite(numericTimestamp)) {
-        // Protobuf Long methods do not survive JSON. Persist the exact seconds
-        // value so append-age admission sees the same timestamp after replay.
         serializedMessage = { ...message, messageTimestamp: numericTimestamp };
       }
-    } catch {
-      // Leave malformed timestamp handling to the normal inbound admission path.
-    }
+    } catch {}
   }
   return JSON.parse(JSON.stringify(serializedMessage, BufferJSON.replacer)) as PluginJsonValue;
 }

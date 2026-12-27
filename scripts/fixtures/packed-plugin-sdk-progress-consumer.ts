@@ -4,7 +4,6 @@ import {
   createChannelProgressDraftCompositor,
 } from "openclaw/plugin-sdk/channel-outbound";
 
-// Run these unchanged consumer bytes against both the released and candidate packages.
 const published: string[] = [];
 const entry = {
   streaming: {

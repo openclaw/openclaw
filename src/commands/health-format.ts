@@ -10,7 +10,6 @@ import { formatDurationHuman } from "../infra/format-time/format-duration.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 
 function formatHealthDiagnosticText(text: string): string {
-  // Mask complete values before splitting; terminal cleanup can join secret fragments.
   const redacted = redactToolPayloadText(text);
   return redactToolPayloadText(
     redacted
@@ -21,7 +20,6 @@ function formatHealthDiagnosticText(text: string): string {
 }
 
 export function formatHealthDiagnosticNote(text: string): string {
-  // The note renderer collapses whitespace, which can reconstruct a registered secret.
   return redactToolPayloadText(formatHealthDiagnosticText(text).replace(/[^\S\n]+/gu, " "));
 }
 
@@ -181,7 +179,6 @@ const formatAccountProbeTiming = (summary: ChannelAccountHealthSummary): string 
 };
 
 function formatPluginDiagnostic(text: string, maxChars: number): string {
-  // Terminal cleanup can join fragments into a secret; mask both complete forms before truncating.
   const normalized = sanitizeTerminalText(redactToolPayloadText(text)).replace(
     /[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
     "",
@@ -224,7 +221,6 @@ export const formatHealthChannelLines = (
         account.statusState !== "disabled" &&
         account.statusState !== "unconfigured",
     );
-    // Preserve active preferred order without letting inactive defaults mask other probes.
     const selectedSummary =
       activeSummaries.find(
         (account) =>
@@ -251,8 +247,6 @@ export const formatHealthChannelLines = (
           : configured === false
             ? "not configured"
             : null;
-    // Explicit inactive/degraded facts outrank probes; passive success waits until after them.
-    // Otherwise a live probe can be hidden behind stale "healthy", "linked", or "configured".
     const preProbeState = inactiveState
       ? inactiveState
       : healthState && healthState !== "healthy"
@@ -335,7 +329,6 @@ export const formatHealthChannelLines = (
   for (const plugin of pluginWarnings.slice(0, 20)) {
     const id = formatPluginDiagnostic(plugin.id, 120);
     const diagnostic = formatPluginDiagnostic(plugin.detail, 500);
-    // Deep status splits at the first colon, so plugin IDs must not become its state prefix.
     const label = id.includes(":") ? "Plugin" : `Plugin ${id}`;
     const detail = id.includes(":") ? `${id}: ${diagnostic}` : diagnostic;
     lines.push(`${label}: ${plugin.state} - ${detail}; run openclaw doctor`);

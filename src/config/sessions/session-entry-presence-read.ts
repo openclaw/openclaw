@@ -12,7 +12,6 @@ import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type { SessionRowPresenceWorkerInput } from "./session-transcript-worker.types.js";
 
-/** Capture the exact metadata owner before initial-writer admission can wait. */
 export function prepareSessionEntryPresenceRead(input: SessionAccessScope): Readonly<{
   sessionKey: string;
   storePath: string;
@@ -30,7 +29,6 @@ export function prepareSessionEntryPresenceRead(input: SessionAccessScope): Read
     return {
       sessionKey,
       storePath: memory.path,
-      // Presence is reusable; observe the current owner at the captured location each time.
       read: async () => Boolean(captureMemoryExactSessionReader(scope)?.read(sessionKey)),
     };
   }

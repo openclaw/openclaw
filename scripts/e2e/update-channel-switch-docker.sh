@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Exercises package-to-git and git-to-package update channel switching in Docker.
-# Both package and git fixtures are derived from the same prepared npm tarball.
+
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
 source "$ROOT_DIR/scripts/lib/frozen-target-compat.sh"
 SOURCE_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$ROOT_DIR}"
-# The seed job packages its own checkout; pinned acceptance passes its own SHA.
+
 if [ -z "${OPENCLAW_SELECTED_SHA:-}" ] && [ -n "${OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA:-}" ]; then
   export OPENCLAW_SELECTED_SHA="$OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA"
 fi
@@ -27,7 +27,7 @@ SKIP_BUILD="${OPENCLAW_UPDATE_CHANNEL_SWITCH_E2E_SKIP_BUILD:-0}"
 trap 'docker_e2e_cleanup_package_tgz "${PACKAGE_TGZ:-}"' EXIT
 
 PACKAGE_TGZ="$(docker_e2e_prepare_package_tgz update-channel-switch "${OPENCLAW_CURRENT_PACKAGE_TGZ:-}")"
-# Bare lanes mount the package artifact instead of baking app sources into the image.
+
 docker_e2e_package_mount_args "$PACKAGE_TGZ"
 OPENCLAW_TEST_STATE_SCRIPT_B64="$(
   node --import tsx "$ROOT_DIR/scripts/lib/openclaw-test-state.mts" shell \

@@ -24,8 +24,6 @@ export function mountExpandedMarkdownTable(
     if (!anchor || (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ")) {
       return;
     }
-    // Listener microtasks can precede ancestor routing. Defer removal until
-    // routing and the browser's default href activation have finished.
     setTimeout(() => {
       if (
         event.type === "click" ||
@@ -53,7 +51,6 @@ export function mountExpandedMarkdownTable(
   stopListeners.push(listen(dismiss, "click", close));
   dismiss.append(createIconElement("x", document));
   const clone = document.importNode(table, true);
-  // A table can get its live palette from prose outside the cloned rows.
   clone.classList.toggle(
     "hex-palette",
     sourceStyle.getPropertyValue("--hex-palette").trim() !== "none",
@@ -68,7 +65,6 @@ export function mountExpandedMarkdownTable(
   }
   content.append(dismiss, clone);
   dialog.append(content);
-  // Keep delegated file/session actions and modal teardown with their transcript.
   owner.append(dialog);
   return content;
 }

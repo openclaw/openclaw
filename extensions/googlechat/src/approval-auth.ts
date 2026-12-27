@@ -16,7 +16,6 @@ function normalizeGoogleChatApproverId(value: string | number): string | undefin
   return `users/${suffix}`;
 }
 
-/** Google Chat sends to a numeric `users/<id>` deliver to the app's existing DM space with that user. */
 export function resolveGoogleChatDirectTarget(params: {
   senderId: string;
 }): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {

@@ -19,7 +19,6 @@ export function AppearanceBackground() {
     () => fileInput,
   );
   const [saving, setSaving] = createOptimistic(false, { equals: false });
-  // Clear the previous error slot before its replacement read settles.
   const readScope = createMemo(() => ({
     metadata: state.metadataRead(),
     thumbnail: state.thumbnailRead(),
@@ -57,7 +56,6 @@ export function AppearanceBackground() {
   function mutate(file?: File) {
     const attempt = file ? state.viewProps().onFile(file) : state.viewProps().onRemoveImage();
     if (attempt) {
-      // Publish admission before the action holds its pending frame.
       onSettled(() => {
         void presentMutation(attempt.completion, attempt.presentation.signal).catch(
           () => undefined,

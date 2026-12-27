@@ -10,7 +10,6 @@ import {
   makeMockSessionManager,
   makeInMemorySessionManager,
   makeModelSnapshotEntry,
-  makeReasoningAssistantMessages,
   type SanitizeSessionHistoryFn,
   TEST_SESSION_ID,
 } from "./embedded-agent-runner.sanitize-session-history.test-harness.js";
@@ -117,7 +116,7 @@ const user = (content: string, timestamp = nextTimestamp()): UserMessage => ({
 });
 const assistant = (
   content: AssistantMessage["content"],
-  params: Partial<Pick<AssistantMessage, "stopReason" | "usage" | "timestamp">> = {},
+  params: Partial<Pick<AssistantMessage, "model" | "stopReason" | "usage" | "timestamp">> = {},
 ): AssistantMessage => ({
   role: "assistant",
   content,
@@ -178,7 +177,6 @@ const metadata = [
 
 describe("sanitizeSessionHistory", () => {
   let sessionManager: ReturnType<typeof makeMockSessionManager>;
-  // Sparse and malformed transcript fixtures cross the typed boundary once, here.
   const sanitize = (
     messages: unknown[],
     overrides: Partial<Parameters<SanitizeSessionHistoryFn>[0]> = {},
@@ -335,6 +333,45 @@ describe("sanitizeSessionHistory", () => {
     }
   });
 
+  it("quotes a scheduler notice only when the user replies to it directly", async () => {
+    const policy = makeAnthropicReplayPolicy({ dropReasoningFromHistory: false });
+    const notice = {
+      ...assistant([text("PAUSED_FLEET_JOB was paused.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    const backgroundResult = {
+      ...assistant([text("Nightly report: all green.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "automation-result",
+      openclawAutomation: { kind: "cron", jobId: "job-2", runId: "run-2" },
+    };
+    const render = async (messages: AgentMessage[]) =>
+      (await sanitizeAnthropic(messages, { policy }))
+        .filter((message): message is UserMessage => message.role === "user")
+        .map((message) =>
+          typeof message.content === "string"
+            ? message.content
+            : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
+        )
+        .join("\n");
+
+    const direct = await render(castAgentMessages([user("watch"), notice, user("Fix it")]));
+    expect(direct.split("Scheduler notice shown to the user")).toHaveLength(2);
+    expect(direct).toContain("PAUSED_FLEET_JOB");
+
+    const interrupted = await render(
+      castAgentMessages([user("watch"), notice, backgroundResult, user("Fix it")]),
+    );
+    expect(interrupted).not.toContain("Scheduler notice shown to the user");
+    expect(interrupted).not.toContain("PAUSED_FLEET_JOB");
+    expect(interrupted).toContain("[OpenClaw background result]");
+    expect(interrupted).toContain("Nightly report: all green.");
+  });
+
   it("preserves existing usage cost while normalizing token fields", async () => {
     const cost = {
       input: 1.25,
@@ -484,26 +521,61 @@ describe("sanitizeSessionHistory", () => {
     expect(out).toStrictEqual([]);
   });
 
-  it("keeps reasoning newer than the latest actual model switch", async () => {
-    const reasoningTurn = (id: string, timestamp: number) =>
+  it("keeps the current model's reasoning and drops another's, however much history was loaded", async () => {
+    const reasoningTurn = (id: string, model: string, timestamp: number) =>
       assistant(
         [
           thinking(`reasoning ${id}`, JSON.stringify({ id: `rs_${id}`, type: "reasoning" })),
-          text(id),
+          signedText(id, { id: `msg_${id}` }),
         ],
-        { timestamp },
+        { model, timestamp },
       );
-    const newer = reasoningTurn("new", 250);
-    const out = await sanitize([reasoningTurn("old", 150), user("after switch", 225), newer], {
-      modelId: "gpt-5.4",
-      sessionManager: makeInMemorySessionManager([
-        previousModel(),
-        currentModel(200),
-        currentModel(300),
-      ]),
+    const first = reasoningTurn("first", "gpt-5.4", 150);
+    const last = reasoningTurn("last", "gpt-5.4", 350);
+    const messages = [
+      first,
+      user("rate limited", 160),
+      reasoningTurn("fallback", "gpt-5.4-mini", 250),
+      user("back again", 260),
+      last,
+    ];
+    const fallback = makeModelSnapshotEntry({
+      timestamp: 200,
+      provider: "openai",
+      modelApi: "openai-responses",
+      modelId: "gpt-5.4-mini",
     });
-    expect(assistantContent(out, 0)).toEqual([text("old")]);
-    expect(assistantContent(out, 2)).toEqual(newer.content);
+    const run = (snapshots: Parameters<typeof makeInMemorySessionManager>[0]) =>
+      sanitize(messages, {
+        modelId: "gpt-5.4",
+        sessionManager: makeInMemorySessionManager(snapshots),
+      });
+    const whole = await run([currentModel(100), fallback, currentModel(300)]);
+    const afterCompaction = await run([currentModel(300)]);
+    expect(assistantContent(whole, 0)).toEqual(first.content);
+    expect(assistantContent(whole, 2)).toEqual([text("fallback")]);
+    expect(assistantContent(whole, 4)).toEqual(last.content);
+    expect(afterCompaction).toEqual(whole);
+  });
+
+  it("keeps reasoning when the selected alias differs from the recorded model", async () => {
+    const reply = assistant(
+      [
+        thinking("reasoning", JSON.stringify({ id: "rs_alias", type: "reasoning" })),
+        signedText("answer", { id: "msg_alias" }),
+      ],
+      { model: "gpt-5.4" },
+    );
+    const out = await sanitize([reply, user("next")], {
+      modelId: "gpt-5.4-codex",
+      model: makeProviderModelFixture<"openai-responses">({
+        id: "gpt-5.4",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    });
+    expect(assistantContent(out, 0)).toEqual(reply.content);
   });
 
   it("preserves phase metadata while dropping paired message ids after a model switch", async () => {
@@ -536,11 +608,12 @@ describe("sanitizeSessionHistory", () => {
 
   it("keeps paired openai reasoning when the active branch never switched", async () => {
     const active = currentModel(100);
-    const messages = makeReasoningAssistantMessages({
-      thinkingSignature: "json",
-      includeText: true,
-      timestamp: 1,
-    });
+    const messages = [
+      assistant([
+        thinking("reasoning", JSON.stringify({ id: "rs_test", type: "reasoning" })),
+        text("answer"),
+      ]),
+    ];
     const out = await sanitize(messages, {
       modelId: "gpt-5.4",
       sessionManager: makeInMemorySessionManager(
@@ -548,7 +621,7 @@ describe("sanitizeSessionHistory", () => {
         [active],
       ),
     });
-    expect(out).toEqual([{ ...messages[0], usage: makeZeroUsageSnapshot() }]);
+    expect(assistantContent(out, 0)).toEqual(messages[0]?.content);
   });
 
   it("keeps consecutive user turns separate for append-only Anthropic Messages replay", async () => {
@@ -593,7 +666,6 @@ describe("sanitizeSessionHistory", () => {
     expect(assistantContent(sanitized)).toEqual([text("Pong")]);
     expect(roles(sanitized)).toEqual(["user", "assistant", "user", "user"]);
     expect(JSON.stringify(sanitized)).not.toContain("assistant copied inbound metadata omitted");
-    // Every route keeps runtime context append-only, so the Messages API keeps both user turns.
     expect(roles(await validateAnthropic(sanitized))).toEqual([
       "user",
       "assistant",
@@ -655,7 +727,6 @@ describe("sanitizeSessionHistory", () => {
     const second = extractToolCallsFromAssistant(sanitized[4] as AssistantMessage)[0]?.id;
     expect(first).not.toBe("call1");
     expect(second).toBe("call1");
-    expect(first).not.toBe(second);
     expect(sanitized[2]).toMatchObject({ toolCallId: first });
     expect(sanitized[5]).toMatchObject({ toolCallId: "call1" });
     expect(assistantContent(validated, 4)).toEqual(signed);
@@ -723,7 +794,6 @@ describe("sanitizeSessionHistory", () => {
       ],
       { modelId: haiku, policy },
     );
-    // The API keeps prior-turn thinking before a tool call, so a replay drop breaks the cached prefix.
     expect(assistantContent(sanitized)).toEqual(toolTurn);
   });
 });

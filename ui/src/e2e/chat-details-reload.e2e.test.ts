@@ -262,7 +262,6 @@ suite.define(() => {
               progress: string | null;
               sections: Array<{ id: string; top: number; height: number }>;
             }> = [];
-            // Active panes can still be fully transparent before presentation.
             const visibility = { checkOpacity: true, visibilityProperty: true };
             const sample = () => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
@@ -299,6 +298,11 @@ suite.define(() => {
             Reflect.set(window, "progressReloadFrames", frames);
             requestAnimationFrame(sample);
           });
+          if (delayedEnvironment) {
+            await page.addInitScript(() => {
+              Object.defineProperty(window, "navigation", { value: undefined });
+            });
+          }
           const [environmentModule, compositionModule] = delayedEnvironment
             ? await Promise.all(
                 [
@@ -338,7 +342,6 @@ suite.define(() => {
             return;
           }
           if (environmentModule && compositionModule) {
-            // A cached pane cannot reveal its header while Environment code is still in flight.
             await compositionModule.request;
             compositionModule.release();
             await environmentModule.request;

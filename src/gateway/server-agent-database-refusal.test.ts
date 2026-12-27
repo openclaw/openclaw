@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { onceMessage } from "../../test/helpers/gateway-websocket.js";
@@ -49,9 +48,9 @@ async function closeDatabases() {
   await closeStateDatabaseForTest();
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
-  async (trial) => {
+  async (trial, { signal }) => {
     const env = { ...process.env };
     const agentDir = path.join(resolveStateDir(env), "agents", "b");
     testState.agentsConfig = {
@@ -102,13 +101,8 @@ it.each([false, true])(
     }
     const brokenPath = paths[2]!;
     revokeSqliteDatabaseAdmissionsForPath(brokenPath);
-    {
-      using db = new DatabaseSync(brokenPath);
-      db.exec(
-        "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
-      );
-    }
     await upgradeStateOnGatewayStart(env, () => true);
+    fs.writeFileSync(brokenPath, "not a SQLite database");
     vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
     let preparation: Promise<unknown> | undefined;
     const startup = withAgentDatabaseStartupAdmission(async (admission) => {
@@ -119,7 +113,7 @@ it.each([false, true])(
     if (trial) {
       await expect(startup).rejects.toMatchObject({
         name: "AgentDatabaseAdmissionError",
-        refusal: { agentId: "b", code: "agent-database-inspection-pending" },
+        refusal: { agentId: "b", code: "agent-database-inspection-failed" },
       });
       return;
     }
@@ -135,7 +129,7 @@ it.each([false, true])(
         code: "agent-database-inspection-failed",
         repairHint: expect.stringContaining("openclaw doctor"),
       });
-      const repairCommand = "openclaw doctor --fix";
+      const repairCommand = "openclaw doctor --session-sqlite recover --session-sqlite-agent b";
       const agents = await rpcReq<{
         agents: Array<{
           id: string;
@@ -172,21 +166,25 @@ it.each([false, true])(
         await rpcReq(started.ws, "sessions.create", { key: sessionKey, agentId: "main" }),
       ).toMatchObject({ ok: true });
       gatewayReplyMock.mockResolvedValueOnce({ text: "main is healthy" });
-      const final = onceMessage(
+      const reply = onceMessage(
         started.ws,
         (event) =>
           event.event === "chat" &&
           event.payload?.state === "final" &&
           event.payload?.runId === "agent-store-healthy-main",
+        signal,
       );
-      expect(
-        await rpcReq(started.ws, "chat.send", {
-          sessionKey,
-          message: "Can main answer?",
-          idempotencyKey: "agent-store-healthy-main",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(extractFirstTextBlock((await final).payload?.message)).toBe("main is healthy");
+      const [final] = await Promise.all([
+        reply,
+        expect(
+          rpcReq(started.ws, "chat.send", {
+            sessionKey,
+            message: "Can main answer?",
+            idempotencyKey: "agent-store-healthy-main",
+          }),
+        ).resolves.toMatchObject({ ok: true }),
+      ]);
+      expect(extractFirstTextBlock(final.payload?.message)).toBe("main is healthy");
     } finally {
       started.ws.close();
       await started.server.close();

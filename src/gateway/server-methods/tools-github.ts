@@ -163,8 +163,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
           scope: params.scope,
         });
         let nextConfig = resolved.cfg;
-        // Clients re-read status for every agent that inherits this identity as soon as
-        // this reply arrives; reply only after the Gateway runs on the written config.
         const application = createRuntimeConfigWriteApplication(
           captureGatewayRootWorkAdmissionContinuationScope()?.run,
         );
@@ -220,7 +218,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
         }
         const applied = application.claimed ? await application.result : "applied";
         if (applied !== "applied" && applied !== "applied-restart-required") {
-          // The identity is saved; new replies pick it up once the Gateway applies it.
           logWarn(
             `tools-github: saved GitHub identity was not applied immediately (${typeof applied === "string" ? applied : applied.status})`,
           );
@@ -237,7 +234,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
           }),
         );
       } catch (error) {
-        // Credential setup causes must be safe even in raw file logs.
         logWarn(
           `tools-github: GitHub identity setup failed: ${formatErrorMessage(error, { redact: redactToolPayloadText })}`,
         );

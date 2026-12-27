@@ -145,7 +145,7 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
       if (subscriptions.has(key) || (pendingSubscriptions.get(key)?.retryAt ?? 0) > Date.now()) {
         continue;
       }
-      void subscribeKey(key);
+      void subscribeKey(key, areUiSessionKeysEquivalent(key, openSessionKey));
     }
   }
 
@@ -159,10 +159,9 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
     connected = false;
   }
 
-  async function subscribeKey(key: string): Promise<void> {
+  async function subscribeKey(key: string, selected: boolean): Promise<void> {
     const source = currentSource;
-    const connectionIdentity = currentConnectionIdentity;
-    if (!source || !connectionIdentity || !connected || !enabled || !desiredKeys.has(key)) {
+    if (!source) {
       return;
     }
     const pending = pendingSubscriptions.get(key) ?? {
@@ -170,26 +169,29 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
       ...createNarrationRetry(),
     };
     cancelRetry(pending);
-    // Both in-flight and non-retryable failures hold their slot until intent changes.
     pending.retryAt = Infinity;
     pendingSubscriptions.set(key, pending);
+    const isCurrent = () => pendingSubscriptions.get(key) === pending;
+    if (selected) {
+      await Promise.resolve();
+      if (!isCurrent()) {
+        return;
+      }
+    }
     try {
       const subscription = await source.subscribeMessages(key, {
         agentId: pending.agentId ?? undefined,
         mode: "narration",
       });
       const owned = { source, subscription };
-      const current = pendingSubscriptions.get(key) === pending;
-      if (current) {
-        pendingSubscriptions.delete(key);
-      }
-      if (!current || source !== currentSource || !connected || !enabled || !desiredKeys.has(key)) {
+      if (!isCurrent()) {
         releaseSubscription(owned);
         return;
       }
+      pendingSubscriptions.delete(key);
       subscriptions.set(key, owned);
     } catch (error) {
-      if (pendingSubscriptions.get(key) === pending) {
+      if (isCurrent()) {
         scheduleRetry(pending, error);
       }
     }
@@ -243,7 +245,6 @@ export function createSidebarNarrationSubscriptions(onRelease: (key: string) => 
   }
 
   function releaseSubscription(owned: NarrationSubscription): void {
-    // A failed unsubscribe may leave narration traffic until the next reconnect.
     void owned.source.unsubscribeMessages(owned.subscription).catch((error: unknown) => {
       console.warn("Failed to release sidebar narration subscription", error);
     });

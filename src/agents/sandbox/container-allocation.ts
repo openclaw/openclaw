@@ -1,4 +1,3 @@
-/** Canonical container flags and stopped allocation for sandbox lifecycles. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { markOpenClawExecEnv } from "../../infra/openclaw-exec-env.js";
@@ -61,20 +60,15 @@ export function buildSandboxCreateArgs(params: {
   configHash?: string;
   bindSourceRoots?: string[];
 }) {
-  // Runtime security validation: blocks dangerous bind mounts, network modes, and profiles.
   validateSandboxSecurity({
     ...params.cfg,
     backend: params.backend,
     dangerous_network_mode: params.dangerous_network_mode,
     allowedSourceRoots: params.bindSourceRoots,
-    allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
-    allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
   });
 
   const createdAtMs = Date.now();
   const args = ["create", "--name", params.name];
-  // The container engine's init owns PID 1 so orphaned children from long-running
-  // tool and browser workloads are reaped instead of accumulating against pidsLimit.
   args.push("--init");
   args.push("--label", "openclaw.sandbox=1");
   args.push("--label", `openclaw.sessionKey=${params.scopeKey}`);
@@ -94,7 +88,6 @@ export function buildSandboxCreateArgs(params: {
   }
   for (const entry of params.cfg.tmpfs) {
     const [target, options = ""] = entry.split(":", 2);
-    // Engine defaults scale with host RAM; cold dependency stores must not inherit that budget.
     const size = target === "/tmp/openclaw-deps" ? "4g" : target === "/tmp" ? "1g" : "256m";
     args.push(
       "--tmpfs",
@@ -176,7 +169,6 @@ function appendCustomBinds(args: string[], binds: readonly string[] | undefined)
   }
 }
 
-/** Allocate inertly; the caller records custody before starting any container process. */
 export async function allocateSandboxContainer(params: {
   engine: SandboxContainerEngine;
   name: string;
@@ -226,7 +218,6 @@ export async function allocateSandboxContainer(params: {
   if (podmanPolicy) {
     args.push(...podmanPolicy.extraCreateArgs);
   }
-  // Creation resolves the local image atomically; a separate preflight only queues more work.
   args.push("--pull=never");
   args.push("--workdir", cfg.workdir);
   for (const bind of params.mountPlan.skippedBinds) {
@@ -252,7 +243,6 @@ export async function allocateSandboxContainer(params: {
       ]
     : ["sleep", "infinity"];
   if (params.command) {
-    // A stream executes its approved argv, independent of an image's entrypoint.
     args.push("--entrypoint", "/bin/sh", "--log-driver", "none");
   }
   const created = await withContainerEnvFile(env, async (envFile) => {
@@ -261,7 +251,6 @@ export async function allocateSandboxContainer(params: {
     try {
       return await execContainer(engine, args, { assertCurrent: params.assertCurrent });
     } catch (error) {
-      // Retain image/daemon guidance while preserving unrelated creation failures.
       await ensureContainerImage(engine, cfg.image);
       throw error;
     }

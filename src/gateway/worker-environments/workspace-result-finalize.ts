@@ -7,10 +7,13 @@ import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-poli
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { withSessionPlacementComputer } from "../../agents/session-placement-computer.js";
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
-import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  SessionTranscriptWriterClaimReboundError,
+  withSessionTranscriptWriteAssertion,
+} from "../../config/sessions/transcript-write-context.js";
 import {
   attachErrorDiagnostic,
   formatErrorMessageForDisplay,
@@ -24,6 +27,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
+import { projectWorkerSessionPlacement } from "./placement-projector.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
@@ -40,6 +44,7 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
+import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
@@ -73,7 +78,6 @@ function workspaceError(error: unknown): string {
 }
 
 function retainRemoteExecCleanupFailure(error: unknown, diagnostic?: string): Error {
-  // Preserve typed/abort identity, including frozen errors; display text never owns replay policy.
   const primary = error instanceof Error ? error : new Error(formatErrorMessage(error));
   recordModelFallbackStop(primary);
   return diagnostic
@@ -98,7 +102,6 @@ export function workerWorkspaceFailure(
   return new Error(
     `${executionMessage}\n\nWorkspace recovery also failed: ${reconciliationFailure.message}. ` +
       "Remote changes may not have been applied locally. Resolve the workspace error, then retry.",
-    // Keep the typed reconciliation failure discoverable so model fallback cannot replay the turn.
     { cause: reconciliationFailure },
   );
 }
@@ -137,15 +140,25 @@ export async function recoverWorkspaceBeforeTurn(params: {
       beforeTurn: true,
     });
   } catch (error) {
+    const disconnected = collectNestedErrorCandidates(error).some(
+      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
+    );
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
-      await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      const cancelled =
+        disconnected &&
+        (await params.placements
+          .cancelWorkspaceResultAndReleaseTurn(params.turnClaim, { reason: "node-disconnect" })
+          .then(
+            () => true,
+            () => false,
+          ));
+      if (!cancelled && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+        await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      }
     }
     if (params.signal?.aborted && error === params.signal.reason) {
       throw error;
     }
-    const disconnected = collectNestedErrorCandidates(error).some(
-      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
-    );
     throw disconnected
       ? new WorkerRunnerUnavailableError()
       : new WorkerWorkspaceReconciliationError(
@@ -169,7 +182,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
 }): Promise<WorkspaceConflictReport | undefined> {
   if (params.workspace.kind === "device-folder") {
-    // This is a turn-completion fence only; the device owns all filesystem state.
     await params.placements.prepareWorkspaceResultClaim(params.turnClaim);
     if (!params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       throw new Error("Device folder turn lost its placement owner");
@@ -212,8 +224,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   try {
     const reconcile = async () => {
       if (pendingResult.repositoryDiskAuthority) {
-        // Accepted custody selects settlement, not a later config/workspace read. The
-        // result writer checks the original disk; only queued publication may capture it.
         assertResultCurrent();
         await params.prepareAcceptedWorkspacePublication?.(params.turnClaim).catch(() => undefined);
         await params.placements.acceptWorkspaceResult(params.turnClaim, assertResultCurrent);
@@ -288,44 +298,51 @@ export async function reconcileWorkspaceAfterTurn(params: {
           stagedResultRef: recordedStagedResultRef,
           workspace: params.workspace,
           report: async (report) => {
-            const manager = await withSessionTranscriptHydrationCaller("workspace-result", () =>
-              SessionManager.openAsync(transcriptTarget),
+            const committedConflict =
+              "cleared" in report
+                ? undefined
+                : {
+                    ...report,
+                    summary: formatWorkspaceConflictSummary(
+                      report.paths,
+                      report.stagedResultRef,
+                      report.totalCount,
+                    ),
+                  };
+            const appended = await withSessionTranscriptWriteAssertion(
+              transcriptTarget,
+              assertResultCurrent,
+              () =>
+                appendSessionTranscriptReport(transcriptTarget, {
+                  kind: "custom",
+                  customTypes: [],
+                  selectReport: () =>
+                    committedConflict
+                      ? {
+                          customType: WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
+                          content: committedConflict.summary,
+                          display: true,
+                          details: {
+                            paths: committedConflict.paths,
+                            stagedResultRef: committedConflict.stagedResultRef,
+                            totalCount: committedConflict.totalCount,
+                          },
+                        }
+                      : {
+                          customType: WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
+                          content:
+                            "A later cloud workspace result superseded the previous conflict.",
+                          display: false,
+                        },
+                }),
             );
-            assertResultCurrent();
-            await withSessionTranscriptWriteAssertion(transcriptTarget, assertResultCurrent, () =>
-              withSessionManagerWrite(manager, async () => {
-                // Execution may have ended; the exact pending result still owns settlement.
-                assertResultCurrent();
-                if ("cleared" in report) {
-                  await manager.appendCustomMessageEntryAsync(
-                    WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
-                    "A later cloud workspace result superseded the previous conflict.",
-                    false,
-                  );
-                  return;
-                }
-                const committedConflict = {
-                  ...report,
-                  summary: formatWorkspaceConflictSummary(
-                    report.paths,
-                    report.stagedResultRef,
-                    report.totalCount,
-                  ),
-                };
-                await manager.appendCustomMessageEntryAsync(
-                  WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
-                  committedConflict.summary,
-                  true,
-                  {
-                    paths: committedConflict.paths,
-                    stagedResultRef: committedConflict.stagedResultRef,
-                    totalCount: committedConflict.totalCount,
-                  },
-                );
-                assertResultCurrent();
-                workspaceConflict = committedConflict;
-              }),
-            );
+            if (!appended.ok) {
+              throw new SessionTranscriptWriterClaimReboundError(appended.error);
+            }
+            if (committedConflict) {
+              assertResultCurrent();
+              workspaceConflict = committedConflict;
+            }
           },
         });
         await params.publishAcceptedWorkspace?.(params.turnClaim);
@@ -344,7 +361,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
                   if (!pending) {
                     throw new Error("Cloud worker input refresh lost its pending result");
                   }
-                  // Input acceptance clears its fence; this claim still owns the upcoming turn.
                   await params.placements.abandonWorkspaceResult(pending, assertResultCurrent);
                   return currentPlacement;
                 },
@@ -368,39 +384,21 @@ export async function reconcileWorkspaceAfterTurn(params: {
       params.beforeTurnSignal,
     );
   } catch (error) {
-    // Cancelling input refresh is not a reconciliation failure; its caller keeps the abort reason.
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
       .reportFailure(workspaceError(error))
       .catch(() => undefined);
+    if (params.beforeTurn) {
+      throw error;
+    }
     throw new WorkerWorkspaceReconciliationError(
       `Cloud worker finished, but its workspace result could not be reconciled: ${workspaceError(error)}`,
       { cause: error },
     );
   }
   return workspaceConflict;
-}
-
-function appendWorkspaceConflict(
-  result: EmbeddedAgentRunResult,
-  workspaceConflict: WorkspaceConflictReport,
-): EmbeddedAgentRunResult {
-  const payloads = result.payloads ? [...result.payloads] : [];
-  const textIndex = payloads.findLastIndex((payload) => typeof payload.text === "string");
-  if (textIndex === -1) {
-    payloads.push({ text: workspaceConflict.summary });
-  } else {
-    const payload = payloads[textIndex]!;
-    payloads[textIndex] = {
-      ...payload,
-      text: payload.text
-        ? `${payload.text}\n\n${workspaceConflict.summary}`
-        : workspaceConflict.summary,
-    };
-  }
-  return { ...result, payloads };
 }
 
 export async function executeRemoteExecTurn(params: {
@@ -417,6 +415,11 @@ export async function executeRemoteExecTurn(params: {
   assertRunCurrent?: () => void;
   prepareAcceptedWorkspacePublication?: (claim: WorkerSessionTurnClaim) => Promise<void>;
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
+  /** Places sessions_spawn children on this placement's exact profile. */
+  childPlacement?: Pick<
+    Parameters<typeof placeChildOnParentProfile>[0],
+    "dispatchChild" | "waitForInitialPlacement"
+  >;
 }): Promise<EmbeddedAgentRunResult> {
   const environment = params.environments.get(params.placement.environmentId);
   if (
@@ -499,10 +502,47 @@ export async function executeRemoteExecTurn(params: {
       params.turn.transcriptPrompt ??= originalPrompt;
       params.turn.prompt = `${originalPrompt}\n\n${attachmentNote}`;
     }
+    const childPlacement = params.childPlacement;
+    const inheritedChildPlacement = childPlacement && {
+      parentSessionKey: params.placement.sessionKey,
+      place: async (
+        child: { sessionId: string; sessionKey: string; agentId: string },
+        assertActive: () => void,
+        signal?: AbortSignal,
+      ) => {
+        const assertSource = () => {
+          assertActive();
+          params.assertRunCurrent?.();
+          const current = params.environments.get(environment.environmentId);
+          if (
+            !executionActive ||
+            !params.placements.validateTurnClaim(params.turnClaim) ||
+            current?.state !== "attached" ||
+            current.ownerEpoch !== environment.ownerEpoch
+          ) {
+            throw new Error("Cloud child placement lost its parent turn");
+          }
+        };
+        assertSource();
+        const { placeChildOnParentProfile: placeChild } =
+          await import("./worker-session-tool-executor.js");
+        await placeChild(
+          { ...childPlacement, placements: params.placements, environments: params.environments },
+          { ...child, sourceEnvironment: environment, assertSource, signal },
+        );
+        const record = params.placements.get(child.sessionId);
+        const placement = record && projectWorkerSessionPlacement(record);
+        if (placement?.state !== "active") {
+          throw new Error("Cloud child placement did not become active");
+        }
+        return { ok: true as const, key: child.sessionKey, sessionId: child.sessionId, placement };
+      },
+    };
     const result = await withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => false,
         ...getPluginRuntimeGatewayRequestScope(),
+        ...(inheritedChildPlacement ? { inheritedChildPlacement } : {}),
         assertNodeExecutionCurrent: (request) => {
           params.assertRunCurrent?.();
           const placement = params.placements.get(params.placement.sessionId);
@@ -519,7 +559,7 @@ export async function executeRemoteExecTurn(params: {
             request.workspace.ownerEpoch !== params.placement.activeOwnerEpoch ||
             request.workspace.workspaceDir !== params.placement.remoteWorkspaceDir ||
             placement?.state !== "active" ||
-            placement.executionMode !== "remote-exec" ||
+            placement.executionMode !== params.placement.executionMode ||
             placement.generation !== params.turnClaim.placementGeneration ||
             placement.sessionKey !== params.placement.sessionKey ||
             placement.agentId !== params.placement.agentId ||
@@ -557,7 +597,6 @@ export async function executeRemoteExecTurn(params: {
   } catch (error) {
     execution = { ok: false, error };
   } finally {
-    // Execution admission ends before artifact cleanup; placement still owns teardown.
     executionActive = false;
     params.turn.prompt = originalPrompt;
     params.turn.transcriptPrompt = originalTranscriptPrompt;
@@ -565,7 +604,6 @@ export async function executeRemoteExecTurn(params: {
   try {
     await skillResources?.cleanup();
   } catch (error) {
-    // Security-sensitive cleanup remains a rejecting boundary, not an advisory result.
     const primary = execution.ok ? error : execution.error;
     const diagnostic = execution.ok
       ? undefined
@@ -609,7 +647,6 @@ export async function executeRemoteExecTurn(params: {
       reconciliationError instanceof WorkerWorkspaceReconciliationError &&
       reconciliationError.cause instanceof WorkerTunnelOwnerDisconnectedError
     ) {
-      // Offline nodes keep their exact lease; the next turn reconciles its dirty workspace.
       await params.placements.cancelWorkspaceResultAndReleaseTurn(
         params.turnClaim,
         { reason: "node-disconnect" },
@@ -651,5 +688,14 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  return appendWorkspaceConflict(result, workspaceConflict);
+  const payloads = result.payloads ?? [];
+  const notice = {
+    text: workspaceConflict.summary,
+    ...(payloads.length > 0 ? { isStatusNotice: true } : {}),
+  };
+  return {
+    ...result,
+    payloads: [notice, ...payloads],
+    meta: { ...result.meta, workspaceConflictNotice: workspaceConflict.summary },
+  };
 }

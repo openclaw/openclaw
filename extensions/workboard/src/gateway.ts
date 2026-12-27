@@ -129,8 +129,6 @@ function resolveGatewayWorkboardWorkspaceAccess(params: {
   context: GatewayMethodContext["context"];
   client: GatewayMethodContext["client"];
 }): WorkboardWorkspaceAccess {
-  // In-process plugin dispatch has no remote client and already runs with host
-  // authority. Connected write-scope clients stay within configured workspaces.
   if (!params.client) {
     return { unrestricted: true };
   }
@@ -238,10 +236,6 @@ function sessionsBoardPage(
   };
 }
 
-/**
- * Interactive Sessions-board writes wait in the store's mutation queue. Keep
- * the request lifetime and session fences immediately before the SQLite write.
- */
 function sessionsBoardCaller(
   context: Pick<
     GatewayMethodContext,
@@ -446,30 +440,31 @@ export function registerWorkboardGatewayMethods(params: {
     return redactDispatchResult(result);
   };
 
-  register("workboard.cards.list", READ_SCOPE, async ({ params: input }) => {
-    const { sessionKey, after } = cardsListFilterSchema.parse(input);
-    const result = await store.listCards(input.boardId, sessionKey, after);
-    const since = input.sinceRevision;
+  async function presentCardList(
+    result: Pick<Awaited<ReturnType<WorkboardStore["listCards"]>>, "boards" | "revision">,
+  ) {
     const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
-    // Session grants can change independently of the card-store revision, so the
-    // revision also includes a hash of the caller's readable board references.
     const references = boards.some((board) => sessionReferenceKeys(board).length)
       ? createHash("sha256")
           .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
           .digest("base64url")
       : undefined;
-    const revision = references ? { ...result.revision, references } : result.revision;
-    return after === undefined &&
-      isRecord(since) &&
-      since.epoch === revision.epoch &&
-      since.revision === revision.revision &&
-      since.boardId === revision.boardId &&
-      since.sessionKey === revision.sessionKey &&
-      since.references === references
-      ? { unchanged: true, revision }
-      : boards === result.boards
-        ? result
-        : { ...result, boards, revision };
+    return { boards, revision: references ? { ...result.revision, references } : result.revision };
+  }
+
+  register("workboard.cards.list", READ_SCOPE, async ({ params: input }) => {
+    const { sessionKey, after } = cardsListFilterSchema.parse(input);
+    const since =
+      after === undefined && isRecord(input.sinceRevision) ? input.sinceRevision : undefined;
+    const current = since && (await store.currentCardList(input.boardId, sessionKey, since));
+    const presented = current && (await presentCardList(current));
+    if (presented && since.references === presented.revision.references) {
+      return { unchanged: true, revision: presented.revision };
+    }
+    const result = await store.listCards(input.boardId, sessionKey, after);
+    const { boards, revision } =
+      presented && current.boards === result.boards ? presented : await presentCardList(result);
+    return boards === result.boards ? result : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {

@@ -13,11 +13,6 @@ const libraryArguments = `Actions: ${libraryActions}. List takes only action; re
 const UNGRANTED_REFUSAL =
   "skill_library needs a skill-authoring grant, and this turn has none: only a message from a signed-in person in Control UI carries one. Ask again from the open Control UI.";
 
-/**
- * A session lists skill_library on every turn. A turn whose run owner granted no library
- * capability refuses the call; the capability below refuses too, so the listing never
- * widens access. Its shape matches the expired grant in stable-skill-authoring.ts.
- */
 export function createUngrantedSkillLibraryTool(): AnyAgentTool {
   return gateAgentToolExecution(
     createSkillLibraryTool({
@@ -34,7 +29,6 @@ export function createUngrantedSkillLibraryTool(): AnyAgentTool {
   );
 }
 
-/** Personal-library authoring with the run owner's granted library capability. */
 export function createSkillLibraryTool(capability: SkillLibraryAuthoringCapability): AnyAgentTool {
   const schema = SkillLibraryWorkshopSchema;
   return {
@@ -91,7 +85,6 @@ export function createSkillLibraryTool(capability: SkillLibraryAuthoringCapabili
         });
       }
       if ("content" in result) {
-        // Whole guidance or visible omission: supporting bytes never spill into model context.
         const artifactPath = raw.artifact_path ?? "SKILL.md";
         validateSkillLibraryPath(artifactPath);
         const artifact =

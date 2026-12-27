@@ -1,47 +1,82 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  createQueuedWizardPrompter,
+  runSetupWizardFinalize,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import { expect } from "vitest";
+import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
+import { whatsappSetupWizard } from "./setup-surface.js";
 
 type WhatsAppSetupConfig = Pick<OpenClawConfig, "channels">;
 
 type WizardPromptHarness = Record<"text" | "select" | "note", (...args: unknown[]) => unknown>;
 
-type QueuedWizardPrompterFactory<T extends WizardPromptHarness> = (params: {
-  confirmValues?: boolean[];
-  selectValues?: string[];
-  textValues?: string[];
-}) => T;
-
 const WHATSAPP_OWNER_NUMBER_INPUT = "+1 (555) 555-0123";
 const WHATSAPP_OWNER_NUMBER_E164 = "+15555550123";
 const WHATSAPP_OWNER_NUMBER = "15555550123";
+
+export async function runFinalizeWithHarness(params: {
+  harness: ReturnType<typeof createQueuedWizardPrompter>;
+  cfg?: OpenClawConfig;
+  runtime?: RuntimeEnv;
+  forceAllowFrom?: boolean;
+  accountId?: string;
+  options?: Parameters<NonNullable<typeof whatsappSetupWizard.finalize>>[0]["options"];
+}) {
+  const result = await runSetupWizardFinalize({
+    finalize: whatsappSetupWizard.finalize,
+    cfg: params.cfg ?? {},
+    accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
+    runtime: params.runtime ?? createRuntimeSpies(),
+    prompter: params.harness.prompter,
+    options: params.options,
+    forceAllowFrom: params.forceAllowFrom ?? false,
+  });
+  if (!result?.cfg) {
+    throw new Error("Expected WhatsApp finalize result with cfg");
+  }
+  return { cfg: result.cfg };
+}
+
+export function createSeparatePhoneHarness(selectValues: string[]) {
+  return createQueuedWizardPrompter({ confirmValues: [false], selectValues });
+}
+
+export function whatsappConfig(
+  whatsapp: NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]>,
+): OpenClawConfig {
+  return { channels: { whatsapp } };
+}
+
+export function workConfig(
+  extra: { defaultAccount?: string; accounts?: Record<string, { authDir: string }> } = {},
+) {
+  return { channels: { whatsapp: { accounts: { work: { authDir: "/tmp/work" } }, ...extra } } };
+}
 
 export function createWhatsAppRootAllowFromConfig(): WhatsAppSetupConfig {
   return { channels: { whatsapp: { allowFrom: [WHATSAPP_OWNER_NUMBER_E164] } } };
 }
 
-export function createWhatsAppOwnerAllowlistHarness<T extends WizardPromptHarness>(
-  createPrompter: QueuedWizardPrompterFactory<T>,
-): T {
-  return createPrompter({
+export function createWhatsAppOwnerAllowlistHarness() {
+  return createQueuedWizardPrompter({
     confirmValues: [false],
     textValues: [WHATSAPP_OWNER_NUMBER_INPUT],
   });
 }
 
-export function createWhatsAppPersonalPhoneHarness<T extends WizardPromptHarness>(
-  createPrompter: QueuedWizardPrompterFactory<T>,
-): T {
-  return createPrompter({
+export function createWhatsAppPersonalPhoneHarness() {
+  return createQueuedWizardPrompter({
     confirmValues: [false],
     selectValues: ["personal"],
     textValues: ["+1 (555) 111-2222"],
   });
 }
 
-export function createWhatsAppLinkingHarness<T extends WizardPromptHarness>(
-  createPrompter: QueuedWizardPrompterFactory<T>,
-): T {
-  return createPrompter({
+export function createWhatsAppLinkingHarness() {
+  return createQueuedWizardPrompter({
     confirmValues: [true],
     selectValues: ["separate", "disabled"],
   });
@@ -67,7 +102,7 @@ export function createWhatsAppAllowlistModeInput(): {
   textValues: string[];
 } {
   return {
-    selectValues: ["separate", "allowlist", "list"],
+    selectValues: ["separate", "allowlist"],
     textValues: [`${WHATSAPP_OWNER_NUMBER_INPUT}, ${WHATSAPP_OWNER_NUMBER}, *`],
   };
 }

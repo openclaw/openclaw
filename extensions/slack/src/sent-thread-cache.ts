@@ -4,11 +4,6 @@ import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state
 import { writeLruMapEntry } from "./monitor/lru-map-cache.js";
 import { getOptionalSlackRuntime } from "./runtime.js";
 
-/**
- * Cache of Slack threads the bot has participated in.
- * Used to auto-respond in threads without requiring @mention after the first reply.
- */
-
 const MAX_ENTRIES = 5000;
 const PERSISTENT_MAX_ENTRIES = 1000;
 const MAX_FAILURE_NOTICES = 1000;
@@ -19,15 +14,10 @@ type SlackThreadParticipationRecord = {
   repliedAt: number;
 };
 
-/**
- * Keep Slack thread participation shared across bundled chunks so thread
- * auto-reply gating does not diverge between prepare/dispatch call paths.
- */
 const SLACK_THREAD_PARTICIPATION_KEY = Symbol.for("openclaw.slackThreadParticipation");
 const SLACK_THREAD_FAILURE_NOTICES_KEY = Symbol.for("openclaw.slackThreadFailureNotices");
 const threadParticipation = createPersistentDedupeCache<SlackThreadParticipationRecord>({
   globalKey: SLACK_THREAD_PARTICIPATION_KEY,
-  // Participation remains valid until bounded oldest-entry eviction removes it.
   ttlMs: 0,
   maxSize: MAX_ENTRIES,
   persistent: {
@@ -62,7 +52,6 @@ export function recordSlackThreadParticipation(
     return;
   }
   void threadParticipation.register(makeKey(accountId, channelId, threadTs, opts?.teamId), {
-    // Stored for future per-agent thread routing; current reads only need presence.
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
     repliedAt: Date.now(),
   });
@@ -107,7 +96,6 @@ function makeFailureNoticeKey(params: Omit<SlackFailureNotice, "failureText">): 
   return makeKey(params.accountId, params.channelId, scope, params.teamId);
 }
 
-/** Returns whether this failure was already delivered in the thread or channel. */
 export function hasSlackThreadFailureNotice(params: SlackFailureNotice): boolean {
   const { accountId, channelId, failureText } = params;
   const fingerprint = failureText.trim().replace(/\s+/gu, " ");
@@ -117,7 +105,6 @@ export function hasSlackThreadFailureNotice(params: SlackFailureNotice): boolean
   return threadFailureNotices.get(makeFailureNoticeKey(params)) === fingerprint;
 }
 
-/** Records a failure after it was delivered in the thread or channel. */
 export function recordSlackThreadFailureNotice(params: SlackFailureNotice): boolean {
   const { accountId, channelId, failureText } = params;
   const fingerprint = failureText.trim().replace(/\s+/gu, " ");
@@ -132,7 +119,6 @@ export function recordSlackThreadFailureNotice(params: SlackFailureNotice): bool
   return true;
 }
 
-/** Clears a thread or channel outage notice after a healthy model turn completes. */
 export function clearSlackThreadFailureNotice(params: {
   accountId: string;
   channelId: string;

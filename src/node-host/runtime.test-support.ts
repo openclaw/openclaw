@@ -74,7 +74,6 @@ vi.mock("./plugin-node-host.js", () => ({
 // mock-isolation: runtime lifecycle tests have no host skills to discover.
 vi.mock("./skills.js", () => ({ scanNodeHostedSkills: vi.fn(() => []) }));
 
-// Retain local bindings after mock registration for Vitest's export transform.
 const { prepareNodeHostRuntime } = await import("./runtime.js");
 export { mocks };
 
