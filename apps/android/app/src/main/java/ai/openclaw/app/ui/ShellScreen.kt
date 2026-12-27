@@ -484,7 +484,6 @@ private fun OverviewScreen(
   val metricCards =
     overviewMetricCardSpecs(
       isConnected = isConnected,
-      hasAttention = attentionRows.isNotEmpty(),
       nodesDevicesSummary = nodesDevicesSummary,
       pendingApprovals = pendingApprovalsCount,
       sessionCount = overviewSessionCount,
@@ -901,7 +900,6 @@ internal data class OverviewMetricCardSpec(
 
 internal fun overviewMetricCardSpecs(
   isConnected: Boolean,
-  hasAttention: Boolean,
   nodesDevicesSummary: GatewayNodesDevicesSummary,
   pendingApprovals: Int,
   sessionCount: Int,
@@ -912,14 +910,9 @@ internal fun overviewMetricCardSpecs(
     OverviewMetricCardSpec(
       title = nativeString("Gateway"),
       value = if (isConnected) nativeString("Online") else nativeString("Offline"),
-      subtitle =
-        when {
-          !isConnected -> nativeString("Reconnect to continue")
-          hasAttention -> nativeString("Review highlighted items")
-          else -> nativeString("No highlighted items")
-        },
+      subtitle = if (isConnected) nativeString("Connected") else nativeString("Reconnect to continue"),
       icon = Icons.Default.Favorite,
-      status = overviewHeaderState(isConnected, hasAttention).status,
+      status = if (isConnected) ClawStatus.Success else ClawStatus.Neutral,
       tab = Tab.Settings,
       settingsRoute = SettingsRoute.Gateway,
     ),

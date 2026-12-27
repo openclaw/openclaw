@@ -337,11 +337,10 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun overviewMetricCardsUseRealGatewayNodeApprovalAndSessionCounts() {
+  fun overviewMetricCardsKeepGatewayCalmWhenOtherAreasNeedAttention() {
     val cards =
       overviewMetricCardSpecs(
         isConnected = true,
-        hasAttention = true,
         nodesDevicesSummary =
           GatewayNodesDevicesSummary(
             nodes =
@@ -368,7 +367,8 @@ class ShellScreenLogicTest {
 
     assertEquals(listOf("Gateway", "Nodes", "Approvals", "Threads", "Files"), cards.map { it.title })
     assertEquals("Online", cards.single { it.title == "Gateway" }.value)
-    assertEquals("Review highlighted items", cards.single { it.title == "Gateway" }.subtitle)
+    assertEquals("Connected", cards.single { it.title == "Gateway" }.subtitle)
+    assertEquals(ClawStatus.Success, cards.single { it.title == "Gateway" }.status)
     assertNull(cards.single { it.title == "Nodes" }.value)
     assertEquals("Review node access", cards.single { it.title == "Nodes" }.subtitle)
     assertEquals(ClawStatus.Warning, cards.single { it.title == "Nodes" }.status)
@@ -549,7 +549,6 @@ class ShellScreenLogicTest {
       val cards =
         overviewMetricCardSpecs(
           isConnected = true,
-          hasAttention = false,
           nodesDevicesSummary =
             GatewayNodesDevicesSummary(
               nodes =
@@ -582,29 +581,22 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun overviewGatewayCardDoesNotClaimHealthWhenProviderAvailabilityIsUnknown() {
-    val attentionRows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        readyProviderCount = 0,
-        unknownProviderCount = 1,
-      )
-    val cards =
-      overviewMetricCardSpecs(
-        isConnected = true,
-        hasAttention = attentionRows.isNotEmpty(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        pendingApprovals = 0,
-        sessionCount = 0,
-      )
+  fun overviewGatewayCardReflectsGatewayConnectionOnly() {
+    for ((isConnected, expectedSubtitle, expectedStatus) in listOf(
+      Triple(true, "Connected", ClawStatus.Success),
+      Triple(false, "Reconnect to continue", ClawStatus.Neutral),
+    )) {
+      val gateway =
+        overviewMetricCardSpecs(
+          isConnected = isConnected,
+          nodesDevicesSummary = emptyNodesDevices(),
+          pendingApprovals = 0,
+          sessionCount = 0,
+        ).single { it.title == "Gateway" }
 
-    val gateway = cards.single { it.title == "Gateway" }
-    assertEquals("Online", gateway.value)
-    assertEquals("No highlighted items", gateway.subtitle)
-    assertEquals(ClawStatus.Success, gateway.status)
+      assertEquals(expectedSubtitle, gateway.subtitle)
+      assertEquals(expectedStatus, gateway.status)
+    }
   }
 
   @Test
