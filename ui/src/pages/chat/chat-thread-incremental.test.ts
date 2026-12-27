@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import * as chatThreadBuild from "./chat-thread-build.ts";
@@ -16,6 +17,7 @@ import {
   resetChatThreadState,
 } from "./chat-thread.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
+import { publishedToolMessage } from "./tool-stream.test-helpers.ts";
 
 function deepFreeze(value: unknown): void {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -231,6 +233,111 @@ it.each([
 });
 
 describe("incremental history build equivalence", () => {
+  it.each([20, 400])("does not revisit %i settled messages when a live tool finishes", (count) => {
+    const visited = new Set<number>();
+    const settled = Array.from({ length: count }, (_, index) => {
+      const role = index % 2 === 0 ? "user" : "assistant";
+      return {
+        ...message(`saved-${index}`, role, index + 1, `Message ${index}`),
+        get role() {
+          visited.add(index);
+          return role;
+        },
+      };
+    });
+    const runId = `active-${count}`;
+    const tool = { runId, toolCallId: "check", startedAt: 503, receivedAt: 503 };
+    const props = createProps({
+      paneId: runId,
+      sessionKey: runId,
+      runId,
+      runActive: true,
+      runWorking: true,
+      messages: [...settled, message("prompt", "user", 501, "Check this", { runId })],
+      toolMessages: [publishedToolMessage(tool)],
+      streamStartedAt: 502,
+      stream: "Checking",
+    });
+    const initial = buildCachedChatItems(props);
+    const growing = { ...props, stream: "Checking again" };
+    visited.clear();
+    expect(buildCachedChatItems(growing)).toBe(initial);
+    expect(visited.size).toBe(0);
+    const result = publishedToolMessage({
+      ...tool,
+      output: "done",
+      details: { status: "completed" },
+      resultReceived: true,
+      resultTimestamp: 504,
+    });
+    const finished = { ...growing, toolMessages: [result] };
+    const updated = buildCachedChatItems(finished);
+    expect(visited.size).toBe(0);
+    expect(updated[0]).toBe(initial[0]);
+    expect(updated).toEqual(buildChatItems(finished));
+    const next = { ...finished, stream: "Check complete" };
+    expect(buildCachedChatItems(next)).toBe(updated);
+    expect(updated).toEqual(buildChatItems(next));
+  });
+
+  it("pairs a result with its saved call and preserves equal replies across turns", () => {
+    const runId = "second";
+    const text = "All done";
+    const call = { runId, toolCallId: "read-1", name: "read", startedAt: 5, receivedAt: 5 };
+    const props = createProps({
+      runId,
+      runActive: true,
+      stream: text,
+      streamStartedAt: 6,
+      messages: [
+        message("first-prompt", "user", 1, "First", { runId: "first" }),
+        message("first-answer", "assistant", 2, text, { runId: "first" }),
+        message("second-prompt", "user", 3, "Second", { runId }),
+        message(
+          "saved-call",
+          "assistant",
+          4,
+          [{ type: "toolCall", id: call.toolCallId, name: call.name, arguments: {} }],
+          { runId },
+        ),
+      ],
+      toolMessages: [publishedToolMessage(call)],
+    });
+    const first = buildCachedChatItems(props);
+    const result = publishedToolMessage({
+      ...call,
+      output: "Done",
+      resultTimestamp: 7,
+      resultReceived: true,
+    });
+    const updated = { ...props, toolMessages: [result] };
+    const warm = buildCachedChatItems(updated);
+    expect(warm[1]).toBe(first[1]);
+    expect(warm).toEqual(buildChatItems(updated));
+    const cards = warm.flatMap((item) =>
+      item.kind === "group"
+        ? item.messages.flatMap((entry) => extractToolCardsCached(entry.message))
+        : [],
+    );
+    expect(cards).toMatchObject([{ callId: call.toolCallId, outputText: "Done" }]);
+    const final = {
+      ...updated,
+      stream: null,
+      runActive: false,
+      messages: [...props.messages, message("second-answer", "assistant", 8, text, { runId })],
+    };
+    const saved = buildCachedChatItems(final);
+    expect(saved).toEqual(buildChatItems(final));
+    expect(saved.some((item) => item.kind === "stream")).toBe(false);
+    expect(
+      saved.flatMap((item) =>
+        item.kind === "group"
+          ? item.messages.filter((entry) => extractTextCached(entry.message) === text)
+          : [],
+      ),
+    ).toHaveLength(2);
+  });
+
   it("places saved messages once across tool updates but recomposes a replacement", () => {
     const display = vi.spyOn(threadFacts, "displayChatHistory");
     const props = createProps({ messages: [message("saved", "user", 1, "Prompt")] });
