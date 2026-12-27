@@ -166,6 +166,25 @@ describe("ModelProvidersPage agent scope", () => {
     },
   );
 
+  it("opens the shared card without replacing a catalog-only regional filter", async () => {
+    const { context, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) =>
+      method === "models.list"
+        ? { models: [{ provider: "minimax-cn", id: "cedar", name: "Cedar", available: true }] }
+        : original(method),
+    );
+    const page = appendPage(context);
+    page.routeData = { ...createEmptyModelProvidersRouteData(context), provider: "minimax-cn" };
+    await waitForProviders(page);
+    await waitForSolid(() => {
+      const search = page.querySelector<HTMLInputElement>(".model-providers__search input");
+      expect(search?.value).toBe("minimax-cn");
+      const row = page.querySelector('[data-provider-id="minimax"] .provider-row__summary');
+      expect(row?.getAttribute("aria-expanded")).toBe("true");
+    });
+  });
+
   it("opens a requested connection after an empty preload stops pending", async () => {
     const { context } = createHarness("main");
     const page = createPage(context);
@@ -207,8 +226,51 @@ describe("ModelProvidersPage agent scope", () => {
     await loading;
   });
 
-  it("places saved providers before the catalog when config arrives after auth", async () => {
-    const { context, config } = createPendingConfigHarness();
+  it("keeps provider search usable while saved settings load after auth", async () => {
+    const { context, config, request } = createPendingConfigHarness();
+    const page = appendPage(context);
+    const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]");
+    const connect = () =>
+      page.querySelector<HTMLButtonElement>('[data-models-catalog-provider="anthropic"] button');
+    await waitForSolid(() => expect(search()).not.toBeNull());
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
+    const input = search()!;
+    input.focus();
+    input.value = "anth";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForSolid(() => expect(connect()?.disabled).toBe(true));
+    connect()!.click();
+    expect(requestCount(request, "config.patch")).toBe(0);
+    expect(requestCount(request, "models.authSetApiKey")).toBe(0);
+
+    config.resolve({
+      config: {
+        agents: { defaults: { model: "lmstudio/cedar" } },
+        models: { providers: { lmstudio: { baseUrl: "https://example.test/v1" } } },
+      },
+      hash: "saved",
+      valid: true,
+    });
+    await waitForProviders(page);
+    await waitForSolid(() => expect(connect()?.disabled).toBe(false));
+    expect(search()).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("anth");
+    for (const selector of ['[data-provider-id="lmstudio"]', "#settings-model-behavior"]) {
+      const section = page.querySelector(selector);
+      expect(section).not.toBeNull();
+      expect(
+        input.compareDocumentPosition(section!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
+  it("places saved providers before an empty catalog when config arrives after auth", async () => {
+    const { context, config, request } = createPendingConfigHarness();
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) =>
+      method === "models.authStatus" ? createAuthStatus([]) : original(method),
+    );
     const page = appendPage(context);
     await waitForSolid(() => expect(page.view.props.authStatus).not.toBeNull());
     expect(page.querySelector(".model-providers__loading")).not.toBeNull();

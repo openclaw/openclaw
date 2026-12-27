@@ -18,6 +18,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatTimeMs } from "../../lib/format.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import {
   ModelProviderIcon,
@@ -28,6 +29,7 @@ import type { JSX } from "../../types/solid-elements.js";
 import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
+import type { ModelProviderCard } from "./data.ts";
 import { DefaultModels } from "./default-models-view.tsx";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import {
@@ -176,6 +178,14 @@ function renderProviderNoticeRow(text: string, detail?: string) {
   );
 }
 
+function providerIdentities(card: ModelProviderCard) {
+  return [
+    ...card.credentialProviderIds,
+    ...Object.values(card.profileProviderIds),
+    ...(card.catalogProviderIds ?? []),
+  ];
+}
+
 export function ModelProviders(props: ModelProvidersViewProps) {
   const [manageRequest, setManageRequest] = createSignal<{ id: string; provider: string }>();
   const connected = createMemo(() => {
@@ -184,11 +194,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       if (!isProviderUsable(card)) {
         continue;
       }
-      for (const id of new Set([
-        ...card.credentialProviderIds,
-        ...Object.values(card.profileProviderIds),
-        ...(card.catalogProviderIds ?? []),
-      ])) {
+      for (const id of new Set(providerIdentities(card))) {
         if (!providerSignInRejected(card, id)) {
           ids.set(normalizeProviderId(id), card.id);
         }
@@ -196,11 +202,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
+  const cardQuery = createMemo(() => canonicalModelAuthProviderId(props.providerQuery ?? ""));
+  const accessQuery = createMemo(() => {
+    const provider = props.providerQuery;
+    return props.renderCatalog && provider && connected().has(provider) ? provider : cardQuery();
+  });
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.
-  const placement = createMemo<"pending" | "new" | "listed" | "connected" | undefined>(
+  const placement = createMemo<"pending" | "search" | "new" | "listed" | "connected" | undefined>(
     (previous) => {
-      if (props.providerDetailsReady === false || props.loading) {
+      if (previous === "search" || props.providerDetailsReady === false || props.loading) {
         return previous;
       }
       if (props.renderCatalog && props.localDiscoveryAvailable && previous === "new") {
@@ -217,18 +228,23 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         ) {
           return "listed";
         }
-        if (
-          props.cards.length === 0 &&
-          (props.initialConfigPending ||
-            (props.localDiscoveryAvailable && props.agentModelRef && props.initialCatalogPending))
-        ) {
-          return previous ?? "pending";
+        if (props.cards.length === 0) {
+          if (props.initialConfigPending && props.catalogProviders.length > 0) {
+            return "search";
+          }
+          if (
+            props.initialConfigPending ||
+            (props.localDiscoveryAvailable && props.agentModelRef && props.initialCatalogPending)
+          ) {
+            return previous ?? "pending";
+          }
         }
       }
       return "new";
     },
   );
-  const needsProvider = () => placement() === "new" || placement() === "listed";
+  const catalogFirst = () => placement() === "new" || placement() === "search";
+  const needsProvider = () => catalogFirst() || placement() === "listed";
   const available = (model: { available?: boolean }) => model.available !== false;
   const savedDefaults = () => {
     const saved = props.defaultModels;
@@ -249,7 +265,8 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsFirst = () => placement() === "connected" || savedDefaults();
+  const defaultsFirst = () =>
+    placement() !== "search" && (placement() === "connected" || savedDefaults());
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -283,7 +300,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           props.firstRunUnresolved === true
         }
         loading={props.loading}
-        providerQuery={props.providerQuery}
+        providerQuery={cardQuery()}
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
           const provider = normalizeProviderId(providerId);
@@ -329,11 +346,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         }
       >
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
-          <ProviderAccess {...props} manageRequest={manageRequest()} />
+          <ProviderAccess
+            {...props}
+            providerQuery={cardQuery()}
+            filter={accessQuery()}
+            manageRequest={manageRequest()}
+          />
         </div>
       </Show>
       {props.renderCatalog ? undefined : props.installedAgents}
-      {props.renderCatalog && (placement() === "new" || placement() === "pending")
+      {props.renderCatalog && (catalogFirst() || placement() === "pending")
         ? undefined
         : props.modelPull}
       <Show when={hasDefaults() && !defaultsFirst()}>{defaults()}</Show>
@@ -352,10 +374,10 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         <Show when={hasDefaults() && defaultsFirst()}>{defaults()}</Show>
         <Show when={placement() !== undefined} fallback={loading()}>
           {props.renderCatalog ? props.installedAgents : undefined}
-          {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
+          {props.renderCatalog && catalogFirst() ? props.modelPull : undefined}
           <For
             each={
-              placement() === "new"
+              catalogFirst()
                 ? [catalog, providerDetails]
                 : [providerDetails, placement() === "pending" ? loading : catalog]
             }
@@ -375,10 +397,13 @@ export function ModelProviders(props: ModelProvidersViewProps) {
 }
 
 function ProviderAccess(
-  props: ModelProvidersViewProps & { manageRequest?: { id: string; provider: string } },
+  props: ModelProvidersViewProps & {
+    filter: string;
+    manageRequest?: { id: string; provider: string };
+  },
 ) {
   const targetId = createSettingsTargetId();
-  const routeQuery = createMemo(() => props.providerQuery ?? "");
+  const routeQuery = createMemo(() => props.filter);
   const request = createMemo(() => props.manageRequest);
   const [search, setSearch] = createSignal(() => {
     request();
@@ -387,7 +412,7 @@ function ProviderAccess(
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
   const matchingCards = createMemo(() =>
     props.cards.filter((card) =>
-      [card.id, card.displayName, ...card.credentialProviderIds].some((value) =>
+      [card.id, card.displayName, ...providerIdentities(card)].some((value) =>
         value.toLocaleLowerCase().normalize("NFC").includes(query()),
       ),
     ),

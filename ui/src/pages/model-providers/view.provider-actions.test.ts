@@ -287,7 +287,7 @@ it("opens the matching saved member of a grouped provider from search", async ()
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });
 
-it.each(["ok", "expired"] as const)(
+it.each(["ok", "expired", "catalog-only"] as const)(
   "keeps a usable regional model manageable with a rejected sibling and %s status",
   async (status) => {
     await i18n.setLocale("en");
@@ -310,8 +310,11 @@ it.each(["ok", "expired"] as const)(
               {
                 provider: "minimax-cn",
                 displayName: "MiniMax CN",
-                status,
-                profiles: [{ profileId: "minimax-cn:regional", type: "oauth", status }],
+                status: status === "catalog-only" ? "missing" : status,
+                profiles:
+                  status === "catalog-only"
+                    ? []
+                    : [{ profileId: "minimax-cn:regional", type: "oauth", status }],
               },
             ],
           },
@@ -323,6 +326,7 @@ it.each(["ok", "expired"] as const)(
           authProviders: [id],
           apiKeyProviders: [id],
         })),
+        providerQuery: status === "catalog-only" ? "minimax-cn" : undefined,
         onManageProvider,
         renderCatalog: (catalog) =>
           createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
@@ -340,11 +344,16 @@ it.each(["ok", "expired"] as const)(
     const regional = container.querySelector(
       '[data-provider-id="minimax"] [data-profile-id="minimax-cn:regional"]',
     );
-    expect(regional).not.toBeNull();
-    expect(document.activeElement).toBe(regional);
     const summary = container.querySelector<HTMLButtonElement>(
       '[data-provider-id="minimax"] .provider-row__summary',
     )!;
+    if (status === "catalog-only") {
+      expect(regional).toBeNull();
+      expect(summary?.getAttribute("aria-expanded")).toBe("true");
+      return;
+    }
+    expect(regional).not.toBeNull();
+    expect(document.activeElement).toBe(regional);
     summary.focus();
     summary.click();
     flush();

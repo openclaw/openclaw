@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -8,7 +9,6 @@ import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
   projectGateway,
@@ -266,7 +266,7 @@ export function createModelProviders(
     if (routeChanged && data) {
       pendingConnection = pendingModelConnection(data, previous, pendingConnection);
       if (data.provider !== previous?.provider) {
-        setProviderQuery(canonicalModelAuthProviderId(data.provider ?? ""));
+        setProviderQuery(normalizeProviderId(data.provider ?? ""));
       }
       core.invalidate();
       routeDataObserved = true;
