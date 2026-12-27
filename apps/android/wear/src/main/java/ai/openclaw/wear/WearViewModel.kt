@@ -512,6 +512,7 @@ internal class WearViewModel(
   private var loadJob: Job? = null
   private var sessionSearchJob: Job? = null
   private var phoneRouteGeneration = 0L
+  private var routeLossReloadAvailable = true
   private var agentPulsePollJob: Job? = null
   private var agentPulseVisible = false
   private var agentPulseRequestGeneration = 0L
@@ -529,7 +530,7 @@ internal class WearViewModel(
       app.proxyClient.events.collect(::handleEvent)
     }
     viewModelScope.launch {
-      app.proxyClient.preferredPhoneChanges.collect(::reloadForPreferredPhone)
+      app.proxyClient.preferredPhoneChanges.collect(::handlePreferredPhoneChange)
     }
     viewModelScope.launch {
       realtimeTalkClient.channelFailure.collect { failure ->
@@ -571,7 +572,13 @@ internal class WearViewModel(
   }
 
   fun refresh() {
+    routeLossReloadAvailable = true
     loadSessions()
+  }
+
+  fun refreshAfterReturning() {
+    val current = mutableState.value
+    if (!current.loading && current.failure == WearConversationFailure.PHONE_UNAVAILABLE) refresh()
   }
 
   fun refreshFromControls() {
@@ -1815,6 +1822,16 @@ internal class WearViewModel(
     } else {
       loadSessions(event.sourceNodeId)
     }
+  }
+
+  private fun handlePreferredPhoneChange(nodeId: String?) {
+    if (nodeId == null) {
+      if (!routeLossReloadAvailable) return
+      routeLossReloadAvailable = false
+    } else {
+      routeLossReloadAvailable = true
+    }
+    reloadForPreferredPhone(nodeId)
   }
 
   private fun reloadForPreferredPhone(nodeId: String?) {
