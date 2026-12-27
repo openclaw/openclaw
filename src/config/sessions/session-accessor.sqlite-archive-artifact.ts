@@ -222,6 +222,16 @@ export function hashSessionArchiveBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+// link(2) can be denied outright by the filesystem - Android's app sandbox,
+// several FUSE and network mounts - unlike EEXIST, which means a concurrent
+// publisher won the name. These refusals mean a hardlink publish can never
+// succeed on that filesystem.
+const HARDLINK_DENIED_ERRNOS = ["EACCES", "EPERM", "EXDEV", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"] as const;
+
+function isHardlinkDenied(error: unknown): boolean {
+  return HARDLINK_DENIED_ERRNOS.some((code) => hasErrnoCode(error, code));
+}
+
 export function publishEncodedSessionTranscriptArchive(params: {
   archiveDirectory: string;
   archiveName: string;
@@ -250,7 +260,15 @@ export function publishEncodedSessionTranscriptArchive(params: {
   try {
     fs.linkSync(tempPath, archivePath);
   } catch (error) {
-    if (!hasErrnoCode(error, "EEXIST")) {
+    if (hasErrnoCode(error, "EEXIST")) {
+      // A concurrent publisher won the name; keep their archive.
+    } else if (isHardlinkDenied(error) && !fs.existsSync(archivePath)) {
+      // The filesystem refuses link(2) outright, so publishing by hardlink
+      // can never succeed. The exclusive temporary file is a sibling of the
+      // target, which does not exist, so a rename is an equally atomic
+      // no-clobber publish; the post-publish hash check still verifies it.
+      fs.renameSync(tempPath, archivePath);
+    } else {
       throw error;
     }
   } finally {

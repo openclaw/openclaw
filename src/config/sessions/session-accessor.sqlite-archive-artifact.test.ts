@@ -134,6 +134,21 @@ describe("encoded transcript archive publication", () => {
     },
   );
 
+  it("publishes by same-directory rename when the filesystem denies hardlinks", () => {
+    // Android's app sandbox and several FUSE/network mounts refuse link(2)
+    // outright, so a hardlink publish can never succeed there. The exclusive
+    // temporary file is a sibling of the target, so a rename is an equally
+    // atomic no-clobber publish.
+    const input = archiveInput();
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("hardlinks are denied on this filesystem"), { code: "EACCES" });
+    });
+
+    const archivePath = publishEncodedSessionTranscriptArchive(input);
+    expect(fs.readFileSync(archivePath)).toEqual(input.bytes);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+  });
+
   it("preserves a colliding temporary file that it did not create", () => {
     const input = archiveInput();
     const originalOpen = fs.openSync;
