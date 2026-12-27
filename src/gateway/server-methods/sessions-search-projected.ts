@@ -100,8 +100,9 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
+  let remainingReads = 2;
   return projection.withSelectionPreparation(async (deviceFilter) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    while (remainingReads > 0) {
       params.onPhase?.("prepareSelection");
       do {
         await projection.prepareSelection(selection);
@@ -114,6 +115,7 @@ export async function searchProjectedSessionTranscripts(params: {
       );
       params.onPhase?.("select");
       const selected = select(deviceFilter);
+      remainingReads--;
       params.onPhase?.("transcripts");
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({

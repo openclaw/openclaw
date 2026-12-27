@@ -1138,6 +1138,7 @@ test.each([
   ["revoke", false],
   ["archive and revoke", false],
   ["archive and move", false],
+  ["placement refresh", false],
   ["archive hit", false],
 ] as const)(
   "scoped search handles a concurrent %s on every transcript read",
@@ -1147,6 +1148,7 @@ test.each([
       const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const visible = await seed("main", "visible", owner, "needle");
+      const move = change === "archive and move" || change === "placement refresh";
       const text = change === "archive hit" ? "needle" : undefined;
       const others = [
         await seed("main", "first", "foreign", text),
@@ -1167,23 +1169,30 @@ test.each([
         } else {
           await upsertSessionEntryCore(target, {
             ...(change === "update" && { label: "renamed" }),
-            ...(change === "archive and move" && { execNode: "other-device" }),
+            ...(move && { execNode: "other-device" }),
             ...(change !== "update" && change !== "revoke" && { archivedAt: Date.now() }),
             ...((change === "revoke" || change === "archive and revoke") && {
               visibility: "draft",
             }),
           });
         }
+        if (change === "placement refresh") {
+          sessionChanges.emit({ all: true, scope: "worker-placements" });
+        }
         return page;
       });
-      const result = await search(requestContext(cfg), identifiedClient(owner), {
+      const context = requestContext(cfg);
+      if (change === "placement refresh") {
+        context.workerSessionPlacementService = { getMany: () => new Map() };
+      }
+      const result = await search(context, identifiedClient(owner), {
         query: "needle",
         limit: 10,
         scope: {
           agentId: "main",
           excludeDock: true,
           configuredAgentsOnly: true,
-          ...(change === "archive and move" && { environmentId: "gateway" }),
+          ...(move && { environmentId: "gateway" }),
         },
       });
       if (!succeeds) {
