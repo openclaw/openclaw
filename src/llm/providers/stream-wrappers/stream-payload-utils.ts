@@ -147,14 +147,20 @@ export function copyWithClearedEffort(
       if (!current || Reflect.deleteProperty(request, effort)) {
         return;
       }
-    } else {
-      if (Reflect.defineProperty(request, effort, current ? { value: field.value } : field)) {
+    } else if (current?.set && (serializer?.get || !current.configurable)) {
+      // An existing serializer can read the setter's backing storage.
+      // Replacing the accessor would leave that value at the switch default.
+      if (Reflect.set(request, effort, field.value) && request[effort] === field.value) {
         return;
       }
-      if (
-        (!current?.set || Reflect.set(request, effort, field.value)) &&
-        request[effort] === field.value
-      ) {
+    } else {
+      const update = current
+        ? {
+            value: field.value,
+            writable: current.writable === true || typeof current.set === "function",
+          }
+        : field;
+      if (Reflect.defineProperty(request, effort, update) || request[effort] === field.value) {
         return;
       }
     }

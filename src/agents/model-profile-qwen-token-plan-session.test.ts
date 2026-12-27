@@ -863,6 +863,44 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "updates the backing value read by a serializer with supportsTools %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    let effort: unknown = null;
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        set thinking(_value: unknown) {
+          effort = "max";
+        },
+        get reasoning_effort() {
+          return effort;
+        },
+        set reasoning_effort(value: unknown) {
+          effort = value;
+        },
+        get toJSON() {
+          const validated = effort;
+          return function (this: Record<string, unknown>) {
+            this.reasoning_effort = validated;
+            return { ...this, reasoning_effort: effort };
+          };
+        },
+      };
+    });
+    expect(sent).toHaveProperty("reasoning_effort", "high");
+    expect(effort).toBe("high");
+  },
+);
+
 it.each(["method", "accessor", "lazy"])(
   "uses the validated instance for a custom %s serializer",
   async (style) => {
