@@ -568,6 +568,7 @@ async function runTuiUnlocked(
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
   const authAbort = new AbortController();
+  const toolInstallAbort = new AbortController();
   let authCompletion: Promise<void> | undefined;
 
   let currentAgentId = initialAgentId;
@@ -888,7 +889,7 @@ async function runTuiUnlocked(
       })
       .catch(() => undefined);
     autocompleteReady = import("../agents/utils/tools-manager.js")
-      .then(({ ensureTool }) => ensureTool("fd"))
+      .then(({ ensureTool }) => ensureTool("fd", toolInstallAbort.signal))
       .then((fdPath) => {
         if (fdPath && !exitRequested) {
           autocompleteFdPath = fdPath;
@@ -1908,6 +1909,7 @@ async function runTuiUnlocked(
     osc5522Clipboard.dispose();
     startupSubmitQueue.cancel();
     authAbort.abort();
+    toolInstallAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
     submitBurst.dispose();
