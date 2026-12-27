@@ -8,6 +8,12 @@ public struct NativeTimeoutSettings: View {
     @State private var saved: [String: Int] = [:]
     private let font: Font
     private let defaults: UserDefaults
+    private static let keys: [String] = {
+        guard let url = Bundle.main.url(forResource: "operation-timeout-keys", withExtension: "json"),
+              let data = try? Data(contentsOf: url)
+        else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }()
 
     public init(font: Font) {
         self.font = font
@@ -19,7 +25,7 @@ public struct NativeTimeoutSettings: View {
     }
 
     private var duration: Int? {
-        guard let value = Int32(self.milliseconds), value > 0 else { return nil }
+        guard Self.keys.contains(self.name), let value = Int32(self.milliseconds), value > 0 else { return nil }
         return Int(value)
     }
 
@@ -32,14 +38,22 @@ public struct NativeTimeoutSettings: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     #endif
+                NavigationLink {
+                    NativeTimeoutKeyPicker(keys: Self.keys, font: self.font) { self.key = $0 }
+                } label: {
+                    Text("Choose a supported timeout key").font(self.font)
+                }
                 TextField("Milliseconds", text: self.$milliseconds)
                     .font(self.font)
                     #if os(iOS)
                     .keyboardType(.numberPad)
                     #endif
-                Button("Save") { self.save(self.duration) }
-                    .font(self.font)
-                    .disabled(self.name.isEmpty || self.duration == nil)
+                Button("Save") {
+                    guard let duration = self.duration else { return }
+                    self.save(duration)
+                }
+                .font(self.font)
+                .disabled(self.duration == nil)
                 Button("Use default") { self.save(nil) }
                     .font(self.font)
                     .disabled(self.saved[self.name] == nil)
@@ -78,6 +92,31 @@ public struct NativeTimeoutSettings: View {
         self.load()
         self.key = ""
         self.milliseconds = ""
+    }
+}
+
+private struct NativeTimeoutKeyPicker: View {
+    let keys: [String]
+    let font: Font
+    let select: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var matches: [String] {
+        self.keys.filter { self.search.isEmpty || $0.localizedCaseInsensitiveContains(self.search) }
+    }
+
+    var body: some View {
+        List(self.matches, id: \.self) { key in
+            Button {
+                self.select(key)
+                self.dismiss()
+            } label: {
+                Text(verbatim: key).font(self.font)
+            }
+        }
+        .navigationTitle("Timeout key")
+        .searchable(text: self.$search)
     }
 }
 #endif

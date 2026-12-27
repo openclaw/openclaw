@@ -99,6 +99,17 @@ targets:
       - sdk: AppIntents.framework
       - sdk: HealthKit.framework
     preBuildScripts:
+      - &bundleTimeoutKeys
+        name: Bundle supported timeout keys
+        inputFiles:
+          - $(SRCROOT)/scripts/bundle-timeout-keys.mjs
+          - $(SRCROOT)/../../docs/reference/operation-timeouts.json
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/operation-timeout-keys.json
+        script: |
+          set -eu
+          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+          node "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_1" "$PLATFORM_NAME" "$SCRIPT_OUTPUT_FILE_0"
       - name: SwiftFormat (lint)
         basedOnDependencyAnalysis: false
         inputFileLists:
@@ -388,6 +399,7 @@ targets:
       - sdk: WatchConnectivity.framework
       - sdk: UserNotifications.framework
     preBuildScripts:
+      - *bundleTimeoutKeys
       - name: Build Watch WebRTC
         basedOnDependencyAnalysis: false
         script: |
