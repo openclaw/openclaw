@@ -47,6 +47,69 @@ function probes(ws: MockWebSocket): { id: string; method: string; params: unknow
 }
 
 describe("GatewayBrowserClient heartbeat recovery", () => {
+  it.each([
+    ["complete", 11, 2400, 0],
+    ["retained cancel", 11, 2400, 0],
+    ["stall", 4, 6000, 26000],
+    ["cancel", 4, 6000, 26000],
+    ["unconfirmed", 3, 6000, 20000],
+    ["absolute", 9, 6000, 60000],
+    ["late after cancel", 2, 500, 60500],
+    ["late after timeout", 2, 500, 60500],
+  ] as const)("bounds subscription progress: %s", async (scenario, count, interval, deadline) => {
+    const cap = "session-reply-parts-v1";
+    const client = createClient({ clientName: "openclaw-control-ui" });
+    const ws = await connect(client, 30_000, scenario === "unconfirmed" ? [] : [cap]);
+    const received = vi.fn();
+    const abort = new AbortController();
+    const late = scenario.startsWith("late");
+    const retainSentResultOnAbort = scenario === "retained cancel";
+    const request = client.request(
+      "sessions.messages.subscribe",
+      { key: "main" },
+      { signal: abort.signal, timeoutMs: late ? 1000 : undefined, retainSentResultOnAbort },
+    );
+    const pending = request.then(received, () => {});
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    const payload = "x".repeat(late ? 9000 : 87_300);
+    const text = JSON.stringify(gatewaySuccessFrame(id, payload));
+    for (let i = 0; i < count; i++) {
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(received).not.toHaveBeenCalled();
+      expect(ws.lastClose).toBeNull();
+      const offset = scenario === "stall" ? 0 : i * 8192;
+      ws.emitMessage([cap, id, offset, text.length, text.slice(offset, offset + 8192)]);
+      if (late && !i) {
+        void client.request("chat.send", {}).catch(() => {});
+      }
+      if (scenario.endsWith("cancel") && !i) {
+        abort.abort();
+      }
+    }
+    if (late) {
+      await expect(request).rejects.toThrow();
+      ws.emitMessage({ type: "event", event: "tick" });
+    }
+    if (deadline) {
+      await vi.advanceTimersByTimeAsync(deadline - count * interval - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({
+        code: 4000,
+        reason:
+          scenario === "absolute" || late
+            ? "gateway first reply timeout"
+            : "inbound silence probe timeout",
+      });
+      await pending;
+      expect(received).not.toHaveBeenCalled();
+    } else {
+      await pending;
+      expect(received).toHaveBeenCalledExactlyOnceWith(payload);
+    }
+    expect(JSON.parse(ws.sent[0]!).params.caps).toContain(cap);
+  });
+
   it("pings immediately, confirms silence, and keeps pinging without an advertisement after reconnect", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, [], ["health", "health.ping"]);

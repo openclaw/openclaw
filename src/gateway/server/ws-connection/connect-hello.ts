@@ -31,6 +31,10 @@ import {
   resolveRuntimeServiceVersion,
 } from "../../../version.js";
 import { resolveChatAttachmentPolicy } from "../../chat-attachment-policy.js";
+import {
+  acceptsSessionReplyParts,
+  SESSION_REPLY_PARTS,
+} from "../../control-ui-bootstrap-contract.js";
 import { resolveControlUiIdentity } from "../../control-ui-identity.js";
 import {
   listControlUiPluginTabs,
@@ -296,6 +300,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
         GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
+        ...(acceptsSessionReplyParts(connectParams) ? [SESSION_REPLY_PARTS] : []),
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),
