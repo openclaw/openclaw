@@ -166,7 +166,7 @@ it.for([false, true])(
         await rpcReq(started.ws, "sessions.create", { key: sessionKey, agentId: "main" }),
       ).toMatchObject({ ok: true });
       gatewayReplyMock.mockResolvedValueOnce({ text: "main is healthy" });
-      const final = onceMessage(
+      const reply = onceMessage(
         started.ws,
         (event) =>
           event.event === "chat" &&
@@ -174,14 +174,17 @@ it.for([false, true])(
           event.payload?.runId === "agent-store-healthy-main",
         signal,
       );
-      expect(
-        await rpcReq(started.ws, "chat.send", {
-          sessionKey,
-          message: "Can main answer?",
-          idempotencyKey: "agent-store-healthy-main",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(extractFirstTextBlock((await final).payload?.message)).toBe("main is healthy");
+      const [final] = await Promise.all([
+        reply,
+        expect(
+          rpcReq(started.ws, "chat.send", {
+            sessionKey,
+            message: "Can main answer?",
+            idempotencyKey: "agent-store-healthy-main",
+          }),
+        ).resolves.toMatchObject({ ok: true }),
+      ]);
+      expect(extractFirstTextBlock(final.payload?.message)).toBe("main is healthy");
     } finally {
       started.ws.close();
       await started.server.close();
