@@ -427,6 +427,14 @@ export class SidebarSessionProjection {
       : [host.expandedAgentId()];
     const revalidating = new Set<string>();
     const { highlightedKey } = host.sidebarRouteSelection();
+    const shown = new Set(rows.map((session) => session.key));
+    for (const [parentKey, childRows] of Object.entries(
+      host.sessionData.childSessionRowsByParent,
+    )) {
+      if (childRows.some((row) => shown.has(row.key))) {
+        revalidating.add(parentKey);
+      }
+    }
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);

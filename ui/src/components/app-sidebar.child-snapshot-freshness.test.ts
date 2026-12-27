@@ -484,3 +484,47 @@ it("retains a queued child refresh failure until explicit retry", async () => {
     await load;
   }
 });
+
+it("keeps a categorized home child current after its run stops", async () => {
+  vi.useFakeTimers();
+  const homeKey = "agent:main:main";
+  const workerKey = "agent:atlas:dashboard:worker";
+  const home = { key: homeKey, sessionId: "home-session", kind: "direct" as const };
+  const running: GatewaySessionRow = {
+    key: workerKey,
+    sessionId: "worker-session",
+    kind: "direct",
+    spawnedBy: homeKey,
+    category: "Switchboard",
+    label: "Compare print quotes",
+    status: "running",
+    hasActiveRun: true,
+    updatedAt: 1,
+  };
+  let worker = running;
+  const childList = vi.fn(async () => result([worker]));
+  const roster = await mountChildren({ ...home, childSessions: [workerKey] }, childList);
+  onTestFinished(() => disposeRoster(roster));
+  const { sidebar, harness } = roster;
+  const spinning = () =>
+    rowElement(sidebar, workerKey)?.classList.contains("session-row-host--running");
+  await waitForFast(() => expect(spinning()).toBe(true));
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settleLitElement(sidebar);
+
+  worker = { ...running, status: "killed", hasActiveRun: false, updatedAt: 2 };
+  harness.publishEvent("sessions.changed", {
+    sessionKey: workerKey,
+    agentId: "atlas",
+    reason: "end",
+    spawnedBy: homeKey,
+    sessionId: worker.sessionId,
+    kind: "direct",
+    status: "killed",
+    hasActiveRun: false,
+    updatedAt: 2,
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settleLitElement(sidebar);
+  expect(spinning()).toBe(false);
+});
