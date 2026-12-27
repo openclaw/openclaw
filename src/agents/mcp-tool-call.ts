@@ -17,6 +17,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import {
+  getMcpTraceOwner,
   runWithRestoredMcpTrace,
   startDiagnosticMcpRequest,
 } from "../infra/diagnostic-trace-propagation.js";
@@ -74,10 +75,11 @@ export async function traceMcpHandshake(
   }: Pick<BundleMcpSession, "serverName" | "transportType" | "transport">,
   connect: () => Promise<void>,
 ): Promise<void> {
-  const parent = getActiveDiagnosticTraceContext();
-  if (!parent) {
+  const active = getActiveDiagnosticTraceContext();
+  if (!active) {
     return connect();
   }
+  const parent = getMcpTraceOwner(active);
   const methods: {
     send: (this: Transport, ...args: Parameters<Transport["send"]>) => Promise<void>;
   } = transport;
@@ -169,7 +171,7 @@ export async function runDetachedMcpCatalogSetup<T>(
   if (!parent) {
     return runInDetachedMcpStartupContext(start);
   }
-  startupParents.set(client, parent);
+  startupParents.set(client, getMcpTraceOwner(parent));
   try {
     return await runInDetachedMcpStartupContext(start);
   } finally {

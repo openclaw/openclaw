@@ -197,6 +197,16 @@ export function runWithRestoredMcpTrace<T>(
   return restoredMcpTrace.run(trace ?? true, () => runWithDiagnosticTraceContext(trace, run));
 }
 
+export function getMcpTraceOwner(parent: DiagnosticTraceContext): DiagnosticTraceContext {
+  const restored = restoredMcpTrace.getStore();
+  return restored &&
+    restored !== true &&
+    restored.traceId === parent.traceId &&
+    restored.spanId === parent.spanId
+    ? restored
+    : parent;
+}
+
 export function startDiagnosticMcpRequest(
   request: McpRequest,
   parent = getActiveDiagnosticTraceContext(),
@@ -207,15 +217,7 @@ export function startDiagnosticMcpRequest(
   }
   const trace = createChildDiagnosticTraceContext(parent);
   try {
-    const restored = restoredMcpTrace.getStore();
-    const owner =
-      restored &&
-      restored !== true &&
-      restored.traceId === parent.traceId &&
-      restored.spanId === parent.spanId
-        ? restored
-        : parent;
-    const end = start(trace, request, owner);
+    const end = start(trace, request, getMcpTraceOwner(parent));
     if (end) {
       return {
         trace,

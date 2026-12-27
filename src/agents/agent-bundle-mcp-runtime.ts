@@ -858,23 +858,23 @@ function createServerMcpRuntime(
         return toLegacyMcpCallToolResult(result);
       }
       const taskTrace = getActiveDiagnosticTraceContext();
-      const requestTask = async <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
-        const current = await getActiveSession(requestedServer);
-        return runGuardedMcpRequest(
-          current,
-          (signal) => {
-            const send = () =>
+      const requestTask = <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
+        const execute = async () => {
+          const current = await getActiveSession(requestedServer);
+          return runGuardedMcpRequest(
+            current,
+            (signal) =>
               current.client.request(
                 { method, params: { taskId: handle.taskId } },
                 tasks.mcpTaskRequestSchemas[method],
                 { timeout: current.requestTimeoutMs, signal },
-              );
-            return getActiveDiagnosticTraceContext() === taskTrace
-              ? send()
-              : runWithRestoredMcpTrace(taskTrace, send);
-          },
-          { failureBackoff: "ignore" },
-        );
+              ),
+            { failureBackoff: "ignore" },
+          );
+        };
+        return getActiveDiagnosticTraceContext() === taskTrace
+          ? execute()
+          : runWithRestoredMcpTrace(taskTrace, execute);
       };
       const task = tasks.createFollowedMcpTask({
         handle,

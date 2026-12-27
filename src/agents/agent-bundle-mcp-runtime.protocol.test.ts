@@ -268,7 +268,8 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
   expect(changed).toEqual(["allowed", "new-header"]);
 });
 
-async function connectTaskServer(seen: string[]) {
+async function connectTaskServer(seen: string[], expireFirstPoll = false) {
+  let polls = 0;
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
@@ -290,6 +291,12 @@ async function connectTaskServer(seen: string[]) {
       seen.push(`${method} ${target}`);
       const { id } = (await request.json()) as { id: number };
       const task = { taskId: target, status: "working", pollIntervalMs: 1 };
+      if (method === "tasks/get" && expireFirstPoll && ++polls === 1) {
+        return new Response("Session not found", {
+          status: 404,
+          headers: { "mcp-session-id": "expired-fixture" },
+        });
+      }
       if (method === "tasks/get" && target === "refuses") {
         return new Response("no access", { status: 403 });
       }
@@ -325,52 +332,63 @@ async function connectTaskServer(seen: string[]) {
   return await connect((request, response) => void serve(request, response));
 }
 
-it("keeps the tool parent for detached polls of a job without dates or lifetime", async () => {
-  const seen: string[] = [];
-  const runtime = await connectTaskServer(seen);
-  await runtime.getCatalog();
-  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
-  const spans: [string, string | undefined][] = [];
-  const legacy: boolean[] = [];
-  const owners: object[] = [];
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
-      startMcpRequest: (child, request, owner) => {
-        owners.push(owner);
-        legacy.push(Boolean(captureMcpTrace(false)));
-        spans.push([request.method, child.parentSpanId]);
-        return () => {};
-      },
-    }),
-  );
-  await expect(
-    runWithDiagnosticTraceContext(trace, () =>
-      runtime.callTool(
-        "fixture",
-        "finishes",
-        {},
-        {
-          followTask: (task) =>
-            followMcpTask({ sessionKey: "agent:main:chat", agentId: "main" }, task, {
-              serverName: "fixture",
-              toolName: "finishes",
-              label: "fixture: finishes",
-              waits: false,
-              acquireLease: () => () => {},
-            }),
+it.each([false, true])(
+  "keeps the tool parent for detached polls across session recovery (expired: %s)",
+  async (expired) => {
+    const seen: string[] = [];
+    const runtime = await connectTaskServer(seen, expired);
+    await runtime.getCatalog();
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    const spans: [string, string | undefined][] = [];
+    const legacy: boolean[] = [];
+    const owners: object[] = [];
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+        startMcpRequest: (child, request, owner) => {
+          owners.push(owner);
+          legacy.push(Boolean(captureMcpTrace(false)));
+          spans.push([request.method, child.parentSpanId]);
+          return () => {};
         },
+      }),
+    );
+    await expect(
+      runWithDiagnosticTraceContext(trace, () =>
+        runtime.callTool(
+          "fixture",
+          "finishes",
+          {},
+          {
+            followTask: (task) =>
+              followMcpTask({ sessionKey: "agent:main:chat", agentId: "main" }, task, {
+                serverName: "fixture",
+                toolName: "finishes",
+                label: "fixture: finishes",
+                waits: false,
+                acquireLease: () => () => {},
+              }),
+          },
+        ),
       ),
-    ),
-  ).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
-  expect(seen).toEqual(["tools/call finishes", "tasks/get finishes"]);
-  expect(legacy).toEqual([true, false]);
-  expect(owners[1]).toBe(owners[0]);
-  expect(spans).toEqual([
-    ["tools/call", trace.spanId],
-    ["tasks/get", trace.spanId],
-  ]);
-});
+    ).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
+    const recovery = expired
+      ? ["server/discover", "subscriptions/listen", "tools/list", "tasks/get"]
+      : [];
+    expect(seen).toEqual([
+      "tools/call finishes",
+      "tasks/get finishes",
+      ...(expired ? ["tasks/get finishes"] : []),
+    ]);
+    expect(spans).toEqual(
+      ["tools/call", "tasks/get", ...recovery].map((method) => [method, trace.spanId]),
+    );
+    expect(legacy).toEqual([true, false, ...recovery.map(() => false)]);
+    for (const [index, owner] of owners.entries()) {
+      expect(owner, spans[index]?.[0]).toBe(owners[0]);
+    }
+  },
+);
 
 it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
   const seen: string[] = [];
