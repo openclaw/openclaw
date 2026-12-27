@@ -382,15 +382,16 @@ export function readShellView(host: ShellViewHost) {
     onNavigate: host.shellNavigation.navigate,
   };
   const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
+  const selectedRoute = (settingsTakeover && host.routeState.pendingSettingsRouteId) || activeRoute;
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
     get embeddedPluginTitle() {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
     },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
-    activeRouteId: activeRoute,
+    activeRouteId: selectedRoute,
     pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
     activePluginTab:
-      activeRoute === "plugin"
+      selectedRoute === "plugin"
         ? pluginTabForLocation(
             context.gateway.snapshot.hello?.controlUiTabs,
             host.routeState.location,
@@ -475,10 +476,10 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      return activeRoute === "custodian"
+      return selectedRoute === "custodian"
         ? currentThemeBranding().brandName
         : pageTitleForRoute(
-            activeRoute,
+            selectedRoute,
             context.nativeDeviceSettings?.snapshot,
             registeredPluginTitle,
           );

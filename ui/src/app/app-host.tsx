@@ -278,9 +278,19 @@ export class ShellOwner
         const next = selectShellRouteState(runtime.router.getState());
         if (!equalShellRouteState(this.routeState, next)) {
           this.shellNavigation.updateRouteState(next);
-        } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
+          return;
+        }
+        const syncUrl = this.routeState.sessionUrlPending !== next.sessionUrlPending;
+        const refreshSettings =
+          this.routeState.pendingSettingsRouteId !== next.pendingSettingsRouteId;
+        if (syncUrl || refreshSettings) {
           this.routeState = next;
+        }
+        if (syncUrl) {
           this.shellNavigation.synchronizeSessionUrl();
+        }
+        if (refreshSettings) {
+          this.invalidate();
         }
       };
       this.cleanups.push(runtime.router.subscribe(updateRoute));
