@@ -89,6 +89,7 @@ export function expectRpc(
     method === "chat.send"
       ? {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          defaultTimeout: true,
           signal: expect.any(AbortSignal),
           ...(resentOnReconnect ? { resentOnReconnect } : {}),
           retainSentResultOnAbort: true,

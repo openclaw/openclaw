@@ -39,6 +39,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { BackupsSettings } from "./backups-settings.tsx";
 import { createSettingsStatus } from "./settings-status.ts";
 import { SESSION_STORAGE_SETTINGS_TARGET_ID } from "./settings-targets.ts";
@@ -205,7 +206,10 @@ export function SessionStorageSettings(props: SettingsProps) {
     const completion = currentClient.request<SessionsStorageStatusResult>(
       "sessions.storage.run",
       {},
-      { signal: operation.signal, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      {
+        signal: operation.signal,
+        timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+      },
     );
     void presentRun(completion, operation, ownsConnection);
   }

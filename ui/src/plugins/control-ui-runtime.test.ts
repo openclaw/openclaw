@@ -7,6 +7,7 @@ import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createGatewayEvent } from "../app/gateway-store.test-support.ts";
 import { i18n } from "../i18n/lib/translate.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { runControlUiPluginAction } from "./control-ui-actions.ts";
 import { controlUiPluginAssetUrls } from "./control-ui-assets.ts";
 import type { ControlUiPluginDistribution } from "./control-ui-distribution.ts";
@@ -1200,9 +1201,14 @@ it.each(["header", "session"] as const)("localizes unavailable %s actions", asyn
   );
 });
 
-it.each([true, false])(
-  "localizes activation timeouts (catalog available=%s)",
-  async (catalogAvailable) => {
+it.each([
+  [true, undefined],
+  [false, 1_000],
+  [true, 45_000],
+] as const)(
+  "localizes activation timeouts (catalog available=%s, budget=%s)",
+  async (catalogAvailable, budget) => {
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.plugin.activation" ? budget : undefined)));
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1219,7 +1225,11 @@ it.each([true, false])(
     runtime.start();
     const pending = runtime.refresh();
     await vi.waitFor(() => expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(15_000);
+    if (budget === 45_000) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(runtime.errors).not.toContainEqual(expect.objectContaining({ message }));
+    }
+    await vi.advanceTimersByTimeAsync(budget === 45_000 ? 30_000 : (budget ?? 15_000));
     await pending;
     expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
     expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");

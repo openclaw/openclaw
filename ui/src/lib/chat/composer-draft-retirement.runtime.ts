@@ -2,6 +2,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { deleteStoredChatSessionSnapshots } from "../../pages/chat/session-snapshot-invalidation.runtime.ts";
 import { showToast } from "../toast.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import { retireDurableComposerDrafts } from "./composer-draft-store.runtime.ts";
 import { retireStoredComposerDrafts } from "./outbox-store-retirement.ts";
 import { storedChatOutboxScopeKey } from "./outbox-store.ts";
@@ -20,7 +21,10 @@ export async function retireDeletedComposerDrafts(
       let unsubscribe = () => {};
       let timeout: ReturnType<typeof setTimeout> | undefined;
       await new Promise<void>((resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error("Draft recovery scope unavailable")), 10_000);
+        timeout = setTimeout(
+          () => reject(new Error("Draft recovery scope unavailable")),
+          resolveUiTimeoutMs("ui.chat.draft-scope", 10_000),
+        );
         const onReady = () => {
           if (scope.client?.recoveryScopeReady || !scope.isCurrent()) {
             resolve();

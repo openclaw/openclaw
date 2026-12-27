@@ -372,7 +372,7 @@ class CloudflareAccessClientTest {
           .host(checkNotNull(address.hostAddress))
           .build()
       assertThrows(SSLException::class.java) {
-        runBlocking { CloudflareAccessClient.send(Request.Builder().url(url).build(), 0, 5) }
+        runBlocking { CloudflareAccessClient.send(Request.Builder().url(url).build(), 0, timeoutMs = 5_000) }
       }
       assertEquals(0, server.requestCount)
     }
@@ -383,7 +383,7 @@ class CloudflareAccessClientTest {
       MockWebServer().use { server ->
         server.start()
         server.enqueue(MockResponse().setBody("response body").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
-        val failure = runCatching { CloudflareAccessClient.send(Request.Builder().url(server.url("/")).build(), 64, 5) }.exceptionOrNull()
+        val failure = runCatching { CloudflareAccessClient.send(Request.Builder().url(server.url("/")).build(), 64, timeoutMs = 5_000) }.exceptionOrNull()
         assertTrue(failure is ProtocolException)
         assertEquals(1, server.requestCount)
       }
@@ -485,12 +485,12 @@ class CloudflareAccessClientTest {
               .header("Cookie", "CF_Authorization=test-only")
               .build(),
             0,
-            5,
+            timeoutMs = 5_000,
           )
         assertEquals(302, response.code)
         assertEquals(1, server.requestCount)
         server.enqueue(MockResponse().setBody("12345"))
-        val failure = runCatching { CloudflareAccessClient.send(Request.Builder().url(server.url("/")).build(), 4, 5) }.exceptionOrNull()
+        val failure = runCatching { CloudflareAccessClient.send(Request.Builder().url(server.url("/")).build(), 4, timeoutMs = 5_000) }.exceptionOrNull()
         assertTrue(failure is CloudflareAccessException)
       }
     }

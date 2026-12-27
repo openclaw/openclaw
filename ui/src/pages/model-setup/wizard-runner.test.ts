@@ -90,7 +90,7 @@ describe("ModelSetupWizardRunner", () => {
       expect(originalRequest).toHaveBeenCalledWith(
         "openclaw.setup.runtime.start",
         { ...params, sessionId },
-        { timeoutMs: null },
+        { timeoutMs: null, background: true },
       );
       expect(getAgentId).not.toHaveBeenCalled();
       client = replacement;
@@ -133,7 +133,7 @@ describe("ModelSetupWizardRunner", () => {
       expect(originalRequest).toHaveBeenCalledWith(
         "mcp.authLogin",
         { sessionId, serverName: "docs" },
-        { timeoutMs: null },
+        { timeoutMs: null, background: true },
       );
       expect(getAgentId).not.toHaveBeenCalled();
       expect(onStart).toHaveBeenCalledWith("mcp.authLogin", undefined);
@@ -439,7 +439,7 @@ describe("ModelSetupWizardRunner", () => {
       1,
       "openclaw.setup.auth.start",
       { sessionId: expect.any(String), agentId: "research", authChoice: "openai-oauth" },
-      { timeoutMs: null },
+      { timeoutMs: null, background: true },
     );
     expect(runner.state).toMatchObject({ phase: "step" });
     const answer = runner.answer(undefined, false);

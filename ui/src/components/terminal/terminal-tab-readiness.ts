@@ -1,3 +1,4 @@
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 
 export const CATALOG_TERMINAL_READY_TIMEOUT_MS = 30_000;
@@ -35,14 +36,17 @@ export function createTerminalTabReadiness<T extends ReadyTab>(options: {
       if (tab.readyTimer || tab.status !== "connecting" || !tab.awaitFirstOutput) {
         return;
       }
-      tab.readyTimer = setTimeout(() => {
-        tab.readyTimer = null;
-        if (!options.isCurrent(tab) || tab.status !== "connecting" || !tab.awaitFirstOutput) {
-          return;
-        }
-        tab.awaitFirstOutput = false;
-        options.onTimeout(tab);
-      }, CATALOG_TERMINAL_READY_TIMEOUT_MS);
+      tab.readyTimer = setTimeout(
+        () => {
+          tab.readyTimer = null;
+          if (!options.isCurrent(tab) || tab.status !== "connecting" || !tab.awaitFirstOutput) {
+            return;
+          }
+          tab.awaitFirstOutput = false;
+          options.onTimeout(tab);
+        },
+        resolveUiTimeoutMs("ui.terminal.first-output", CATALOG_TERMINAL_READY_TIMEOUT_MS),
+      );
     },
   };
 }

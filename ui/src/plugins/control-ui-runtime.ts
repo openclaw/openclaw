@@ -28,6 +28,7 @@ import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import {
   controlUiPluginAssetGrantError,
   controlUiPluginDeliveryIdentity,
@@ -526,7 +527,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       };
       const complete = await raceWithTimeout(
         racePromiseWithAbortSignal(initialize(), abort.signal),
-        ACTIVATION_TIMEOUT_MS,
+        resolveUiTimeoutMs("ui.plugin.activation", ACTIVATION_TIMEOUT_MS),
         () => {
           const message = i18n.t("pluginUi.activationTimedOut");
           throw new Error(

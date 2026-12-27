@@ -7,9 +7,10 @@ import { DialogHeader } from "../components/solid/dialog-header.tsx";
 import { UpdateGitRevisions } from "../components/solid/update-git-revisions.tsx";
 import { UpdateRunView } from "../components/update-run-view.tsx";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
-import "../components/modal-dialog.tsx";
 import { formatUiError } from "../lib/format-error.ts";
+import "../components/modal-dialog.tsx";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { hasNativeUpdateBridge, postNativeUpdate } from "./native-link-routing.ts";
 import type { ConfirmAndStartUpdateParams, UpdateProgress } from "./update-confirmation.ts";
 import { formatUpdateTargetLabel, getUpdateGitComparison } from "./update-schedule-projection.ts";
@@ -560,13 +561,16 @@ export async function confirmAndStartUpdateRuntime(
       if (settled) {
         return;
       }
-      acceptTimer = globalThis.setTimeout(() => {
-        if (settled || sawBusy || phase.kind !== "working") {
-          return;
-        }
-        phase = { kind: "failed", message: t("updates.dialog.notStarted") };
-        draw();
-      }, UPDATE_ACCEPT_GRACE_MS);
+      acceptTimer = globalThis.setTimeout(
+        () => {
+          if (settled || sawBusy || phase.kind !== "working") {
+            return;
+          }
+          phase = { kind: "failed", message: t("updates.dialog.notStarted") };
+          draw();
+        },
+        resolveUiTimeoutMs("ui.update.accept", UPDATE_ACCEPT_GRACE_MS),
+      );
     }
 
     if (params.existingRun && params.watchUpdateProgress) {

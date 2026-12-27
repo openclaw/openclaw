@@ -7,6 +7,7 @@ import ai.openclaw.app.voice.RealtimeAgentConsultPhase
 import ai.openclaw.app.voice.RealtimeAgentCoordinator
 import ai.openclaw.app.voice.RealtimeAgentSession
 import ai.openclaw.app.voice.requestPhoneRealtimeSessionWithLanguageFallback
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearRealtimeAudioFrameType
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
@@ -474,7 +475,7 @@ internal class WearRealtimeTalkController(
             put("sessionId", JsonPrimitive(activeSessionId))
             put("markName", JsonPrimitive(markName))
           }
-        requestGateway("talk.session.acknowledgeMark", params.toString(), 8_000L)
+        requestGateway("talk.session.acknowledgeMark", params.toString(), OperationTimeout.VoiceMarkAck.millis)
       }
     }
   }
@@ -681,7 +682,7 @@ internal class WearRealtimeTalkController(
             sendGatewayFrame(
               "talk.session.appendAudio",
               params.toString(),
-              8_000L,
+              OperationTimeout.VoiceAppendAudio.millis,
             ) { message ->
               fail(
                 message,
@@ -888,7 +889,7 @@ internal class WearRealtimeTalkController(
 
   private suspend fun closeGatewaySession(closingSession: String) {
     val params = buildJsonObject { put("sessionId", JsonPrimitive(closingSession)) }
-    requestGateway("talk.session.close", params.toString(), 5_000L)
+    requestGateway("talk.session.close", params.toString(), OperationTimeout.VoiceSessionClose.millis)
   }
 
   private fun closeTransportLocked() {
@@ -938,7 +939,7 @@ internal class WearRealtimeTalkController(
     const val OUTPUT_QUEUE_CAPACITY = OUTPUT_QUEUE_BYTE_CAPACITY / RELAY_FRAME_BYTES * 2
     const val OUTPUT_AUDIO_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
     const val OUTPUT_AUDIO_BASE64_CHAR_CAPACITY = (OUTPUT_AUDIO_BYTE_CAPACITY + 2) / 3 * 4
-    const val SESSION_CREATE_TIMEOUT_MILLIS = 15_000L
+    val SESSION_CREATE_TIMEOUT_MILLIS get() = OperationTimeout.VoiceSessionCreate.millis
   }
 }
 

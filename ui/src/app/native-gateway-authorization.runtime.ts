@@ -11,6 +11,7 @@ import { t } from "../i18n/index.ts";
 import { registerNativeGatewayEnglish } from "../i18n/locales/en-native-gateway.ts";
 import { formatConnectionError, formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   NativeGatewayAuthUnavailableError,
@@ -87,7 +88,10 @@ export function createNativeGatewayChallengeHandler(
         );
       const timer = setTimeout(
         () => finish(new NativeGatewayAuthUnavailableError(t("runtimeErrors.nativeTimeout"))),
-        DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2,
+        resolveUiTimeoutMs(
+          "ui.native.gateway-authorization",
+          DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2,
+        ),
       );
       transport.pending.set(request.id, (reply) => {
         try {

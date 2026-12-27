@@ -226,7 +226,7 @@ final class QuickChatWindowPicker {
             try Task.checkCancellation()
             guard let output = try? await self.applicationService.listWindows(
                 for: "PID:\(application.processIdentifier)",
-                timeout: 1)
+                timeout: Float(AppTimeouts.seconds("macos.quickChat.listWindows", default: 1)))
             else { continue }
             for window in output.data.windows {
                 inputs.append(QuickChatWindowCandidateInput(

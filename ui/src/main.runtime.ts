@@ -1,6 +1,8 @@
+import { projectControlUiTimeouts } from "../../src/gateway/control-ui-bootstrap-contract.js";
 import { mountOpenClawApp } from "./app/app-root.tsx";
 import type { prepareApplicationStartup } from "./app/bootstrap-connection.ts";
 import { bootstrapApplication } from "./app/bootstrap.ts";
+import { readDocumentBootstrapConfig } from "./app/document-bootstrap-config.ts";
 import type { EarlyApplicationGateway } from "./app/early-gateway.ts";
 import { reportPendingForegroundActivity } from "./app/foreground-activity.ts";
 import { inferControlUiPublicAssetPath } from "./app/public-assets.ts";
@@ -74,6 +76,14 @@ export async function startControlUi(
   if (isProd && ownsServiceWorker && "serviceWorker" in navigator) {
     const swUrl = new URL(inferControlUiPublicAssetPath("sw.js"), window.location.origin);
     swUrl.searchParams.set("v", currentControlUiBuildId);
+    const timeouts = projectControlUiTimeouts(
+      readDocumentBootstrapConfig(initial.resourceBasePath)?.timeouts,
+    );
+    for (const key of ["ui.offline.navigation", "ui.offline.shell", "ui.offline.assets"]) {
+      if (timeouts?.[key] !== undefined) {
+        swUrl.searchParams.set(key, String(timeouts[key]));
+      }
+    }
     if (document.documentElement.dataset.openclawProxySessionEntry === "true") {
       swUrl.searchParams.set("session-entry", "1");
     }

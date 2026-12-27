@@ -1,12 +1,14 @@
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   MermaidTooLargeError,
   MermaidTransientError,
   renderMermaidSvg,
   type MermaidTheme,
+  type MermaidTimeoutSettings,
 } from "./renderer.ts";
 
-type NativeMermaidJob = {
+type NativeMermaidJob = MermaidTimeoutSettings & {
   id: string;
   source: string;
   widthCssPx: number;
@@ -33,7 +35,7 @@ let imageUrl: string | undefined;
 async function renderNativeMermaid(job: NativeMermaidJob) {
   let decodeTimeout: number | undefined;
   try {
-    const svg = await renderMermaidSvg(job.source, job.theme);
+    const svg = await renderMermaidSvg(job.source, job.theme, job.timeouts ? job : undefined);
     const root = new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("svg")!;
     const bounds = root.viewBox.baseVal;
     const width = Math.ceil(job.widthCssPx);
@@ -64,7 +66,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
       new Promise<never>((_, reject) => {
         decodeTimeout = window.setTimeout(
           () => reject(new MermaidTransientError("Diagram image timed out.")),
-          5_000,
+          resolvePackageTimeoutMs("mermaid.image-decode", 5_000, job.timeouts ? job : undefined),
         );
       }),
     ]);

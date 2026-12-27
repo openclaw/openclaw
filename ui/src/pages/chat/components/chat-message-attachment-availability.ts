@@ -3,7 +3,8 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatUiExternalText } from "../../../lib/format-error.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 import {
   buildAssistantAttachmentUrl,
   isLocalAssistantAttachmentSource,
@@ -150,7 +151,10 @@ export function resolveAssistantAttachmentAvailability(
       controller.abort(
         new DOMException("assistant attachment metadata fetch timed out", "TimeoutError"),
       ),
-    ASSISTANT_ATTACHMENT_METADATA_FETCH_TIMEOUT_MS,
+    resolveUiTimeoutMs(
+      "ui.chat.attachment-metadata",
+      ASSISTANT_ATTACHMENT_METADATA_FETCH_TIMEOUT_MS,
+    ),
   );
   const attachmentUrl = buildAssistantAttachmentUrl(
     source,

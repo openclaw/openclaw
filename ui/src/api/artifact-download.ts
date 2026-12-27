@@ -3,6 +3,7 @@ import type { ChatImageRenditionWidth } from "../../../src/shared/chat-image-ren
 import { normalizeBasePath } from "../app-route-paths.ts";
 import { fetchControlUiResource } from "../app/browser-http.ts";
 import { isSameOriginGateway } from "../app/gateway-control-ui-reload.ts";
+import { configuredUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { isHttpArtifactDownloadUrl } from "./artifact-download-url.ts";
 import type { GatewayBrowserClient } from "./gateway.ts";
 import type { ArtifactDownloadResult } from "./types.ts";
@@ -42,6 +43,18 @@ export async function downloadArtifact(
     state.connected &&
     state.client === client &&
     state.connectionEpoch === connectionEpoch;
+  const configured = configuredUiTimeoutMs("ui.artifact.download");
+  const deadline = configured === undefined ? undefined : performance.now() + configured;
+  const remaining = () => {
+    if (deadline === undefined) {
+      return 30_000;
+    }
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) {
+      throw new DOMException("Artifact download timed out", "TimeoutError");
+    }
+    return ms;
+  };
   const request = async (http: boolean) => {
     if (!isCurrent()) {
       return null;
@@ -55,7 +68,7 @@ export async function downloadArtifact(
           : {}),
         ...(http ? { transport: "http" } : {}),
       },
-      { timeoutMs: 30_000 },
+      { timeoutMs: remaining(), signal },
     );
     return isCurrent() ? result : null;
   };
@@ -79,11 +92,11 @@ export async function downloadArtifact(
     if (!isHttpArtifactDownloadUrl(download.url, resourceBasePath)) {
       throw new Error("Invalid artifact download URL");
     }
-    const deadline = AbortSignal.timeout(30_000);
+    const expiry = AbortSignal.timeout(remaining());
     const response = await fetchControlUiResource(download.url, {
       credentials: "same-origin",
       redirect: "error",
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      signal: signal ? AbortSignal.any([signal, expiry]) : expiry,
     });
     if (!response.ok) {
       throw new Error(`Artifact download failed (${response.status})`);

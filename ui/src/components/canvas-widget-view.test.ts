@@ -14,6 +14,7 @@ import {
   bumpCanvasWidgetFrameConnectionGeneration,
   getCanvasWidgetFrameConnectionGeneration,
 } from "../lib/chat/canvas-widget-frame-generation.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -709,26 +710,38 @@ describe("Canvas widget view", () => {
     expect(client.request).toHaveBeenCalledTimes(2);
   });
 
-  it("bounds transient retries even while chat events arrive", async () => {
-    vi.useFakeTimers();
-    client.request.mockRejectedValue(
-      new GatewayProtocolRequestError({
-        code: "UNAVAILABLE",
-        message: "Projection busy",
-        retryable: true,
-      }),
-    );
-    const view = mount(client, "cv_busy", document.body, ["operator.sessions.read"]);
-    await settle(view);
-    for (let i = 0; i < 40; i += 1) {
-      commitWidget(view);
+  it.each([
+    [undefined, 6],
+    [1_500, 2],
+    [65_000, 7],
+  ] as const)(
+    "bounds transient retries at %s even while chat events arrive",
+    async (configured, expectedReads) => {
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.canvas.document-retry-window" ? configured : undefined,
+        ),
+      );
+      vi.useFakeTimers();
+      client.request.mockRejectedValue(
+        new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          message: "Projection busy",
+          retryable: true,
+        }),
+      );
+      const view = mount(client, "cv_busy", document.body, ["operator.sessions.read"]);
       await settle(view);
-      await vi.advanceTimersByTimeAsync(1_000);
-    }
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(client.request).toHaveBeenCalledTimes(6);
-    expect(alert(view)?.textContent).toContain("Projection busy");
-  });
+      for (let i = 0; i < 40; i += 1) {
+        commitWidget(view);
+        await settle(view);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(client.request).toHaveBeenCalledTimes(expectedReads);
+      expect(alert(view)?.textContent).toContain("Projection busy");
+    },
+  );
 
   it("keeps a slow authenticated read alive after the loading notice", async () => {
     vi.useFakeTimers();

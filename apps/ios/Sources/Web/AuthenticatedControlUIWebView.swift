@@ -7,6 +7,14 @@ import WebKit
 
 /// URL, credential, and WebView plumbing shared by authenticated Control UI pages.
 enum AuthenticatedControlUI {
+    static func navigationRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        if let timeout = NativeTimeouts.overrideMilliseconds("ios.controlUI.navigation") {
+            request.timeoutInterval = Double(timeout) / 1000
+        }
+        return request
+    }
+
     struct DashboardAccessCookieAdmission {
         let isAvailable: Bool
         let cookie: HTTPCookie?
@@ -423,7 +431,7 @@ final class DashboardEmbedCompatibility {
         self.deadlineTask?.cancel()
         self.deadlineTask = Task { [weak self, weak webView] in
             do {
-                try await Task.sleep(for: .seconds(5))
+                try await Task.sleep(for: .seconds(NativeTimeouts.seconds("ios.controlUI.embedProbe", default: 5)))
             } catch {
                 return
             }
@@ -622,7 +630,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
             guard let self, let webView, await self.prepareInitialLoad(),
                   self.nativeAuth.webView === webView
             else { return }
-            _ = webView.load(URLRequest(url: self.url, cachePolicy: .reloadIgnoringLocalCacheData))
+            _ = webView.load(AuthenticatedControlUI.navigationRequest(self.url))
         }
     }
 
@@ -1089,7 +1097,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         scrollView.horizontalScrollIndicatorInsets = .zero
         scrollView.automaticallyAdjustsScrollIndicatorInsets = false
 
-        let request = URLRequest(url: self.url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let request = AuthenticatedControlUI.navigationRequest(self.url)
         Task { @MainActor [weak webView, weak coordinator = context.coordinator] in
             guard let webView, let coordinator else { return }
             guard await coordinator.prepareInitialLoad() else {

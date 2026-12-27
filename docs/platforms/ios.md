@@ -179,7 +179,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
+Sidebar **Settings** offers **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** without the Dashboard.
 
 - **Appearance**: **System** (default), **Light**, or **Dark**.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
@@ -340,6 +340,7 @@ The iOS app is a mobile node, not a Codex Computer Use backend. Agents use it th
 
 ## Related docs
 
+- [Apple client timeouts](/platforms/apple-timeouts)
 - [Pairing](/channels/pairing)
 - [Discovery](/gateway/discovery)
 - [Bonjour](/gateway/bonjour)

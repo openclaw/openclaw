@@ -1,4 +1,7 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import {
+  parseStrictPositiveInteger,
+  resolvePackageTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 
 function isTestRuntimeEnv(env: NodeJS.ProcessEnv): boolean {
   return (
@@ -16,7 +19,10 @@ export const DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS = 30_000;
 
 export function startGatewayConnectTimeout(
   onTimeout: () => void,
-  timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  timeoutMs = resolvePackageTimeoutMs(
+    "gateway-client.handshake",
+    DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  ),
 ): ReturnType<typeof setTimeout> {
   const timer = setTimeout(onTimeout, resolveSafeTimeoutDelayMs(timeoutMs));
   timer.unref?.();

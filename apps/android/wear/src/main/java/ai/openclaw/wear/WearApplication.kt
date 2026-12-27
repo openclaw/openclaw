@@ -1,5 +1,6 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ class WearApplication : Application() {
 
   override fun onCreate() {
     super.onCreate()
+    OperationTimeoutSettings.install(getSharedPreferences(WearSettingsStore.PREFERENCES_NAME, MODE_PRIVATE), watch = true)
     // Android clears alarms on reboot or force-stop. Resume expiry when the process starts again.
     processScope.launch { notificationReplies.expireAndSchedule() }
   }

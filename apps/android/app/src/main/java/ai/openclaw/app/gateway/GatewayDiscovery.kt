@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.wear.shared.OperationTimeout
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.DnsResolver
@@ -561,9 +562,9 @@ class GatewayDiscovery(
 
     val resolvers =
       servers.map { address ->
-        SimpleResolver(InetSocketAddress(address, 53)).apply { setTimeout(Duration.ofSeconds(3)) }
+        SimpleResolver(InetSocketAddress(address, 53)).apply { setTimeout(Duration.ofMillis(OperationTimeout.DiscoveryDns.millis)) }
       }
-    return ExtendedResolver(resolvers).apply { setTimeout(Duration.ofSeconds(3)) }
+    return ExtendedResolver(resolvers).apply { setTimeout(Duration.ofMillis(OperationTimeout.DiscoveryDns.millis)) }
   }
 
   private suspend fun rawQuery(

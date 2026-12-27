@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import GRDB
+import OpenClawKit
 import OSLog
 
 private let databaseLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawClientDatabases")
@@ -578,13 +579,17 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 extension OpenClawClientDatabases {
     // MARK: - Schema ownership
 
+    static func busyTimeout(defaults: UserDefaults = .standard) -> TimeInterval {
+        NativeTimeouts.seconds("chat.sqliteBusy", default: 5, defaults: defaults)
+    }
+
     private static func configuration(label: String) -> Configuration {
         var configuration = Configuration()
         configuration.label = label
         // Use the platform app-container default so background cache/outbox
         // work is not coupled to iOS protected-data availability.
         configuration.journalMode = .wal
-        configuration.busyMode = .timeout(5)
+        configuration.busyMode = .timeout(self.busyTimeout())
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA secure_delete = ON")
         }
@@ -840,7 +845,7 @@ extension OpenClawClientDatabases {
         var configuration = Configuration()
         configuration.label = "OpenClaw.legacy-chat-import"
         configuration.readonly = true
-        configuration.busyMode = .timeout(5)
+        configuration.busyMode = .timeout(self.busyTimeout())
         let queue = try DatabaseQueue(path: url.path, configuration: configuration)
         return try queue.read { db in
             let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0

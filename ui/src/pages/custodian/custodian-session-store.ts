@@ -5,6 +5,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { initialWizardValue } from "../model-setup/state.ts";
 import { CustodianAutoSetup } from "./custodian-auto-setup.ts";
 import { CustodianInputDrafts } from "./custodian-input-drafts.ts";
@@ -679,7 +680,7 @@ export class CustodianSessionStore {
         return "rejected";
       }
       const pending = client.request<SystemAgentChatResult>("openclaw.chat", params, {
-        timeoutMs: SYSTEM_AGENT_CHAT_TIMEOUT_MS,
+        timeoutMs: resolveUiTimeoutMs("ui.custodian.chat", SYSTEM_AGENT_CHAT_TIMEOUT_MS),
         onSent: () => {
           delivery = "sent";
         },

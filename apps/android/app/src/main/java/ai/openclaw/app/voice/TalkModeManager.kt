@@ -20,6 +20,7 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.node.parseJsonBooleanFlag
 import ai.openclaw.app.node.parseJsonDouble
 import ai.openclaw.app.node.parseJsonParamsObject
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -212,11 +213,11 @@ class TalkModeManager internal constructor(
     private const val tag = "TalkMode"
     private const val realtimeSampleRateHz = 24_000
     private const val realtimeAudioFrameMs = 100
-    private const val chatFinalWaitMs = 45_000L
+    private val chatFinalWaitMs get() = OperationTimeout.VoiceChatFinal.millis
     private const val maxCachedRunCompletions = 128
     private const val realtimeUserFinalRewriteGraceMs = 1_500L
-    private const val pushToTalkReleaseGraceMs = 5_000L
-    private const val pushToTalkReleaseDrainTimeoutMs = 6_000L
+    private val pushToTalkReleaseGraceMs get() = OperationTimeout.VoiceReleaseGrace.millis
+    private val pushToTalkReleaseDrainTimeoutMs get() = OperationTimeout.VoiceReleaseDrain.millis
     private const val pushToTalkRestartDelayMs = 200L
   }
 
@@ -618,7 +619,7 @@ class TalkModeManager internal constructor(
   private suspend fun requestGateway(
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = 15_000,
+    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
   ): String {
     val gatewayId = gatewayStableId()?.trim()?.takeIf { it.isNotEmpty() }
     return if (gatewayId == null) {
@@ -904,7 +905,7 @@ class TalkModeManager internal constructor(
 
   /** Starts a bounded one-shot PTT turn that auto-stops on silence or timeout. */
   internal suspend fun beginPushToTalkOnce(
-    maxDurationMs: Long = 12_000L,
+    maxDurationMs: Long = OperationTimeout.VoiceOneShot.millis,
     canStartCapture: () -> Boolean = { true },
   ): TalkPttOnceStart {
     val busyCaptureId = activePttCaptureId ?: finishingPttCaptureId
@@ -1355,7 +1356,7 @@ class TalkModeManager internal constructor(
           }
           requestedLanguage?.let { put("language", JsonPrimitive(it)) }
         }
-      lease.request("talk.session.create", params.toString(), timeoutMs = 15_000) { enqueue ->
+      lease.request("talk.session.create", params.toString(), timeoutMs = OperationTimeout.VoiceSessionCreate.millis) { enqueue ->
         synchronized(realtimeCapturePauseLock) {
           if (generation != startGeneration.get() || transportGeneration != gatewayGeneration.get() || !_isEnabled.value || stopRequested) {
             throw CancellationException("realtime talk stopped while connecting")
@@ -1463,7 +1464,7 @@ class TalkModeManager internal constructor(
         }
       }
       try {
-        withTimeout(70_000) {
+        withTimeout(OperationTimeout.VoiceChange.millis) {
           synchronized(realtimeCapturePauseLock) {
             assertVoiceChangeCurrent(change)
             stopRealtimeRelay(closeSession = false, preserveVoiceChange = true)
@@ -1524,7 +1525,7 @@ class TalkModeManager internal constructor(
         }
       try {
         val response =
-          change.lease.request("talk.voice.complete", params.toString(), timeoutMs = 70_000) { enqueue ->
+          change.lease.request("talk.voice.complete", params.toString(), timeoutMs = OperationTimeout.VoiceChange.millis) { enqueue ->
             synchronized(realtimeCapturePauseLock) {
               assertVoiceChangeCurrent(change)
               val currentReady = realtimeCaptureReady
@@ -1557,7 +1558,7 @@ class TalkModeManager internal constructor(
             put("outcome", JsonPrimitive("failed"))
             put("error", JsonPrimitive("Android voice call stopped before the voice change completed"))
           }
-        change.lease.request("talk.voice.complete", params.toString(), timeoutMs = 5_000)
+        change.lease.request("talk.voice.complete", params.toString(), timeoutMs = OperationTimeout.VoiceChangeCleanup.millis)
       }
     }
   }
@@ -1715,7 +1716,7 @@ class TalkModeManager internal constructor(
               lease?.endpointStableId,
               "talk.session.appendAudio",
               params.toString(),
-              timeoutMs = 8_000,
+              timeoutMs = OperationTimeout.VoiceAppendAudio.millis,
               withEnqueue = { enqueue ->
                 // Cancellation can claim capture while this frame waits for the socket.
                 synchronized(realtimeCapturePauseLock) {
@@ -2015,7 +2016,7 @@ class TalkModeManager internal constructor(
                     put("markName", JsonPrimitive(markName))
                   }
                 // The lease binds the physical socket; the enqueue check binds its live relay.
-                lease.request("talk.session.acknowledgeMark", params.toString(), 8_000) { enqueue ->
+                lease.request("talk.session.acknowledgeMark", params.toString(), OperationTimeout.VoiceMarkAck.millis) { enqueue ->
                   synchronized(realtimeCapturePauseLock) {
                     if (!isCurrent() || !owner.active) throw CancellationException("realtime session replaced")
                     enqueue()
@@ -2637,7 +2638,7 @@ class TalkModeManager internal constructor(
         synchronized(completedRunsLock) { completedRunTexts.remove(runId) }
           ?: waitForAssistantText(
             chatSendAckHistorySinceSeconds(ack, startedAt),
-            if (ok) 12_000 else 25_000,
+            if (ok) OperationTimeout.VoiceHistory.millis else OperationTimeout.VoiceHistoryRecovery.millis,
           )
       if (assistant.isNullOrBlank()) {
         setTurnFailure(nativeText("No reply"))
@@ -2969,12 +2970,13 @@ class TalkModeManager internal constructor(
     timeoutMs: Long,
   ): String? {
     val deadline = SystemClock.elapsedRealtime() + timeoutMs
-    while (SystemClock.elapsedRealtime() < deadline) {
-      val text = fetchLatestAssistantText(sinceSeconds)
+    while (true) {
+      val remainingMs = deadline - SystemClock.elapsedRealtime()
+      if (remainingMs <= 0) return null
+      val text = withTimeoutOrNull(remainingMs) { fetchLatestAssistantText(sinceSeconds) }
       if (!text.isNullOrBlank()) return text
-      delay(300)
+      delay(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)))
     }
-    return null
   }
 
   private suspend fun fetchLatestAssistantText(
@@ -3189,7 +3191,7 @@ class TalkModeManager internal constructor(
             put("turnId", JsonPrimitive(turnId))
           }
         val response =
-          lease.request("talk.session.cancelOutput", params.toString(), timeoutMs = 5_000) { enqueue ->
+          lease.request("talk.session.cancelOutput", params.toString(), timeoutMs = OperationTimeout.VoiceCancelOutput.millis) { enqueue ->
             synchronized(realtimeCapturePauseLock) {
               if (!isCurrent()) throw CancellationException("realtime output owner replaced")
               enqueue()
@@ -3199,7 +3201,7 @@ class TalkModeManager internal constructor(
         if (result.status == "stale" || result.status == "idle") return@withLock true
         // The response confirms provider cancellation; clear confirms that the
         // old playback boundary reached Android before capture can resume.
-        val clearedTurnId = withTimeout(2_000) { clear.await() }
+        val clearedTurnId = withTimeout(OperationTimeout.VoiceOutputClear.millis) { clear.await() }
         check(clearedTurnId == turnId) {
           "talk.session.cancelOutput clear turnId did not match"
         }

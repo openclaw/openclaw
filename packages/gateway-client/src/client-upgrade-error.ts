@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 
 const MAX_UPGRADE_ERROR_BODY_BYTES = 2 * 1024;
 const UPGRADE_ERROR_BODY_TIMEOUT_MS = 1_000;
@@ -36,7 +37,10 @@ export async function readUpgradeErrorBody(response: IncomingMessage): Promise<s
         stop();
       }
     };
-    const timer = setTimeout(stop, UPGRADE_ERROR_BODY_TIMEOUT_MS);
+    const timer = setTimeout(
+      stop,
+      resolvePackageTimeoutMs("gateway-client.upgrade-error-body", UPGRADE_ERROR_BODY_TIMEOUT_MS),
+    );
     timer.unref?.();
     response.on("data", onData);
     response.once("end", finish);

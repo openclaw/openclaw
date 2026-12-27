@@ -160,7 +160,9 @@ it("preserves source and reports copy failure", async () => {
   const { original, container, element } = await mount("x < y & z <script>alert(1)</script>");
   const imageUrl = await waitForImage(element!);
 
-  expect(renderSvg).toHaveBeenCalledWith(original, expect.objectContaining({ darkMode: false }));
+  expect(renderSvg).toHaveBeenCalledWith(original, expect.objectContaining({ darkMode: false }), {
+    timeouts: { "mermaid.frame-load": 15_000, "mermaid.render": 15_000 },
+  });
   expect(element!.querySelector("button.preview[title]")).toBeNull();
   await selectAction(element!, "Show source");
   await expectCopyableSource(element, original, false);

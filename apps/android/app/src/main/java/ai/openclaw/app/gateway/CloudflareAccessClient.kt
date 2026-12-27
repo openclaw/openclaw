@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.wear.shared.OperationTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -39,7 +40,7 @@ internal class CloudflareAccessClient(
     val probe = Request.Builder().url(url)
     GatewayCustomHeaders.sanitized(customHeaders).forEach { (name, value) -> probe.header(name, value) }
     session?.authorizationHeader(url)?.let { probe.header("Cf-Access-Token", it) }
-    val response = request(probe.build(), 0, 15)
+    val response = request(probe.build(), 0, OperationTimeout.AccessDiscovery.millis)
     if (!isChallenge(response, origin)) return null
     try {
       val metadata =
@@ -52,7 +53,7 @@ internal class CloudflareAccessClient(
             .header("User-Agent", userAgent)
             .build(),
           0,
-          15,
+          OperationTimeout.AccessDiscovery.millis,
         )
       val token = metadata.headers["Cf-Access-Metadata"]
       if (metadata.code != 200 || token == null) throw CloudflareAccessException(CloudflareAccessException.Kind.InvalidApplication)
@@ -88,7 +89,7 @@ internal class CloudflareAccessClient(
           ).header("Cookie", "CF_Authorization=$token")
           .build(),
         maximumResponseBytes,
-        15,
+        OperationTimeout.AccessDiscovery.millis,
       )
     val subject =
       runCatching {
@@ -105,7 +106,7 @@ internal class CloudflareAccessClient(
     if (CloudflareAccessJWT.issuer(application.issuer.host.orEmpty()) != application.issuer) {
       throw CloudflareAccessException(CloudflareAccessException.Kind.InvalidApplication)
     }
-    val response = request(Request.Builder().url(application.issuer.resolve("/cdn-cgi/access/certs").toString()).build(), maximumResponseBytes, 15)
+    val response = request(Request.Builder().url(application.issuer.resolve("/cdn-cgi/access/certs").toString()).build(), maximumResponseBytes, OperationTimeout.AccessDiscovery.millis)
     if (response.code != 200) throw CloudflareAccessException(CloudflareAccessException.Kind.InvalidApplication)
     return response.body
   }
@@ -188,14 +189,17 @@ internal class CloudflareAccessClient(
     suspend fun send(
       request: Request,
       maximumBytes: Int,
-      timeoutSeconds: Long,
+      timeoutMs: Long,
     ): Reply =
       suspendCancellableCoroutine { continuation ->
+        val operation = request.tag(OperationTimeout::class.java) ?: OperationTimeout.AccessDiscovery
         val call =
           client
             .newBuilder()
-            .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
-            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .connectTimeout(OperationTimeout.HttpConnect.inheriting(operation), TimeUnit.MILLISECONDS)
+            .writeTimeout(OperationTimeout.HttpWrite.inheriting(operation), TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
             .newCall(request)
         continuation.invokeOnCancellation { call.cancel() }

@@ -426,6 +426,28 @@ it("allows WebAssembly in the ML-DSA worker without allowing it on the page", as
   expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
 });
 
+it("bootstraps only UI operation deadlines and the shared title budget", async () => {
+  const tmp = await createControlUiRoot();
+  const request = async (timeouts: Record<string, number>) =>
+    parseBootstrapPayload(
+      (await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, { config: { timeouts } }))
+        .end,
+    );
+  expect((await request({ "agent.internal": 1 })).timeouts).toBeUndefined();
+  expect(
+    (
+      await request({
+        "ui.service-worker.refresh": 60_000,
+        "session-title": 35_000,
+        "ui.*": 2,
+        "ui.invalid": -1,
+        "ui.overflow": 2_147_483_648,
+        "agent.internal": 3,
+      })
+    ).timeouts,
+  ).toEqual({ "ui.service-worker.refresh": 60_000, "session-title": 35_000 });
+});
+
 it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
   const tmp = await createControlUiRoot();
   const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>

@@ -4,6 +4,7 @@ import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { getSafeSessionStorage } from "../local-storage.ts";
 import {
   getPendingBrowserAuthCheck,
@@ -111,13 +112,13 @@ function controlUiDocumentUrl(): string {
   return url.href;
 }
 
-function probeControlUiDocument(): Promise<{ sameBuild: boolean } | null> {
+function probeControlUiDocument(timeoutMs: number): Promise<{ sameBuild: boolean } | null> {
   if (inFlightDocumentProbe) {
     return inFlightDocumentProbe;
   }
   inFlightDocumentProbe = (async () => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), DOCUMENT_PROBE_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(controlUiDocumentUrl(), {
         cache: "no-store",
@@ -311,7 +312,9 @@ async function waitForReachableControlUiDocument(
   isCurrent: () => boolean,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const deadline = performance.now() + (deps.timeoutMs ?? REACHABLE_WAIT_TIMEOUT_MS);
+  const deadline =
+    performance.now() +
+    (deps.timeoutMs ?? resolveUiTimeoutMs("ui.document.reachability", REACHABLE_WAIT_TIMEOUT_MS));
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted || !isCurrent()) {
       return false;
@@ -320,9 +323,10 @@ async function waitForReachableControlUiDocument(
     if (attempt > 0 && remaining <= 0) {
       return false;
     }
+    const probeMs = resolveUiTimeoutMs("ui.document.probe", DOCUMENT_PROBE_TIMEOUT_MS);
     const reachable = await raceWithTimeout(
-      probeControlUiDocument,
-      remaining > 0 ? Math.min(remaining, DOCUMENT_PROBE_TIMEOUT_MS) : DOCUMENT_PROBE_TIMEOUT_MS,
+      () => probeControlUiDocument(probeMs),
+      remaining > 0 ? Math.min(remaining, probeMs) : probeMs,
       () => null,
     );
     if (signal?.aborted || !isCurrent()) {
@@ -353,7 +357,9 @@ function refreshFailedAssets(): Promise<void> {
   const refreshes = Array.from(failedAssetUrls, async (url) => {
     const response = await fetch(url, {
       cache: "reload",
-      signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        resolveUiTimeoutMs("ui.asset.refresh", DOCUMENT_PROBE_TIMEOUT_MS),
+      ),
     });
     await response.arrayBuffer();
   });

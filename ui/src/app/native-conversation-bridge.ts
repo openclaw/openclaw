@@ -15,6 +15,7 @@ import {
   uiConversationMatches,
 } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import {
   CHAT_RUN_ACTIVITY_CHANGED_EVENT,
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
@@ -149,7 +150,8 @@ export function createNativeConversationBridge(
   const bounded = <T>(
     work: (active: () => boolean, signal: AbortSignal) => Promise<T>,
     timeout: T,
-    deadline = performance.now() + RESPONSE_TIMEOUT_MS,
+    deadline = performance.now() +
+      resolveUiTimeoutMs("ui.native.conversation-response", RESPONSE_TIMEOUT_MS),
   ): Promise<T> =>
     new Promise((resolve) => {
       let settled = false;
@@ -460,7 +462,9 @@ export function createNativeConversationBridge(
       return;
     }
     requests.add(key);
-    const deadline = performance.now() + RESPONSE_TIMEOUT_MS;
+    const deadline =
+      performance.now() +
+      resolveUiTimeoutMs("ui.native.conversation-response", RESPONSE_TIMEOUT_MS);
     const previous = commands;
     commands = bounded<string | undefined>(
       async (active, signal) => {

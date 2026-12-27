@@ -17,6 +17,7 @@ import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.LiveCameraSession
 import ai.openclaw.app.voice.audioInputDeviceKey
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -637,7 +638,7 @@ private class LiveCameraWebView(
   }
 
   fun setAudio(state: MainViewModel.TalkAudioState) {
-    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.setAudio(${state.microphoneMuted}, ${state.playbackEnabled}, ${JSONArray(preferredAudioInputLabels)})", null)
+    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.setAudio(${state.microphoneMuted}, ${state.playbackEnabled}, ${JSONArray(preferredAudioInputLabels)}, ${OperationTimeout.LiveCameraIce.millis})", null)
   }
 
   fun release() {

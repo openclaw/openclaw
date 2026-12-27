@@ -2,6 +2,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayRetryOwner } from "./gateway-retry.ts";
 import { listen } from "./reactive/listener.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 type SetSyncRequest = {
   hello: ApplicationGateway["snapshot"]["hello"];
@@ -94,7 +95,7 @@ export function createGatewaySetSyncLifecycle(
       retry.cancel();
       void client
         .request(method, params, {
-          timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+          timeoutMs: resolveUiTimeoutMs("ui.gateway.sync-set", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
           signal: attempt.controller.signal,
         })
         .then(() => {

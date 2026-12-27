@@ -2,6 +2,7 @@ import { type AppBridge, McpUiHostContextSchema } from "@modelcontextprotocol/ex
 import { t } from "../i18n/index.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { collectMcpAppStyleVariables } from "./mcp-app-theme.ts";
 
 registerMcpAppEnglish();
@@ -57,10 +58,13 @@ export function loadMcpAppSandbox(
   const sandboxOrigin = new URL(url).origin;
   const ready = new Promise<void>((resolve, reject) => {
     let readyReceived = false;
-    const timeout = window.setTimeout(() => {
-      cleanup();
-      reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
-    }, 15_000);
+    const timeout = window.setTimeout(
+      () => {
+        cleanup();
+        reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
+      },
+      resolveUiTimeoutMs("ui.mcp-app.sandbox-ready", 15_000),
+    );
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow || event.origin !== sandboxOrigin) {
         return;
@@ -129,7 +133,7 @@ export async function waitForMcpAppInitialization(
       new Promise<never>((_, reject) => {
         timeout = window.setTimeout(
           () => reject(new Error(t("mcpApp.errors.initializationTimedOut"))),
-          15_000,
+          resolveUiTimeoutMs("ui.mcp-app.initialize", 15_000),
         );
       }),
     ]);
@@ -138,15 +142,17 @@ export async function waitForMcpAppInitialization(
   }
 }
 
-export async function waitForMcpAppPaint(): Promise<void> {
-  await Promise.race([
-    new Promise<void>((resolve) => {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => resolve());
-      });
-    }),
-    new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 1_000);
-    }),
-  ]);
+export function waitForMcpAppPaint(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let frame: number;
+    const finish = () => {
+      window.clearTimeout(timeout);
+      window.cancelAnimationFrame(frame);
+      resolve();
+    };
+    const timeout = window.setTimeout(finish, resolveUiTimeoutMs("ui.mcp-app.first-paint", 1_000));
+    frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(finish);
+    });
+  });
 }

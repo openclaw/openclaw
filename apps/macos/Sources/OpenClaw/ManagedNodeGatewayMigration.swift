@@ -58,8 +58,9 @@ enum ManagedNodeGatewayMigration {
     }
 
     /// launchd can reserve a draining job's label for ExitTimeOut + ten seconds before bootstrap.
-    private static let serviceInstallTimeout = GatewayChildSupervisor.shutdownTimeoutSeconds + 10 +
-        GatewayLaunchAgentManager.startupMigrationTolerance
+    private static var serviceInstallTimeout: TimeInterval {
+        GatewayChildSupervisor.shutdownTimeoutSeconds + 10 + GatewayLaunchAgentManager.startupMigrationTolerance
+    }
 
     static var shutdownTimeout: TimeInterval {
         // Canonical recovery and the selected service may each need core work.

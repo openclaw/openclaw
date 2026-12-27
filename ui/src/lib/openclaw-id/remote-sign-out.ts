@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 
 export async function signOutOfRemoteOpenClawId(): Promise<void> {
   const controller = navigator.serviceWorker?.controller;
@@ -20,7 +21,7 @@ export async function signOutOfRemoteOpenClawId(): Promise<void> {
     };
     const timeout = window.setTimeout(
       () => finish(undefined, "/_loader/?stay=1&end_issuer=1"),
-      10_000,
+      resolveUiTimeoutMs("ui.openclaw-id.sign-out", 10_000),
     );
     const stop = listen(
       channel.port1,

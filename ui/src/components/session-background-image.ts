@@ -6,6 +6,7 @@ import { buildControlUiUserBackgroundPath } from "../../../src/gateway/control-u
 import type { ApplicationContext } from "../app/context.ts";
 import { fetchWithControlUiAuth, resolveControlUiAuthCandidates } from "../app/control-ui-auth.ts";
 import { gatewayWebSocketTransportUrl } from "../dev-gateway.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 
 function readScope(context: ApplicationContext, assetId: string) {
   const gateway = context.gateway;
@@ -61,7 +62,7 @@ export async function readBackgroundImage(
   const signal = AbortSignal.any([
     options.signal,
     ...(context.lifecycleAbortSignal ? [context.lifecycleAbortSignal] : []),
-    AbortSignal.timeout(30_000),
+    AbortSignal.timeout(resolveUiTimeoutMs("ui.session.background-image", 30_000)),
   ]);
   const isCurrent = () => {
     const current = readScope(context, assetId);

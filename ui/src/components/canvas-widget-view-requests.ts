@@ -1,6 +1,7 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { CanvasDocumentViewResult } from "@openclaw/gateway-protocol";
 import type { ApplicationContext } from "../app/context.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { WIDGET_LOAD_TIMEOUT_MS } from "../lib/widget-sandbox-host.ts";
 
 type WidgetClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
@@ -65,7 +66,7 @@ export function loadCanvasView(
       docId: binding.docId,
       ...(!binding.operatorRead && binding.sessionKey ? { sessionKey: binding.sessionKey } : {}),
     },
-    { timeoutMs: WIDGET_LOAD_TIMEOUT_MS },
+    { timeoutMs: resolveUiTimeoutMs("ui.canvas.document-view", WIDGET_LOAD_TIMEOUT_MS) },
   );
   const requests = pending.requests;
   const entry = { result: request, terminal: false };

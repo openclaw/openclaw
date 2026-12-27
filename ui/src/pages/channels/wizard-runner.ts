@@ -6,6 +6,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardNextResult, WizardStep } from "../../api/types.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { isWizardNotFoundError } from "../../lib/gateway-errors.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 type WizardGatewayClient = Pick<GatewayBrowserClient, "request">;
 
@@ -16,16 +17,26 @@ async function requestWithTimeout<T>(
   onLateResult?: (result: T) => void,
 ): Promise<T> {
   let timedOut = false;
-  const request = client.request<T>(method, params).then((result) => {
-    if (timedOut) {
-      onLateResult?.(result);
-    }
-    return result;
-  });
-  return await raceWithTimeout(request, WIZARD_STEP_TIMEOUT_MS, () => {
-    timedOut = true;
-    throw new Error(`wizard request timed out: ${method}`);
-  });
+  const controller = new AbortController();
+  const request = client
+    .request<T>(method, params, { timeoutMs: null, signal: controller.signal, background: true })
+    .then((result) => {
+      if (timedOut) {
+        onLateResult?.(result);
+      }
+      return result;
+    });
+  return await raceWithTimeout(
+    request,
+    resolveUiTimeoutMs("ui.channels.wizard-step", WIZARD_STEP_TIMEOUT_MS),
+    () => {
+      timedOut = true;
+      if (!onLateResult) {
+        controller.abort();
+      }
+      throw new Error(`wizard request timed out: ${method}`);
+    },
+  );
 }
 
 function cancelRunningWizardResult(client: WizardGatewayClient, result: WizardStartResult): void {

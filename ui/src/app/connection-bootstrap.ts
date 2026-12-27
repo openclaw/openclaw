@@ -1,4 +1,5 @@
 import { createDeferredCore } from "../../../src/shared/deferred.js";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 
 export type ConnectionBootstrapCoordinator = ReturnType<
   typeof createConnectionBootstrapCoordinator
@@ -143,7 +144,8 @@ export function createConnectionBootstrapCoordinator() {
     if (prior === undefined && deadlines.size >= MAX_RECONNECT_TURNS) {
       return undefined;
     }
-    const until = prior ?? now + MAX_RECONNECT_PRIORITY_MS;
+    const until =
+      prior ?? now + resolveUiTimeoutMs("ui.reconnect.foreground-reply", MAX_RECONNECT_PRIORITY_MS);
     return until > now ? { turn, until, remaining: until - now } : undefined;
   };
   const finishPriority = (resume: boolean, handoff = false) => {

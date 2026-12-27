@@ -312,10 +312,12 @@ final class WatchReplyCoordinator {
         }
         var inputRunIDs: [String]? = [runID]
         while await canObserve() {
-            let deadline = Date().addingTimeInterval(75)
+            let budgetMs = NativeTimeouts.overrideMilliseconds("ios.watch.replyObservation")
+            let deadline = Date().addingTimeInterval(Double(budgetMs ?? 75000) / 1000)
             let result = await transport.waitForRunResult(
                 runId: runID,
-                timeoutMs: 60000,
+                timeoutMs: budgetMs ?? 60000,
+                requestGraceMs: budgetMs == nil ? nil : 0,
                 ifCurrentRoute: route)
             guard await canObserve() else { return }
             if let side = result?.sideReply(for: runID) {
@@ -341,6 +343,7 @@ final class WatchReplyCoordinator {
                         sessionKey: command.context.deliverySessionKey,
                         agentID: command.context.agentId,
                         inputRunIDs: inputRunIDs,
+                        timeoutMs: budgetMs.map { _ in max(1, Int(ceil(deadline.timeIntervalSinceNow * 1000))) },
                         ifCurrentRoute: route)
                     if let text = OpenClawChatHistoryPresentation.replyText(
                         from: history.messages ?? [],

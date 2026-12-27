@@ -25,6 +25,7 @@ import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
 import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
+import { bindUiTimeouts, readUiTimeout } from "../lib/ui-timeouts.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -87,6 +88,7 @@ import { applyServerUiPrefs } from "./server-prefs-reconcile.ts";
 import { extractProfileUiPrefs, PROFILE_UI_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { createApplicationPlacementStartup } from "./session-placement-startup.ts";
 import {
+  readLocalUiTimeouts,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -221,6 +223,7 @@ export function bootstrapApplication(
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;
     rememberProfileAppearanceIdentity(scope, profileId ?? null);
+    settings.timeouts = readLocalUiTimeouts(scope, profileId);
     if (profileId && entries) {
       seedProfileAppearancePrefs(scope, profileId, extractProfileUiPrefs(entries));
     }
@@ -246,6 +249,15 @@ export function bootstrapApplication(
     }
   });
   const theme = createApplicationTheme(settings, gateway);
+  const stopTimeouts = bindUiTimeouts((key) =>
+    readUiTimeout(
+      key,
+      theme.settings.gatewayUrl === gateway.connection.gatewayUrl
+        ? theme.settings.timeouts
+        : undefined,
+      isDocumentGateway() ? config.current.timeouts : undefined,
+    ),
+  );
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,
@@ -726,6 +738,7 @@ export function bootstrapApplication(
       return startupLifecycle.run(steps);
     },
     stop: () => {
+      stopTimeouts();
       stopBrowserAuthRecovery();
       startupLifecycle.stop();
       stopWarmBootConnection?.();

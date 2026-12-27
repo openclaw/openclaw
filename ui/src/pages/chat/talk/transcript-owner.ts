@@ -1,4 +1,7 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  resolveSafeTimeoutDelayMs,
+} from "@openclaw/gateway-client/browser";
 import { createAbortError, sleepWithAbort } from "@openclaw/retry";
 import type { BoundedSerialQueue } from "../../../../../src/shared/bounded-serial-queue.js";
 import { createDeferredCore } from "../../../../../src/shared/deferred.js";
@@ -8,6 +11,7 @@ import {
   VOICE_TRANSCRIPT_QUEUE_POLICY,
 } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { RealtimeTalkTranscript, RealtimeTalkTranscriptItem } from "./shared.ts";
 
 type ReservedTranscript = {
@@ -223,9 +227,6 @@ export type DetachedVoiceSession = {
 
 const MAX_CLIENT_VOICE_SESSION_OWNERS_PER_SESSION = 2;
 const MAX_CLIENT_VOICE_SESSION_OWNERS_PER_CLIENT = 16;
-const CLIENT_VOICE_TRANSCRIPT_DRAIN_TIMEOUT_MS = DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
-const CLIENT_VOICE_SESSION_CLOSE_TIMEOUT_MS =
-  CLIENT_VOICE_TRANSCRIPT_DRAIN_TIMEOUT_MS + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
 
 const clientVoiceSessionOwnerCounts = new WeakMap<GatewayBrowserClient, Map<string, number>>();
 
@@ -271,15 +272,26 @@ export function reserveClientVoiceSessionOwner(
       if (released || timers) {
         return;
       }
+      const drainMs = resolveUiTimeoutMs(
+        "ui.talk.transcript-drain",
+        resolveUiTimeoutMs("ui.talk.transcript-write", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+      );
+      const closeMs = resolveUiTimeoutMs(
+        "ui.talk.client-close",
+        DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+      );
       timers = [
         setTimeout(() => {
           transcriptController.abort();
-        }, CLIENT_VOICE_TRANSCRIPT_DRAIN_TIMEOUT_MS),
-        setTimeout(() => {
-          transcriptController.abort();
-          closeController.abort();
-          release();
-        }, CLIENT_VOICE_SESSION_CLOSE_TIMEOUT_MS),
+        }, drainMs),
+        setTimeout(
+          () => {
+            transcriptController.abort();
+            closeController.abort();
+            release();
+          },
+          resolveSafeTimeoutDelayMs(drainMs + closeMs),
+        ),
       ];
     },
     release,

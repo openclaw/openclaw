@@ -157,7 +157,9 @@ struct RemoteGatewayProbeSuccess: Equatable {
 }
 
 enum RemoteGatewayProbe {
-    private static let gatewayProbeTimeoutMs: Double = 10000
+    private static var gatewayProbeTimeoutMs: Double {
+        AppTimeouts.rpc("macos.remote.gatewayProbe", default: 10000)
+    }
 
     @MainActor
     static func run() async -> RemoteGatewayProbeResult {
@@ -195,7 +197,7 @@ enum RemoteGatewayProbe {
                 command: sshCommand,
                 cwd: nil,
                 env: CommandResolver.sshEnvironment(),
-                timeout: 8)
+                timeout: AppTimeouts.seconds("macos.remote.sshCheck", default: 8))
             guard sshResult.ok else {
                 return .failed(self.formatSSHFailure(sshResult, target: settings.target))
             }
@@ -246,9 +248,10 @@ enum RemoteGatewayProbe {
         hostKeyPolicy: CommandResolver.SSHHostKeyPolicy) -> [String]?
     {
         guard let parsed = CommandResolver.parseSSHTarget(target) else { return nil }
+        let connectSeconds = Int(ceil(AppTimeouts.seconds("macos.remote.sshConnect", default: 5)))
         let options = [
             "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=5",
+            "-o", "ConnectTimeout=\(connectSeconds)",
         ] + hostKeyPolicy.commandOptions
         let args = CommandResolver.sshArguments(
             target: parsed,

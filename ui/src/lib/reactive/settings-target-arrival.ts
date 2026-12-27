@@ -7,6 +7,7 @@ import {
 import { sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createPendingSettingsTarget } from "../settings-target-arrival.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import { useOptionalApplication } from "./context.ts";
 import { projectOwner } from "./projection.ts";
 
@@ -57,10 +58,13 @@ export function SettingsTargetArrival(props: {
       if (targetId) {
         pending.commit();
         observer.observe(root, { childList: true, subtree: true, attributeFilter: ["id"] });
-        timer = setTimeout(() => {
-          observer.disconnect();
-          pending.stopWaiting();
-        }, TARGET_WAIT_MS);
+        timer = setTimeout(
+          () => {
+            observer.disconnect();
+            pending.stopWaiting();
+          },
+          resolveUiTimeoutMs("ui.settings.target-arrival", TARGET_WAIT_MS),
+        );
       }
     };
     follow();

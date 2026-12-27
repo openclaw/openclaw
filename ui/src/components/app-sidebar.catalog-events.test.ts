@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import {
   catalogPage,
   createGatewayHarness,
@@ -21,7 +22,7 @@ import "./app-sidebar.tsx";
 const requestNativeFrame = window.requestAnimationFrame.bind(window);
 const cancelNativeFrame = window.cancelAnimationFrame.bind(window);
 const catalogClock: Parameters<typeof vi.useFakeTimers>[0] = {
-  toFake: ["setTimeout", "clearTimeout", "Date"],
+  toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
 };
 const page = (threadId: string, name: string) => catalogPage([{ threadId, name }]);
 const busy = (retryAfterMs: number) =>
@@ -84,7 +85,15 @@ describe("AppSidebar catalog event refresh", () => {
     await advance(request, 5_000, 7);
   });
 
-  it.each(["recovered", "exhausted"] as const)("paces busy retries until %s", async (outcome) => {
+  it.each([
+    ["recovered", undefined, []],
+    ["exhausted", undefined, [1_000, 2_000, 4_000]],
+    ["exhausted", 1_100, [1_000]],
+    ["exhausted", 15_100, [1_000, 2_000, 4_000, 8_000]],
+  ] as const)("paces busy retries until %s (window=%s)", async (outcome, configured, delays) => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.sidebar.catalog-retry-window" ? configured : undefined)),
+    );
     const error = busy(outcome === "recovered" ? 5_000 : 100);
     const request = createGatewayRequestMock().mockResolvedValueOnce(
       page("stable", "Stable catalog"),
@@ -111,7 +120,7 @@ describe("AppSidebar catalog event refresh", () => {
       expect(sidebar.textContent).toContain("Updated catalog");
       expect(sidebar.sessionData.sessionCatalogRefreshStatus.error).toBeNull();
     } else {
-      for (const delay of [1_000, 2_000, 4_000]) {
+      for (const delay of delays) {
         expect(sidebar.sessionData.sessionCatalogRefreshStatus.error).toBeNull();
         const requests = request.mock.calls.length;
         await advance(request, delay - 1, requests);
@@ -124,7 +133,7 @@ describe("AppSidebar catalog event refresh", () => {
         stale: true,
       });
     }
-    await advance(request, 119_999, outcome === "recovered" ? 3 : 5);
+    await advance(request, 119_999, outcome === "recovered" ? 3 : 2 + delays.length);
   });
 
   it("keeps agent startup quiet past three minutes and surfaces a later inspection failure", async () => {

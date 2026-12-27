@@ -28,6 +28,7 @@ import {
 } from "@openclaw/gateway-protocol/version";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createAbortError, raceWithTimeout } from "@openclaw/retry";
 import {
@@ -46,6 +47,10 @@ import {
   type DeviceIdentity,
   type GatewayClientHostDeps,
 } from "./client-host-deps.js";
+import {
+  resolveClientHandshakeTimeouts,
+  resolveClientRequestTimeoutMs,
+} from "./client-timeout-defaults.js";
 import { readUpgradeErrorBody } from "./client-upgrade-error.js";
 import {
   buildGatewayConnectAuth,
@@ -79,12 +84,7 @@ import {
   GatewayClientRequestTimeoutError,
   markGatewayConnectAssemblyError,
 } from "./request-error.js";
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  resolveConnectChallengeTimeoutMs,
-  resolvePreauthHandshakeTimeoutMs,
-  resolveSafeTimeoutDelayMs,
-} from "./timeouts.js";
+import { resolveSafeTimeoutDelayMs } from "./timeouts.js";
 import { rawDataToString } from "./websocket-data.js";
 import {
   GatewayWebSocketTransportConfigurationError,
@@ -209,7 +209,6 @@ export class GatewayClient {
   private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
-  private readonly requestTimeoutMs: number;
   private pendingStop: PendingStop | null = null;
   private readonly deviceAuth: GatewayClientDeviceAuth;
   private connectionStoredToken?: DeviceAuthTokenObservation & { generation: number };
@@ -226,21 +225,12 @@ export class GatewayClient {
           ? undefined
           : (opts.deviceIdentity ?? this.deps.loadOrCreateDeviceIdentity()),
     };
-    this.requestTimeoutMs =
-      typeof opts.requestTimeoutMs === "number" && Number.isFinite(opts.requestTimeoutMs)
-        ? opts.requestTimeoutMs
-        : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
-    const handshakeTimeoutOptions = {
-      env: this.opts.env,
-      configuredTimeoutMs: this.opts.preauthHandshakeTimeoutMs,
-    };
-    const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs(handshakeTimeoutOptions);
-    const connectChallengeTimeoutMs = resolveConnectChallengeTimeoutMs(
-      this.opts.connectChallengeTimeoutMs,
-      handshakeTimeoutOptions,
-    );
+    let handshake: ReturnType<typeof resolveClientHandshakeTimeouts>;
     this.protocol = new GatewayProtocolClient<AssembledConnect>({
-      createSocket: (handlers) => this.createSocket(handlers, handshakeTimeoutMs),
+      createSocket: (handlers) => {
+        handshake = resolveClientHandshakeTimeouts(this.opts);
+        return this.createSocket(handlers, handshake.handshakeMs);
+      },
       createRequestId: randomUUID,
       createRequestError: (error) => new GatewayClientRequestError(error),
       createRequestTimeoutError: (method, timeoutMs, requestSent) => {
@@ -581,13 +571,16 @@ export class GatewayClient {
         ),
       handshake: {
         mode: "require-challenge",
-        timeoutMs: connectChallengeTimeoutMs,
+        get timeoutMs() {
+          return handshake.challengeMs;
+        },
         timeoutMessage: (elapsedMs) =>
-          `gateway connect challenge timeout (waited ${elapsedMs}ms, limit ${connectChallengeTimeoutMs}ms)`,
+          `gateway connect challenge timeout (waited ${elapsedMs}ms, limit ${handshake.challengeMs}ms)`,
       },
       reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
-      connectTimeoutMs: handshakeTimeoutMs,
-      requestTimeoutMs: this.requestTimeoutMs,
+      get connectTimeoutMs() {
+        return handshake.handshakeMs;
+      },
       shouldRetrySocketFactoryError: (error) =>
         !(error instanceof GatewayWebSocketTransportConfigurationError) &&
         !(error instanceof SyntaxError) &&
@@ -772,7 +765,7 @@ export class GatewayClient {
     const stopPromise = this.beginStop();
     const timeoutMs =
       opts?.timeoutMs === undefined
-        ? STOP_AND_WAIT_TIMEOUT_MS
+        ? resolvePackageTimeoutMs("gateway-client.stop-wait", STOP_AND_WAIT_TIMEOUT_MS)
         : resolveSafeTimeoutDelayMs(opts.timeoutMs);
     try {
       await raceWithTimeout(
@@ -806,13 +799,16 @@ export class GatewayClient {
       });
       const pendingStop: PendingStop = { ws, promise, resolve };
       this.pendingStop = pendingStop;
-      const forceTerminateTimer = setTimeout(() => {
-        try {
-          ws.terminate();
-        } finally {
-          this.resolvePendingStop(ws);
-        }
-      }, FORCE_STOP_TERMINATE_GRACE_MS);
+      const forceTerminateTimer = setTimeout(
+        () => {
+          try {
+            ws.terminate();
+          } finally {
+            this.resolvePendingStop(ws);
+          }
+        },
+        resolvePackageTimeoutMs("gateway-client.stop-grace", FORCE_STOP_TERMINATE_GRACE_MS),
+      );
       forceTerminateTimer.unref?.();
       pendingStop.terminateTimer = forceTerminateTimer;
       if (this.protocol.connecting) {
@@ -1158,6 +1154,11 @@ export class GatewayClient {
         ? Math.max(1, Math.min(30_000, rawMinInterval))
         : 1000;
     const interval = resolveSafeTimeoutDelayMs(Math.max(this.tickIntervalMs, minInterval));
+    const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
+    const timeoutMs =
+      typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs)
+        ? Math.max(1, rawTimeoutMs)
+        : resolvePackageTimeoutMs("gateway-client.tick-watch", this.tickIntervalMs * 2);
     this.tickTimer = setInterval(() => {
       if (this.stopped) {
         return;
@@ -1171,11 +1172,6 @@ export class GatewayClient {
         return;
       }
       const gap = Math.max(Date.now() - this.lastTick, performance.now() - this.lastTickMonotonic);
-      const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
-      const timeoutMs =
-        typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs)
-          ? Math.max(1, rawTimeoutMs)
-          : this.tickIntervalMs * 2;
       if (gap > timeoutMs) {
         this.protocol.closeSocket(4000, "tick timeout");
       }
@@ -1195,7 +1191,7 @@ export class GatewayClient {
           ? opts.timeoutMs
           : expectFinal
             ? null
-            : this.requestTimeoutMs;
+            : resolveClientRequestTimeoutMs(this.opts.requestTimeoutMs);
     return this.protocol.request<T>(method, params, {
       ...opts,
       expectFinal,

@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.R
+import ai.openclaw.wear.shared.OperationTimeout
 import android.content.Context
 import android.media.MediaPlayer
 import kotlinx.coroutines.CompletableDeferred
@@ -38,7 +39,7 @@ internal class TalkChimePlayer(
         }
         player.start()
         // Even a broken decoder must give the microphone back.
-        withTimeoutOrNull(2_000) { finished.await() }
+        withTimeoutOrNull(OperationTimeout.VoiceChime.millis) { finished.await() }
       } finally {
         player.release()
       }

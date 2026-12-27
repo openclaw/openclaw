@@ -710,7 +710,7 @@ final class RootSidebarModel {
             // rather than caching ACKs that need their own reconnect lifecycle.
             let request = OpenClawChatGatewayRequests.setSessionObserverVisibility(
                 visible,
-                timeoutMs: 12000)
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.sidebar.observe", default: 12000)))
             _ = try? await appModel.operatorSession.request(request, ifCurrentRoute: route)
         }
         self.sessionObserverSync = task
@@ -732,7 +732,10 @@ final class RootSidebarModel {
                 return current.events
             },
             subscribe: {
-                let request = OpenClawChatGatewayRequests.subscribeSessions(timeoutMs: 12000)
+                let request = OpenClawChatGatewayRequests
+                    .subscribeSessions(timeoutMs: Double(NativeTimeouts.milliseconds(
+                        "ios.sidebar.observe",
+                        default: 12000)))
                 _ = try await appModel.operatorSession.request(request)
             },
             onEvent: { [weak self] frame in
@@ -1009,7 +1012,7 @@ final class RootSidebarModel {
                 let data = try await appModel.operatorSession.request(
                     method: "cron.list",
                     paramsJSON: paramsJSON,
-                    timeoutSeconds: 12)
+                    timeoutMilliseconds: NativeTimeouts.milliseconds("ios.sidebar.cronList", default: 12000))
                 return try await GatewayPayloadDecoding.decode(CronJobsListLite.self, from: data)
             } catch {
                 return nil

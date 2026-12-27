@@ -1,6 +1,7 @@
 import CryptoKit
 import DeviceCheck
 import Foundation
+import OpenClawKit
 import StoreKit
 
 enum PushRelayError: LocalizedError {
@@ -180,7 +181,7 @@ final class PushRelayClient: @unchecked Sendable {
         let endpoint = self.baseURL.appending(path: "v1/push/register")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        request.timeoutInterval = NativeTimeouts.seconds("ios.push.register", default: 20)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try self.jsonEncoder.encode(requestBody)
 
@@ -321,7 +322,7 @@ final class PushRelayClient: @unchecked Sendable {
         let endpoint = self.baseURL.appending(path: "v1/push/challenge")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = 10
+        request.timeoutInterval = NativeTimeouts.seconds("ios.push.challenge", default: 10)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
 

@@ -27,6 +27,12 @@ public struct OpenClawChatWidgetResource: Sendable, Equatable {
     let surfaceRole: OpenClawChatWidgetSurfaceRole
     let attemptedSurfaceRoles: Set<OpenClawChatWidgetSurfaceRole>
 
+    fileprivate var navigationRequest: URLRequest {
+        var request = URLRequest(url: self.url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.timeoutInterval = NativeTimeouts.seconds("chat.widgetNavigation", default: request.timeoutInterval)
+        return request
+    }
+
     public init(url: URL, tlsFingerprintSHA256: String? = nil) {
         self.url = url
         self.tlsFingerprintSHA256 = tlsFingerprintSHA256
@@ -919,7 +925,7 @@ final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDelegate {
         // termination enters the view's bounded capability-refresh/failure path.
         switch self.contentProcessRecovery.nextAction() {
         case .reload:
-            webView.load(URLRequest(url: self.resource.url, cachePolicy: .reloadIgnoringLocalCacheData))
+            webView.load(self.resource.navigationRequest)
         case .fail:
             self.failNavigation()
         }
@@ -970,7 +976,7 @@ private struct ChatInlineWidgetWebView {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = coordinator
         webView.allowsLinkPreview = false
-        webView.load(URLRequest(url: self.resource.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        webView.load(self.resource.navigationRequest)
         return webView
     }
 
@@ -980,7 +986,7 @@ private struct ChatInlineWidgetWebView {
         let needsNavigation = coordinator.resource != self.resource
         coordinator.resource = self.resource
         if needsNavigation {
-            webView.load(URLRequest(url: self.resource.url, cachePolicy: .reloadIgnoringLocalCacheData))
+            webView.load(self.resource.navigationRequest)
         }
         coordinator.snapshotCapture.capture(
             self.snapshotRequest,

@@ -3,11 +3,12 @@ import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
+import { SESSION_ARCHIVE_REQUEST_TIMEOUT_MS } from "../../../../src/shared/session-archive-timeout.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionRecoveryEnglish } from "../../i18n/locales/en-session-recovery.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import {
   requestSessionCreate,
   type SessionCreateParams,
@@ -556,11 +557,9 @@ export function requestSessionPatchMany(
   params: SessionsPatchManyParams,
 ): Promise<SessionsPatchManyResult> {
   return params.patch.archived === true
-    ? client.request<SessionsPatchManyResult>(
-        "sessions.patchMany",
-        params,
-        SESSION_ARCHIVE_REQUEST_OPTIONS,
-      )
+    ? client.request<SessionsPatchManyResult>("sessions.patchMany", params, {
+        timeoutMs: resolveUiTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
+      })
     : client.request<SessionsPatchManyResult>("sessions.patchMany", params);
 }
 

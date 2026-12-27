@@ -2,6 +2,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { GeneratedAvatar } from "./avatar-picker.tsx";
 import {
   identityDraftStatus,
@@ -130,7 +131,7 @@ export function createAgentIdentityEditor(
           const result = await client.request<GeneratedAvatar>(
             "agents.avatar.generate",
             { agentId: selectedAgentId, prompt },
-            { timeoutMs: 100_000 },
+            { timeoutMs: resolveUiTimeoutMs("ui.agent.avatar-generation", 100_000) },
           );
           if (!options.isCurrent(client, generation, selectedAgentId, {})) {
             throw new Error(t("agents.identity.avatarContextChanged"));

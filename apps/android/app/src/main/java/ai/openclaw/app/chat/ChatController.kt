@@ -41,6 +41,7 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.wear.shared.OperationTimeout
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -849,7 +850,7 @@ class ChatController internal constructor(
 
   // The single-flight flush has a claimed send before its ACK makes it a visible pending run.
   @Volatile private var dispatchingFlushProjection: PendingRunProjection? = null
-  private val pendingRunTimeoutMs = 120_000L
+  private val pendingRunTimeoutMs get() = OperationTimeout.ChatReply.millis
   private val recoveryHistoryRetryDelayMs = 750L
   private val transcriptHistoryRefresh = ChatTranscriptHistoryRefresh(scope, recoveryHistoryRetryDelayMs)
   private var recoveryHistoryReconciliationGeneration = -1L
@@ -1536,7 +1537,7 @@ class ChatController internal constructor(
               active to remembered
             }
           val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
-          lease.request("sessions.patch", params.toString(), 10 * 60_000L)
+          lease.request("sessions.patch", params.toString(), OperationTimeout.SessionPatch.millis)
           publishGatewayState(lease) {
             // ACK retirement belongs to the captured choice, even after an agent switch.
             // A newer explicit choice or a history-observed successor keeps its intent.

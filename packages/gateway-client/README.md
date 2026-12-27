@@ -181,6 +181,22 @@ Retryable server hints remain minimum waits and can extend beyond the normal cap
 with up to 20% additional spread. Adapter-owned startup retry hints retain their
 exact next delay without advancing normal backoff.
 
+For client operation defaults, set positive integer millisecond values in
+OpenClaw's `timeouts` map or, for standalone Node clients, its JSON equivalent
+in `OPENCLAW_TIMEOUTS` (for example, `{"gateway-client.request":60000}`).
+Explicit call or client options and the existing handshake environment variables
+retain their precedence. Timing a request out does not cancel remote work.
+
+| Key                                 |                   Built-in default | Applies to                                                                                                                                                                                                          |
+| ----------------------------------- | ---------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway-client.handshake`          |                          30,000 ms | Outbound WebSocket upgrade, challenge wait, connect/hello wait, and client start readiness; refreshed on each connection attempt. The challenge minimum is 250 ms. Does not change server preauthentication policy. |
+| `gateway-client.request`            |                          30,000 ms | Ordinary Node RPCs and session message subscription acknowledgments. Explicitly unbounded and final-response waits remain unbounded by default.                                                                     |
+| `gateway-client.event-loop-ready`   |                          10,000 ms | Standalone event-loop readiness check; client startup passes its handshake budget instead.                                                                                                                          |
+| `gateway-client.tick-watch`         | Twice the negotiated tick interval | Silence window before retiring an inactive connection. Does not change tick or check frequency.                                                                                                                     |
+| `gateway-client.upgrade-error-body` |                           1,000 ms | Wait for a rejected HTTP upgrade's diagnostic body; the byte cap is unchanged.                                                                                                                                      |
+| `gateway-client.stop-grace`         |                             250 ms | Graceful socket close before forced termination.                                                                                                                                                                    |
+| `gateway-client.stop-wait`          |                           1,000 ms | Caller wait for socket shutdown; expiry does not cancel forced termination or credential cleanup.                                                                                                                   |
+
 Browser adapters can observe the shared client's `onReconnectScheduled(delayMs,
 signal)` callback to display the actual retry wait, including jitter and timer
 bounds. The signal aborts when the wait is canceled or superseded; adapters should

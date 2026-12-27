@@ -7,6 +7,7 @@ import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.node.parseJsonParamsObject
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -100,7 +101,7 @@ internal class MicCaptureManager(
     private const val pcmuBias = 0x84
     private const val pcmuClip = 32635
     private const val transcriptIdleFlushMs = 1_600L
-    private const val pendingRunTimeoutMs = 45_000L
+    private val pendingRunTimeoutMs get() = OperationTimeout.VoiceMicReply.millis
   }
 
   private val _micEnabled = MutableStateFlow(false)

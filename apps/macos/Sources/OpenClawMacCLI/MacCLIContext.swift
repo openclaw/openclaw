@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawIPC
+import OpenClawKit
 
 struct MacCLIContext {
     let arguments: [String]
@@ -32,6 +33,17 @@ struct MacCLIContext {
         self.profile = try MacControlProfile(rawValue: profileValue ?? environment["OPENCLAW_PROFILE"])
         self.configURL = resolveOpenClawConfigURL(
             profile: self.profile, environment: environment, homeDirectory: homeDirectory)
+    }
+
+    func timeoutOverride(_ key: String) -> Int? {
+        for suite in self.defaultsSuites {
+            if let defaults = UserDefaults(suiteName: suite),
+               let milliseconds = NativeTimeouts.overrideMilliseconds(key, defaults: defaults)
+            {
+                return milliseconds
+            }
+        }
+        return nil
     }
 
     var defaultsSuites: [String] {

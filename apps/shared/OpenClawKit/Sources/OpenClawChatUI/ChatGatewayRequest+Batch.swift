@@ -15,7 +15,7 @@ extension OpenClawChatGatewayRequests {
         return .init(
             method: "sessions.patchMany",
             params: ["targets": .init(targets), "patch": .init(patch)],
-            timeoutMs: patch["archived"]?.value as? Bool == true ? 600_000 : 15000)
+            defaultTimeoutMs: patch["archived"]?.value as? Bool == true ? self.archiveMutationTimeoutMs : 15000)
     }
 
     static func sidebarBatchDelete(_ row: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
@@ -23,7 +23,7 @@ extension OpenClawChatGatewayRequests {
         params["deleteTranscript"] = .init(true)
         if let id = row.sessionId { params["expectedSessionId"] = .init(id) }
         if row.isArchived { params["archivedOnly"] = .init(true) }
-        return .init(method: "sessions.delete", params: params, timeoutMs: 600_000)
+        return .init(method: "sessions.delete", params: params, defaultTimeoutMs: self.archiveMutationTimeoutMs)
     }
 }
 #endif

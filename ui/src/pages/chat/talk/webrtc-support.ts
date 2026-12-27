@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeRealtimeVoiceResponseOutcome } from "../../../../../src/talk/provider-types.js";
 import { readResponseTextWithLimit } from "../../../lib/response-body.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { RealtimeTalkTranscriptItem, RealtimeTalkWebRtcSdpSessionResult } from "./shared.ts";
 import type { RealtimeTalkVideoFrame } from "./video.ts";
 
@@ -194,15 +195,12 @@ export class RealtimeTalkWebRtcOfferExchange {
   }): Promise<string | undefined> {
     this.abort();
     const controller = new AbortController();
+    const timeoutMs = resolveUiTimeoutMs("ui.talk.webrtc-offer", REALTIME_WEBRTC_OFFER_TIMEOUT_MS);
     const request = {
       controller,
       timeout: globalThis.setTimeout(() => {
-        controller.abort(
-          new Error(
-            `Realtime WebRTC offer request timed out after ${REALTIME_WEBRTC_OFFER_TIMEOUT_MS}ms`,
-          ),
-        );
-      }, REALTIME_WEBRTC_OFFER_TIMEOUT_MS),
+        controller.abort(new Error(`Realtime WebRTC offer request timed out after ${timeoutMs}ms`));
+      }, timeoutMs),
     };
     this.pendingRequest = request;
     try {

@@ -1,6 +1,8 @@
 //! Reusable transport, security, and connection policy for Rust OpenClaw Gateway clients.
 
 mod session;
+mod timeouts;
+pub use timeouts::{configured_timeout, configured_timeout_ms, operation_timeout};
 
 /// Gateway compatibility levels generated from the canonical protocol owner.
 pub mod protocol {

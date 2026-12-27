@@ -6,7 +6,7 @@ import {
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
-import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-startup.ts";
+import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-policy.ts";
 import type { ChatAttachmentReadLifecycle } from "../chat/components/chat-attachment-reads.ts";
 import { isPastedTextAttachment } from "../chat/pasted-text-card.ts";
 import * as catalog from "./catalog-target.ts";

@@ -7,6 +7,7 @@ import { chatImageDisplayKey, isChatThumbnail } from "../../../lib/chat/row-disp
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { payloads } from "../attachment-payload-lifecycle.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import { ImageFrame, updateImagePreview, type ImagePresentation } from "./chat-image-frame.tsx";
@@ -464,7 +465,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     retained.controller = controller;
     const resetTimeout = () => {
       clearTimeout(retained.timeout);
-      retained.timeout = setTimeout(failImage, IMAGE_HANDOFF_IDLE_MS);
+      retained.timeout = setTimeout(
+        failImage,
+        resolveUiTimeoutMs("ui.chat.image-handoff-idle", IMAGE_HANDOFF_IDLE_MS),
+      );
     };
     resetTimeout();
     try {

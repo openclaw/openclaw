@@ -35,6 +35,8 @@ SSH targets accept a hostname or IPv4 address with an optional port, such as
 or brackets when including one: `operator@[2001:db8::beef]:2222`. Bracketed
 IPv6 without a port uses the SSH configuration's default, just like a hostname.
 
+To adjust setup, connection, or request waits without rebuilding, see [native operation timeouts](TIMEOUTS.md).
+
 The tray's **Stop Gateway** and **Restart Gateway** actions request graceful shutdown. Running work can delay completion; **Start Gateway** brings a stopped local Gateway back online.
 
 After a connection drops, the companion keeps reconnecting while the service state is unknown. **Start Gateway** remains available only for a confirmed stopped service.
@@ -92,8 +94,8 @@ existing native browser document token, origin/path, and generation checks;
 reading tabs and other dashboard windows do not receive this bridge.
 
 The adapter invokes only
-`openclaw browser extension setup --action ACTION --json --wait-ms 1000`
-through the companion's local CLI owner. Profile selection is left to the CLI so
+`openclaw browser extension setup --action ACTION --json --wait-ms MS`
+through the companion's local CLI owner. The discovery wait defaults to 1000 ms. Profile selection is left to the CLI so
 a saved profile is not overridden. Callers cannot choose commands, paths,
 profiles, or URLs. Platform bootstrap support comes from the CLI result rather
 than the app platform: a Windows app build alone does not establish that native

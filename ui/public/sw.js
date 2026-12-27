@@ -8,7 +8,11 @@ const CACHE_VERSION =
     ? EMBEDDED_CACHE_VERSION
     : URL_CACHE_VERSION) || "dev";
 const OFFLINE_BOOT = null;
-const NAVIGATION_TIMEOUT_MS = 10_000;
+function workerTimeout(key, fallback) {
+  const value = Number(new URL(self.location.href).searchParams.get(key));
+  return Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000 ? value : fallback;
+}
+const NAVIGATION_TIMEOUT_MS = workerTimeout("ui.offline.navigation", 10_000);
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
 const SCOPE_URL = new URL(self.registration.scope);
@@ -100,7 +104,7 @@ function prepareOfflineShell() {
       if (await caches.match(OFFLINE_SHELL_URL, { cacheName: CACHE_NAME })) {
         return;
       }
-      const deadline = Date.now() + 60_000;
+      const deadline = Date.now() + workerTimeout("ui.offline.shell", 60_000);
       while (await waitForForeground(deadline)) {
         const controller = new AbortController();
         offlineController = controller;
@@ -259,7 +263,7 @@ function prepareDeferredAssets() {
       }
       const cache = await caches.open(CACHE_NAME);
       const previous = (await completeCacheNames()).filter((name) => name !== CACHE_NAME);
-      const deadline = Date.now() + 60_000;
+      const deadline = Date.now() + workerTimeout("ui.offline.assets", 60_000);
       const initialQuietUntil = Date.now() + 1_000;
       for (let index = 0; index < OFFLINE_BOOT.deferredAssets.length;) {
         if (!deferredAllowed || !self.navigator.onLine || Date.now() >= deadline) {

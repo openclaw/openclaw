@@ -8,6 +8,7 @@ import { isGatewayCapabilityAdvertised } from "../lib/gateway-methods.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import RecoveryDialog from "./browser-auth-recovery-dialog.tsx";
 import {
   browserSignIn,
@@ -40,7 +41,7 @@ function renewBrowserSession(url: URL, signal: AbortSignal): Promise<void> {
       frame.remove();
       resolve();
     };
-    const timeout = window.setTimeout(finish, 10_000);
+    const timeout = window.setTimeout(finish, resolveUiTimeoutMs("ui.browser-auth.renew", 10_000));
     const stops = [
       listen(frame, "load", finish, { once: true }),
       listen(frame, "error", finish, { once: true }),
@@ -161,7 +162,11 @@ export function startBrowserAuthRecovery(
     };
     pending = (async () => {
       try {
-        const probeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+        const probeSignal = () =>
+          AbortSignal.any([
+            lifetime.signal,
+            AbortSignal.timeout(resolveUiTimeoutMs("ui.browser-auth.probe", 5_000)),
+          ]);
         const probe = async () => {
           const signal = probeSignal();
           const init = {

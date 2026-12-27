@@ -19,7 +19,7 @@ import "./openclaw-mascot.css";
 type Props = { mood: MascotMood; size: number; tease: boolean };
 const moods = new Set<MascotMood>(MASCOT_MOODS);
 
-defineSolidBridge<Props>(
+export const OpenClawMascot = defineSolidBridge<Props>(
   "openclaw-mascot",
   (props, host) => {
     host.setAttribute("aria-hidden", "true");

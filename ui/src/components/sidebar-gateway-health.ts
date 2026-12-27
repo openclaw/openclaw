@@ -15,6 +15,7 @@ import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { readSystemInfo, SYSTEM_INFO_POLL_INTERVAL_MS } from "../lib/system-info.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 const MINUTE = 60_000;
@@ -136,7 +137,17 @@ export class SidebarGatewayHealth {
         }
         binding.nextHealthRead = Infinity;
         const payload = await client
-          .request("health", { probe: false }, { signal, timeoutMs: SYSTEM_INFO_POLL_INTERVAL_MS })
+          .request(
+            "health",
+            { probe: false },
+            {
+              signal,
+              timeoutMs: resolveUiTimeoutMs(
+                "ui.sidebar.gateway-health",
+                SYSTEM_INFO_POLL_INTERVAL_MS,
+              ),
+            },
+          )
           .catch(() => null);
         if (binding.latestHealth) {
           return;

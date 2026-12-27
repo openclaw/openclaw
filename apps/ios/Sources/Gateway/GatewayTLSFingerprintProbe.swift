@@ -20,8 +20,15 @@ enum GatewayTLSFingerprintProbeResult: Equatable {
 typealias GatewayTLSFingerprintProbeFunction = @Sendable (URL) async -> GatewayTLSFingerprintProbeResult
 
 enum GatewayTLSFingerprintProbeBudget {
-    static let tcpConnectTimeoutSeconds = 3.0
-    fileprivate static let tlsHandshakeTimeoutSeconds = 10.0
+    static var tcpConnectTimeoutSeconds: Double {
+        NativeTimeouts.seconds("ios.gateway.tlsProbeConnect", default: 3)
+    }
+
+    fileprivate static var tlsHandshakeTimeoutSeconds: Double {
+        NativeTimeouts.seconds(
+            "ios.gateway.tlsProbeHandshake",
+            default: 10)
+    }
 }
 
 func defaultGatewayTLSFingerprintProbe(url: URL) async -> GatewayTLSFingerprintProbeResult {

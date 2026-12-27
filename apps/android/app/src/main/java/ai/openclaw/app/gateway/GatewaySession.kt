@@ -5,6 +5,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.wear.shared.OperationTimeout
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -152,18 +153,17 @@ private data class InboundGatewayMessage(
   val bytes: Long,
 )
 
-private const val GATEWAY_PLAYBACK_PREPARATION_TIMEOUT_MS = 120_000L
-
 /** Shared bounded backoff for both buffered fetches and Media3's streaming HTTP path. */
 internal class GatewayPlaybackRetryState(
   private val startedAtMs: Long = SystemClock.elapsedRealtime(),
 ) {
+  private val budgetMs = OperationTimeout.PlaybackPreparation.millis
   private var attempt = 0
 
-  fun canAttempt(nowMs: Long = SystemClock.elapsedRealtime()): Boolean = nowMs - startedAtMs < GATEWAY_PLAYBACK_PREPARATION_TIMEOUT_MS
+  fun canAttempt(nowMs: Long = SystemClock.elapsedRealtime()): Boolean = nowMs - startedAtMs < budgetMs
 
   fun nextDelayMs(nowMs: Long = SystemClock.elapsedRealtime()): Long? {
-    val remainingMs = GATEWAY_PLAYBACK_PREPARATION_TIMEOUT_MS - (nowMs - startedAtMs).coerceAtLeast(0L)
+    val remainingMs = budgetMs - (nowMs - startedAtMs).coerceAtLeast(0L)
     if (remainingMs <= 0L) return null
     val multiplier = 1L shl attempt.coerceAtMost(30)
     val delayMs = (500L * multiplier).coerceAtMost(5_000L)
@@ -338,7 +338,7 @@ internal suspend fun awaitGatewayReconnectSignal(
     onTimeout(delayMs) { false }
   }
 
-internal const val GATEWAY_CONNECT_TIMEOUT_MS = 20_000L
+internal val GATEWAY_CONNECT_TIMEOUT_MS get() = OperationTimeout.GatewayConnect.millis
 
 /**
  * WebSocket RPC session that maintains gateway connection lifecycle, auth, events, and node invokes.
@@ -353,16 +353,11 @@ class GatewaySession(
   private val onEvent: (event: String, payloadJson: String?) -> Unit,
   private val onInvoke: (suspend (GatewayNodeInvokeRequest) -> InvokeResult)? = null,
   private val customHeadersProvider: ((stableId: String) -> Map<String, String>)? = null,
-  private val connectTimeoutMs: Long = GATEWAY_CONNECT_TIMEOUT_MS,
+  private val connectTimeoutMs: Long? = null,
   private val webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
   private val lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val ingressAuthorizationProvider: ((GatewayEndpoint) -> GatewayIngressAuthorization?)? = null,
 ) {
-  private companion object {
-    // Keep connect timeout above observed gateway unauthorized close on lower-end devices.
-    private const val CONNECT_RPC_TIMEOUT_MS = 12_000L
-  }
-
   /** One ready physical WebSocket captured before queued work starts waiting. */
   internal class RequestLease internal constructor(
     val endpointStableId: String,
@@ -410,7 +405,7 @@ class GatewaySession(
             // Older Gateways reject unknown fields and retain the legacy aborting close.
             if ("talk-session-close-disposition" in advertisedCapabilities) put("disposition", JsonPrimitive(disposition.wireValue))
           }.toString(),
-          timeoutMs = 5_000,
+          timeoutMs = OperationTimeout.VoiceSessionClose.millis,
           withEnqueue = withEnqueue,
         )
       } catch (error: Throwable) {
@@ -430,7 +425,7 @@ class GatewaySession(
     suspend fun request(
       method: String,
       paramsJson: String?,
-      timeoutMs: Long = 15_000,
+      timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ): String = requestImpl(method, paramsJson, timeoutMs, withEnqueue)
 
@@ -438,7 +433,7 @@ class GatewaySession(
     suspend fun requestAwaitingStartup(
       method: String,
       paramsJson: String?,
-      timeoutMs: Long = 15_000,
+      timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ): String {
       while (true) {
@@ -540,7 +535,7 @@ class GatewaySession(
           // Bound its visible wait independently of OkHttp's eventual cancellation callback.
           target.cleanupDeadline =
             scope.launch(lifecycleDispatcher) {
-              delay(connectTimeoutMs)
+              delay(connectTimeoutMs ?: GATEWAY_CONNECT_TIMEOUT_MS)
               synchronized(notificationLock) {
                 if (synchronized(lifecycleLock) {
                     desired === target && currentConnection === connectionToClose
@@ -698,7 +693,7 @@ class GatewaySession(
             put("surface", JsonPrimitive("canvas"))
             requestObservedSurfaceUrl?.let { put("observedUrl", JsonPrimitive(it)) }
           }.toString(),
-          timeoutMs = 8_000,
+          timeoutMs = OperationTimeout.CanvasRefresh.millis,
         )
       }.getOrNull() ?: return null
     val raw =
@@ -747,7 +742,7 @@ class GatewaySession(
       conn.request(
         GatewayMethod.NodeEvent.rawValue,
         buildNodeEventParams(event = event, payloadJson = payloadJson),
-        timeoutMs = 8_000,
+        timeoutMs = OperationTimeout.NodeEvent.millis,
       )
       NodeEventSendOutcome.COMPLETED
     } catch (_: GatewayRequestNotEnqueued) {
@@ -766,7 +761,7 @@ class GatewaySession(
     expectedEndpointStableId: String?,
     event: String,
     payloadJson: String?,
-    timeoutMs: Long = 8_000,
+    timeoutMs: Long = OperationTimeout.NodeEvent.millis,
   ): RpcResult {
     val conn =
       readyConnection(expectedEndpointStableId)
@@ -862,7 +857,7 @@ class GatewaySession(
         agentId?.trim()?.takeIf(String::isNotEmpty)?.let { put("agentId", JsonPrimitive(it)) }
         put("artifactId", JsonPrimitive(artifactId))
       }
-    val response = conn.request(GatewayMethod.ArtifactsDownload.rawValue, params, timeoutMs = 15_000)
+    val response = conn.request(GatewayMethod.ArtifactsDownload.rawValue, params, timeoutMs = OperationTimeout.ArtifactTicket.millis)
     if (!response.ok) {
       throw GatewayRequestRejected(response.error ?: ErrorShape("UNAVAILABLE", "artifact download failed"))
     }
@@ -990,11 +985,12 @@ class GatewaySession(
         } == true
     // Audio transcription precedes durable admission. Disconnect and caller
     // cancellation still settle the request while it waits for that ACK.
-    val requestTimeoutMs = timeoutMs ?: if (hasAudio) 0L else 15_000L
+    val requestTimeoutMs = timeoutMs ?: if (hasAudio) 0L else OperationTimeout.GatewayRequest.millis
     val enqueue = guardRequestEnqueue(conn, withEnqueue)
     if (method != "talk.catalog") return conn.request(method, params, requestTimeoutMs, enqueue)
     // A disabled RPC deadline must not disable the catalog's bounded warm-up budget.
-    var remainingMs = if (requestTimeoutMs == 0L) 10_000L else minOf(requestTimeoutMs, 10_000)
+    val warmupMs = OperationTimeout.TalkCatalogWarmup.millis
+    var remainingMs = if (requestTimeoutMs == 0L) warmupMs else minOf(requestTimeoutMs, warmupMs)
     val deadline = SystemClock.elapsedRealtime() + remainingMs
     while (true) {
       val result = conn.request(method, params, remainingMs, enqueue)
@@ -1035,7 +1031,7 @@ class GatewaySession(
     expectedEndpointStableId: String?,
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = 15_000,
+    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
     withEnqueue: (() -> Unit) -> Unit = { it() },
     onError: (ErrorShape) -> Unit = {},
   ) {
@@ -1200,7 +1196,7 @@ class GatewaySession(
 
     suspend fun connect(): ConnectedGateway =
       try {
-        withTimeout(connectTimeoutMs) {
+        withTimeout(connectTimeoutMs ?: GATEWAY_CONNECT_TIMEOUT_MS) {
           val original =
             buildGatewayWebSocketUpgradeRequest(
               endpoint = target.endpoint,
@@ -1382,8 +1378,8 @@ class GatewaySession(
         val retry = GatewayPlaybackRetryState()
         repeat(Int.MAX_VALUE) {
           if (!retry.canAttempt()) return@withContext null
-          val call = downloadClient.newCall(request.build())
-          call.timeout().timeout(20, java.util.concurrent.TimeUnit.SECONDS)
+          val call = downloadClient.forOperation(OperationTimeout.TicketedMedia).newCall(request.build())
+          call.timeout().timeout(OperationTimeout.TicketedMedia.millis, java.util.concurrent.TimeUnit.MILLISECONDS)
           var retryDelayMs: Long? = null
           val media =
             call.useCancellableResponse { response ->
@@ -1437,12 +1433,13 @@ class GatewaySession(
         check(currentConnection === this@Connection && isReady()) { "Gateway connection changed." }
         val call =
           client
+            .forOperation(OperationTimeout.LiveCameraOffer)
             .newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
             .newCall(request.build())
-        call.timeout().timeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        call.timeout().timeout(OperationTimeout.LiveCameraOffer.millis, java.util.concurrent.TimeUnit.MILLISECONDS)
         call.useCancellableResponse { response ->
           if (!response.isSuccessful) throw GatewayRealtimeOfferRejected(response.code)
           val body = checkNotNull(response.body) { "Gateway returned no live camera answer." }
@@ -1597,7 +1594,7 @@ class GatewaySession(
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = OperationTimeout.GatewayHealth.millis)
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1719,9 +1716,10 @@ class GatewaySession(
       val builder =
         OkHttpClient
           .Builder()
-          .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+          .connectTimeout(OperationTimeout.GatewaySocketConnect.inheriting(OperationTimeout.GatewayConnect), java.util.concurrent.TimeUnit.MILLISECONDS)
+          .writeTimeout(OperationTimeout.GatewaySocketWrite.millis, java.util.concurrent.TimeUnit.MILLISECONDS)
           .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
-          .pingInterval(30, java.util.concurrent.TimeUnit.SECONDS)
+          .pingInterval(OperationTimeout.GatewayPong.millis, java.util.concurrent.TimeUnit.MILLISECONDS)
       if (tlsConfig != null) {
         builder.sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager)
         builder.hostnameVerifier(tlsConfig.hostnameVerifier)
@@ -1902,7 +1900,7 @@ class GatewaySession(
           connectChallenge = connectChallenge,
           selectedAuth = selectedAuth,
         )
-      val res = request(GatewayMethod.Connect.rawValue, payload, timeoutMs = CONNECT_RPC_TIMEOUT_MS)
+      val res = request(GatewayMethod.Connect.rawValue, payload, timeoutMs = OperationTimeout.GatewayHandshake.inheriting(OperationTimeout.GatewayConnect))
       if (!res.ok) {
         val error = res.error ?: ErrorShape("UNAVAILABLE", "connect failed")
         if (error.code == "NOT_PAIRED" && error.details?.code == "PAIRING_REQUIRED") {
@@ -2379,7 +2377,7 @@ class GatewaySession(
 
     private suspend fun awaitConnectChallenge(): ConnectChallenge =
       try {
-        withTimeout(2_000) { connectChallengeDeferred.await() }
+        withTimeout(OperationTimeout.GatewayChallenge.inheriting(OperationTimeout.GatewayConnect)) { connectChallengeDeferred.await() }
       } catch (err: TimeoutCancellationException) {
         throw GatewayConnectFailure(gatewayNetworkConnectError(timedOut = true))
       }
@@ -2957,13 +2955,13 @@ private fun parseJsonOrNull(payload: String): JsonElement? {
 
 /** Keeps invoke-result ack waits inside the gateway-supported timeout window. */
 internal fun resolveInvokeResultAckTimeoutMs(invokeTimeoutMs: Long?): Long {
-  val normalized = invokeTimeoutMs?.takeIf { it > 0L } ?: 15_000L
+  val normalized = invokeTimeoutMs?.takeIf { it > 0L } ?: OperationTimeout.NodeInvokeAck.millis
   return normalized.coerceIn(15_000L, 120_000L)
 }
 
 /** Zero disables the deadline; an omitted value uses the same 30s default as Gateway/iOS. */
 internal fun resolveInvokeExecutionTimeoutMs(invokeTimeoutMs: Long?): Long? {
-  val normalized = invokeTimeoutMs ?: 30_000L
+  val normalized = invokeTimeoutMs ?: OperationTimeout.NodeInvoke.millis
   if (normalized <= 0L) return null
   return normalized.coerceAtMost(Int.MAX_VALUE.toLong())
 }

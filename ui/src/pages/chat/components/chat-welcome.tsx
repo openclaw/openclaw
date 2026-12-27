@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { Errored, For, lazy, Loading, Show } from "solid-js";
 import type { AgentsListResult } from "../../../api/types.ts";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
-import "../../../components/openclaw-mascot.tsx";
+import "../../../components/openclaw-mascot.css";
 import { registerChatWelcomeEnglish } from "../../../i18n/locales/en-chat-welcome.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -16,6 +16,10 @@ import {
 } from "./chat-welcome.ts";
 
 registerChatWelcomeEnglish();
+
+const SetupMascot = lazy(() => import("../../../components/openclaw-mascot.tsx"), {
+  export: "OpenClawMascot",
+});
 
 export type ChatWelcomeIdentityProps = {
   currentAgentId?: string;
@@ -54,7 +58,11 @@ export function ChatWelcome(
       fallback={
         <div ref={welcomeRef} class="agent-chat__welcome agent-chat__welcome--setup" role="alert">
           <div class="agent-chat__welcome-clawd" aria-hidden="true">
-            <openclaw-mascot mood="idle" prop:size={112} />
+            <Errored fallback={null}>
+              <Loading fallback={null}>
+                <SetupMascot mood="idle" size={112} />
+              </Loading>
+            </Errored>
           </div>
           <h2>{t("modelSetup.required.title")}</h2>
           <p class="agent-chat__hint">{t("modelSetup.required.body")}</p>

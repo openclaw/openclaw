@@ -1,5 +1,6 @@
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 // @vitest-environment jsdom
-import { beforeEach, expect, it, vi } from "vitest";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { UsageRefreshPolicy } from "./refresh-policy.ts";
 
@@ -55,6 +56,27 @@ it.each([false, true])("defers hidden work until visible (interrupted: %s)", (in
   expect(reload).toHaveBeenCalledOnce();
   expect(reload).toHaveBeenLastCalledWith({ sessions: true, provider: false });
 });
+
+it.each([
+  [100, [100]],
+  [45_000, [5_000, 10_000, 20_000, 10_000]],
+] as const)(
+  "uses the configured %s ms retry window without changing backoff",
+  async (budget, delays) => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.usage.incomplete-retry" ? budget : undefined)),
+    );
+    policy.markProviderLoaded(null);
+    for (const [index, delay] of delays.entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(reload).toHaveBeenCalledTimes(index);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reload).toHaveBeenCalledTimes(index + 1);
+      policy.markProviderLoaded(null);
+    }
+    expect(policy.incompleteUsageExhausted).toBe(true);
+  },
+);
 
 it("refreshes an expired provider plan without rereading fresh sessions", async () => {
   policy.markSessionsLoaded(NOW_MS);

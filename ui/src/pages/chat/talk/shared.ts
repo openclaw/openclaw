@@ -20,6 +20,7 @@ import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { RealtimeTalkInputOwner } from "./capture.ts";
 
 export type RealtimeTalkStatus = "idle" | "connecting" | "listening" | "thinking" | "error";
@@ -176,13 +177,14 @@ async function readTerminalReply(
   if (!text.endsWith("…")) {
     return text;
   }
+  const timeoutMs = resolveUiTimeoutMs("ui.talk.full-reply", FULL_REPLY_TIMEOUT_MS);
   const recovered = await recoverTerminalReply({
     runId: params.runId,
     scope: { sessionKey: params.sessionKey, agentId: params.agentId },
     result,
     request: (method, request, requestSignal) =>
-      params.client.request(method, request, { signal: requestSignal }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(FULL_REPLY_TIMEOUT_MS)]),
+      params.client.request(method, request, { signal: requestSignal, timeoutMs }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     lastReplyOnly: true,
   }).catch(() => undefined);
   const answer = recovered?.outputText?.trim();
@@ -205,6 +207,7 @@ export function waitForChatResult(params: {
       return;
     }
     let completedReply = "";
+    const deadline = performance.now() + params.timeoutMs;
     const timer = window.setTimeout(() => {
       settle(completedReply || new Error(params.timeoutMessage ?? "OpenClaw tool call timed out"));
     }, params.timeoutMs);
@@ -240,11 +243,16 @@ export function waitForChatResult(params: {
         return;
       }
       emptyFinalWaitStarted = true;
+      const timeoutMs = Math.max(1, Math.ceil(deadline - performance.now()));
       void params.client
-        .request<AgentWaitResult>("agent.wait", {
-          runId: params.runId,
-          timeoutMs: params.timeoutMs,
-        })
+        .request<AgentWaitResult>(
+          "agent.wait",
+          {
+            runId: params.runId,
+            timeoutMs,
+          },
+          { signal: settledSignal.signal, timeoutMs },
+        )
         .then((result) => {
           if (settled) {
             return;
@@ -481,7 +489,7 @@ export async function submitRealtimeTalkConsult(params: {
       runId: run.runId,
       sessionKey: run.agentSessionKey,
       agentId: run.agentId,
-      timeoutMs: 120_000,
+      timeoutMs: resolveUiTimeoutMs("ui.talk.chat-reply", 120_000),
       signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     });
     if (params.detachSignal?.aborted) {

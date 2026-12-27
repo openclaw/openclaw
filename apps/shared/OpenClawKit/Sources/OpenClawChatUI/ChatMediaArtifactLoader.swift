@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import OpenClawProtocol
 
 public enum OpenClawChatMediaArtifactLoader {
@@ -44,7 +45,9 @@ public enum OpenClawChatMediaArtifactLoader {
         }
 
         var request = URLRequest(url: source.url)
-        request.timeoutInterval = kind == .video ? 60 : 20
+        request.timeoutInterval = kind == .video
+            ? NativeTimeouts.seconds("chat.videoDownload", default: 60)
+            : NativeTimeouts.seconds("chat.mediaDownload", default: 20)
         request.setValue(kind.acceptHeader, forHTTPHeaderField: "Accept")
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         if canStream {

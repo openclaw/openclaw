@@ -428,6 +428,7 @@ describe("placement startup Retry", () => {
           }),
           expect.objectContaining({
             timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+            defaultTimeout: true,
             signal: expect.any(AbortSignal),
             retainSentResultOnAbort: true,
           }),

@@ -12,6 +12,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { readResponseTextWithLimit } from "../../lib/response-body.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -102,7 +103,10 @@ async function importTheme(input: string): Promise<ImportedCustomTheme> {
   const sourceUrl = `https://tweakcn.com/themes/${themeId}`;
   const fetchUrl = `https://tweakcn.com/r/themes/${themeId}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TWEAKCN_FETCH_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveUiTimeoutMs("ui.theme.import", TWEAKCN_FETCH_TIMEOUT_MS),
+  );
   try {
     const response = await fetch(fetchUrl, {
       headers: { accept: "application/json" },

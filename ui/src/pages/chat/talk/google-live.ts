@@ -3,6 +3,7 @@ import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import {
   floatToPcm16,
   RealtimeTalkMediaStreamMeter,
@@ -174,16 +175,17 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
     ws.binaryType = "arraybuffer";
+    const setupTimeoutMs = resolveUiTimeoutMs(
+      "ui.talk.google-live-setup",
+      GOOGLE_LIVE_SETUP_TIMEOUT_MS,
+    );
     this.setupTimeout = globalThis.setTimeout(() => {
       if (this.closed || this.ws !== ws) {
         return;
       }
       this.setupTimeout = null;
-      this.failConnection(
-        ws,
-        `Realtime connection timed out after ${GOOGLE_LIVE_SETUP_TIMEOUT_MS}ms`,
-      );
-    }, GOOGLE_LIVE_SETUP_TIMEOUT_MS);
+      this.failConnection(ws, `Realtime connection timed out after ${setupTimeoutMs}ms`);
+    }, setupTimeoutMs);
     const listenerOptions = { signal: this.socketListeners.signal };
     listen(
       ws,

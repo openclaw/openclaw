@@ -356,7 +356,7 @@ async fn run_check(app: AppHandle, manual: bool) {
     };
     let manual_requested = || manual_pending.load(Ordering::Acquire);
     let updater = builder::updater_builder(&app).and_then(|builder| builder.build());
-    let update = match async { updater?.check().await }.await {
+    let mut update = match async { updater?.check().await }.await {
         Ok(Some(update)) => update,
         Ok(None) => {
             deliver_result(
@@ -404,6 +404,9 @@ async fn run_check(app: AppHandle, manual: bool) {
     }
 
     emit(&app, AVAILABLE_EVENT, info.clone());
+    if let Some(timeout) = openclaw_gateway_client::configured_timeout("desktop.updater.download") {
+        update.timeout = Some(timeout);
+    }
     let result = match update.download(progress_callback(app.clone()), || {}).await {
         Ok(bytes) if install_kind == InstallKind::SelfInstall => {
             let admitted = app.state::<UpdaterState>().lifecycle().begin_self_install();

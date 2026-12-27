@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.wear.shared.OperationTimeout
 import android.annotation.SuppressLint
 import android.net.http.X509TrustManagerExtensions
 import androidx.annotation.Keep
@@ -92,16 +93,15 @@ sealed interface GatewayTlsTrustDecision {
   ) : GatewayTlsTrustDecision
 }
 
-internal const val GATEWAY_TLS_PROBE_CONNECT_TIMEOUT_MS = 3_000
-internal const val GATEWAY_TLS_PROBE_HANDSHAKE_TIMEOUT_MS = 10_000
+internal val GATEWAY_TLS_PROBE_CONNECT_TIMEOUT_MS get() = OperationTimeout.TlsProbeConnect.millis.toInt()
+internal val GATEWAY_TLS_PROBE_HANDSHAKE_TIMEOUT_MS get() = OperationTimeout.TlsProbeHandshake.millis.toInt()
 private const val GATEWAY_TLS_FALLBACK_TIMEOUT_FLOOR_MS = 250
 
 /** Bounds the caller's wait without accumulating workers when native DNS ignores cancellation. */
 internal class GatewayTlsProbeRunner(
   private val scope: CoroutineScope,
   private val probe: suspend (String, Int) -> GatewayTlsProbeResult,
-  private val timeoutMs: Long =
-    GATEWAY_TLS_PROBE_CONNECT_TIMEOUT_MS.toLong() + GATEWAY_TLS_PROBE_HANDSHAKE_TIMEOUT_MS,
+  private val timeoutMs: Long? = null,
 ) {
   private val worker = AtomicReference<Deferred<GatewayTlsProbeResult>?>(null)
 
@@ -133,7 +133,7 @@ internal class GatewayTlsProbeRunner(
       return try {
         currentCoroutineContext().ensureActive()
         onStarted()
-        withTimeoutOrNull(timeoutMs) { task.await() }
+        withTimeoutOrNull(timeoutMs ?: (GATEWAY_TLS_PROBE_CONNECT_TIMEOUT_MS.toLong() + GATEWAY_TLS_PROBE_HANDSHAKE_TIMEOUT_MS)) { task.await() }
           ?: GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
       } finally {
         task.cancel()

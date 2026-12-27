@@ -1,10 +1,10 @@
+import { resolveClientHandshakeTimeouts } from "./client-timeout-defaults.js";
 import type { GatewayClientOptions } from "./client.js";
 import {
   waitForEventLoopReady,
   type EventLoopReadyOptions,
   type EventLoopReadyResult,
 } from "./event-loop-ready.js";
-import { resolveConnectChallengeTimeoutMs } from "./timeouts.js";
 
 export type GatewayClientStartable = {
   start(): void;
@@ -32,11 +32,7 @@ export async function startGatewayClientWithReadinessWait(
   if (typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs)) {
     maxWaitMs = options.timeoutMs;
   } else {
-    const clientOptions = options.clientOptions ?? {};
-    maxWaitMs = resolveConnectChallengeTimeoutMs(clientOptions.connectChallengeTimeoutMs, {
-      env: clientOptions.env,
-      configuredTimeoutMs: clientOptions.preauthHandshakeTimeoutMs,
-    });
+    maxWaitMs = resolveClientHandshakeTimeouts(options.clientOptions ?? {}).challengeMs;
   }
   const readiness = await waitForReady({
     maxWaitMs,

@@ -16,6 +16,7 @@ import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import type { ChatPaneElement } from "./chat-pane-elements.ts";
 import {
@@ -439,7 +440,10 @@ export class ChatPageRetainedSessions {
             intent.commit();
           }
         };
-        const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
+        const hold = window.setTimeout(
+          release,
+          resolveUiTimeoutMs("ui.chat.navigation-snapshot-hold", SESSION_SNAPSHOT_HOLD_MS),
+        );
         this.snapshotHold = hold;
         void warming.finally(release);
       }
@@ -480,7 +484,7 @@ export class ChatPageRetainedSessions {
     });
     this.previewTimer = window.setTimeout(
       this.cancelPreview,
-      SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS,
+      resolveUiTimeoutMs("ui.chat.navigation-preview", SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS),
     );
     event.preventDefault();
   };

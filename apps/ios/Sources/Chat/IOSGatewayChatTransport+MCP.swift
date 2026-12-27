@@ -8,7 +8,9 @@ extension IOSGatewayChatTransport {
               let route = await currentSessionMutationRoute(),
               await self.gateway.supportsServerMethod("plugins.list", ifCurrentRoute: route) == true,
               let data = try? await gateway.request(
-                  OpenClawChatGatewayRequest(method: "plugins.list", timeoutMs: 10000),
+                  OpenClawChatGatewayRequest(
+                      method: "plugins.list",
+                      timeoutMs: Double(NativeTimeouts.milliseconds("ios.plugins.list", default: 10000))),
                   ifCurrentRoute: route),
               let inventory = try? JSONDecoder().decode(NativeInstalledPluginsReport.self, from: data)
         else { return [:] }

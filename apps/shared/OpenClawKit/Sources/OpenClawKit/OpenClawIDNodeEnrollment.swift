@@ -23,8 +23,9 @@ public struct OpenClawIDNodeEnrollmentURLSession: OpenClawIDNodeEnrollmentHTTP {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 15
+        let transportTimeout = NativeTimeouts.seconds("id.http", default: 15)
+        configuration.timeoutIntervalForRequest = transportTimeout
+        configuration.timeoutIntervalForResource = transportTimeout
         let session = URLSession(configuration: configuration, delegate: RedirectRefusal(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
@@ -79,9 +80,11 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         onVerificationCode: @escaping @Sendable (String) async -> Void) async throws
     -> OpenClawIDNodeTrustTarget {
         let origin = try OpenClawIDNodeEnrollmentLink.discoveryOrigin(discoveryOrigin)
+        let budget = NativeTimeouts.seconds("id.nodeEnrollmentWait", default: 3600)
         return try await withThrowingTaskGroup(of: OpenClawIDNodeTrustTarget.self) { group in
             group.addTask {
                 try await self.run(
+                    budget: budget,
                     joinLink: joinLink,
                     origin: origin,
                     identity: identity,
@@ -89,7 +92,7 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
                     onVerificationCode: onVerificationCode)
             }
             group.addTask {
-                try await Task.sleep(for: .seconds(3600))
+                try await Task.sleep(for: .seconds(budget))
                 throw OpenClawIDNodeEnrollmentError.timeout
             }
             defer { group.cancelAll() }
@@ -147,6 +150,7 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
     }
 
     private func run(
+        budget: TimeInterval,
         joinLink: String,
         origin: URL,
         identity: OpenClawIDNodeIdentity,
@@ -161,12 +165,12 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             "to": .string("gateway"),
             "payload": .object(["kind": .string("node_redemption"), "redemption": redemption]),
         ]).encoded
-        try await self.deliverRedemption(body, origin: origin, clawID: link.clawID, identity: identity)
+        try await self.deliverRedemption(body, origin: origin, clawID: link.clawID, identity: identity, budget: budget)
         var delay: UInt64 = 1
         let started = self.now()
         while true {
             try Task.checkCancellation()
-            guard self.now() - started < 3600 else { throw OpenClawIDNodeEnrollmentError.timeout }
+            guard Double(self.now() - started) < budget else { throw OpenClawIDNodeEnrollmentError.timeout }
             let response = try await call(origin: origin, clawID: link.clawID, identity: identity, mail: nil)
             if (200...299).contains(response.status) {
                 try await self.trustStore.prepareEnrollment(.init(
@@ -191,7 +195,7 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             }
             let retry = Self.retryAfter(response.body)
             let wait = max(delay, retry)
-            guard wait < 3600, self.now() - started + Int64(wait) < 3600 else {
+            guard Double(wait) < budget, Double(self.now() - started) + Double(wait) < budget else {
                 throw OpenClawIDNodeEnrollmentError.timeout
             }
             try await self.sleep(wait * 1_000_000_000)
@@ -203,7 +207,8 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         _ body: Data,
         origin: URL,
         clawID: String,
-        identity: OpenClawIDNodeIdentity) async throws
+        identity: OpenClawIDNodeIdentity,
+        budget: TimeInterval) async throws
     {
         var delay: UInt64 = 1
         for attempt in 0..<5 {
@@ -228,7 +233,7 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             }
             try Task.checkCancellation()
             let wait = max(delay, retry)
-            guard wait < 3600 else { throw OpenClawIDNodeEnrollmentError.timeout }
+            guard Double(wait) < budget else { throw OpenClawIDNodeEnrollmentError.timeout }
             try await self.sleep(wait * 1_000_000_000)
             delay *= 2
         }
@@ -242,7 +247,10 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         }
         let method = mail == nil ? "GET" : "POST"
         let body = mail ?? Data()
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: NativeTimeouts.seconds("id.http", default: 15))
         request.httpMethod = method
         request.httpBody = mail
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -335,6 +343,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         }
         guard let failure = try? JSONDecoder().decode(Failure.self, from: data),
               let seconds = failure.error.retry_after, seconds.isFinite, seconds > 0 else { return 0 }
-        return UInt64(min(seconds.rounded(.up), 3600))
+        return UInt64(exactly: seconds.rounded(.up)) ?? .max
     }
 }

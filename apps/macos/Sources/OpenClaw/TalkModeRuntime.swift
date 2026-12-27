@@ -841,7 +841,7 @@ extension TalkModeRuntime {
         generation: Int,
         route: GatewayConnection.Route) async -> String?
     {
-        let deadline = Date().addingTimeInterval(12)
+        let deadline = Date().addingTimeInterval(AppTimeouts.seconds("macos.talk.history", default: 12))
         while Date() < deadline, self.isCurrent(generation), !Task.isCancelled {
             if let text = await latestAssistantText(sessionKey: sessionKey, runId: runId, route: route) {
                 return text
@@ -1050,7 +1050,8 @@ extension TalkModeRuntime {
         }
         self.lastSpokenText = cleaned
 
-        let synthTimeoutSeconds = max(20.0, min(90.0, Double(cleaned.count) * 0.12))
+        let synthTimeoutSeconds = AppTimeouts.seconds(
+            "macos.talk.synthesis", default: max(20.0, min(90.0, Double(cleaned.count) * 0.12)))
 
         guard self.isCurrent(gen) else { return nil }
 
@@ -1446,7 +1447,7 @@ extension TalkModeRuntime {
             let snap: ConfigSnapshot = try await self.gateway.requestDecoded(
                 method: .talkConfig,
                 params: ["includeSecrets": AnyCodable(true)],
-                timeoutMs: 8000)
+                timeoutMs: AppTimeouts.rpc("macos.talk.config", default: 8000))
             return self.parseTalkConfig(snap)
         } catch {
             return self.config ?? self.fallbackTalkConfig()

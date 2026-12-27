@@ -1,3 +1,4 @@
+import { resolveSafeTimeoutDelayMs } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionCatalog,
@@ -16,6 +17,7 @@ import {
   resolveGatewayReadRetryDelayMs,
 } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { OperationRetryWindow } from "../lib/operation-retry-window.ts";
 import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refresh-coordinator.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
@@ -89,6 +91,7 @@ export class SessionCatalogLiveState {
   #latestProgressId: string | null = null;
   readonly #requestChangedHostKeys = new Set<string>();
   readonly #warnedRequestErrors = new Set<string>();
+  readonly #retries = new OperationRetryWindow("ui.sidebar.catalog-retry-window");
   #retryAttempts = 0;
   #retryAt = 0;
   startupPending = false;
@@ -98,6 +101,7 @@ export class SessionCatalogLiveState {
   }
 
   resetRetry() {
+    this.#retries.reset();
     this.#retryAttempts = 0;
     this.#retryAt = 0;
     this.startupPending = false;
@@ -113,8 +117,7 @@ export class SessionCatalogLiveState {
     if (
       !(error instanceof GatewayRequestError) ||
       !error.retryable ||
-      isAwaitingGatewayFailure(error, null) ||
-      this.#retryAttempts >= SESSION_CATALOG_MAX_RETRIES
+      isAwaitingGatewayFailure(error, null)
     ) {
       this.resetRetry();
       return null;
@@ -123,7 +126,15 @@ export class SessionCatalogLiveState {
       typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs)
         ? error.retryAfterMs
         : 0;
-    const delay = Math.max(serverDelay, 1_000 * 2 ** this.#retryAttempts++);
+    const delay = resolveSafeTimeoutDelayMs(
+      Math.max(serverDelay, 1_000 * 2 ** Math.min(31, this.#retryAttempts)),
+    );
+    if (!this.#retries.admits(delay, this.#retryAttempts < SESSION_CATALOG_MAX_RETRIES)) {
+      this.resetRetry();
+      return null;
+    }
+    this.#retryAttempts++;
+
     this.#retryAt = Date.now() + delay;
     return delay;
   }

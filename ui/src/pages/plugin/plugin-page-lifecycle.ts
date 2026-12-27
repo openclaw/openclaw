@@ -19,6 +19,7 @@ import { resolveEmbedSandbox } from "../../lib/chat/canvas-embed-policy.ts";
 import { isLoaderUncarriedFrame } from "../../lib/chat/loader-frame.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
 
 type ControlUiPluginSessionOpenMessage = {
@@ -288,7 +289,10 @@ export class PluginPageOwner {
       const handleAbort = () => finish(false);
       const stopMessage = listen(window, "message", handleMessage);
       const stopAbort = listen(signal, "abort", handleAbort, { once: true });
-      timeout = setTimeout(() => finish(false), EXTERNAL_AUTH_PROBE_TIMEOUT_MS);
+      timeout = setTimeout(
+        () => finish(false),
+        resolveUiTimeoutMs("ui.plugin.frame-probe", EXTERNAL_AUTH_PROBE_TIMEOUT_MS),
+      );
       frame.src = url.toString();
       document.body.append(frame);
     });
@@ -328,11 +332,14 @@ export class PluginPageOwner {
     this.externalAuthUnavailableKey = null;
     this.notify();
     this.externalAuthRefreshAbortController = abortController;
-    this.externalAuthRefreshWatchdog = setTimeout(() => {
-      if (this.externalAuthRefreshAbortController === abortController) {
-        this.requestExternalTabAuthRestart(targetKey);
-      }
-    }, EXTERNAL_AUTH_REFRESH_TIMEOUT_MS);
+    this.externalAuthRefreshWatchdog = setTimeout(
+      () => {
+        if (this.externalAuthRefreshAbortController === abortController) {
+          this.requestExternalTabAuthRestart(targetKey);
+        }
+      },
+      resolveUiTimeoutMs("ui.plugin.frame-refresh", EXTERNAL_AUTH_REFRESH_TIMEOUT_MS),
+    );
     const finish = () => {
       if (
         this.externalAuthRefreshAbortController !== abortController ||
