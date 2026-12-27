@@ -212,7 +212,7 @@ overrides:
   protobufjs: 8.8.1
   uuid: 14.0.3
 
-packageExtensionsChecksum: sha256-iYYMlCfyBShBGYMP5rcemuVAEcRJdwxeYXfD0kiZEKw=
+packageExtensionsChecksum: sha256-Ye6z7F2vC959e8DSagPL0tdFvsFRP/vTPYeR02bY6G8=
 
 patchedDependencies:
   '@clawdbot/lobster@2026.10.1': 36da4e799df27fa8f53d56b362bd818ffb6faccfd8d83832390bd87588cae2c0
@@ -221,7 +221,7 @@ patchedDependencies:
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
-  baileys@7.0.0-rc14: 4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069
+  baileys@7.0.1: 76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
@@ -548,8 +548,8 @@ importers:
         specifier: 21.2.0
         version: 21.2.0
       baileys:
-        specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
+        specifier: 7.0.1
+        version: 7.0.1(patch_hash=76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd)(audio-decode@3.12.0)(supports-color@10.2.2)
       entities:
         specifier: 9.0.0
         version: 9.0.0
@@ -2794,8 +2794,8 @@ importers:
         specifier: 3.12.0
         version: 3.12.0
       baileys:
-        specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
+        specifier: 7.0.1
+        version: 7.0.1(patch_hash=76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd)(audio-decode@3.12.0)(supports-color@10.2.2)
       solid-js:
         specifier: 2.0.5
         version: 2.0.5
@@ -7390,8 +7390,8 @@ packages:
   bail@2.0.2:
     resolution: {integrity: sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==}
 
-  baileys@7.0.0-rc14:
-    resolution: {integrity: sha512-pewtrljhWx5JTUBvvkXZz1fL3JPiwzjBsnhx/DWf2LWBx1cZNH7J/sF22xDehba5mySWUQU4a1Pwt7lWARUxaA==}
+  baileys@7.0.1:
+    resolution: {integrity: sha512-gLuOD/PTpU/TIVyorPpBsnRmdZA4CpMOhHzbxCwB1QXTjwFuTmSiRagS9TQQub2rDW695hdKtUrx7jhiTGgzKw==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       audio-decode: 3.12.0
@@ -15123,7 +15123,7 @@ snapshots:
 
   bail@2.0.2: {}
 
-  baileys@7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2):
+  baileys@7.0.1(patch_hash=76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd)(audio-decode@3.12.0)(supports-color@10.2.2):
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
