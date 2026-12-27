@@ -531,7 +531,7 @@ it.each([
       action("C:\\B.exe", ""),
     ]);
     const initial = [command, foreign, multi];
-    const current = structuredClone(initial).reverse();
+    const current = structuredClone(initial).toReversed();
     if (scenario === "state advanced") {
       current[2]!.state = 4;
     }
@@ -548,7 +548,7 @@ it.each([
       current[2]!.actions[0]!.arguments = "changed";
     }
     if (scenario === "changed action order") {
-      current[0]!.actions.reverse();
+      current[0]!.actions = current[0]!.actions.toReversed();
     }
     let calls = 0;
     let now = 100;

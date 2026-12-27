@@ -17,7 +17,12 @@ function taskDefinitions(tasks: readonly ScheduledTaskSnapshot[]) {
     }
     result.set(
       key,
-      task.actions?.map((action) => ({ ...action })),
+      task.actions?.map(({ type, path, arguments: args, workingDirectory }) => ({
+        type,
+        path,
+        arguments: args,
+        workingDirectory,
+      })),
     );
   }
   return result;
