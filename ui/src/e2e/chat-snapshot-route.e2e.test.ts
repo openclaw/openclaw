@@ -478,6 +478,19 @@ suite.define(() => {
           page,
           `/chat/main/snapshot-conversation-${id.slice(0, 8)}?draft=Check+the+totals`,
         );
+        await page.evaluate((text) => {
+          const watch = window as typeof window & { handoverGaps?: number; handoverDone?: boolean };
+          watch.handoverGaps = 0;
+          const frame = () => {
+            if (!document.body.innerText.includes(text)) {
+              watch.handoverGaps = (watch.handoverGaps ?? 0) + 1;
+            }
+            if (!watch.handoverDone) {
+              requestAnimationFrame(frame);
+            }
+          };
+          requestAnimationFrame(frame);
+        }, transcript);
         await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
         await gateway.waitForRequest("chat.startup");
         await gateway.resolveDeferred("chat.startup", {
@@ -496,6 +509,16 @@ suite.define(() => {
           .first()
           .waitFor();
         expect(await pane.getByText(transcript, { exact: true }).isVisible()).toBe(true);
+        expect(
+          await page.evaluate(() => {
+            const watch = window as typeof window & {
+              handoverGaps?: number;
+              handoverDone?: boolean;
+            };
+            watch.handoverDone = true;
+            return watch.handoverGaps;
+          }),
+        ).toBe(0);
         await pane.locator(".chat-header-session-menu__trigger").click();
         await page.getByRole("menuitem").first().waitFor();
       },

@@ -10,7 +10,11 @@ import {
   Show,
 } from "solid-js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
-import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
+import {
+  bootComposerElement,
+  finishBootFrame,
+  ROUTE_TRANSCRIPT_DRAWN_EVENT,
+} from "../../app/boot-composer.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import {
   availableLinkReaders,
@@ -191,6 +195,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     runtime.chatState.commitRender();
     if (runtime.ownsRouteComposer && runtime.transcript.isPositionSettled) {
       finishBootFrame("transcript");
+      document.dispatchEvent(new Event(ROUTE_TRANSCRIPT_DRAWN_EVENT));
     }
     if (runtime.presented && runtime.presentation.documentVisible) {
       notifyRenderLifecycleForTest(runtime.element, "commit");

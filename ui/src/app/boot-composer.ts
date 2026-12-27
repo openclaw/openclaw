@@ -10,6 +10,7 @@ type BootComposerDraft = {
 };
 
 const BOOT_COMPOSER_ID = "openclaw-boot-composer";
+export const ROUTE_TRANSCRIPT_DRAWN_EVENT = "openclaw-route-transcript-drawn";
 
 let element: HTMLTextAreaElement | null = null;
 let scroll: readonly [left: number, top: number] = [0, 0];

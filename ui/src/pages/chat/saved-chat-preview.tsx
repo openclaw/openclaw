@@ -1,5 +1,9 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
+import {
+  bootComposerElement,
+  finishBootFrame,
+  ROUTE_TRANSCRIPT_DRAWN_EVENT,
+} from "../../app/boot-composer.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { projectGateway } from "../../lib/reactive/application.ts";
@@ -15,6 +19,45 @@ import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-e
 import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 
 const PREVIEW_PANE_ID = "saved-chat-preview";
+const HANDOVER_LIMIT_MS = 2000;
+
+function holdUntilChatDrawn(root: HTMLElement) {
+  const rect = root.getBoundingClientRect();
+  const copy = root.cloneNode(true);
+  if (!(copy instanceof HTMLElement)) {
+    return;
+  }
+  for (const field of [...copy.getElementsByTagName("textarea")]) {
+    field.remove();
+  }
+  for (const log of [...copy.getElementsByClassName("chat-thread")]) {
+    log.removeAttribute("role");
+  }
+  for (const preview of [...copy.getElementsByClassName("saved-chat-preview")]) {
+    preview.removeAttribute("data-saved-chat-preview");
+  }
+  copy.removeAttribute("data-chat");
+  copy.inert = true;
+  copy.setAttribute("aria-hidden", "true");
+  Object.assign(copy.style, {
+    position: "fixed",
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    zIndex: "5",
+    pointerEvents: "none",
+    background: getComputedStyle(document.body).backgroundColor,
+  });
+  document.body.append(copy);
+  const release = () => {
+    stopDrawn();
+    clearTimeout(limit);
+    copy.remove();
+  };
+  const stopDrawn = listen(document, ROUTE_TRANSCRIPT_DRAWN_EVENT, release);
+  const limit = setTimeout(release, HANDOVER_LIMIT_MS);
+}
 
 export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "preview" }> }) {
   const application = useApplication();
@@ -30,6 +73,8 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
   const [retiredKey, setRetiredKey] = createSignal<string>();
   const [outOfSignIn, setOutOfSignIn] = createSignal(false);
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
+  let root: HTMLDivElement | undefined;
+  let shown: HTMLDivElement | undefined;
   onSettled(() => {
     let active = true;
     void Promise.resolve(application.gateway.snapshot.client?.connectSent).then(() =>
@@ -71,22 +116,36 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
       active = false;
       stopInvalidation();
       stopUnqueue?.();
-      if (composer && (savedChatsCleared || !sameAccount(application.gateway.snapshot.client))) {
+      const kept = !savedChatsCleared && sameAccount(application.gateway.snapshot.client);
+      if (composer && !kept) {
         composer.value = "";
         unqueue();
+      }
+      // SAFETY: Chat and Dashboard matches carry this route's ChatRouteData.
+      const next = application.router.getState().matches[0]?.data as ChatRouteData | undefined;
+      if (kept && root && shown?.isConnected && next?.kind === "session") {
+        holdUntilChatDrawn(root);
       }
       transcript.dispose();
       resetThreadPresentation(PREVIEW_PANE_ID);
     };
   });
   return (
-    <div class="lazy-view-state lazy-view-state--loading lazy-view-state--route" data-chat="">
+    <div
+      ref={(element) => (root = element)}
+      class="lazy-view-state lazy-view-state--loading lazy-view-state--route"
+      data-chat=""
+    >
       <LoadingSkeleton
         composer
         header={false}
         renderContent={() => (
           <Show when={outOfSignIn() && !retired() && retiredKey() !== props.data.cacheKey}>
-            <div class="chat saved-chat-preview" data-saved-chat-preview="">
+            <div
+              ref={(element) => (shown = element)}
+              class="chat saved-chat-preview"
+              data-saved-chat-preview=""
+            >
               <ChatThread
                 transcript={transcript}
                 props={{
