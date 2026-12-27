@@ -1232,6 +1232,16 @@ describe("Barnacle maintainer handoffs", () => {
       priority: "remind",
     });
     assert.equal((await scan(Date.parse(firstProof) + 14 * DAY))[0]?.priority, "escalate");
+    const runs = h.state.workflowRuns;
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-10T00:00:00Z" }];
+    h.state.reviews = requestedChanges(RECENT, READY).reviews;
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    assert.partialDeepStrictEqual((await scan(NOW))[0], {
+      task: "authorize CI",
+      since: firstProof,
+    });
+    h.state.reviews = [];
+    h.state.workflowRuns = runs;
     h.state.timeline.push(
       statusEvent(READY, "2026-10-06T00:00:00Z", "unlabeled"),
       statusEvent(READY, "2026-10-07T00:00:00Z"),
@@ -1885,6 +1895,11 @@ describe("Barnacle maintainer handoffs", () => {
       priority: "remind",
     });
     assert.deepEqual(await scan(due + DAY), queue);
+    h.state.timeline[0].actor = human;
+    assert.deepEqual(await scan(due + DAY), []);
+    h.state.timeline[0].created_at = firstProof;
+    assert.equal((await scan(due + DAY))[0]?.since, reviewed);
+    h.state.timeline[0] = statusEvent(DECISION, applied);
     h.state.timeline.unshift(statusEvent(DECISION, "2026-10-01T10:00:30Z", "unlabeled"));
     assert.deepEqual(await scan(due + DAY), []);
     h.state.timeline.shift();

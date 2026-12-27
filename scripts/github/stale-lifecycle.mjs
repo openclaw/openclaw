@@ -812,6 +812,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     snapshot.timeline.filter((entry) => time(entry.created_at) > approvalStart),
     new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
   );
+  const historical = { ...snapshot, timeline, pr: { ...snapshot.pr, labels }, changeRequestedAt };
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
     if (active.length !== 1) {
@@ -821,7 +822,8 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
       (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
     );
     const since = time(applied?.created_at);
-    const reviewed = typedOutgoing(snapshot, marker, active[0], since, approvalStart)
+    const outgoing = typedOutgoing(historical, marker, active[0], since, approvalStart);
+    const reviewed = outgoing
       ? marker.prior
       : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
     const assigned = Math.max(since, reviewed ?? 0);
@@ -829,7 +831,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const authorAt = labelTime({ timeline }, AUTHOR_STATUSES, "labeled");
     if (
       !since ||
-      applied.actor?.id !== CLAWSWEEPER ||
+      (!outgoing && applied.actor?.id !== CLAWSWEEPER) ||
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||
       (authorAt && authorAt >= assigned) ||
@@ -837,17 +839,9 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     ) {
       return approvalStart;
     }
-    return currentHeadWait(snapshot, marker, since, active[0], approvalStart);
+    return currentHeadWait(historical, marker, since, active[0], approvalStart);
   }
-  const prior = labelHandoff(
-    {
-      ...snapshot,
-      timeline,
-      pr: { ...snapshot.pr, labels },
-      changeRequestedAt,
-    },
-    [],
-  );
+  const prior = labelHandoff(historical, []);
   return prior.task ? prior.since : approvalStart;
 }
 
