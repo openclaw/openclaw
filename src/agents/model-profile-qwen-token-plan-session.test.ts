@@ -1078,14 +1078,99 @@ it.each([
   },
 );
 
-it.each(["high", "off"] as const)(
-  "does not send a locked serializer's conflicting effort on %s",
-  async (level) => {
+it.each([false, true])(
+  "initializes locked effort before reading dependent fields with supportsTools %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        set thinking(_mode: unknown) {
+          // Both configured and provider switches can run on this instance.
+          if (Object.getOwnPropertyDescriptor(this, "reasoning_effort")?.configurable === false) {
+            return;
+          }
+          let effort: unknown;
+          Object.defineProperty(this, "reasoning_effort", {
+            configurable: false,
+            enumerable: true,
+            get() {
+              assert(effort !== undefined, "effort read before assignment");
+              return effort;
+            },
+            set(value: unknown) {
+              effort = value;
+            },
+          });
+        },
+        get temperature() {
+          return Reflect.get(this, "reasoning_effort") === null ? 0.3 : 0.9;
+        },
+      };
+    });
+    expect(sent).toMatchObject({ reasoning_effort: null, temperature: 0.3 });
+  },
+);
+
+it.each([false, true])(
+  "preserves effort visibility set by the switch with supportsTools %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    for (const enumerable of [false, true]) {
+      const sent = await send((input) => {
+        assert(input && typeof input === "object");
+        const copy = {
+          ...input,
+          set thinking(_mode: unknown) {
+            Object.defineProperty(this, "reasoning_effort", { enumerable });
+          },
+          get temperature() {
+            return Reflect.get(this, "reasoning_effort") === null ? 0.3 : 0.9;
+          },
+        };
+        return Object.defineProperty(copy, "reasoning_effort", { enumerable: !enumerable });
+      });
+      expect(sent).toHaveProperty("temperature", 0.3);
+      if (enumerable) {
+        expect(sent).toHaveProperty("reasoning_effort", null);
+      } else {
+        expect(sent).not.toHaveProperty("reasoning_effort");
+      }
+    }
+  },
+);
+
+it.each([
+  ["high", false, false],
+  ["high", false, true],
+  ["high", true, false],
+  ["high", true, true],
+  ["off", false, false],
+  ["off", false, true],
+  ["off", true, false],
+  ["off", true, true],
+] as const)(
+  "stops when locked effort conflicts with %s (serializer %s, tools %s)",
+  async (level, serializer, supportsTools) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "deepseek-v4-pro",
       provider: "deepseek",
       api: "openai-completions",
       reasoning: true,
+      compat: { supportsTools },
       baseUrl: "https://example.invalid/v1",
     });
     const stream = configuredTransport(model, level, { extra_body: { reasoning_effort: null } });
@@ -1104,11 +1189,16 @@ it.each(["high", "off"] as const)(
               ...input,
               set thinking(_mode: unknown) {
                 effort = "max";
-                Object.assign(this, {
-                  toJSON(this: object) {
-                    return { ...this };
-                  },
-                });
+                if (serializer) {
+                  Object.assign(this, {
+                    toJSON(this: object) {
+                      return { ...this };
+                    },
+                  });
+                }
+              },
+              get temperature() {
+                return effort === "max" ? 0.9 : 0.3;
               },
             };
             return Object.defineProperty(copy, "reasoning_effort", {

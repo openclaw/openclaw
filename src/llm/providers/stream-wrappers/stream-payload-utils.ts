@@ -139,20 +139,30 @@ export function copyWithClearedEffort(
     },
   });
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
-  // A switch may install a getter that throws before assignment. Commit
-  // the data field first and verify locked setters that ignore a clear.
-  function commit(field: PropertyDescriptor | undefined, request = target): boolean {
+  // The switch owns the current descriptor. Only replace its value. A
+  // locked accessor may be unreadable until its setter has initialized it.
+  function commit(field: PropertyDescriptor | undefined, request = target) {
+    const current = Object.getOwnPropertyDescriptor(request, effort);
     if (!field) {
-      return !Object.hasOwn(request, effort) || Reflect.deleteProperty(request, effort);
+      if (!current || Reflect.deleteProperty(request, effort)) {
+        return;
+      }
+    } else {
+      if (Reflect.defineProperty(request, effort, current ? { value: field.value } : field)) {
+        return;
+      }
+      if (
+        (!current?.set || Reflect.set(request, effort, field.value)) &&
+        request[effort] === field.value
+      ) {
+        return;
+      }
     }
-    return (
-      Reflect.defineProperty(request, effort, field) ||
-      request[effort] === field.value ||
-      (Reflect.set(request, effort, field.value) && request[effort] === field.value)
+    throw new TypeError(
+      "The payload cannot apply reasoning_effort. Return a plain object from the payload hook.",
     );
   }
   let validated: PropertyDescriptor | undefined;
-  let settled = true;
   let restored = false;
   let copySerializerFirst = serializer?.get && serializer.enumerable;
   function finish(providerField: PropertyDescriptor | undefined, reinsert = false) {
@@ -162,7 +172,13 @@ export function copyWithClearedEffort(
     // A provider may delete effort before the clear is restored. Match the
     // key order of that delete and re-insert on an in-place request.
     restored = reinsert && !providerField;
-    settled = commit(Object.getOwnPropertyDescriptor(scalar, effort));
+    const field = Object.getOwnPropertyDescriptor(scalar, effort);
+    if (field) {
+      // A switch can hide or expose the clear after the hook returns.
+      field.enumerable = Object.getOwnPropertyDescriptor(target, effort)?.enumerable ?? true;
+      Object.defineProperty(scalar, effort, field);
+    }
+    commit(field);
   }
   const payload = new Proxy(scalar, {
     get(_object, key, receiver) {
@@ -174,11 +190,13 @@ export function copyWithClearedEffort(
       // A serializer installed by a switch sees the final decision throughout.
       copySerializerFirst = false;
       const original = serializer?.get && payloadSerializer(target)?.get === serializer.get;
-      const applied = original ? commit(validated) : settled;
+      if (original) {
+        commit(validated);
+      }
       const value: unknown = Reflect.get(target, key);
       if (typeof value !== "function") {
         if (original) {
-          settled = commit(Object.getOwnPropertyDescriptor(scalar, effort));
+          commit(Object.getOwnPropertyDescriptor(scalar, effort));
         }
         return value;
       }
@@ -187,10 +205,8 @@ export function copyWithClearedEffort(
         // Update only a field that survived the copy. A spread drops hidden
         // effort, and binding the original instance would bring tools back.
         const copy = original && this !== receiver && asOptionalObjectRecord(this);
-        if (!applied || (copy && Object.hasOwn(copy, effort) && !commit(validated, copy))) {
-          throw new TypeError(
-            "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
-          );
+        if (copy && Object.hasOwn(copy, effort)) {
+          commit(validated, copy);
         }
         return Reflect.apply(value, this === receiver ? target : this, args);
       };
