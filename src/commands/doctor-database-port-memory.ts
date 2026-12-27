@@ -13,6 +13,7 @@ import { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
 import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
+import { inspectFreshAgentDatabaseOwner } from "../state/openclaw-agent-db-owner-read.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -69,21 +70,32 @@ export async function rebuildPortedAgentMemory(params: {
           observe: false,
           pluginValidation: "skip",
         }).loadConfigAsync({ assertCurrent });
-        const registered = await inspectOpenClawRegisteredAgentDatabases({ env });
+        const registered = await inspectOpenClawRegisteredAgentDatabases({
+          env,
+          includeIncompatibleSchemaVersions: true,
+        });
         const known = new Map(
           [
+            ...registered,
             ...targets,
             ...resolveConfiguredAgentDatabaseTargets(config, {
               env,
               registeredDatabases: registered,
             }),
-            ...registered,
           ].map((target) => [
             path.resolve(target.path),
             { agentId: target.agentId, path: path.resolve(target.path) },
           ]),
         );
-        targets = [...known.values()].filter((target) => ported.has(path.resolve(target.path)));
+        const owned: MemoryRebuildTarget[] = [];
+        for (const target of known.values()) {
+          if (ported.has(target.path)) {
+            const owner = await inspectFreshAgentDatabaseOwner(target.path);
+            owned.push(owner.status === "owned" ? { ...target, agentId: owner.agentId } : target);
+          }
+        }
+        assertCurrent();
+        targets = owned;
         const agentIds = new Set(listAgentIds(config));
         configured = agentIds;
         const agents = listAgentEntriesWithSource(config);
@@ -98,10 +110,11 @@ export async function rebuildPortedAgentMemory(params: {
             };
           }
           if (!agentIds.has(target.agentId)) {
-            return failed(
-              target,
-              "Retained store needs its original agent configuration before rebuilding.",
-            );
+            return {
+              ...target,
+              status: "failed",
+              warning: `Agent ${target.agentId} is not configured, so its store was not indexed. To index it, configure ${target.agentId} again, then run openclaw memory index --agent ${target.agentId}.`,
+            };
           }
           const started = performance.now();
           try {

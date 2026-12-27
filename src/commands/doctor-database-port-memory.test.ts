@@ -10,7 +10,10 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -269,6 +272,50 @@ it("reports a retained sibling under its registered owner without an unreachable
   expect(skipped).toMatchObject({ agentId: "scribe", status: "failed" });
   expect(skipped?.warning).toContain(retained);
   expect(skipped?.warning).not.toContain("openclaw memory index --agent");
+});
+
+it("uses the owner stored in each database over stale registrations and folder names", async () => {
+  await state.writeConfig({ agents: { ownership: "explicit", entries: { alpha: {} } } });
+  const [current, copied] = await agentStores(["alpha", "alpha-old"]);
+  const moved = path.join(state.path("elsewhere"), "openclaw-agent.sqlite");
+  const open = (agentId: string, store: string) => {
+    openOpenClawAgentDatabase({ agentId, env: state.env, path: store });
+    closeOpenClawAgentDatabasesForTest();
+  };
+  open("zulu", current!);
+  await fs.rm(path.dirname(current!), { recursive: true });
+  open("alpha", current!);
+  await fs.copyFile(current!, copied!);
+  open("alpha", moved);
+  const { db } = openOpenClawStateDatabase({ env: state.env });
+  const stale = db
+    .prepare("DELETE FROM agent_databases WHERE agent_id = 'alpha' AND path LIKE '%alpha%'")
+    .run();
+  const older = db
+    .prepare(
+      "UPDATE agent_databases SET schema_version = schema_version - 1 WHERE path LIKE '%elsewhere%'",
+    )
+    .run();
+  expect([Number(stale.changes), Number(older.changes)]).toEqual([1, 1]);
+  closeOpenClawStateDatabaseForTest();
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [current!, copied!, moved],
+  });
+
+  expect(plugin.open).toHaveBeenCalledTimes(1);
+  expect(results).toHaveLength(3);
+  for (const [store, status] of [
+    [current, "rebuilt"],
+    [copied, "failed"],
+    [moved, "failed"],
+  ]) {
+    const result = results.find((candidate) => candidate.path === store);
+    expect(result).toMatchObject({ agentId: "alpha", status });
+    expect(result?.warning ?? "").not.toContain("openclaw memory index --agent");
+  }
 });
 
 it.each(["before", "after"] as const)(
