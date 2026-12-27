@@ -175,8 +175,12 @@ function classifyFailoverClassificationFromMessage(
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
     requestBodyTooLarge,
-    temporaryServerOutage,
   );
+  if (temporaryServerOutage && apiErrorReason === "format") {
+    // Leave the HTTP status to the signal-level rule, which runs after the details are checked for
+    // a specific validation failure.
+    return null;
+  }
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
   }

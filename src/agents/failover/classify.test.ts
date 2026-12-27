@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
 import { isCloudCodeAssistFormatError } from "./classify-core.js";
 import {
   classifyFailoverReason,
@@ -153,6 +154,42 @@ describe("failover classification", () => {
       expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
     },
   );
+
+  it.each([
+    [
+      "an echoed parameter name",
+      503,
+      { message: "Unrecognized request argument", param: "temporarily_unavailable" },
+    ],
+    [
+      "a rejected identifier in the message",
+      503,
+      { message: "Unrecognized request argument supplied: temporarily_unavailable" },
+    ],
+    [
+      "a specific validation message in the body despite an outage code",
+      502,
+      {
+        code: catalogMiss.code,
+        message: rejected.message,
+        error: { message: "Invalid request format" },
+      },
+    ],
+  ])("keeps a projected provider rejection terminal: %s", (_name, status, fields) => {
+    const error = { type: validation.errorType, ...fields };
+    const projected = projectProviderError({
+      status,
+      message: `${status} ${fields.message}`,
+      error,
+    });
+    const signal = buildAssistantFailoverSignal(
+      makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
+    );
+    expect(signal).toMatchObject({ status, errorType: validation.errorType });
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
 
   it("keeps a validation code in a detail body terminal despite an outage code", () => {
     const signal = {
