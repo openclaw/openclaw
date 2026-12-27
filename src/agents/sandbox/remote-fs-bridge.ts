@@ -273,6 +273,16 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           }
         }
       }
+      if (params.requireComplete === true) {
+        const entries = await this.listDirectoryWithFind(canonical.canonicalPath, params.signal);
+        const visibleEntries = omitOpenClawIdKeys(canonical.logicalPath, entries);
+        if (visibleEntries.length !== entries.length) {
+          throw new Error(
+            `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
+          );
+        }
+        return visibleEntries;
+      }
       pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
         directory: true,
         pinnedPath: canonical.canonicalPath,
@@ -302,6 +312,32 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       );
     }
     return visibleEntries;
+  }
+
+  private async listDirectoryWithFind(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryEntry[]> {
+    const result = await this.runtime.runRemoteShellScript({
+      script:
+        'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\0" "$kind" "$name"; done\' sh {} +',
+      args: [containerPath],
+      signal,
+      allowFailure: true,
+    });
+    if (result.code !== 0) {
+      const stderr = result.stderr.toString("utf8").trim();
+      throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
+    }
+    return result.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean)
+      .map((raw) => ({
+        name: raw.slice(1),
+        isDirectory: raw[0] === "d",
+        isFile: raw[0] === "f",
+      }));
   }
 
   private async readAdmittedDirectoryEntries(params: {

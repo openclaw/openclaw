@@ -362,6 +362,29 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "lists an admitted directory through a search-only ancestor",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const team = fixture.at("team");
+      await fs.chmod(team, 0o111);
+      try {
+        const expectedPolicyPath = await fixture.bridge.copySourceAdmission!.resolvePolicyPath({
+          filePath: "team/inbox",
+        });
+        await expect(
+          fixture.bridge.copySourceAdmission!.readDirectory({
+            filePath: "team/inbox",
+            expectedPolicyPath,
+          }),
+        ).resolves.toEqual([{ name: "note.txt", isDirectory: false, isFile: true }]);
+      } finally {
+        await fs.chmod(team, 0o755);
+      }
+    },
+  );
+
   it.each([false, true])("resolves equal-root ownership (protected=%s)", (protectedRoot) => {
     const workspaceDir = path.resolve("mapping-workspace");
     const agentWorkspaceDir = path.resolve("mapping-agent");

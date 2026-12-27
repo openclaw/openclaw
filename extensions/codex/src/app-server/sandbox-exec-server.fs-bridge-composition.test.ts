@@ -268,3 +268,56 @@ it.runIf(process.platform !== "win32")(
     socket.close();
   },
 );
+
+it.runIf(process.platform !== "win32")(
+  "preserves restricted recursive copies through a search-only ancestor",
+  async () => {
+    const stateDir = tempDirs.make("openclaw-codex-searchable-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("team/inbox"), { recursive: true });
+    await fs.chmod(local("team"), 0o111);
+    try {
+      const runtime = {
+        remoteWorkspaceDir: SANDBOX_MOUNT,
+        remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+        runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+          await runLocalShellScript(command, mountDir),
+      };
+      const runShell = (command: SandboxBackendCommandParams) =>
+        runLocalShellScript(command, mountDir);
+      const sandboxContext = createSandboxContext({
+        workspaceDir: mountDir,
+        agentWorkspaceDir: mountDir,
+        workspaceAccess: "rw",
+        runShellCommand: runShell,
+      });
+      const fsBridge = createRemoteShellSandboxFsBridge({
+        sandbox: sandboxContext,
+        runtime,
+      });
+      const socket = await openSandboxSocket({
+        ...sandboxContext,
+        fsBridge,
+      });
+      const policy = codexFsSandboxContext({
+        entries: [
+          { path: specialPath("root"), access: "read" },
+          { path: specialPath("project_roots"), access: "write" },
+        ],
+      });
+      await expect(
+        rpc(socket, "fs/copy", {
+          sourcePath: "file:///workspace/team/inbox",
+          destinationPath: "file:///workspace/inbox-copy",
+          recursive: true,
+          sandbox: policy,
+        }),
+      ).resolves.toEqual({});
+      await expect(fs.readdir(local("inbox-copy"))).resolves.toEqual([]);
+      socket.close();
+    } finally {
+      await fs.chmod(local("team"), 0o755);
+    }
+  },
+);
