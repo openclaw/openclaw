@@ -192,13 +192,13 @@ Requested delivery is required unless the job sets `delivery.bestEffort: true`. 
 
 Intentional silence (`NO_REPLY`) records `deliverySuppressionReason` and sends no alert. An empty model reply is not silence and records a failed run.
 
-**Retry** reloads a failed history page without rerunning the job. Search matches summaries, task names, and errors.
+Search matches summaries, task names, and errors. **Retry** on a failed history page reloads it without running the job.
 
 A scheduled run can read its own history with the automations tool: `action: "runs"`, its own `jobId`, and optional `limit`, `offset`, or `runId`. Results include `deliveryStatus`, the channel and target, and `delivery.receipts` message IDs. The current run's own delivery is visible only to later runs.
 
 `automations runs` returns records, not conversations. A completed isolated run's temporary `sessionKey` may stop resolving in `sessions_history`. Removing `:run:…` can open a newer conversation.
 
-Read a retained conversation in **Automations → Activity history**, or with Gateway `cron.history`, job `id`, and recorded `runId` or `runAtMs`. The response has `messages`, optional `activity`, and `nextCursor`. Access and retention apply. Custom sessions share history across runs.
+Read a retained conversation through Gateway `cron.history`, using the job `id` and recorded `runId` or `runAtMs`. The response has `messages`, optional `activity`, and `nextCursor`. Access and retention apply. Custom sessions share history across runs.
 
 The agent `automations` tool's `list` returns compact summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`), plus `schedule` for time-based jobs. Use `automations(action: "get", jobId: "...")` for a full definition. Direct callers can pass `compact: true` to `cron.list`. `cron.add` returns a delivery preview with the resolved route or rejection reason.
 
