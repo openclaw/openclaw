@@ -57,6 +57,7 @@ export class ChatPageRetainedSessions {
   private finishTyping?: () => (() => void) | undefined;
   private switchHold?: { source: ChatPaneElement; stop: () => void };
   private switchDeadline = 0;
+  private switchFrom = "";
   private stopEvents: (() => void)[] = [];
 
   constructor(
@@ -433,10 +434,11 @@ export class ChatPageRetainedSessions {
     if (
       intent.face === "chat" &&
       !(reusable && retainedPane.switchFrameSettled) &&
-      (source?.routeFace ?? "chat") === "chat" &&
-      source?.querySelector(".chat-thread")
+      source &&
+      (source.routeFace ?? "chat") === "chat" &&
+      (source.transcriptReady || source.switchFrameSettled)
     ) {
-      this.holdSwitch(source);
+      this.holdSwitch(source, activePane.sessionKey);
     } else {
       this.releaseSwitch();
     }
@@ -510,12 +512,6 @@ export class ChatPageRetainedSessions {
       const presented = this.bindings.presented() && visible && (selected || pane === outgoing);
       pane.classList.toggle("chat-pane-cache__pane--visible", selected);
       pane.visuallyPresented = presented;
-      if (selected && !outgoing) {
-        pane
-          .querySelector(".chat-thread-inner--virtual")
-          ?.getAnimations?.()
-          .forEach((animation) => animation.cancel());
-      }
       if (preview) {
         pane.toggleAttribute("inert", true);
         continue;
@@ -572,7 +568,8 @@ export class ChatPageRetainedSessions {
     }
   }
 
-  private holdSwitch(source: ChatPaneElement): void {
+  private holdSwitch(source: ChatPaneElement, from: string): void {
+    this.switchFrom = from;
     this.switchDeadline = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
     if (this.switchHold?.source === source) {
       return;
@@ -582,15 +579,16 @@ export class ChatPageRetainedSessions {
     const selected = () => findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
     const incoming = () => {
       const pane = selected();
-      const target = pane && this.findPane(pane.id, pane.sessionKey);
-      return target !== source && target?.presented ? target : undefined;
+      const target =
+        pane && pane.sessionKey !== this.switchFrom && this.findPane(pane.id, pane.sessionKey);
+      return target && target !== source && target.presented ? target : undefined;
     };
     let frame = 0;
     const check = () => {
       const pane = selected();
       if (
         !pane ||
-        performance.now() > this.switchDeadline ||
+        (!this.preview && performance.now() > this.switchDeadline) ||
         !source.isConnected ||
         !this.bindings.presented() ||
         incoming()?.switchFrameSettled
@@ -604,16 +602,25 @@ export class ChatPageRetainedSessions {
       frame = requestAnimationFrame(check);
     };
     frame = requestAnimationFrame(check);
-    const reveal = (event: Event) => {
-      if (
-        !(event instanceof KeyboardEvent && event.key.length > 1 && event.key !== "Tab") &&
-        incoming()
-      ) {
+    const reveal = () => {
+      if (incoming()) {
         this.releaseSwitch();
       }
     };
-    const stopKeys = listen(window, "keydown", reveal, true);
-    const stopPointer = listen(this.host, "pointerdown", reveal, true);
+    const stopKeys = listen(
+      window,
+      "keydown",
+      (event) => {
+        if (event.key === "Escape" && source.hasAttribute("inert")) {
+          event.stopImmediatePropagation();
+          reveal();
+        } else if (event.key.length === 1 || event.key === "Tab") {
+          reveal();
+        }
+      },
+      true,
+    );
+    const stopPointer = listen(source.parentElement ?? source, "pointerdown", reveal, true);
     this.switchHold = {
       source,
       stop: () => {

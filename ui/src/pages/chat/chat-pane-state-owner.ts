@@ -337,9 +337,7 @@ export abstract class ChatPaneStateOwner {
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
   get switchFrameSettled(): boolean {
-    return this.element.querySelector(
-      '.chat-thread-inner--virtual:not([style*="hidden"]) .chat-virtual-row:not([data-prepared-row])',
-    )
+    return this.transcript.messageElements?.elements.size
       ? this.transcript.isPositionSettled
       : this.transcriptReady &&
           !this.state?.chatMessages.length &&
