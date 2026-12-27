@@ -13,7 +13,8 @@ internal class ChatToolLinks(
 ) {
   private val dispatchers = mutableMapOf<ToolKey, ToolKey>()
   private val parents = mutableMapOf<ToolKey, ToolKey>()
-  private val nested = mutableSetOf<ToolKey>()
+  private val nested = mutableMapOf<ToolKey, ToolKey?>()
+  private val previews = mutableMapOf<ToolKey, String?>()
 
   fun record(
     runId: String?,
@@ -21,18 +22,27 @@ internal class ChatToolLinks(
     dispatcher: Boolean,
     parentId: String?,
     presentationKey: ToolKey? = null,
+    dispatcherResult: String? = null,
   ) {
     if (runId == null || id == null || (!dispatcher && parentId == null)) return
     val key = toolIdentity(runId, id)
-    if (dispatcher) dispatchers[key] = presentationKey ?: key
+    if (dispatcher) {
+      dispatchers[key] = presentationKey ?: key
+      if (dispatcherResult != null) previews[key] = dispatcherResult.takeUnless { key in previews }
+    }
     if (parentId != null) {
       val parent = toolIdentity(runId, parentId)
       parents[key] = parent
-      nested.add(parent)
+      nested[parent] = key.takeIf { parent !in nested || nested[parent] == key }
     }
   }
 
-  fun hasChild(key: ToolKey): Boolean = key in nested || history?.nested?.contains(key) == true
+  fun hasChild(key: ToolKey): Boolean = key in nested || history?.nested?.containsKey(key) == true
+
+  fun omittedResultPreview(key: ToolKey): String? {
+    val parent = parents[key] ?: return null
+    return previews[parent]?.takeIf { nested[parent] == key }
+  }
 
   fun expansionOwner(key: ToolKey): ToolKey? {
     val owner = parents[key] ?: history?.parents?.get(key) ?: key
@@ -116,8 +126,9 @@ internal fun PreparedChatHistory.projectToolActivity(
       }
     val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name ?: saved?.activity?.name)
     val commandFailed = call.exitedNonzero && displayCall.name.lowercase() in setOf("exec", "bash", "process")
-    val rawError = saved?.let { it.isError && !it.activityPrepared } ?: (call.isError == true || commandFailed)
-    val liveActivity = call.activity?.takeUnless { saved?.hasTerminalOutcome == true || (saved != null && rawError && it.status == "completed") }
+    val outcome = saved?.takeUnless { it.isOmittedChildResult && !it.isError && it.activity?.status == "completed" }
+    val rawError = outcome?.let { it.isError && !it.activityPrepared } ?: (call.isError == true || commandFailed)
+    val liveActivity = call.activity?.takeUnless { outcome?.hasTerminalOutcome == true || (outcome != null && rawError && it.status == "completed") }
     val rawFailure = rawError && liveActivity?.status !in setOf("blocked", "skipped") && (commandFailed || liveActivity?.status != "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == recorded && it.tools.any { tool -> tool.identity == key } }
@@ -149,7 +160,12 @@ internal fun PreparedChatHistory.projectToolActivity(
           tool.copy(
             name = if (tool.name == "tool" || isToolDispatcher(tool.name)) displayCall.name else tool.name,
             detail = tool.detail ?: toolDetail(displayCall.args),
-            result = if (saved != null) tool.result else call.result,
+            result =
+              when {
+                saved == null -> call.result
+                tool.isOmittedChildResult -> call.result ?: tool.result
+                else -> tool.result
+              },
             arguments = tool.arguments ?: displayCall.args,
             isError = tool.isError || showRawFailure,
             activityPrepared = tool.activityPrepared && !showRawFailure,

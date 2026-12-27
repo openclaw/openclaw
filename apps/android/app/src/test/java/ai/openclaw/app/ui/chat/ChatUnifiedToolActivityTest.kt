@@ -78,6 +78,57 @@ class ChatUnifiedToolActivityTest {
     )
   }
 
+  @Test fun omittedChildUsesOnlyItsOwnSavedDispatcherPreview() {
+    val omitted = "[Nested tool output omitted: exceeds display limit]"
+    val target = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "dispatch")
+    val dispatcher = ChatToolActivity("dispatch", "dispatch_action", null, "saved preview", false, dispatcher = true)
+    val completed = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec", status = "completed")
+    val failed = second.copy(isComplete = true, result = "live preview", activity = completed.copy(status = "failed"))
+
+    fun receipt(
+      output: String?,
+      envelope: ChatToolActivity = dispatcher,
+      live: List<ChatPendingToolCall> = emptyList(),
+      status: String = "completed",
+    ): ChatToolActivity {
+      val child =
+        ChatMessage(
+          "inner",
+          "custom",
+          listOf(
+            ChatMessageContent(type = "toolCall", toolActivity = target),
+            ChatMessageContent(type = "toolResult", toolActivity = target.copy(result = output)),
+          ),
+          2,
+          runId = "run",
+          activity = listOf(completed.copy(status = status)),
+        )
+      val outer = result("dispatch").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = envelope)))
+      val parallel = result("dispatch", "other").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = dispatcher.copy(result = "other output"))))
+      val frame = timeline(listOf(user, child, outer, parallel), live, runs = 2)
+      val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals(
+        "other output",
+        group.tools
+          .single { it.key == "other:dispatch" }
+          .activity.result,
+      )
+      return group.tools.single { it.key == "run:exec" }.activity
+    }
+
+    assertEquals("saved preview", receipt(omitted).result)
+    assertEquals(omitted, receipt(omitted, dispatcher.copy(result = null)).result)
+    assertEquals(omitted, receipt(omitted, dispatcher.copy(name = "exec", dispatcher = false)).result)
+    val handoff = receipt(omitted, live = listOf(failed))
+    assertEquals("saved preview", handoff.result)
+    assertTrue(handoff.hasFailedOutcome)
+    assertEquals("blocked", receipt(omitted, live = listOf(failed), status = "blocked").activity?.status)
+    val explicit = receipt("stored child", live = listOf(failed))
+    assertEquals("stored child", explicit.result)
+    assertFalse(explicit.hasFailedOutcome)
+    assertNull(receipt(null, live = listOf(failed)).result)
+  }
+
   @Test fun dispatcherLiveRowsUnwrapWithoutRewritingPendingCallsOrKeys() {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
     val call = first.copy(name = "tool_call", args = args)

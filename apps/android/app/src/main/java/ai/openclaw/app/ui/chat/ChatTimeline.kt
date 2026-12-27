@@ -139,7 +139,13 @@ internal fun prepareChatHistory(
     val runId = message.runId ?: continue
     for (part in message.content) {
       val tool = part.toolActivity ?: continue
-      toolLinks.record(runId, tool.toolCallId, tool.dispatcher, tool.parentToolCallId.takeIf { message.role == "custom" })
+      toolLinks.record(
+        runId,
+        tool.toolCallId,
+        tool.dispatcher,
+        tool.parentToolCallId.takeIf { message.role == "custom" },
+        dispatcherResult = tool.result?.takeIf { part.type.equals("toolResult", ignoreCase = true) },
+      )
     }
   }
   val emptyResults = mutableMapOf<String, MutableList<ChatTimelineTool>>()
@@ -651,6 +657,9 @@ private class TranscriptTool(
     get() = savedResult == null && !activity.hasTerminalOutcome
 }
 
+internal val ChatToolActivity.isOmittedChildResult: Boolean
+  get() = parentToolCallId != null && result == "[Nested tool output omitted: exceeds display limit]"
+
 internal val ChatToolActivity.hasTerminalOutcome: Boolean
   get() = activity?.takeIf { it.phase == "end" }?.status in setOf("completed", "failed", "blocked", "skipped")
 
@@ -715,7 +724,8 @@ private fun projectTranscriptToolActivity(
           owner.runId = message.runId
           lookup[message.runId] = owner
         }
-        owner.activity = mergeToolActivity(owner.activity, tool)
+        val preview = if (tool.isOmittedChildResult) toolLinks.omittedResultPreview(toolIdentity(message.runId, tool.toolCallId)) else null
+        owner.activity = mergeToolActivity(owner.activity, if (preview == null) tool else tool.copy(result = preview))
         // A received result settles the call even when its display text is empty.
         owner.savedResult = tool
         if (tool.activityPrepared) {
