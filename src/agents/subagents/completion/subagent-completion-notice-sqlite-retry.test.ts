@@ -40,22 +40,61 @@ const transcriptFault = useSqliteWorkerFault(
   })),
 );
 
+function requesterScope(input: ReturnType<typeof records>, sessionId: string) {
+  return {
+    agentId: "main",
+    sessionKey: input.subagent.requesterSessionKey,
+    sessionId,
+    storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
+  };
+}
+
+function originalRequesterEntry(sessionId: string) {
+  return { sessionId, lifecycleRevision: "original", updatedAt: Date.now() };
+}
+
+function pauseTranscriptAppend(at: 1 | 2) {
+  const entered = createTestCheckpoint();
+  const release = createDeferred();
+  const append = sessionAccessor.appendSessionTranscriptReport;
+  let writeCount = 0;
+  const spy = vi
+    .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+    .mockImplementation(async (...args) => {
+      writeCount += 1;
+      if (writeCount === at) {
+        entered.resolve();
+        await release.promise;
+      }
+      return append(...args);
+    });
+  return { entered, release, spy };
+}
+
+function settleFailedWake(
+  driver: ReturnType<typeof requesterWakeDriver>,
+  input: ReturnType<typeof records>,
+) {
+  return mutateRequesterSettleWakeBatch(
+    driver.controller,
+    [input.subagent],
+    1,
+    {
+      kind: "settle",
+      outcome: { delivered: false, path: "none", error: "requester failed" },
+    },
+    captureOpenClawStateWorkerContext(),
+    {},
+  );
+}
+
 it.each(["subagent-completion", "subagent-completion-notice"] as const)(
   "retries a failed SQLite %s write without redelivering or losing the result",
   async (failedType) => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
-      const scope = {
-        agentId: "main",
-        sessionKey: input.subagent.requesterSessionKey,
-        sessionId: "notice-retry-requester",
-        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
-      };
-      await replaceSessionEntry(scope, {
-        sessionId: scope.sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-      });
+      const scope = requesterScope(input, "notice-retry-requester");
+      await replaceSessionEntry(scope, originalRequesterEntry(scope.sessionId));
       Object.assign(input.subagent, {
         requesterStorePath: scope.storePath,
         cleanup: "delete",
@@ -111,17 +150,8 @@ it.each(["hidden status", "visible notice"] as const)(
   async (cut) => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
-      const scope = {
-        agentId: "main",
-        sessionKey: input.subagent.requesterSessionKey,
-        sessionId: "paused-requester",
-        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
-      };
-      await replaceSessionEntry(scope, {
-        sessionId: scope.sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-      });
+      const scope = requesterScope(input, "paused-requester");
+      await replaceSessionEntry(scope, originalRequesterEntry(scope.sessionId));
       input.subagent.requesterStorePath = scope.storePath;
       input.subagent.pauseReason = "sessions_yield";
       input.subagent.execution.outcome = undefined;
@@ -130,31 +160,9 @@ it.each(["hidden status", "visible notice"] as const)(
       input.subagent.requesterSettleWake!.pauseNotice = { acknowledgment: "Need input." };
       seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
       using driver = requesterWakeDriver([input]);
-      const entered = createTestCheckpoint();
-      const release = createDeferred();
-      const append = sessionAccessor.appendSessionTranscriptReport;
-      let writeCount = 0;
-      using _ = vi
-        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
-        .mockImplementation(async (...args) => {
-          writeCount += 1;
-          if (writeCount === (cut === "hidden status" ? 1 : 2)) {
-            entered.resolve();
-            await release.promise;
-          }
-          return append(...args);
-        });
-      const pending = mutateRequesterSettleWakeBatch(
-        driver.controller,
-        [input.subagent],
-        1,
-        {
-          kind: "settle",
-          outcome: { delivered: false, path: "none", error: "requester failed" },
-        },
-        captureOpenClawStateWorkerContext(),
-        {},
-      );
+      const { entered, release, spy } = pauseTranscriptAppend(cut === "hidden status" ? 1 : 2);
+      using _ = spy;
+      const pending = settleFailedWake(driver, input);
       try {
         await entered.waitBefore(pending, "No pause append was attempted");
         const killIntent = { requestedAt: Date.now(), reason: "stop" };
@@ -204,17 +212,8 @@ it.each([
   async (change) => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
-      const scope = {
-        agentId: "main",
-        sessionKey: input.subagent.requesterSessionKey,
-        sessionId: "original-requester",
-        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
-      };
-      await replaceSessionEntry(scope, {
-        sessionId: scope.sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-      });
+      const scope = requesterScope(input, "original-requester");
+      await replaceSessionEntry(scope, originalRequesterEntry(scope.sessionId));
       input.subagent.requesterStorePath = scope.storePath;
       input.subagent.retireAfterSettle = true;
       let ownerActive = true;
@@ -222,31 +221,11 @@ it.each([
       bindGatewayContextResolver(input.subagent, () => (ownerActive ? gateway : undefined));
       seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
       using driver = requesterWakeDriver([input]);
-      const entered = createTestCheckpoint();
-      const release = createDeferred();
-      const append = sessionAccessor.appendSessionTranscriptReport;
-      let writeCount = 0;
-      using _ = vi
-        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
-        .mockImplementation(async (...args) => {
-          writeCount += 1;
-          if (writeCount === (change === "gateway revoked after status" ? 2 : 1)) {
-            entered.resolve();
-            await release.promise;
-          }
-          return append(...args);
-        });
-      const pending = mutateRequesterSettleWakeBatch(
-        driver.controller,
-        [input.subagent],
-        1,
-        {
-          kind: "settle",
-          outcome: { delivered: false, path: "none", error: "requester failed" },
-        },
-        captureOpenClawStateWorkerContext(),
-        {},
+      const { entered, release, spy } = pauseTranscriptAppend(
+        change === "gateway revoked after status" ? 2 : 1,
       );
+      using _ = spy;
+      const pending = settleFailedWake(driver, input);
       try {
         await entered.waitBefore(pending, "No transcript append was attempted");
         if (change === "requester reset") {
@@ -300,17 +279,8 @@ it.each(["run replaced", "run retired", "gateway revoked"] as const)(
   async (change) => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = records();
-      const scope = {
-        agentId: "main",
-        sessionKey: input.subagent.requesterSessionKey,
-        sessionId: "legacy-requester",
-        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
-      };
-      await replaceSessionEntry(scope, {
-        sessionId: scope.sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-      });
+      const scope = requesterScope(input, "legacy-requester");
+      await replaceSessionEntry(scope, originalRequesterEntry(scope.sessionId));
       input.subagent.requesterStorePath = scope.storePath;
       input.subagent.delivery = { status: "suspended", suspendedAt: 1, suspendedReason: "expiry" };
       let ownerActive = true;
@@ -366,11 +336,7 @@ it.each(["unchanged", "requester reset", "run replaced", "gateway revoked"] as c
         sessionKey: input.subagent.requesterSessionKey,
         sessionId: "legacy-default-requester",
       };
-      await replaceSessionEntry(scope, {
-        sessionId: scope.sessionId,
-        lifecycleRevision: "original",
-        updatedAt: Date.now(),
-      });
+      await replaceSessionEntry(scope, originalRequesterEntry(scope.sessionId));
       delete input.subagent.requesterStorePath;
       input.subagent.delivery = { status: "suspended", suspendedAt: 1, suspendedReason: "expiry" };
       let ownerActive = true;
