@@ -185,10 +185,13 @@ function stripOneSuffix(token: string): string {
   return token;
 }
 
-const WORD_SEPARATORS = /[^\p{L}\p{N}_]{1,1024}/u;
+const WORD_SEPARATORS = /[^\p{L}\p{N}\p{M}_]{1,1024}/u;
+const NON_ASCII = /\P{ASCII}/u;
+const LONG_MARK_RUN = /\p{M}{31}/u;
 const UPPERCASE_CHARACTER = /\p{Lu}/u;
 const LOWERCASE_CHARACTER = /\p{Ll}/u;
 const NUMBER_CHARACTER = /\p{N}/u;
+const MARK_CHARACTER = /\p{M}/u;
 const HAN_RUN = /\p{Script=Han}{2,}/gu;
 
 function characterAt(input: string, index: number): string {
@@ -201,10 +204,11 @@ function readCharacterRun(input: string, start: number, category: RegExp) {
   let lastStart = start;
   while (end < input.length) {
     const character = characterAt(input, end);
-    if (!category.test(character)) {
+    if (category.test(character)) {
+      lastStart = end;
+    } else if (!MARK_CHARACTER.test(character)) {
       break;
     }
-    lastStart = end;
     end += character.length;
   }
   return { end, lastStart };
@@ -214,19 +218,17 @@ function readWordParts(input: string): string[] {
   const parts: string[] = [];
   let index = 0;
   while (index < input.length) {
-    const start = index;
+    let start = index;
     const character = characterAt(input, index);
     if (UPPERCASE_CHARACTER.test(character)) {
       const uppercase = readCharacterRun(input, index, UPPERCASE_CHARACTER);
-      index = uppercase.end;
-      if (input[index] === "s" && !LOWERCASE_CHARACTER.test(characterAt(input, index + 1))) {
-        index += 1;
-      } else if (LOWERCASE_CHARACTER.test(characterAt(input, index))) {
-        index =
-          uppercase.lastStart > start
-            ? uppercase.lastStart
-            : readCharacterRun(input, index, LOWERCASE_CHARACTER).end;
+      const lowercase = readCharacterRun(input, uppercase.end, LOWERCASE_CHARACTER);
+      const pluralS = input[uppercase.end] === "s" && lowercase.lastStart === uppercase.end;
+      if (uppercase.lastStart > start && lowercase.end > uppercase.end && !pluralS) {
+        parts.push(input.slice(start, uppercase.lastStart));
+        start = uppercase.lastStart;
       }
+      index = lowercase.end;
     } else if (LOWERCASE_CHARACTER.test(character)) {
       index = readCharacterRun(input, index, LOWERCASE_CHARACTER).end;
     } else if (NUMBER_CHARACTER.test(character)) {
@@ -258,9 +260,19 @@ function readHanPairs(input: string): string[] {
   return pairs;
 }
 
+function normalizeSearchWord(token: string): string {
+  if (!NON_ASCII.test(token)) {
+    return token;
+  }
+  const firstBase = token.search(/\P{M}/u);
+  const word = firstBase < 0 ? "" : token.slice(firstBase);
+  return LONG_MARK_RUN.test(word) ? word : word.normalize("NFC");
+}
+
 function splitWords(input: string): string[] {
   const words: string[] = [];
-  for (const raw of input.split(WORD_SEPARATORS)) {
+  for (const token of input.split(WORD_SEPARATORS)) {
+    const raw = normalizeSearchWord(token);
     if (!raw) {
       continue;
     }

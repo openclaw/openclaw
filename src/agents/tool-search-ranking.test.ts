@@ -156,6 +156,41 @@ it("indexes non-Latin text rather than discarding it", () => {
   expect(scoreLexical(index, tokenizeQuery("価格")).map((hit) => hit.value)).toEqual(["jp"]);
 });
 
+it("matches equivalent Unicode spellings in queries and descriptions without dropping accents", async () => {
+  const search = catalogRuntime([
+    { name: "cv", description: "Review a résumé" },
+    { name: "job", description: "Resume a paused task" },
+    { name: "coffee", description: "Find a cafe\u0301" },
+  ]);
+
+  expect(await names(search, "re\u0301sume\u0301")).toEqual(["cv"]);
+  expect(await names(search, "café")).toEqual(["coffee"]);
+  expect(await names(search, "resume")).toEqual(["job"]);
+});
+
+it("distinguishes the shin and sin dots that NFC leaves as combining marks", async () => {
+  const search = catalogRuntime([
+    { name: "shin", description: "\uFB2A" },
+    { name: "sin", description: "\uFB2B" },
+  ]);
+
+  expect(await names(search, "\uFB2A")).toEqual(["shin"]);
+  expect(await names(search, "\u05E9\u05C2")).toEqual(["sin"]);
+});
+
+it("keeps marks attached within identifier parts and ignores orphan marks", () => {
+  expect(queryTerms("\u0301 \u0301XMLQ\u0301ux")).toEqual(["xmlq\u0301ux", "xml", "q\u0301ux"]);
+});
+
+it("keeps oversized mark runs literal without disabling normalization for other words", () => {
+  const marks = "\u0301".repeat(30);
+  const oversized = "e" + marks + "\u0323";
+  const input = "e" + marks + " " + oversized + " cafe\u0301";
+  const expected = ["é" + marks.slice(1), oversized, "café"];
+  expect(queryTerms(input)).toEqual(expected);
+  expect(tokenizeDocument(input)).toEqual(expected);
+});
+
 it.each([
   ["a word inside a phrase", "导航", ["maps"]],
   ["the start of a phrase", "百度网盘", ["storage"]],
@@ -436,6 +471,7 @@ it.each([
   ["cookies", "cooki"],
   ["policies", "policy"],
   ["getURLs", "url"],
+  ["getIDs\u0305Box", "ids\u0305"],
   ["getOAuthToken", "auth"],
 ])("keeps plural or compound word parts addressable: %s", (name, part) => {
   expect(tokenizeDocument(name)).toContain(part);
