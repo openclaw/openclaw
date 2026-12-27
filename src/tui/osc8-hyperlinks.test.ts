@@ -101,6 +101,19 @@ describe("addOsc8Hyperlinks", () => {
     },
   );
 
+  it.each([
+    ["`", pathUrl],
+    ["`", ipv6],
+    ['"', pathUrl],
+    ['"', ipv6],
+  ])("keeps a closing %s outside the link to %s", (quote, url) => {
+    const line = `fetch(${quote}${url}${quote})`;
+
+    expect(addOsc8Hyperlinks([line], extractUrls(line))).toEqual([
+      `fetch(${quote}${link(url)}${quote})`,
+    ]);
+  });
+
   it("preserves punctuation explicitly authored in markdown hyperlink targets", () => {
     const url = "https://example.com/path.";
     const line = `Docs (${url})`;
@@ -149,6 +162,12 @@ describe("addOsc8Hyperlinks", () => {
     const result = addOsc8Hyperlinks(["https://", "example.com/path"], new Set([fullUrl]));
 
     expect(result).toEqual([link(fullUrl, "https://"), link(fullUrl, "example.com/path")]);
+  });
+
+  it("leaves separate lines alone when the second only starts like a known URL", () => {
+    const lines = ["https://", 'example.com/path"tail'];
+
+    expect(addOsc8Hyperlinks(lines, new Set(["https://example.com/path"]))).toEqual(lines);
   });
 
   it("handles URL with ANSI styling codes", () => {

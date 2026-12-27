@@ -43,6 +43,26 @@ describe("HyperlinkMarkdown", () => {
     expect(normalizeTestText(rendered)).toContain("Wikipedia");
   });
 
+  it("links each inline-code URL to its own address when one extends the other", () => {
+    const list = "https://example.test/a";
+    const item = "https://example.test/a/b";
+    const text = `Use \`${list}\` for the list and \`${item}\` for one item.`;
+    const markdown = new HyperlinkMarkdown(text, 0, 0, markdownTheme);
+
+    expect(osc8Targets(markdown.render(120).join("\n"))).toEqual([list, item]);
+  });
+
+  it.each([
+    ["http://localhost", ":3000"],
+    ["http://[::1]", ":3000/docs"],
+    ["https://example.test", "/docs"],
+    ["https://example.test/a", "?page=2"],
+  ])("keeps the rest of an address that continues after inline code: %s%s", (code, rest) => {
+    const markdown = new HyperlinkMarkdown(`Open \`${code}\`${rest} now.`, 0, 0, markdownTheme);
+
+    expect(osc8Targets(markdown.render(120).join("\n"))).toEqual([`${code}${rest}`]);
+  });
+
   it("sanitizes constructor and updated markdown before rendering", () => {
     const attack = "\x1b]52;c;Y2xpcGJvYXJk\x07";
     const url = "https://example.test/path?mode=copy-safe#proof";

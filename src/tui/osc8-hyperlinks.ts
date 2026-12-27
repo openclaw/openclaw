@@ -47,13 +47,17 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
     return "";
   });
 
-  let m: RegExpExecArray | null;
+  // Rendering drops the backticks of inline code, so a port or path right after them belongs
+  // to the address on screen. Fenced code keeps its backticks, so collect both forms.
+  const joined = stripped.replace(/`(?=:\d|[/?#])/g, "");
   const bareRe =
-    /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
-  while ((m = bareRe.exec(stripped)) !== null) {
-    const url = trimUrlTrailingPunctuation(m[0]);
-    if (hasUrlContent(url)) {
-      urls.add(url);
+    /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
+  for (const source of joined === stripped ? [stripped] : [stripped, joined]) {
+    for (const [match] of source.matchAll(bareRe)) {
+      const url = trimUrlTrailingPunctuation(match);
+      if (hasUrlContent(url)) {
+        urls.add(url);
+      }
     }
   }
 
@@ -110,7 +114,7 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
     }
 
     const urlRe =
-      /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*)/gi;
+      /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*)/gi;
     urlRe.lastIndex = searchFrom;
     let match: RegExpExecArray | null;
 
