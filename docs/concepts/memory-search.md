@@ -81,6 +81,7 @@ another provider id with a memory embedding adapter. Entries using
 explicit API use the generic OpenAI-compatible bridge. For ClawRouter, see
 [Text embeddings for memory](/providers/clawrouter#text-embeddings-for-memory)
 for the `/v1` base URL, explicit router credential binding, and qualified model id.
+If the agent doesn't chat with that `model` and the entry uses its own key, an environment key, or no key, the Models page access check sends an embeddings request instead of a chat request, so an embedding-only provider can pass.
 
 When `memory.search.provider` is unset or `"auto"`, embeddings go to the OpenAI
 provider's endpoint, which can be a custom `models.providers.openai.baseUrl`.
