@@ -1001,8 +1001,10 @@ an earlier warning can still be visible while the item is protected.
   history does not prove a prior wait. A confirming review keeps the age of
   an uninterrupted bot-applied proof status on the same head. If a label
   survives a push, ClawSweeper can supply the first typed assignment time
-  on the new head. This dates reminders only. The new head's verified activity
-  still sets the contributor deadline when older reviews leave the history.
+  on the new head. This dates reminders only. When old reviews leave the
+  visible history, Barnacle needs both a recorded previous head and evidence
+  of the new head to retain a push deadline. A workflow run alone cannot
+  establish that the head changed.
   When a review replaces a blocked assignment, Barnacle checks the
   [outgoing status and review date](https://github.com/openclaw/clawsweeper/blob/27f1202b8b6edb0bdde4f6f8eca397920a31dd5d/docs/pr-review-comments.md#L1097-L1100)
   against the matching label interval. Those fields alone do not start or end

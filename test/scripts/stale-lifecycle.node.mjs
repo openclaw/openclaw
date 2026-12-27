@@ -1076,6 +1076,22 @@ describe("Barnacle maintainer handoffs", () => {
       "</details>",
       authorVerdict(review.updated_at, "").replaceAll(HEAD, current),
     ].join("\n");
+    const unbound = review.body;
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    const retained = (previous, at) =>
+      unbound.replace(
+        " -->\n<!-- clawsweeper-review-state:",
+        ` prior_head=${previous} prior_head_reviewed_at=${at} -->\n<!-- clawsweeper-review-state:`,
+      );
+    for (const body of [
+      retained(current, review.created_at),
+      retained(HEAD, first),
+      retained(HEAD, review.created_at).replace("lease_comment_id=88", "lease_comment_id=89"),
+    ]) {
+      review.body = body;
+      assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    }
+    review.body = retained(HEAD, review.created_at);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).action, "warn");
     h.state.comments.push(comment(100, noticeBody(h.state.pr), new Date(deadline).toISOString()));
