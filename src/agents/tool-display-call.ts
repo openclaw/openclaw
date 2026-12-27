@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { isProcessPollResultDetails } from "./agent-activity-presentation.js";
 
 export function execNodeLabel(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) {
@@ -58,26 +59,27 @@ export function compactCommandResultDetails(
     return undefined;
   }
   const details = asOptionalRecord(asOptionalRecord(dispatched?.result ?? result)?.details);
-  if (
-    details?.status !== "completed" ||
-    typeof details.exitCode !== "number" ||
-    !Number.isFinite(details.exitCode)
-  ) {
+  const status = details?.status;
+  const code = details?.exitCode;
+  const poll = command === "process" && isProcessPollResultDetails(details);
+  const exited = typeof code === "number" && Number.isFinite(code);
+  if (!poll && !(status === "completed" && exited) && !(dispatched && status === "failed")) {
     return undefined;
   }
-  const exit = {
-    status: details.status,
-    exitCode: details.exitCode,
-    ...(details.exitReason === "manual-cancel" || details.exitReason === "exit"
+  const summary = {
+    status,
+    ...(exited ? { exitCode: code } : {}),
+    ...(details?.exitReason === "manual-cancel" || details?.exitReason === "exit"
       ? { exitReason: details.exitReason }
       : {}),
+    ...(poll ? { persistedDetailsTruncated: true, nativeOperation: "process.poll" } : {}),
   };
   return dispatched
     ? {
         tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
-        result: { details: exit },
+        result: { details: summary },
       }
-    : exit;
+    : summary;
 }
 
 export function stripOpenClawMcpToolPrefix(toolName: string): string {

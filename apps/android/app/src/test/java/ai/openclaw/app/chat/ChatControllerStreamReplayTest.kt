@@ -1723,6 +1723,33 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun savedDispatcherPageUsesItsPreparedTargetAndKeepsQuietPollsOutOfProgress() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[
+            {"role":"toolResult","__openclaw":{"id":"receipt","runId":"run"},"toolCallId":"outer","toolName":"dispatch_action","isError":true,"content":"draft missing"},
+            {"role":"user","__openclaw":{"id":"next","runId":"other"},"content":"Any updates?"},
+            {"role":"toolResult","__openclaw":{"id":"poll","runId":"other"},"toolCallId":"poll","toolName":"tool_call","isError":false,"content":"still running"}
+          ],
+          "activity":[{"messageId":"receipt","items":[{"itemId":"tool:outer","toolCallId":"outer","kind":"tool","name":"exec","phase":"end","title":"Exec","status":"failed"}]},{"messageId":"poll","items":[]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("outer", row.toolCallId)
+      assertEquals("exec", row.name)
+      assertEquals("draft missing", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun savedNestedCommandFillsOmittedInputFromItsOwnDispatcher() =
     runTest {
       val gateway = ScriptedGateway(json)

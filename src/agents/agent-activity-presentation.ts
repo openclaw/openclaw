@@ -51,12 +51,13 @@ export function resolveCompletedActivityWrappers<
 export function isProcessPollResultDetails(details: Record<string, unknown> | undefined): boolean {
   return Boolean(
     details &&
-    typeof details.sessionId === "string" &&
     (details.status === "running" || details.status === "completed") &&
-    (typeof details.aggregated === "string" ||
-      (details.persistedDetailsTruncated === true &&
-        Array.isArray(details.originalDetailKeys) &&
-        details.originalDetailKeys.includes("aggregated"))),
+    ((details.persistedDetailsTruncated === true && details.nativeOperation === "process.poll") ||
+      (typeof details.sessionId === "string" &&
+        (typeof details.aggregated === "string" ||
+          (details.persistedDetailsTruncated === true &&
+            Array.isArray(details.originalDetailKeys) &&
+            details.originalDetailKeys.includes("aggregated"))))),
   );
 }
 

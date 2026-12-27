@@ -152,7 +152,7 @@ export function projectStandaloneToolActivity(
   tool: ToolActivityInput,
   activity: AgentActivityItem = projectAgentToolActivity(tool),
 ): AgentActivityItem {
-  if (tool.phase !== "result" || activity.status !== "completed") {
+  if (tool.phase !== "result") {
     return activity;
   }
   const target = readDispatchedCommand(tool.name, tool.result);
@@ -165,6 +165,7 @@ export function projectStandaloneToolActivity(
       ...tool,
       name: target.name,
       result: target.result,
+      status: activity.status ?? "unknown",
       ...(target.name === "process" && isProcessPollResultDetails(details)
         ? { nativeOperation: "process.poll" as const }
         : {}),
@@ -172,6 +173,7 @@ export function projectStandaloneToolActivity(
   }
   const invocation = asOptionalRecord(tool.args);
   if (
+    activity.status !== "completed" ||
     !invocation ||
     activity.name !== target.name ||
     (invocation.id !== target.id && invocation.id !== target.name)

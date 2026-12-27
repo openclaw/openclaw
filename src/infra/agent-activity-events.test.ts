@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, onTestFinished, test } from "vitest";
 import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { capToolResultForPersistence } from "../agents/session-tool-result-guard.payload.js";
 import {
   createNestedToolActivity,
   isNestedToolActivityResultOmitted,
@@ -218,6 +219,40 @@ test("recognizes a saved core command on a result-only page without guessing fro
   expect(projectAgentHistoryActivity([receipt("mcp:tracker:exec", "mcp")])[0]?.items).toMatchObject(
     [{ toolCallId: "outer", status: "completed" }],
   );
+});
+
+test("keeps successful polls quiet and failed command names intact on compact result-only pages", () => {
+  const aggregated = "line".repeat(9_000);
+  for (const [name, status, code, expected] of [
+    ["process", "running", undefined, undefined],
+    ["process", "completed", 0, undefined],
+    ["process", "completed", 2, "failed"],
+    ["exec", "failed", 127, "failed"],
+    ["bash", "failed", undefined, "failed"],
+  ] as const) {
+    const message = {
+      role: "toolResult" as const,
+      toolName: "dispatch_action",
+      toolCallId: "outer",
+      timestamp: 10,
+      isError: status === "failed",
+      content: [{ type: "text" as const, text: "draft" }],
+      details: {
+        tool: { id: "openclaw:core:" + name, source: "openclaw", name },
+        ...(status === "failed" ? { status } : {}),
+        result: { details: { sessionId: "job", status, aggregated, exitCode: code } },
+      },
+    };
+    const compact = capToolResultForPersistence(message, 2_000);
+    expect(JSON.stringify(compact)).not.toContain(aggregated);
+    for (const receipt of [message, compact]) {
+      const items = projectAgentHistoryActivity([{ messageId: "receipt", message: receipt }])[0]
+        ?.items;
+      expect(items).toMatchObject(
+        expected ? [{ name, status: expected, toolCallId: "outer" }] : [],
+      );
+    }
+  }
 });
 
 test("derives historical Tool Search metadata from the executed inner input", () => {
