@@ -1285,7 +1285,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const api = timerMember(receiver.expression) ?? "";
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
-    const callbacks = new Map<ts.Node, ts.Expression>();
+    const callbacks: ts.Node[] = [];
     const block = blockOf(node);
     let uncertain = false;
     for (const registration of listeners.get(receiver) ?? []) {
@@ -1296,7 +1296,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
       const key =
         callback && ts.isIdentifier(callback)
-          ? (checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve() ?? callback)
+          ? (resolveObjectInitializer(callback) ??
+            checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve() ??
+            callback)
           : callback;
       const direct =
         registration === node ||
@@ -1311,30 +1313,29 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           Number(duration.text) === 0);
       if (!direct) {
         uncertain = true;
+        continue;
       }
       if (removal) {
-        if (key) {
-          callbacks.delete(key);
+        if (!key) {
+          callbacks.length = 0;
         } else {
-          callbacks.clear();
+          const index = callbacks.lastIndexOf(key);
+          if (index >= 0) {
+            callbacks.splice(index, 1);
+          }
         }
-      } else if (direct && key && callback) {
-        callbacks.set(key, callback);
+      } else if (key) {
+        callbacks.push(key);
       }
     }
-    if (!callbacks.size) {
+    if (!callbacks.length) {
       return server && !uncertain;
     }
-    return [...callbacks.values()].some((callback) => {
-      if (ts.isIdentifier(callback) && isPromiseSettlement(callback)) {
+    return callbacks.some((handler) => {
+      if (ts.isIdentifier(handler) && isPromiseSettlement(handler)) {
         return true;
       }
-      const handler = ts.isIdentifier(callback)
-        ? (constantAt(callback, constants, checker) ??
-          checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve())
-        : callback;
       if (
-        !handler ||
         (!ts.isArrowFunction(handler) &&
           !ts.isFunctionExpression(handler) &&
           !ts.isFunctionDeclaration(handler)) ||

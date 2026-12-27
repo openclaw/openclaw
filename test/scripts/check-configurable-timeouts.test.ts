@@ -28,6 +28,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "listener-close",
+      'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();socket.setTimeout(5000,stop);socket.once("close",()=>socket.off("timeout",stop));',
+      true,
+    ],
+    [
+      "ts",
+      "listener-duplicates",
+      'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();socket.on("timeout",stop);socket.setTimeout(5000,stop);socket.off("timeout",stop);',
+      true,
+    ],
+    [
+      "ts",
+      "listener-alias",
+      'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();const handler=stop;socket.on("timeout",stop);socket.off("timeout",handler);socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "listener-alias-register",
+      'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();const handler=stop;socket.on("timeout",handler);socket.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
       "http-rearm",
       "import http from 'node:http';const req=http.request(url);req.setTimeout(0,()=>req.destroy());req.setTimeout(5000);",
       true,
