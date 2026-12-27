@@ -866,6 +866,58 @@ describe("diagnostic support export", () => {
     expect(combined).toContain("health snapshot failed");
   });
 
+  it("hides chat names in config errors from the status, health, log and config file", async () => {
+    const error = "channels.slack.channels.zebrahaus.requireMention: must be boolean";
+    const cleaned = "channels.slack.channels.<redacted>: must be boolean";
+    const configPath = path.join(tempDir, "openclaw.json");
+    writeJson(configPath, {});
+    const originalStatSync = fs.statSync.bind(fs);
+    vi.spyOn(fs, "statSync").mockImplementation((target, options) => {
+      if (target === configPath) {
+        throw new Error(error);
+      }
+      return originalStatSync(target, options as never);
+    });
+    const file = path.join(tempDir, "logs", "openclaw.log");
+    vi.mocked(logTailModule.readConfiguredLogTail).mockResolvedValue({
+      ...emptyLogTail(file),
+      lines: [JSON.stringify({ level: "warn", msg: error })],
+    });
+    const entries = await exportEntries({
+      readStatusSnapshot: async () => ({
+        config: {
+          cli: {
+            issues: [
+              { path: "channels.slack.channels.zebrahaus.x", message: "must be boolean" },
+              { path: "channels.modelByChannel.slack.Team: zebrahaus", message: "expected string" },
+              { path: "tools.web.x_search", message: "expected object" },
+            ],
+          },
+        },
+      }),
+      readHealthSnapshot: async () => {
+        throw new Error(error);
+      },
+    });
+
+    expect(readJsonEntry(entries, "status/gateway-status.json")).toHaveProperty(
+      "data.config.cli.issues",
+      [
+        { path: "channels.slack.channels.<redacted>", message: "<redacted>" },
+        { path: "channels.modelByChannel.slack.<redacted>", message: "<redacted>" },
+        { path: "tools.web.x_search", message: "<redacted>" },
+      ],
+    );
+    for (const name of [
+      "health/gateway-health.json",
+      "logs/openclaw-sanitized.jsonl",
+      "config/shape.json",
+    ]) {
+      expect(entries[name], name).toContain(cleaned);
+    }
+    expect(Object.values(entries).join("\n")).not.toContain("zebrahaus");
+  });
+
   it("keeps writing when log tail collection fails", async () => {
     const fakeToken = "sk-test-log-tail-secret-token-1234567890";
     vi.mocked(logTailModule.readConfiguredLogTail).mockRejectedValue(
