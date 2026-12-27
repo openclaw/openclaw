@@ -234,6 +234,11 @@ export async function prepareDirectCompactionAttempt(
   try {
     resolvedAuthAttempt = await resolvePreparedRuntimeAuthAttempts({
       attempts: runtimeAuthPreparation.attempts,
+      authAliasLookupParams: {
+        config: params.config,
+        workspaceDir: resolvedWorkspace,
+        metadataSnapshot: preparedModelRuntime.metadataSnapshot,
+      },
       store: runtimeAuthProfileStore,
       modelId,
       model,

@@ -35,7 +35,10 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
+import {
+  resolveProviderIdForAuth,
+  type ProviderAuthAliasLookupParams,
+} from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
   buildProviderModelAuthSourcePlan,
@@ -69,6 +72,7 @@ export function createAuthProfileCooldownError(params: {
   modelId: string;
   profileIds: string[];
   resetProfileIds?: string[];
+  authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): FailoverError {
   const { store, profileIds, provider } = params;
   const reason =
@@ -82,7 +86,12 @@ export function createAuthProfileCooldownError(params: {
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       ...(reason === "rate_limit" && store
-        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
+        ? getStoredRateLimitReset(
+            store,
+            params.resetProfileIds ?? profileIds,
+            params.modelId,
+            params.authAliasLookupParams,
+          )
         : {}),
       provider: params.provider,
       model: params.modelId,
@@ -232,6 +241,7 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
       provider: params.provider,
       modelId: params.modelId,
       profileIds: [reference.profileId],
+      authAliasLookupParams: params,
     });
   }
   return reference;
@@ -667,6 +677,7 @@ function prepareAuthCandidates(
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
         resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
+        authAliasLookupParams: params,
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({

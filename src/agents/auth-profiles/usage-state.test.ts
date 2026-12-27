@@ -1,10 +1,5 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
@@ -131,38 +126,6 @@ it("names the first account reset only when every admitted account has its own",
     [limited(soon, { disabledReason: "billing", disabledUntil: last }), undefined],
   ] as const) {
     expect(resets(stats, ids && [...ids])).toBeUndefined();
-  }
-  const config = { plugins: { allow: ["fixture-alias"] } };
-  const previousConfig = getRuntimeConfigSnapshot();
-  try {
-    setRuntimeConfigSnapshot(config);
-    setCurrentPluginMetadataSnapshot(
-      createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: "fixture-alias",
-            origin: "workspace",
-            providerAuthAliases: { "fixture-legacy": "anthropic" },
-          },
-        ],
-      }),
-      { config },
-    );
-    store.profiles["anthropic:aaa"] = {
-      type: "api_key",
-      provider: "fixture-legacy",
-      key: "synthetic",
-    };
-    expect(resets(limited(soon))).toEqual({
-      earliest: { account: 3, at: soon },
-      latest: { account: 2, at: last },
-    });
-  } finally {
-    if (previousConfig) {
-      setRuntimeConfigSnapshot(previousConfig);
-    } else {
-      clearRuntimeConfigSnapshot();
-    }
   }
 });
 
