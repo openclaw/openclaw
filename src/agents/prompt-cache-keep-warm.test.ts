@@ -2391,7 +2391,7 @@ describe("keep-warm eligibility", () => {
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );
           // With idle summaries turned off, a request retires a stored one instead of holding it.
-          await persistIdleSummary(stillHeld);
+          await persistIdleSummary(restored);
           expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
           expect(
             restoreHeldIdleSummary({
