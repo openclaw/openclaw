@@ -26,6 +26,28 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["ts", "axios-data", "axios.post(url, {timeoutMs: 5000}, {timeout: cfg.timeoutMs})", false],
+    ["ts", "axios-init", "axios.post(url, data, {timeout: 5000})", true],
+    [
+      "ts",
+      "axios-instance",
+      "const api = axios.create({}); api.patch(url, {timeoutMs: 5000})",
+      false,
+    ],
+    ["ts", "axios-form", "axios.putForm(url, {timeout: 5000})", false],
+    ["ts", "axios-read", "axios.get(url,{timeout:5000})", true],
+    ["ts", "browser-post", "page.request.post(url,{timeout:5000})", true],
+    ["ts", "chain", "res.status(200).json({timeoutMs:5000})", false],
+    ["ts", "chain-header", 'reply.status(200).header("x-test", "a").send({timeoutMs:5000})', false],
+    ["ts", "chain-request", "res.status(200).json(request({timeoutMs:5000}))", true],
+    ["sh", "curl-data", "curl --data '--timeout=30' https://example.test", false],
+    ["sh", "curl-header", "curl -H '--timeout=30' https://example.test", false],
+    ["sh", "curl-form", "curl --form '--timeout=30' https://example.test", false],
+    ["sh", "curl-control", "curl --data 'payload' --max-time 30 https://example.test", true],
+    ["sh", "curl-boolean", "curl -fsSL --max-time 30 https://example.test", true],
+    ["sh", "curl-unknown", "tool --label '--timeout=30'", false],
+    ["sh", "curl-inline", "curl --data='payload' --max-time 30 https://example.test", true],
+    ["sh", "wget-control", "wget --quiet --read-timeout=30 https://example.test", true],
     ["sh", "path", "/usr/bin/timeout 30 curl example.test", true],
     ["sh", "wrapped", "env -- /usr/bin/timeout 30 curl example.test", true],
     ["sh", "quoted-separator", "grep -F '--' '--timeout=30' output.log", false],

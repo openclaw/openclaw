@@ -265,6 +265,7 @@ async function shellScanner(resources: DisposableStack) {
         let wrapper = true;
         let shell = false;
         let script = false;
+        let operand = false;
         for (const { value, start } of words) {
           if (wrapper) {
             if (/^(?:-|\w+=)/u.test(value)) {
@@ -289,10 +290,17 @@ async function shellScanner(resources: DisposableStack) {
             break;
           } else if (value === "--") {
             break;
+          } else if (operand) {
+            operand = false;
           } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
             script = true;
           } else {
             argumentsAt.add(start);
+            operand =
+              /^--?[a-zA-Z][^=]*$/u.test(value) &&
+              !/^(?:-[fsSLkqvNIOi]+|--(?:quiet|verbose|silent|show-error|fail|fail-with-body|location|insecure|compressed|head|no-check-certificate))$/u.test(
+                value,
+              );
           }
         }
       }
@@ -823,40 +831,69 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
     }
   }
-  function responseData(callee: ts.Expression) {
+  function receiverRoot(expression: ts.Expression) {
+    let receiver = unwrapExpression(expression);
+    const seen = new Set<ts.Node>();
+    while (!seen.has(receiver)) {
+      seen.add(receiver);
+      if (ts.isIdentifier(receiver)) {
+        const initializer = constants.get(receiver.text);
+        if (!initializer) {
+          return receiver.text;
+        }
+        receiver = unwrapExpression(initializer);
+      } else if (
+        ts.isCallExpression(receiver) &&
+        ts.isPropertyAccessExpression(receiver.expression)
+      ) {
+        receiver = unwrapExpression(receiver.expression.expression);
+      } else {
+        break;
+      }
+    }
+    return undefined;
+  }
+  function optionArguments(node: ts.CallExpression | ts.NewExpression) {
+    const callee = unwrapExpression(node.expression);
+    if (inspectsData(callee) || dataTransform(callee, checker)) {
+      return () => false;
+    }
     if (ts.isIdentifier(callee)) {
-      return callee.text === "Response";
+      if (
+        callee.text === "Response" ||
+        (file.startsWith("src/gateway/") && callee.text === "respond")
+      ) {
+        return () => false;
+      }
+    } else if (ts.isPropertyAccessExpression(callee)) {
+      const method = callee.name.text;
+      const root = receiverRoot(callee.expression);
+      if (root === "axios" && /^(?:post|put|patch)(?:Form)?$/u.test(method)) {
+        return (position: number) => position === 2;
+      }
+      if (
+        root &&
+        /^(?:Response|res|response|reply)$/u.test(root) &&
+        /^(?:json|send|end|write|jsonp|header|set|setHeader)$/u.test(method)
+      ) {
+        return () => false;
+      }
     }
-    if (!ts.isPropertyAccessExpression(callee)) {
-      return false;
-    }
-    const receiver = unwrapExpression(callee.expression);
-    return (
-      ts.isIdentifier(receiver) &&
-      /^(?:Response|res|response|reply)$/u.test(receiver.text) &&
-      /^(?:json|send|end|write)$/u.test(callee.name.text)
-    );
+    return () => true;
   }
   function collectRequestObjects(node: ts.Node): void {
     if (
       (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
       ts.isNewExpression(node)
     ) {
-      const callee = unwrapExpression(node.expression);
-      const inspection =
-        responseData(callee) ||
-        (ts.isCallExpression(node) && (inspectsData(callee) || dataTransform(callee, checker)));
-      const payload =
-        ts.isCallExpression(node) &&
-        file.startsWith("src/gateway/") &&
-        ts.isIdentifier(callee) &&
-        callee.text === "respond" &&
-        node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword
-          ? node.arguments[1]
-          : undefined;
-      for (const argument of node.arguments ?? []) {
-        const properties = inspection || argument === payload ? otherProperties : requestProperties;
-        collectOptions(argument, new Map(), new Set(), properties);
+      const isOption = optionArguments(node);
+      for (const [position, argument] of (node.arguments ?? []).entries()) {
+        collectOptions(
+          argument,
+          new Map(),
+          new Set(),
+          isOption(position) ? requestProperties : otherProperties,
+        );
       }
     }
     node.forEachChild(collectRequestObjects);
