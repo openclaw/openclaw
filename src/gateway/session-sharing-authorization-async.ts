@@ -60,6 +60,8 @@ import type {
   GatewayRequestContext,
   SessionMutationAuthorization,
 } from "./server-methods/shared-types.js";
+import { resolveTelegramSessionGroup } from "./session-channel-group.js";
+import { prepareTelegramSessionReads } from "./session-channel-read.js";
 import {
   prepareSessionDelegatedOperatorAuthority,
   prepareSessionParticipantSystemTurnAuthority,
@@ -434,6 +436,10 @@ export async function resolveSessionMutationAuthorizationAsync({
     !params.participantRunAuthority &&
     params.sessionScope !== "operator.sessions.write" &&
     !requestPreparation.authorizesAgentRun &&
+    // Exact transcript reads must prepare their connection-owned Telegram facts before
+    // the non-disclosing router gate; the resident shortcut has not done that I/O.
+    params.method !== "sessions.get" &&
+    params.method !== "sessions.preview" &&
     (isDirectSessionReadMethod(params.method) ||
       resolveSessionMethodScope(params.method, params.requestParams) ===
         "operator.sessions.read") &&
@@ -674,6 +680,19 @@ export async function resolveSessionMutationAuthorizationAsync({
         ...readPreparedTargetFacts(retained, initialFacts.readSource, target.sessionKey),
       });
     }
+    const rowProjection = getSessionRowProjection(params.context);
+    const policyConfig = rowProjection?.getPolicyConfig() ?? cfg;
+    await prepareTelegramSessionReads({
+      client: params.client,
+      cfg: policyConfig,
+      runtimeConfig: cfg,
+      getConfig: () => rowProjection?.getPolicyConfig() ?? params.context.getRuntimeConfig(),
+      groups: preparedTargets.flatMap((prepared) => {
+        const target = prepared.read().target;
+        const group = target && resolveTelegramSessionGroup(target.canonicalKey, target.entry);
+        return group ? [group] : [];
+      }),
+    });
     phases.mark("sessionAuthority.policy");
     preparationSignal?.throwIfAborted();
     params.assertInvocationCurrent?.();

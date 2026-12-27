@@ -162,3 +162,50 @@ it.each(["file", "actor"] as const)(
     expect(readSessionEntryCreationDatabaseIdentity(completed, target)).toBeUndefined();
   },
 );
+
+it("normalizes absent delivery only for retained session-access comparisons", () => {
+  const absent: InternalSessionEntry = { sessionId, updatedAt: 1 };
+  const none: InternalSessionEntry = { ...absent, delivery: { kind: "none" } };
+  expect(sessionSharingEntriesEqual(absent, none, "session-access")).toBe(true);
+  expect(sessionSharingEntriesEqual(none, absent, "session-access")).toBe(true);
+  expect(sessionSharingEntriesEqual(absent, none, "sharing")).toBe(false);
+  expect(
+    sessionSharingEntriesEqual(
+      absent,
+      { ...none, delivery: { kind: "internal" } },
+      "session-access",
+    ),
+  ).toBe(false);
+});
+
+it("retains channel provenance and invalidates sharing when its route changes", () => {
+  const entry: InternalSessionEntry = {
+    sessionId,
+    updatedAt: 1,
+    createdVia: "channel",
+    delivery: {
+      kind: "external",
+      route: { channel: "telegram", accountId: "default", target: { to: "telegram:-123" } },
+      context: {},
+      origin: { provider: "telegram", chatType: "group", nativeChannelId: "-123" },
+    },
+  };
+  const retained = projectSessionSharingEntry(entry);
+  expect(retained.createdVia).toBe("channel");
+  expect(retained.delivery).toEqual(entry.delivery);
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(true);
+  expect(
+    sessionSharingEntriesEqual({ ...entry, delivery: undefined }, retained, "session-access"),
+  ).toBe(false);
+  if (entry.delivery?.kind !== "external") {
+    throw new Error("expected external route");
+  }
+  entry.delivery.origin.label = "A renamed topic";
+  entry.delivery.context.to = "telegram:-123";
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(true);
+  entry.delivery.route.accountId = "other";
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(false);
+  expect(retained.delivery?.kind === "external" && retained.delivery.route.accountId).toBe(
+    "default",
+  );
+});

@@ -83,6 +83,7 @@ export function createChatSendSessionInitialization(params: {
   assertAdoptedSessionSettings: (
     entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
   ) => void;
+  assertCreationDefaultCurrent?: () => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -109,14 +110,18 @@ export function createChatSendSessionInitialization(params: {
     onDatabaseRegistration: authorization?.followRegistration
       ? (change) => authorization.followRegistration?.(target, change)
       : undefined,
-    ...(params.needsCreationBinding && authorization?.bindCreation
+    ...(params.needsCreationBinding &&
+    (authorization?.bindCreation || params.assertCreationDefaultCurrent)
       ? {
           bindSessionCreation: (operation) => {
-            authorization.bindCreation?.(target, operation);
-            return authorization.assertCurrent;
+            authorization?.bindCreation?.(target, operation);
+            return () => {
+              authorization?.assertCurrent?.();
+              params.assertCreationDefaultCurrent?.();
+            };
           },
           onSessionCreated: (created) => {
-            authorization.recordCreatedSession?.(created);
+            authorization?.recordCreatedSession?.(created);
           },
           ...(adoptConcurrentSessionCreation
             ? {

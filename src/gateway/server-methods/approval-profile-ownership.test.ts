@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
@@ -7,6 +7,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as profileList from "../../state/user-profile-list.js";
 import { createAgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { ExecApprovalRecord } from "../exec-approval-manager.js";
 import { createOperatorApprovalSessionEventRuntime } from "../operator-approval-session-events.js";
@@ -98,6 +99,28 @@ describe("approval profile ownership", () => {
       ).toBe(cap !== "invited");
     },
   );
+
+  it("honors an invited approval reviewer's merged profile membership", () => {
+    using _ = vi.spyOn(profileList, "readResidentUserProfileId").mockImplementation((id) => {
+      return id === "previous-member" ? "member" : id;
+    });
+    using aliases = vi
+      .spyOn(profileList, "readResidentUserProfileAliases")
+      .mockImplementation((id) => new Set(id === "member" ? ["member", "previous-member"] : [id]));
+    const reviewer = client("member");
+    const access = (requestedByProfileId: string) =>
+      canAccessApprovalSession({
+        client: reviewer,
+        cfg: roleConfig(),
+        sessionKey,
+        requestedByProfileId,
+        readFacts: () => ({ target, membership: new Set(["previous-member"]) }),
+      });
+
+    expect(access("member")).toBe(true);
+    expect(access("other")).toBe(false);
+    expect(aliases).toHaveBeenCalledWith("member");
+  });
 
   it("preserves the profiled gateway owner's main approval visibility", () => {
     const owner = client("gateway-owner");

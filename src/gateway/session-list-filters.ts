@@ -125,6 +125,8 @@ export type SessionListFilterParams = {
   restrictProfileReferences?: boolean;
   viewerProfileId?: string;
   involvingActorId?: string;
+  /** Called only after entryFilter has authorized the current viewer. */
+  involvingChannelMember?: (key: string, entry: SessionEntry) => boolean;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
   subagentViewFor?: (
@@ -807,7 +809,12 @@ export function filterSessionEntries(
     if (ownerId && effectiveOwner?.id !== ownerId) {
       continue;
     }
-    if (personalKeys && !personalKeys.has(key)) {
+    // Preserve the existing viewer-independent owner facet; explicit relations still narrow it.
+    if (
+      personalKeys &&
+      !personalKeys.has(key) &&
+      (opts.involvingProfileId || !params.involvingChannelMember?.(key, entry))
+    ) {
       continue;
     }
     if (opts.includePeople || opts.involvingProfileId) {

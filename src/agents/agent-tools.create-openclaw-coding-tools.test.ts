@@ -434,6 +434,20 @@ describe("createOpenClawCodingTools", () => {
     expect(inheritedAllow?.includes("exec")).toBe(false);
   });
 
+  it("preserves ordinary explicit automations inheritance outside a self-scoped run", () => {
+    const inheritedToolAllowlistRef: string[] = [];
+    const tools = createOpenClawCodingTools({
+      config: testConfig,
+      runtimeToolAllowlist: ["automations"],
+      inheritRuntimeToolAllowlist: true,
+      inheritedToolAllowlistRef,
+      senderIsOwner: true,
+    });
+    expect(tools.map((tool) => tool.name)).toContain("automations");
+    expect(inheritedToolAllowlistRef).toEqual(["automations"]);
+    expect(lastCoreOptions().inheritedToolDenylist).not.toContain("automations");
+  });
+
   toolConstruction.registerExplicitMediaToolConstructionTest(expectToolSurface);
 
   it("preserves runtime allowlist groups containing message through restrictive profiles", () => {

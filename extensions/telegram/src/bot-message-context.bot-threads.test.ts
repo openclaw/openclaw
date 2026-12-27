@@ -109,6 +109,7 @@ describe("Telegram bot-created topic mention policy", () => {
     expect(harness.replySpy).toHaveBeenCalledTimes(2);
     expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
       TopicName: "Bot topic",
+      NativeChannelId: "-10042001:topic:99",
       SessionKey: "agent:main:telegram:group:-10042001:topic:99",
     });
     expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());

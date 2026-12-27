@@ -134,19 +134,23 @@ export function prepareSessionMutationAuthorizationRequest(
     (params.method === "sessions.patch" || params.method === "sessions.patchMany") &&
     isRecord(patch) &&
     Object.hasOwn(patch, "sidebarParentKey");
+  const requiresAccessAuthority =
+    ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
+    isRecord(patch) &&
+    Object.hasOwn(patch, "access");
   const requiresCommunicationAuthority =
     ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
     isRecord(patch) &&
     Object.hasOwn(patch, "communication");
   if (
-    requiresCommunicationAuthority &&
+    (requiresCommunicationAuthority || requiresAccessAuthority) &&
     (!params.client || isSyntheticGatewayCaller(params.client))
   ) {
     return {
       ok: false as const,
       error: errorShape(
         ErrorCodes.FORBIDDEN,
-        "Session communication settings require a direct human request.",
+        "Session communication and access settings require a direct human request.",
       ),
     };
   }
@@ -173,6 +177,7 @@ export function prepareSessionMutationAuthorizationRequest(
     requiresSessionFacts:
       !adminBypass ||
       requiresCommunicationAuthority ||
+      requiresAccessAuthority ||
       bindsProgressLifecycle ||
       bindsTalkTarget ||
       params.method === "chat.send" ||
@@ -181,13 +186,16 @@ export function prepareSessionMutationAuthorizationRequest(
       requireOwner:
         requiresCommunicationAuthority ||
         movesSidebarSession ||
+        requiresAccessAuthority ||
         isSessionArchiveMutation(params.method, params.requestParams) ||
         params.method === "worktrees.restore",
       ownerAction: requiresCommunicationAuthority
         ? "change communication settings"
-        : movesSidebarSession
-          ? "move sessions in the sidebar"
-          : undefined,
+        : requiresAccessAuthority
+          ? "change session access"
+          : movesSidebarSession
+            ? "move sessions in the sidebar"
+            : undefined,
       ownerRefusalMessage:
         params.method === "worktrees.restore"
           ? operatorRefusalText("workspace-not-owned", "restore this workspace")

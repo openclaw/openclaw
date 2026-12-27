@@ -97,6 +97,7 @@ import { invalidSessionRequest as invalid } from "./session-request-error.js";
 import { shouldClearSessionModelPin } from "./session-utils-model-selection.js";
 import { validateSessionPatchAdmission } from "./sessions-patch-admission.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
+import { resolvePatchCreationVisibility } from "./sessions-patch-creation.js";
 import { applySessionsPatchDisplayMetadata } from "./sessions-patch-display-metadata.js";
 import {
   applySessionPatchLifecycleFlags,
@@ -123,7 +124,7 @@ type SessionPatchProjectionParams = {
   personalModelSelection?: UserModelAccountSelection;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   preparedModelSelection?: ModelRef;
-};
+} & { attendedProfileOperator?: boolean };
 
 type SessionPatchProjectionResult =
   | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
@@ -275,6 +276,8 @@ function* projectSessionPatchSteps(
     updatedAt: nextUpdatedAt,
     ...(params.preparedSessionRoot ? { sessionRoot: params.preparedSessionRoot } : {}),
     ...(creation && params.existingEntry === undefined ? buildSessionCreationStamp(creation) : {}),
+    ...resolvePatchCreationVisibility(params),
+    ...(patch.access ? { access: patch.access } : {}),
   };
   const inheritedModel = params.validationSelection
     ? resolveSessionModelRef(cfg, { ...next, ...params.validationSelection }, sessionAgentId)

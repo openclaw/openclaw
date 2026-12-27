@@ -427,6 +427,9 @@ export async function buildTelegramInboundContextPayload(
   );
 
   const conversationKind = isGroup ? "group" : "direct";
+  const groupConversationId = isGroup
+    ? buildTelegramConversationId({ chatId, thread: threadSpec })
+    : undefined;
   const visiblePromptContext = isGroup
     ? selectTelegramGroupPromptContext({
         promptContext: baseVisiblePromptContext,
@@ -529,11 +532,10 @@ export async function buildTelegramInboundContextPayload(
       avatar: params.conversationAvatar,
       kind: conversationKind,
       id: String(chatId),
+      ...(groupConversationId ? { nativeChannelId: groupConversationId } : {}),
       routePeer: {
         kind: conversationKind,
-        id: isGroup
-          ? buildTelegramConversationId({ chatId, thread: threadSpec })
-          : resolveTelegramDirectPeerId({ chatId, senderId }),
+        id: groupConversationId ?? resolveTelegramDirectPeerId({ chatId, senderId }),
       },
       label: conversationLabel,
       parentId: buildTelegramParentPeer({

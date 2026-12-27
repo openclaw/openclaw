@@ -31,6 +31,13 @@ import {
 } from "./openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import {
+  recordAgentDatabaseRegistrationChange,
+  recordAgentDatabaseRegistrationPublication,
+  type AgentDatabaseRegistrationTransition,
+  type AgentDatabaseRegistryMutation,
+  type AgentDatabaseRegistrySource,
+} from "./openclaw-agent-db-registration-provenance.js";
+import {
   hasUnavailableMissingSqlitePath,
   readRegisteredAgentDatabaseRows,
 } from "./openclaw-agent-db-registry.read.js";
@@ -46,18 +53,9 @@ import {
 } from "./openclaw-state-db-readonly.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
-type AgentDatabaseRegistrySource = {
-  agentId: string;
-  path: string;
-  physicalPath: string;
-  identity: string;
-  schemaVersion: number;
-};
-
-export type AgentDatabaseRegistryMutation = {
-  kind: "upsert" | "remove";
-  sources: readonly AgentDatabaseRegistrySource[];
-};
+// Registry metadata is process-stable: registry writes invalidate after each commit;
+// other-process changes take effect on restart. Polling here puts schema probes back on hot reads.
+export type { AgentDatabaseRegistryMutation } from "./openclaw-agent-db-registration-provenance.js";
 
 type AgentDatabaseRegistryMutationFilter = (
   mutation: AgentDatabaseRegistryMutation,
@@ -90,11 +88,7 @@ export function hasRegisteredOpenClawAgentDatabasePath(
   );
 }
 
-type RegistryTransition = {
-  operation: symbol;
-  phase: "begin" | "commit" | "finish";
-  mutation?: AgentDatabaseRegistryMutation;
-};
+type RegistryTransition = AgentDatabaseRegistrationTransition;
 
 type AgentDatabaseRegistryMemo = {
   pathname: string;
@@ -116,9 +110,11 @@ const registry = resolveGlobalSingleton<{
 export function emitOpenClawAgentDatabaseRegistryChange(
   agentId: string,
   database?: EngineConnection,
+  registration?: AgentDatabaseRegistryChange,
 ): void {
   const change: SessionRowChange = { all: true, scope: { agentId, topology: true } };
   registry.publications.add(change);
+  recordAgentDatabaseRegistrationPublication(change, registration);
   sessionChanges.emit(change, database);
 }
 
@@ -167,7 +163,11 @@ function advanceRegisteredAgentDatabasesMemo(
   const memo = { pathname, token: Symbol(pathname), transition };
   previous.next = memo;
   registry.memo = memo;
-  return { previous: previous.token, current: memo.token };
+  const change = { previous: previous.token, current: memo.token };
+  if (transition) {
+    recordAgentDatabaseRegistrationChange(change, transition);
+  }
+  return change;
 }
 
 function captureRegistryMutation(
@@ -299,6 +299,7 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
   const mutation = captureRegistryMutation(params.kind ?? "upsert", [
     { agentId: params.agentId, path: params.agentPath, capturedIdentity: params.capturedIdentity },
   ]);
+  let lastChange: AgentDatabaseRegistryChange | undefined;
   const advance = (phase: RegistryTransition["phase"]) => {
     const change = advanceRegisteredAgentDatabasesMemo(options.path, {
       operation,
@@ -306,6 +307,7 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       phase,
     });
     if (change) {
+      lastChange = change;
       params.onRegistryChange?.(change);
     }
   };
@@ -321,7 +323,7 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       }
       throw error;
     }
-    emitOpenClawAgentDatabaseRegistryChange(params.agentId);
+    emitOpenClawAgentDatabaseRegistryChange(params.agentId, undefined, lastChange);
   };
   return {
     begin() {

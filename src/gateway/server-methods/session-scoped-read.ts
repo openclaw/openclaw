@@ -15,10 +15,10 @@ import {
   sharingIdentity,
 } from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
-import { prepareSessionSharing } from "../session-sharing-read.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
+  prepareSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
@@ -114,11 +114,8 @@ export async function retainSessionScopedRead(
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);
-    const visible = createSessionListEntryFilter({
-      client: options.client,
-      cfg,
-      membership: facts?.membership,
-    });
+    const visible = prepareSessionSharing({ client: options.client, cfg }).entryFilter;
+    const isMember = readSessionMemberFacts(profileId, facts).present;
     const startableMain = Boolean(
       readOptions.allowStartableMain &&
       !read.entry &&
@@ -129,7 +126,7 @@ export async function retainSessionScopedRead(
       (narrow &&
         !operatorScopeSatisfied("operator.sessions.read", options.client?.connect.scopes ?? [])) ||
       (readOptions.requireMaterialized && !read.entry?.sessionId && !startableMain) ||
-      (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry) === false)
+      (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry, isMember) === false)
     ) {
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
     }

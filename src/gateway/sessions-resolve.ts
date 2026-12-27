@@ -27,6 +27,11 @@ import { parseSessionLabel } from "../sessions/session-label.js";
 import { prepareAgentDatabaseReadAdmissions } from "../state/agent-database-admission.js";
 import { hasOperatorBoundary } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { resolveTelegramSessionGroup } from "./session-channel-group.js";
+import {
+  prepareTelegramSessionReads,
+  prepareTelegramSessionListMembership,
+} from "./session-channel-read.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
@@ -199,30 +204,50 @@ export async function withPreparedSessionResolve<T>(
             pending.set(JSON.stringify([query.agentId, query.key, query.storePath]), query);
           }
         }
-        return await withReadySessionRows(
-          projection,
-          (cfg) => {
-            const selected = [
-              ...pending.values(),
-              ...(sessionUrlCandidates(projection, selectionParams) ?? []),
-            ];
-            if (key) {
-              const agent = resolveRequestedSessionAgentId(cfg, key, p.agentId, "read");
-              if (agent.ok) {
-                selected.push({ key, agentId: agent.agentId });
-              }
+        const queries = (cfg: OpenClawConfig) => {
+          const selected = [
+            ...pending.values(),
+            ...(sessionUrlCandidates(projection, selectionParams) ?? []),
+          ];
+          if (key) {
+            const agent = resolveRequestedSessionAgentId(cfg, key, p.agentId, "read");
+            if (agent.ok) {
+              selected.push({ key, agentId: agent.agentId });
             }
-            return selected;
-          },
-          resolve,
-          {
-            committedAccess: access !== undefined,
-            selection:
-              !key && !p.reference && !p.shortId && candidateKeys === undefined
-                ? { metadataOnly: true }
-                : false,
-          },
-        );
+          }
+          return selected;
+        };
+        if (params.client?.authenticatedUserProfile) {
+          // URL resolution precedes history on a fresh browser connection. Prepare
+          // the same channel authority before discovery filters hide the target.
+          const groups = await withReadySessionRows(projection, queries, (read) =>
+            queries(read.state.cfg).flatMap((query) => {
+              const record = read.describe(query);
+              const group =
+                record &&
+                resolveTelegramSessionGroup(record.key, record.storedEntry ?? record.entry);
+              return group ? [group] : [];
+            }),
+          );
+          if (!key && !p.reference && !p.shortId && candidateKeys === undefined) {
+            await prepareTelegramSessionListMembership(projection, params.client);
+          } else {
+            await prepareTelegramSessionReads({
+              client: params.client,
+              cfg: projection.getPolicyConfig(),
+              runtimeConfig: projection.state.cfg,
+              getConfig: () => projection.getPolicyConfig(),
+              groups,
+            });
+          }
+        }
+        return await withReadySessionRows(projection, queries, resolve, {
+          committedAccess: access !== undefined,
+          selection:
+            !key && !p.reference && !p.shortId && candidateKeys === undefined
+              ? { metadataOnly: true }
+              : false,
+        });
       } catch (error) {
         if (error === referenceFallback) {
           continue;
@@ -274,6 +299,7 @@ export function resolveSessionKeyFromResolveParams(params: {
   const { cfg, policyConfig } = projection.state;
   const readAdmission = prepareAgentDatabaseReadAdmissions();
   const keyFacts = params.keyFacts?.();
+  const configuredAgentIds = new Set(listAgentIds(cfg));
   const sharing = prepareProjectedSessionSharing({
     cfg: policyConfig,
     client,
@@ -289,7 +315,10 @@ export function resolveSessionKeyFromResolveParams(params: {
         const owner = resolveRequestedSessionAgentId(
           cfg,
           key,
-          selected?.agentId ?? p.agentId,
+          p.agentId ??
+            (selected?.agentId && configuredAgentIds.has(selected.agentId)
+              ? selected.agentId
+              : undefined),
           readAdmission,
         );
         if (!owner.ok) {
@@ -326,7 +355,6 @@ export function resolveSessionKeyFromResolveParams(params: {
         : { candidateKeys, metadataPrepared: params.preparedRead !== undefined },
     );
   };
-  const configuredAgentIds = new Set(listAgentIds(cfg));
   const prepareAgentChecks = (
     entries: Array<[string, SessionEntry]>,
     getTarget: ReturnType<typeof prepare>["getTarget"],
@@ -373,10 +401,12 @@ export function resolveSessionKeyFromResolveParams(params: {
 
   const sessionIdMatches = (agentId?: string) => {
     const prepared = prepare(agentId, false, { sessionIdOrKey: sessionId });
+    const matches = filterAndSortSessionEntries({ ...prepared, entryFilter }).filter(
+      ([candidateKey, entry]) => entry.sessionId === sessionId || candidateKey === sessionId,
+    );
+    const checkAgent = prepareAgentChecks(matches, prepared.getTarget);
     return {
-      matches: filterAndSortSessionEntries({ ...prepared, entryFilter }).filter(
-        ([candidateKey, entry]) => entry.sessionId === sessionId || candidateKey === sessionId,
-      ),
+      matches: matches.filter(([candidateKey, entry]) => checkAgent(candidateKey, entry) === null),
       getTarget: prepared.getTarget,
     };
   };
@@ -624,15 +654,19 @@ export function resolveSessionKeyFromResolveParams(params: {
   }
 
   const prepared = prepare();
-  const matches = filterAndSortSessionEntries({
+  const candidates = filterAndSortSessionEntries({
     ...prepared,
     entryFilter,
     opts: {
       ...resolveSessionVisibilityFilterOptions(p),
       label: parsedLabel.label,
-      limit: 2,
     },
   });
+  // Invalid owners cannot claim a discovery winner or cause a false ambiguity.
+  const checkAgent = prepareAgentChecks(candidates, prepared.getTarget);
+  const matches = candidates
+    .filter(([candidateKey, entry]) => checkAgent(candidateKey, entry) === null)
+    .slice(0, 2);
   if (matches.length === 0) {
     return noSessionFoundResult(`No session found with label: ${parsedLabel.label}`);
   }

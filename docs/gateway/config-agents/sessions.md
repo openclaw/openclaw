@@ -219,3 +219,44 @@ Cold archives hold history that is no longer in the database. OpenClaw backup
 commands include them. If you copy the database yourself, copy the archive files
 too. See [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
 and [cold transcript backups](/install/backups#cold-transcript-backups).
+
+### Linked Telegram conversations in the Control UI
+
+The Gateway checks group membership through the same Telegram bot account for
+the session list, direct links, and history. With `sessions.others: "none"`, a
+verified member can still open the matching group or topic. The role must allow
+the agent and session reads. An explicit session access rule still applies.
+
+A member with `operator.write` can use `chat.send` in a shared group with a
+native channel ID, subject to the role's invited access limit. This exception
+does not authorize `sessions.send`, ownership changes, or access to drafts.
+Linked direct chats and older groups without a native channel ID receive
+read access only through this link. Existing owner and member permissions
+continue to apply independently.
+
+Older private Telegram sessions can have keys without a bot account. For those
+sessions, explicitly grant access to the complete legacy conversation:
+
+```json5
+{
+  session: {
+    sharing: {
+      legacyDirectAccess: [
+        {
+          channel: "telegram",
+          accountId: "default",
+          agentId: "personal-assistant",
+          peerId: "123456789",
+          profileIds: ["linked-profile-id"],
+        },
+      ],
+    },
+  },
+}
+```
+
+The account, peer, agent, and current profile link must all match. The grant
+covers that peer's existing conversation and its threads. Removing the grant or
+unlinking the identity revokes access. An explicit private session ACL still
+applies. This setting does not change the access policy for newly created
+conversations. Account-qualified DM keys use their matching current identity link.

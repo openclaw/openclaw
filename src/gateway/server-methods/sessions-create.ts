@@ -66,7 +66,10 @@ import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
-import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import {
+  resolveSessionCreationCallerDefaults,
+  isSyntheticGatewayCaller,
+} from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
@@ -338,6 +341,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         message,
         mentions: p.mentions,
         visibility: p.visibility,
+        access: p.access,
         runId: initialRunId,
       });
       if (mentionError) {
@@ -635,6 +639,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(requestingOperatorProfileId ? { requestingOperatorProfileId } : {}),
       ...(operatorRoleActor ? { operatorRoleActor } : {}),
       visibility: p.visibility,
+      access: p.access,
       allowExistingModelSelection: authorizeOperatorScopesForRequiredScope(
         ADMIN_SCOPE,
         clientScopes,
@@ -643,8 +648,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
+      ...resolveSessionCreationCallerDefaults(client),
       applyAgentPermissionDefault:
-        isAttendedSessionCreator(client) ||
+        resolveSessionCreationCallerDefaults(client).applyAgentPermissionDefault ||
         (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
