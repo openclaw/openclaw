@@ -26,6 +26,11 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["ts", "spawn-single", 'Bun.spawn({cmd:["sleep","10"],timeout:5000})', true],
+    ["ts", "spawn-sync-single", 'Bun.spawnSync({cmd:["sleep","10"],timeout:5000})', true],
+    ["ts", "spawn-argv", "spawn(command,args,{timeout:5000})", true],
+    ["ts", "spawn-split", "Bun.spawn(args,{timeout:5000})", true],
+    ["ts", "spawn-default", "Bun.spawn({cmd:args,timeout:cfg.timeout ?? 5000})", null],
     ["ts", "callback", "exec(command, {timeout:5000}, callback)", true],
     ["ts", "exec-file", "execFile(file,args,{timeout:5000}, callback)", true],
     ["ts", "exec-simple", "childProcess.execFile(file,{timeout:5000}, cb)", true],

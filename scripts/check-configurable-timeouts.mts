@@ -884,7 +884,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       method === "spawn" ||
       method === "spawnSync"
     ) {
-      return [1, 2];
+      return last === 0 && method.startsWith("spawn") ? 0 : [1, 2];
     }
     if (ts.isPropertyAccessExpression(callee)) {
       const owner = unwrapExpression(callee.expression);
