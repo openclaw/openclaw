@@ -51,6 +51,7 @@ const enAccess = {
     deviceRequestMember: "{name} wants to use a new device",
     deviceRequestCompare: "Compare its code before you approve. Expires at {time}.",
     deviceRequestReview: "Review request",
+    deviceRequestFailed: "The code check didn’t open. Try again, or reload the page.",
     kitFailed: "The kit could not be registered. Check your account and start again.",
     kitPopup: "Allow pop-ups for this claw to save your recovery kit.",
     kitRegistered: "Your new recovery kit is ready to use.",

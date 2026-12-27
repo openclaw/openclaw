@@ -22,6 +22,7 @@ afterEach(() => {
 async function setup(role: "owner" | "member", first: Pending | null, delay = 0, wait = delay) {
   const harness = hostFor([]);
   let pending = first;
+  let stalled = false;
   const link = { linked: true, clawId: "claw-1" };
   harness.request.mockImplementation(async (method: string) => {
     if (method === "openclawId.status") {
@@ -33,12 +34,16 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
       };
     }
     if (method === "openclawId.enrollment.pending") {
+      const answer = { pending };
       await new Promise<void>((resolve) => {
         setTimeout(resolve, delay);
       });
-      return { pending };
+      return answer;
     }
     expect(method).toBe("openclawId.membership");
+    if (stalled) {
+      await new Promise<never>(() => {});
+    }
     return {
       ...link,
       revision: 5,
@@ -73,8 +78,10 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
     container,
     reviewDevice,
     settle,
-    inventories: () =>
-      harness.request.mock.calls.filter(([method]) => method === "openclawId.membership").length,
+    connect: harness.connect,
+    stallInventory: () => {
+      stalled = true;
+    },
     reads: () =>
       harness.request.mock.calls.filter(([method]) => method === "openclawId.enrollment.pending")
         .length,
@@ -119,15 +126,12 @@ it("shows and drops an owner's requests when people change, without polling", as
 it("checks for a member's own requests while the page is visible, even over a slow connection", async () => {
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const view = await setup("member", null, 12_000);
-  const inventories = view.inventories();
   view.set(waiting("member", "acct-river"));
   await view.settle(40_000);
-  expect(view.inventories()).toBe(inventories);
   expect(view.container.textContent).toContain("A new device wants to use your account");
   view.set(null);
   await view.settle(40_000);
   expect(view.container.textContent).not.toContain(title);
-  expect(view.inventories()).toBe(inventories + 1);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   await view.settle(30_000);
@@ -162,4 +166,41 @@ it("shows the page before a slow request check answers", async () => {
   await view.settle(12_000);
   expect(view.container.textContent).toContain(title);
   visibility.mockRestore();
+});
+
+it.each(["owner", "member"] as const)(
+  "shows %s requests while the inventory is still being read",
+  async (role) => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const view = await setup(role, null);
+    view.stallInventory();
+    await view.changed();
+    view.set(waiting(role, "acct-river"));
+    await (role === "owner" ? view.changed() : view.settle(10_000));
+    expect(view.container.textContent).toContain(title);
+    visibility.mockRestore();
+  },
+);
+
+it("drops an answer that belongs to an earlier connection", async () => {
+  const view = await setup("owner", null, 5_000);
+  view.set(waiting("owner"));
+  void view.changed();
+  await view.settle(1_000);
+  view.set(null);
+  view.connect(false);
+  view.connect(true);
+  for (let elapsed = 0; elapsed < 12_000; elapsed += 500) {
+    await view.settle(500);
+    expect(view.container.textContent).not.toContain(title);
+  }
+});
+
+it("says so when the code check can't open", async () => {
+  const view = await setup("owner", waiting("owner"));
+  view.reviewDevice.mockRejectedValueOnce(new Error("offline"));
+  button(view.container, "Review request")!.click();
+  await view.settle();
+  expect(view.container.textContent).toContain("The code check didn’t open");
+  expect(view.container.textContent).toContain(title);
 });

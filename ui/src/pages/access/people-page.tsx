@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
@@ -99,16 +100,22 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let disposed = false;
   let pendingLookups = 0;
   let pendingShown = 0;
+  let checksDevices = false;
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
-  const checkPendingDevice = async (gateway: AccessRequest, isCurrent: () => boolean) => {
+  // Separate from the inventory, so neither waits for the other. Later answers win.
+  const checkPendingDevice = async () => {
     const lookup = ++pendingLookups;
-    const device = await readPendingDevice(gateway);
-    if (isCurrent() && lookup > pendingShown) {
+    const device = await readPendingDevice(host().bindRequest());
+    if (!disposed && lookup > pendingShown) {
       pendingShown = lookup;
       setPendingDevice(device);
     }
+  };
+  const refreshMembership = () => {
+    void checkPendingDevice();
+    return observer?.refresh();
   };
 
   const read = async (isCurrent: () => boolean) => {
@@ -126,8 +133,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "member" ||
           summary.connection?.kind === "owner")
       ) {
-        // Kept apart from the inventory, so a slow answer here never delays the device list.
-        void checkPendingDevice(gateway, isCurrent);
+        if (!checksDevices) {
+          checksDevices = true;
+          void checkPendingDevice();
+        }
         const inventory = await readMembership(
           gateway,
           summary.link,
@@ -190,30 +199,29 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     observer = observePeople(host(), read, () => {
       setState(null);
       setPendingDevice(null);
+      // Answers from the old connection must not reach the new one.
+      pendingShown = pendingLookups;
+      checksDevices = false;
       setError(null);
       setNotice(null);
       setReadError(null);
     });
+    const stopRequests = host().onEvent("openclawId.people.changed", (payload) => {
+      if (checksDevices && asNullableRecord(payload)?.activityOnly !== true) {
+        void checkPendingDevice();
+      }
+    });
     return () => {
       disposed = true;
+      stopRequests();
       observer?.dispose();
     };
   });
 
   // The Gateway tells only owners when people or requests change.
-  useVisiblePoll(
-    MEMBER_REFRESH_MS,
-    () => {
-      const waiting = pendingDevice();
-      void checkPendingDevice(host().bindRequest(), () => !disposed).then(() => {
-        // An approved device is listed only once the inventory is read again.
-        if (!disposed && waiting && !latest(pendingDevice)) {
-          void observer?.refresh();
-        }
-      });
-    },
-    { enabled: () => latest(state)?.inventory?.role === "member" },
-  );
+  useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
+    enabled: () => latest(state)?.inventory?.role === "member",
+  });
 
   const run = async <T,>(
     target: PeopleOperationError["target"],
@@ -564,7 +572,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               host={host()}
               motion={motion}
               sandboxSetup={sandboxSetup}
-              refresh={() => observer?.refresh()}
+              refresh={refreshMembership}
             />
           </Show>
         )}

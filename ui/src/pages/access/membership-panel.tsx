@@ -328,7 +328,11 @@ export function MembershipPanel(props: {
             inventory={props.inventory}
             disabled={disabled()}
             onReview={() =>
-              void props.host.reviewDevice(device().operationId).then(props.refresh, props.refresh)
+              void props.host
+                .reviewDevice(device().operationId)
+                .then(props.refresh, () =>
+                  setError({ message: roleText("deviceRequestFailed"), diagnostic: "" }),
+                )
             }
           />
         )}
