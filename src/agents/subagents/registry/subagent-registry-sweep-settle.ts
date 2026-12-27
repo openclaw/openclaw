@@ -115,7 +115,12 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   let continuation = isYieldedSubagentRun(entry)
     ? resolveYieldedRunContinuation(entry, requesterEnded)
     : undefined;
+  const supersededBy =
+    continuation?.state === "continuable" && !(retired && entry.expectsCompletionMessage === true)
+      ? await resolveSupersedingFollowup(entry)
+      : undefined;
   if (
+    !supersededBy &&
     continuation?.state === "continuable" &&
     fromPreviousProcess &&
     !entry.collect &&
@@ -132,8 +137,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       error: "Descendant completion can no longer continue this yielded requester.",
     };
   }
-  const supersededBy =
-    continuation?.state === "continuable" ? await resolveSupersedingFollowup(entry) : undefined;
   if (supersededBy?.execution.outcome?.status === "ok") {
     if (getHeldSubagentReply(entry) === undefined) {
       return settleAnsweredWait(params);
@@ -144,7 +147,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   if (supersededBy) {
     continuation = {
       state: "unreachable",
-      error: "The follow-up that took over this wait did not finish.",
+      error: "The subagent couldn't finish this task. Check its last result before retrying.",
     };
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
@@ -221,7 +224,9 @@ async function resolveSupersedingFollowup(
   }
   const followup = findLatestRequesterFollowup(
     entry,
-    getSubagentRunsForChildSession(entry.childSessionKey, childAgentId),
+    [...getSubagentRunsForChildSession(entry.childSessionKey, childAgentId)].filter(
+      (run) => run.taskRunId !== undefined && run.taskRunId !== run.runId,
+    ),
   );
   if (
     !followup ||

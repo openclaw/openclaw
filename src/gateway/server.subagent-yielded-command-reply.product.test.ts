@@ -15,6 +15,7 @@ import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 
+const failure = "Check its last result before retrying.";
 const scenarios = [
   { name: "a silent last turn", yields: true, last: "NO_REPLY" },
   { name: "a visible last turn", yields: true, last: "Nothing new." },
@@ -255,7 +256,7 @@ it.skipIf(process.platform === "win32")(
                 writeFileSync(release(nonce, "FIRST"), "");
                 if (scenario.fails) {
                   await settleWaits();
-                  await settle(() => expect(scenario.parentReport).toContain("did not finish"));
+                  await settle(() => expect(scenario.parentReport).toContain(failure));
                   return;
                 }
                 await settle(() => expect(scenario.parentReport).toContain(scenario.early));
@@ -282,8 +283,10 @@ it.skipIf(process.platform === "win32")(
                 await askAgain();
                 writeFileSync(release(nonce, "SECOND"), "");
                 await settleWaits();
-                await settle(() => expect(scenario.parentReport).toContain(scenario.last));
-                await settle(() => expect(scenario.parentReport).toContain(scenario.early));
+                await settle(() => {
+                  expect(scenario.parentReport).toContain(scenario.fails ? failure : scenario.last);
+                  expect(scenario.parentReport).toContain(scenario.early);
+                });
                 return;
               }
               if (scenario.cancel) {
