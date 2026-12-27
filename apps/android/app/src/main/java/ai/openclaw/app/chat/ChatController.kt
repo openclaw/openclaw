@@ -2450,7 +2450,13 @@ class ChatController internal constructor(
   suspend fun fetchSessionList(
     search: String?,
     archived: Boolean,
-  ): List<ChatSessionEntry>? {
+  ): List<ChatSessionEntry>? = fetchSessionPage(search = search, archived = archived)?.entries
+
+  internal suspend fun fetchSessionPage(
+    search: String?,
+    archived: Boolean,
+    offset: Int? = null,
+  ): SessionBrowserPage? {
     val query = search?.trim()?.takeIf { it.isNotEmpty() }
     val requestCacheScope = currentCacheScope()
     val requesterConnection = currentGatewayCatalogRevision()
@@ -2458,12 +2464,11 @@ class ChatController internal constructor(
     val requestTracksDefaultAgent = activeSessionTracksDefaultAgent(requestSessionKey)
     val requestDefaultAgentRevision = currentDefaultAgentRevision()
 
-    fun cachedMatches(): List<ChatSessionEntry>? =
-      when {
-        archived -> null
-        query == null -> sessions.value
-        else -> filterSessionEntries(sessions.value, query)
-      }
+    fun cachedMatches(): SessionBrowserPage? {
+      if (archived || offset != null) return null
+      val matches = if (query == null) sessions.value else filterSessionEntries(sessions.value, query)
+      return SessionBrowserPage(matches, nextOffset = null, isTruncated = false)
+    }
 
     val ownerAgentId = resolveAgentIdForSessionKey(requestSessionKey) ?: return cachedMatches()
 
@@ -2473,20 +2478,23 @@ class ChatController internal constructor(
         currentGatewayCatalogRevision() == requesterConnection && currentAgentId == ownerAgentId &&
         (!requestTracksDefaultAgent || currentDefaultAgentRevision() == requestDefaultAgentRevision)
     }
-    val entries =
+    val page =
       runCatchingCancellable {
-        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query)
-        val sessions = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString())).sessions
-        sessions.map { session ->
-          session.copy(ownerAgentId = ownerAgentId)
-        }
+        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query, offset = offset)
+        val response = requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString())
+        val parsed = parseSessions(response, offset ?: 0, requireExplicitNextOffset = archived)
+        SessionBrowserPage(
+          entries = parsed.sessions.map { session -> session.copy(ownerAgentId = ownerAgentId) },
+          nextOffset = parsed.nextOffset,
+          isTruncated = parsed.isTruncated,
+        )
       }.getOrElse { cachedMatches() }
     return synchronized(gatewayScopeApplyLock) {
-      if (entries == null || !requestOwnerIsCurrent()) {
+      if (page == null || !requestOwnerIsCurrent()) {
         null
       } else {
         val binding = requestCacheScope?.let { desiredMainSessions[it.gatewayId] }
-        projectLocalSessionTitles(entries, binding)
+        page.copy(entries = projectLocalSessionTitles(page.entries, binding))
       }
     }
   }
@@ -8849,6 +8857,7 @@ class ChatController internal constructor(
   private fun parseSessions(
     jsonString: String,
     requestedOffset: Int = 0,
+    requireExplicitNextOffset: Boolean = false,
   ): SessionListResult {
     val root = requireNotNull(json.parseToJsonElement(jsonString).asObjectOrNull())
     // Selection and pinned:false used the Gateway's clock. Refresh only after that
@@ -8866,9 +8875,14 @@ class ChatController internal constructor(
     val totalCount = root["totalCount"].asLongOrNull()
     val loadedEnd = requestedOffset + sessions.size
     val more = root["hasMore"].asBooleanOrNull() ?: (totalCount != null && totalCount > loadedEnd.toLong())
+    // The active roster continues from its loaded end when a page reports more rows without a
+    // cursor. Archive paging does so only for Gateways that predate both pagination fields;
+    // beside either field, a null or missing cursor means the page cannot be continued.
+    val canInferOffset = !requireExplicitNextOffset || ("hasMore" !in root && "nextOffset" !in root)
+    val inferredOffset = loadedEnd.takeIf { canInferOffset }
     val nextOffset =
-      (root["nextOffset"].asLongOrNull()?.toInt() ?: loadedEnd)
-        .takeIf { more && sessions.isNotEmpty() && it > requestedOffset }
+      (root["nextOffset"].asLongOrNull()?.toInt() ?: inferredOffset)
+        ?.takeIf { more && sessions.isNotEmpty() && it > requestedOffset }
     val isTruncated = more || (totalCount != null && totalCount > loadedEnd.toLong())
     return SessionListResult(sessions, isTruncated, nextOffset != null, nextOffset, wake, clockOffset)
   }
