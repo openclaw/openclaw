@@ -295,6 +295,28 @@ describe("createMatrixGuardedFetch", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["POST", "keys/query"],
+    ["POST", "keys/upload"],
+    ["PUT", "sendToDevice/m.room.encrypted/txn"],
+    ["PUT", "rooms/!room:example.org/send/m.room.encrypted/txn"],
+  ])("keeps the %s %s response when one sender cancels after dispatch", async (method, path) => {
+    const sender = new AbortController();
+    const fetch = createMatrixGuardedFetch({
+      ssrfPolicy: { allowPrivateNetwork: true },
+      captureSendCurrentness: () => () => sender.signal.throwIfAborted(),
+      captureSendSignal: () => sender.signal,
+    });
+    stubRuntimeFetch(async (_url, init) => {
+      sender.abort();
+      init?.signal?.throwIfAborted();
+      return Response.json({ ok: true });
+    });
+
+    const response = await fetch(`http://127.0.0.1:8008/_matrix/client/v3/${path}`, { method });
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
   it("strips the SDK's state_after opt-in without dropping the sync filter or timeout", async () => {
     const runtimeFetch = stubResponse("{}", { "content-type": "application/json" });
     runtimeFetch.mockResolvedValueOnce(Response.json({ filter_id: "abc" }));

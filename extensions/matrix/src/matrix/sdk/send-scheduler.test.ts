@@ -1,10 +1,32 @@
+import { KeysClaimRequest, OlmMachine } from "@matrix-org/matrix-sdk-crypto-wasm";
 import { ConnectionError } from "matrix-js-sdk/lib/http-api/index.js";
 import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
+import { MatrixClient } from "../sdk.js";
 import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { captureMatrixSendCurrentness, withMatrixSendCurrentness } from "./send-currentness.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
+import { clearTestUndiciRuntimeDepsOverride, stubRuntimeFetch } from "./undici.test-support.js";
+
+const userId = "@bot:example.org";
+
+async function encryptedRoom(client: ReturnType<typeof createClient>) {
+  await client.initRustCrypto({ useIndexedDB: false });
+  const crypto = client.getCrypto();
+  expect.assert(crypto instanceof RustCrypto);
+  const room = new Room("!first:example.org", client, userId);
+  const encryption = new MatrixEvent({
+    room_id: room.roomId,
+    type: "m.room.encryption",
+    state_key: "",
+    content: { algorithm: "m.megolm.v1.aes-sha2" },
+  });
+  room.currentState.setStateEvents([encryption]);
+  client.store.storeRoom(room);
+  return { crypto, room, encryption };
+}
 
 function createScheduler() {
   return new MatrixSendScheduler({}, new MatrixMessageWireDispatchGuards());
@@ -70,7 +92,6 @@ it("keeps a reaction in order across rooms when preparing the first message fail
 it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
   "sends the next room's message when %s fails for an encrypted event",
   async (reason) => {
-    const userId = "@bot:example.org";
     const sent: string[] = [];
     const owner = {};
     const guards = new MatrixMessageWireDispatchGuards();
@@ -103,19 +124,7 @@ it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
     });
 
     try {
-      await client.initRustCrypto({ useIndexedDB: false });
-      const crypto = client.getCrypto();
-      expect.assert(crypto instanceof RustCrypto);
-      const room = new Room("!first:example.org", client, userId);
-      room.currentState.setStateEvents([
-        new MatrixEvent({
-          room_id: room.roomId,
-          type: "m.room.encryption",
-          state_key: "",
-          content: { algorithm: "m.megolm.v1.aes-sha2" },
-        }),
-      ]);
-      client.store.storeRoom(room);
+      const { crypto, room } = await encryptedRoom(client);
       const failure = new ConnectionError("key sharing failed");
       vi.spyOn(crypto, "encryptEvent").mockImplementation(async (event) => {
         if (reason === "key sharing") {
@@ -155,3 +164,81 @@ it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
     }
   },
 );
+
+it("frees the next room when the sender cancels an in-flight key claim", async () => {
+  class TestClient extends MatrixClient {
+    readonly sdk = this.client;
+  }
+  const client = new TestClient("http://127.0.0.1:8008", "fixture-token", {
+    userId,
+    deviceId: "DEVICE",
+    ssrfPolicy: { allowPrivateNetwork: true },
+  });
+  const sender = new AbortController();
+  const started = createDeferred<AbortSignal>();
+  const response = createDeferred<Response>();
+  const canceled = new Error("sender canceled");
+  const sent: string[] = [];
+  let claims = 0;
+  stubRuntimeFetch(async (url, init) => {
+    const path = decodeURIComponent(new URL(url instanceof Request ? url.url : url).pathname);
+    if (path.endsWith("/room_keys/version")) {
+      return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+    }
+    if (path.endsWith("/keys/upload")) {
+      return Response.json({ one_time_key_counts: { signed_curve25519: 50 } });
+    }
+    if (path.endsWith("/keys/claim")) {
+      claims++;
+      const signal = init?.signal;
+      expect.assert(signal);
+      signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+      started.resolve(signal);
+      return response.promise;
+    }
+    if (path.includes("/send/")) {
+      sent.push(path);
+      return Response.json({ event_id: "$second" });
+    }
+    return Response.json({ device_keys: {} });
+  });
+
+  try {
+    const { crypto, room, encryption } = await encryptedRoom(client.sdk);
+    await crypto.onCryptoEvent(room, encryption);
+    // Let the SDK run its session manager, HTTP retry loop and queue.
+    vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
+      new KeysClaimRequest("claim", JSON.stringify({ one_time_keys: {} })),
+    );
+    const first = withMatrixSendCurrentness(
+      client,
+      () => sender.signal.throwIfAborted(),
+      () => client.sdk.sendTextMessage(room.roomId, "first"),
+      sender.signal,
+    );
+    const results = Promise.allSettled([
+      first,
+      client.sdk.sendTextMessage("!second:example.org", "second"),
+    ]);
+    try {
+      const signal = await Promise.race([started.promise, first.then(() => undefined)]);
+      expect.assert(signal);
+      sender.abort(canceled);
+      expect(signal.aborted).toBe(true);
+      const [failed, next] = await results;
+      expect.assert(failed.status === "rejected");
+      expect(failed.reason).toBe(canceled);
+      expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
+      expect(claims).toBe(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
+    } finally {
+      response.resolve(Response.json({ one_time_keys: {} }));
+      await results;
+    }
+  } finally {
+    vi.restoreAllMocks();
+    await client.stopWithoutPersist();
+    clearTestUndiciRuntimeDepsOverride();
+  }
+});
