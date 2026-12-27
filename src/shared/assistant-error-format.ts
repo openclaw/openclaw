@@ -18,10 +18,10 @@ import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 export {
   captureApiRejection,
   type ApiRejection,
+  isNonValidationClientStatus,
   isNonValidationStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
-  rejectionClientStatus,
 } from "../../packages/ai/src/utils/provider-failure.js";
 export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
 

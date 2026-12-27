@@ -1155,6 +1155,53 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  const invalidMode = { param: "mode", message: 'Invalid value: "ultra".' };
+  const limitedMode = { 400: "rate_limit", 422: "rate_limit", 503: "rate_limit" } as const;
+  it.each([
+    ["a prefixed body", { body: "429: " + JSON.stringify({ error: invalidMode }) }, limitedMode],
+    [
+      "a selected response with its own attempts",
+      {
+        attempts: [
+          {
+            status: 503,
+            details: {
+              response: { statusCode: 429 },
+              body: { attempts: [{ status: 422, details: invalidMode }] },
+            },
+          },
+        ],
+      },
+      limitedMode,
+    ],
+    [
+      "a forbidden attempt enclosing a rate limit",
+      {
+        status: 503,
+        body: JSON.stringify({
+          attempts: [{ status: 403, details: { body: { status: 429, ...invalidMode } } }],
+        }),
+      },
+      { 400: "auth", 422: "auth", 503: "server_error" },
+    ],
+  ] as const)("keeps client status precedence for %s", (_, body, expected) => {
+    const raw = JSON.stringify(body);
+    for (const status of [400, 422, 503] as const) {
+      const error = new APIError(status, body, undefined, new Headers({ "retry-after": "2" }));
+      const reason = expected[status];
+      for (const signal of [
+        { status, message: raw },
+        buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(error))),
+      ]) {
+        const original = { ...signal };
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason !== "auth");
+        expect(signal).toEqual(original);
+      }
+    }
+  });
+
   it("does not let a nested rate limit override a 403", () => {
     // A conflicting 403 and 429 on the same attempt leave a transport 503
     // on the existing server-error path. Neither one promotes a rate limit.

@@ -108,7 +108,7 @@ type ErrorDetailPurpose = "display" | "rejection";
 type RejectedAttempt = (
   diagnostic: ErrorPayload,
   namesField: boolean,
-  selectedAttempt?: ErrorPayload,
+  selection: { attempt: boolean; clientStatus: number | undefined },
 ) => boolean;
 
 export function parseApiErrorInfo(
@@ -152,7 +152,7 @@ export function apiErrorInfo(
     if (purpose === "rejection") {
       // A proxy can put the upstream status on its body, its error, or
       // the selected attempt. Ignore failures from superseded attempts.
-      statuses.push(rejectionStatus(payload), rejectionStatus(error));
+      statuses.push(...rejectionStatuses(payload), ...rejectionStatuses(error));
     }
     const attempts: unknown =
       error?.attempts ?? (purpose === "rejection" ? payload.attempts : undefined);
@@ -172,7 +172,11 @@ export function apiErrorInfo(
     selectedAttempt = finalAttempt;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
-    statuses.push(purpose === "rejection" ? rejectionStatus(finalAttempt) : finalAttempt.status);
+    if (purpose === "rejection") {
+      statuses.push(...rejectionStatuses(finalAttempt));
+    } else {
+      statuses.push(finalAttempt.status);
+    }
   }
 
   const attemptStatus = selectFailureStatus(statuses);
@@ -227,7 +231,12 @@ export function apiErrorInfo(
     ...(purpose === "rejection" && {
       // The predicate walks the selected diagnostic once, including its nested error.
       hasRejectionField: rejectedAttempt
-        ? rejectedAttempt(diagnostic, namesField(diagnostic), selectedAttempt)
+        ? rejectedAttempt(diagnostic, namesField(diagnostic), {
+            attempt: selectedAttempt !== undefined,
+            // Keep the first explicit client failure on this path. A proxy 5xx
+            // can wrap a 429, but a later 429 cannot supersede an earlier 403.
+            clientStatus: [status, ...statuses].find(isNonValidationClientStatus),
+          })
         : namesField(diagnostic) || namesField(nestedError),
     }),
     ...(param === undefined ? {} : { param }),
@@ -370,16 +379,8 @@ function rejectionStatuses(body?: ErrorPayload) {
   return [body?.status, body?.statusCode, response?.status, response?.statusCode];
 }
 
-// A proxy may report both its own 5xx and the upstream 4xx.
-// Retry classification needs the latter without changing the displayed status.
-export function rejectionClientStatus(body?: ErrorPayload) {
-  return (
-    body &&
-    rejectionStatuses(body).find(
-      (value): value is number =>
-        isErrorStatus(value) && value < 500 && isNonValidationStatus(value),
-    )
-  );
+export function isNonValidationClientStatus(value: unknown): value is number {
+  return isErrorStatus(value) && value < 500 && isNonValidationStatus(value);
 }
 
 export function rejectionStatus(body?: Record<string, unknown>) {

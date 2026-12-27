@@ -9,10 +9,10 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { ALL_THINKING_LEVELS } from "../../auto-reply/thinking.shared.js";
 import {
   extractErrorHttpStatus,
+  isNonValidationClientStatus,
   isNonValidationStatus,
   isPublicProviderFailureCode,
   parseApiErrorInfo,
-  rejectionClientStatus,
   stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
@@ -382,15 +382,16 @@ function rejectedInputKind(raw: string, text: string) {
   function rejectsField(
     diagnostic: Record<string, unknown>,
     namesField: boolean,
-    selectedAttempt?: Record<string, unknown>,
+    clientStatus: number | undefined,
     depth = 0,
   ): boolean {
-    // An attempt owns its response status even when its validation message
-    // lives in details. Ignore traces, rejected values and previous attempts.
-    const clientStatus =
-      rejectionClientStatus(selectedAttempt) ?? rejectionClientStatus(diagnostic);
-    if (clientStatus === 429 && canUseUpstreamStatus(innerStatus, 429)) {
-      innerStatus = 429;
+    // A non-validation client response owns this failure. A field or status
+    // further inside cannot turn it into a validation error or a rate limit.
+    if (clientStatus !== undefined) {
+      if (!isNonValidationClientStatus(innerStatus)) {
+        innerStatus = clientStatus;
+      }
+      return false;
     }
     let rejected =
       namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic);
@@ -402,22 +403,28 @@ function rejectedInputKind(raw: string, text: string) {
         if (depth >= MAX_PROVIDER_ERROR_DEPTH) {
           continue;
         }
+        const prefix =
+          typeof value === "string" ? extractErrorHttpStatus(value, "rejection") : null;
         const content =
           typeof value === "string"
-            ? readValidationContent(
-                extractErrorHttpStatus(value, "rejection")?.rest ?? value,
-                "detail",
-              )
+            ? readValidationContent(prefix?.rest ?? value, "detail")
             : value;
-        const inner = parseApiErrorInfo(content, "rejection", (record, field, attempt) => {
+        // A serialized diagnostic can carry its own HTTP status before the JSON.
+        const prefixStatus = isNonValidationClientStatus(prefix?.code) ? prefix.code : undefined;
+        const inner = parseApiErrorInfo(content, "rejection", (record, field, selection) => {
           // Ordinary details share their parent's field. A selected attempt
           // owns all the rejection evidence, including the diagnostic text.
-          if (attempt) {
+          if (selection.attempt) {
             selectedDepth = depth + 1;
             prose.length = 0;
             innerStatus = undefined;
           }
-          return rejectsField(record, field || (!attempt && namesField), attempt, depth + 1);
+          return rejectsField(
+            record,
+            field || (!selection.attempt && namesField),
+            prefixStatus ?? selection.clientStatus,
+            depth + 1,
+          );
         });
         if (inner) {
           innerStatus ??= nonValidationStatus(inner.upstreamStatus, inner.message);
@@ -437,14 +444,18 @@ function rejectedInputKind(raw: string, text: string) {
     return rejected;
   }
 
-  const selected = parseApiErrorInfo(raw, "rejection", rejectsField);
+  const selected = parseApiErrorInfo(raw, "rejection", (record, field, selection) =>
+    rejectsField(record, field, selection.clientStatus),
+  );
   if (!selected) {
     prose.push(text);
   }
   const wrapper = nonValidationStatus(selected?.upstreamStatus, selected?.message);
-  const status = canUseUpstreamStatus(wrapper, innerStatus)
-    ? (innerStatus ?? selected?.upstreamStatus)
-    : wrapper;
+  // Pick the upstream failure before comparing it with the actual transport.
+  // A proxy 5xx in the body does not make a selected 403 retryable.
+  const status = isNonValidationClientStatus(innerStatus)
+    ? innerStatus
+    : (wrapper ?? innerStatus ?? selected?.upstreamStatus);
   if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(text))) {
     return { kind: "field", status } as const;
   }
