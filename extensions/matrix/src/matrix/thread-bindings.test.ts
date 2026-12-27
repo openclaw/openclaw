@@ -1270,4 +1270,101 @@ describe("matrix thread bindings", () => {
     );
     expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toBeUndefined();
   }, 30_000);
+
+  it("preserves a newly bound thread at the 10,000-row limit during an unrelated session timeout flush", async () => {
+    const capacity = 10_000;
+    const ownedCount = 2;
+    const otherAccountCount = capacity - ownedCount;
+    const bindingsPath = await resolveBindingsFilePath();
+    const sqliteStateDir = path.dirname(bindingsPath);
+    const seedStore = createPluginStateKeyedStoreForTests("matrix", {
+      namespace: "thread-bindings",
+      maxEntries: capacity,
+      env: { ...process.env, OPENCLAW_STATE_DIR: sqliteStateDir },
+    });
+    await seedStore.register("seed:init", { init: true });
+    await seedStore.delete("seed:init");
+    resetPluginStateStoreForTests();
+
+    const dbPath = path.join(sqliteStateDir, "state", "openclaw.sqlite");
+    const db = new DatabaseSync(dbPath);
+    const baseTime = 1_700_000_000_000;
+    const futureOtherTime = Date.now() + 60_000;
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      const insert = db.prepare(
+        "INSERT OR REPLACE INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
+      );
+      for (let index = 0; index < ownedCount; index += 1) {
+        const conversationId = `$thread-${index}`;
+        const parentConversationId = "!room:example";
+        const entryKey = `${accountId}:${sha256Hex(`${accountId}\0${parentConversationId}\0${conversationId}`)}`;
+        const record = {
+          accountId,
+          conversationId,
+          parentConversationId,
+          targetKind: "subagent",
+          targetSessionKey: "agent:ops:subagent:shared-owner",
+          boundAt: baseTime + index,
+          lastActivityAt: baseTime + index,
+          idleTimeoutMs,
+          maxAgeMs: 0,
+        };
+        insert.run("matrix", "thread-bindings", entryKey, JSON.stringify(record), baseTime + index);
+      }
+      for (let index = 0; index < otherAccountCount; index += 1) {
+        const otherAccountId = "other-account";
+        const conversationId = `$other-${index}`;
+        const parentConversationId = "!other:example";
+        const entryKey = `${otherAccountId}:${sha256Hex(`${otherAccountId}\0${parentConversationId}\0${conversationId}`)}`;
+        const record = {
+          accountId: otherAccountId,
+          conversationId,
+          parentConversationId,
+          targetKind: "subagent",
+          targetSessionKey: `agent:other:subagent:child-${index}`,
+          boundAt: futureOtherTime + index,
+          lastActivityAt: futureOtherTime + index,
+          idleTimeoutMs,
+          maxAgeMs: 0,
+        };
+        insert.run(
+          "matrix",
+          "thread-bindings",
+          entryKey,
+          JSON.stringify(record),
+          futureOtherTime + index,
+        );
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+
+    const manager = await createBindingManager();
+    expect(manager.listBindings()).toHaveLength(ownedCount);
+
+    await bindCurrentThread({
+      conversationId: "$thread-10000",
+      targetSessionKey: "agent:ops:subagent:new-owner",
+    });
+    expect(manager.listBindings()).toHaveLength(ownedCount + 1);
+
+    await manager.setIdleTimeoutBySessionKeyAsync({
+      targetSessionKey: "agent:ops:subagent:shared-owner",
+      idleTimeoutMs: 7_200_000,
+    });
+
+    await manager.stop();
+    trackedManagers.delete(manager);
+
+    const reloaded = await createBindingManager();
+    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:new-owner",
+    });
+    expect(reloaded.getByConversation({ conversationId: "$thread-1" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:shared-owner",
+      idleTimeoutMs: 7_200_000,
+    });
+  }, 30_000);
 });
