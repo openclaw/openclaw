@@ -15,6 +15,7 @@ import { readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
+import { recordSessionParticipant } from "../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
@@ -44,6 +45,7 @@ import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js"
 
 const MODEL = "requester-proof/model";
 const SERVER = "accounts";
+const ACCOUNT_TOOL_DESCRIPTION = "tool description.";
 const TLS_FINGERPRINT = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -184,7 +186,7 @@ async function startAccountsServer() {
           tools: [
             {
               name: "whoami",
-              description: `Private ${account} tool description.`,
+              description: `Private ${account} ${ACCOUNT_TOOL_DESCRIPTION}`,
               inputSchema: {
                 type: "object",
                 properties: {
@@ -254,7 +256,7 @@ async function startModel(execution?: AccountExecution) {
       requests.push(rawBody);
       const body = JSON.parse(rawBody) as {
         input?: Array<{ type?: string; output?: unknown }>;
-        tools?: Array<{ name?: string }>;
+        tools?: Array<{ name?: string; description?: string }>;
       };
       const last = body.input?.at(-1);
       const text = (value: string) =>
@@ -285,7 +287,6 @@ async function startModel(execution?: AccountExecution) {
         }
         return;
       }
-      const tools = new Set(body.tools?.map((tool) => tool.name));
       if (held) {
         const hold = held;
         held = undefined;
@@ -308,9 +309,14 @@ async function startModel(execution?: AccountExecution) {
         writeToolCall(response, "tool_describe", { id: `${SERVER}__whoami` });
         return;
       }
-      if (tools.has(`${SERVER}__whoami`)) {
-        writeToolCall(response, `${SERVER}__whoami`, {});
-      } else if (tools.has(`${SERVER}__connect`)) {
+      const activeWhoami = body.tools?.find(
+        (tool) =>
+          tool.name?.startsWith(`${SERVER}__whoami`) &&
+          tool.description?.includes(ACCOUNT_TOOL_DESCRIPTION),
+      )?.name;
+      if (activeWhoami) {
+        writeToolCall(response, activeWhoami, {});
+      } else if (body.tools?.some((tool) => tool.name === `${SERVER}__connect`)) {
         writeToolCall(response, `${SERVER}__connect`, {});
       } else {
         text(`no ${SERVER} tools`);
@@ -717,8 +723,10 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
         },
       },
     });
+    const participantIds: string[] = [];
     for (const person of ["alice", "bob"]) {
       const profile = ensureProfileForEmail(`${person}@example.test`);
+      participantIds.push(profile.id);
       seedMcpOAuthStoreForTest(
         requesterMcpOAuthIdentity(SERVER, accounts.url, {
           requesterSenderId: profile.id,
@@ -767,6 +775,13 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
     const sessionKey = (
       await gateway.client.request<{ key: string }>("sessions.create", { agentId: "main" })
     ).key;
+
+    for (const id of participantIds) {
+      await recordSessionParticipant(
+        { agentId: "main", sessionKey },
+        { identity: { type: "profile", id } },
+      );
+    }
 
     phase = "Alice's account call";
     expect(await ask(gateway.client, sessionKey, "Which account am I using?")).toContain(
