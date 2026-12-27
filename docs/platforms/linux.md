@@ -168,6 +168,10 @@ sudo apt update && sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-good
   gstreamer1.0-plugins-bad gstreamer1.0-tools patchelf xdg-utils unzip
 ```
 
+For native ARM64 packages, manually run **Linux App** with
+`linux_arch: arm64` and the default JIT runtime. Download the
+`openclaw-linux-companion-arm64` artifact. Manual runs do not publish a release.
+
 ### Raspberry Pi and low-memory desktops
 
 For a blank or frozen window on a Pi with Mesa (source-built ARM64), quit fully

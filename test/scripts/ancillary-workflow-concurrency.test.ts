@@ -396,6 +396,21 @@ it.each([
   },
 );
 
+it("isolates Linux architectures and Windows-only runs but cancels duplicate manual builds", () => {
+  const workflow = readWorkflow(workflowPath("linux-app"));
+  const { group } = workflowConcurrency(workflow);
+  const dispatch = (linux_arch: string, id: number, windows_only = false) =>
+    evaluate(group, {
+      github: refEvent(workflow, "workflow_dispatch", id),
+      inputs: { linux_arch, windows_only },
+    });
+  expect(dispatch("arm64", 201)).not.toBe(dispatch("x64", 202));
+  expect(dispatch("arm64", 201)).not.toBe(dispatch("arm64", 204, true));
+  expect(dispatch("x64", 202)).not.toBe(dispatch("x64", 205, true));
+  expect(dispatch("arm64", 204, true)).toBe(dispatch("x64", 205, true));
+  expect(dispatch("arm64", 201)).toBe(dispatch("arm64", 203));
+});
+
 describe.each(WORKFLOWS)("ancillary admission: $file", (policy) => {
   const { file, prGroup, manual, push, convertToDraft } = policy;
   const workflow = readWorkflow(file);
