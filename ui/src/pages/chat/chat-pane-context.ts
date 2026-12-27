@@ -308,6 +308,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const pairingOwnerChanged =
       this.pairingPresentationOwner !== undefined &&
       this.pairingPresentationOwner !== presentationOwner;
+    if (pairingOwnerChanged && this.sessionSnapshotStore) {
+      return;
+    }
     this.pairingPresentationOwner = presentationOwner;
     const readsAvailable = isGatewayAvailable(snapshot);
     const readsResumed = readsAvailable && !this.gatewayReadsAvailable;
@@ -458,9 +461,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     this.refreshBoardSubscriptions();
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
+    const savedScope = snapshot.client?.offlineRecoveryScope;
     if (
       snapshot.client &&
-      (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
+      (state.connected ||
+        ((!savedScope || savedScope === this.context.credentialBoundBootScope) &&
+          (snapshot.phase === "connecting" || snapshot.phase === "reconnecting"))) &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {

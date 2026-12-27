@@ -163,6 +163,8 @@ export function bootstrapApplication(
   const bootRecord = initial.bootRecord;
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
+  const canUseWarmBoot = () =>
+    warmBoot && gateway.connectionRevision === warmBootConnectionRevision;
   initial.prewarmChatSnapshot();
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
@@ -537,10 +539,14 @@ export function bootstrapApplication(
     gateway,
     connectionBootstrap,
     agents,
+    get credentialBoundBootScope() {
+      return canUseWarmBoot() &&
+        (bootRecord?.authMethod === "token" || bootRecord?.authMethod === "device-token")
+        ? bootRecord.recoveryScope
+        : undefined;
+    },
     get offlineSessionDefaults() {
-      return warmBoot && gateway.connectionRevision === warmBootConnectionRevision
-        ? (bootRecordPersistence?.readSessionDefaults() ?? null)
-        : null;
+      return canUseWarmBoot() ? (bootRecordPersistence?.readSessionDefaults() ?? null) : null;
     },
     agentIdentity: createAgentIdentityCapability(gateway, bootRecordPersistence?.readAgentIdentity),
     agentSelection,
@@ -590,7 +596,7 @@ export function bootstrapApplication(
       return isDocumentGateway() ? config.current.readOnlyConfig : undefined;
     },
     get warmBoot() {
-      return warmBoot && gateway.connectionRevision === warmBootConnectionRevision;
+      return canUseWarmBoot();
     },
     focusLocation,
     get pendingGatewayConnection() {

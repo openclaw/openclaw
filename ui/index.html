@@ -103,31 +103,44 @@
         var s, settingsKey;
         try {
           var bootScope = location.origin.replace("http", "ws") + bootBase;
-          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           function readSettings(scope) {
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
           }
+          var freshNavigation = false;
+          try {
+            var signals = [
+              window.navigation?.activation?.navigationType,
+              performance.getEntriesByType?.("navigation")?.[0]?.type,
+              performance.navigation?.type,
+            ].filter((type) => type !== undefined);
+            freshNavigation =
+              signals.length > 0 &&
+              signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
+          } catch (e) {}
+          if (!freshNavigation) {
+            root.toggleAttribute("data-openclaw-boot-reload", true);
+            var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
+            if (
+              bootRoute === "chat" &&
+              (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
+            ) {
+              var warmFrame = "data-openclaw-warm-frame";
+              root.setAttribute(warmFrame, "holding");
+              var warmDeadline = performance.now() + 450;
+              requestAnimationFrame(function expireWarmFrame() {
+                if (root.getAttribute(warmFrame) !== "holding") return;
+                if (performance.now() >= warmDeadline) root.setAttribute(warmFrame, "fallback");
+                else requestAnimationFrame(expireWarmFrame);
+              });
+            }
+          }
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           if (selected) {
             var target = new URL(selected, location.href);
             s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
           }
           if (!s) s = readSettings(bootScope);
-          if (
-            bootRoute === "chat" &&
-            (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
-              localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
-          ) {
-            root.setAttribute("data-openclaw-warm-frame", "holding");
-            var warmDeadline = performance.now() + 450;
-            function expireWarmFrame() {
-              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
-              if (performance.now() >= warmDeadline)
-                root.setAttribute("data-openclaw-warm-frame", "fallback");
-              else requestAnimationFrame(expireWarmFrame);
-            }
-            requestAnimationFrame(expireWarmFrame);
-          }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }

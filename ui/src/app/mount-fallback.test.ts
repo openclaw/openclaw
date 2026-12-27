@@ -172,6 +172,58 @@ describe("Control UI document shell", () => {
     }
   });
 
+  it.each([
+    { name: "fresh Navigation API", navigation: "push", hold: false },
+    { name: "fresh timing entry", timing: "navigate", hold: false },
+    { name: "fresh legacy navigation", legacy: 0, hold: false },
+    { name: "reload", navigation: "reload", hold: true },
+    { name: "reload with unreadable settings", navigation: "reload", settings: "{", hold: true },
+    { name: "history traversal", navigation: "traverse", hold: true },
+    { name: "unknown navigation", hold: true },
+    { name: "replace/back", navigation: "replace", timing: "back_forward", legacy: 2, hold: true },
+    { name: "push/back", navigation: "push", timing: "back_forward", hold: true },
+    { name: "conflicting legacy traversal", timing: "navigate", legacy: 2, hold: true },
+    { name: "fresh replace", navigation: "replace", timing: "navigate", legacy: 0, hold: false },
+    {
+      name: "timing exception on reload",
+      navigation: "reload",
+      timing: () => {
+        throw new Error("Navigation timing unavailable");
+      },
+      hold: true,
+    },
+  ])(
+    "preserves cached chat startup for $name",
+    ({ navigation, timing, legacy, hold, settings }) => {
+      const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved");
+      try {
+        Object.defineProperty(win, "navigation", {
+          value: navigation ? { activation: { navigationType: navigation } } : undefined,
+        });
+        if (settings !== undefined) {
+          win.localStorage.setItem(
+            "openclaw.control.settings.v1:wss://gateway.example.test",
+            settings,
+          );
+        } else {
+          Object.defineProperty(win.performance, "navigation", {
+            value: legacy === undefined ? undefined : { type: legacy },
+          });
+          Object.defineProperty(win.performance, "getEntriesByType", {
+            value: typeof timing === "function" ? timing : () => (timing ? [{ type: timing }] : []),
+          });
+        }
+        win.localStorage.setItem("openclaw.control.bootRecord.v1:wss://gateway.example.test", "{}");
+        installShell(win, "__zod_globalConfig");
+        const root = win.document.documentElement;
+        expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(hold);
+        expect(root.getAttribute("data-openclaw-warm-frame")).toBe(hold ? "holding" : null);
+      } finally {
+        win.frameElement?.remove();
+      }
+    },
+  );
+
   it.each(["load", "error"])("activates the nonblocking entry stylesheet on %s", (eventType) => {
     const win = createIsolatedWindow();
     installShell(win, "__zod_globalConfig");

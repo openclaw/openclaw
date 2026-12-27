@@ -131,6 +131,7 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly gateway: ApplicationGateway;
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
+  readonly credentialBoundBootScope?: string;
   readonly offlineSessionDefaults?:
     | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
     | null;
