@@ -459,8 +459,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           } catch {
             return fail(invalidFinal);
           }
-          // The released helper checks Git before opening the handoff or producing artifacts.
-          // Its diagnostic includes an operator path. Return only fixed recovery guidance.
           if (
             releasedPythonStartup &&
             completed.code === 2 &&
