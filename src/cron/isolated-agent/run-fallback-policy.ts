@@ -164,7 +164,12 @@ export async function resolveCronPreflight(
             .map(({ provider, model, configuredFallbackProfileId }) =>
               appendAuthProfileSuffix(
                 `${provider}/${model}`,
-                savedSubscription ? configuredFallbackProfileId : undefined,
+                savedSubscription
+                  ? (configuredFallbackProfileId ??
+                      (provider === candidate.provider && model === candidate.model
+                        ? resolveCronSubscriptionPin(params.job, provider)
+                        : undefined))
+                  : undefined,
               ),
             )
         : undefined;
@@ -235,10 +240,9 @@ export function resolveCronFallbackPolicy(
           modelId: attempt.model,
           profileId: saved,
         });
-        throw new FailoverError(`${unavailable.message} ${attempt.error}`, {
-          ...unavailable,
-          cause: error,
-        });
+        unavailable.message += ` ${attempt.error}`;
+        unavailable.cause = error;
+        throw unavailable;
       }
       if (saved && (!failed || failed === saved || failed === substitute)) {
         return attempt.reason === "auth" || attempt.reason === "auth_permanent"
@@ -279,7 +283,7 @@ export function resolveCronFallbackPolicy(
       if (!auth || !saved || selected !== saved) {
         return pin;
       }
-      if (job.inferenceBinding?.source === "auto") {
+      if (automatic) {
         const { store } = auth;
         const routes = resolveProviderModelAuthRoutes({
           provider: candidate.provider,
@@ -314,9 +318,7 @@ export function resolveCronFallbackPolicy(
             forModel: candidate.model,
             includePendingOAuthRefresh: true,
           }).find(canServe);
-        if (automatic) {
-          nextSubscription = findSubscription;
-        }
+        nextSubscription = findSubscription;
         if (canServe(saved)) {
           return saved;
         }
