@@ -356,7 +356,8 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "third" && vm.canSend)
     }
 
-    @Test func `an older send settling keeps the next reply on screen`() async throws {
+    @Test(arguments: [false, true])
+    func `an older send settling keeps the next reply on screen`(nextReplyFinished: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = OutboxTestTransport(healthy: true)
@@ -390,12 +391,19 @@ struct ChatViewModelOptimisticSendTests {
             runId: secondRun, seq: 2, stream: "tool", ts: 2,
             data: ["phase": .init("start"), "name": .init("read"), "toolCallId": .init("read-1")])))
         #expect(vm.streamingAssistantText == "Second reply")
+        let nextHistory = OutboxTestGate()
+        await transport.state.update { $0.historyGate = nextHistory }
+        if nextReplyFinished {
+            vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                runId: secondRun, sessionKey: vm.sessionKey, state: "final", message: nil, errorMessage: nil)))
+        }
 
         await transport.state.update { $0.historyFails = true }
         await gate.release()
         await first.value
         #expect(vm.streamingAssistantText == "Second reply")
         #expect(vm.pendingToolCalls.map(\.toolCallId) == ["read-1"])
+        await nextHistory.release()
         await second.value
     }
 
