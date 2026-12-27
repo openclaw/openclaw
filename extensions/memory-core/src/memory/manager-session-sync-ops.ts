@@ -507,11 +507,14 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const fullSync = recovery || this.sessionFullSyncPending;
     this.sessionFullSyncPending = false;
     const pending = Array.from(this.sessionPendingFiles);
-    const pendingTargets = Array.from(this.sessionPendingTargets.values());
+    const deferTargets = fullSync && !recovery && this.sessionPendingTargets.size > 0;
+    const pendingTargets = deferTargets ? [] : Array.from(this.sessionPendingTargets.values());
     const pendingSince = this.sessionPendingSince;
     this.sessionPendingFiles.clear();
-    this.sessionPendingTargets.clear();
-    this.sessionPendingSince = undefined;
+    if (!deferTargets) {
+      this.sessionPendingTargets.clear();
+      this.sessionPendingSince = undefined;
+    }
     for (const sessionFile of pending) {
       this.sessionsDirtyFiles.add(sessionFile);
     }

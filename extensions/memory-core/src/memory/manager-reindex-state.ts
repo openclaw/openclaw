@@ -331,6 +331,7 @@ export function canRepairIndexConfiguration(
     identity.status === "mismatched" &&
     identity.owner === "configuration" &&
     (identity.code === "scope" ||
+      identity.code === "sources" ||
       (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
   );
 }

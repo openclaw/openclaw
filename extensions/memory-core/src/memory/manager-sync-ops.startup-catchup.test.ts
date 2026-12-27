@@ -173,6 +173,19 @@ describe("session startup catch-up", () => {
     }
   });
 
+  it("indexes a chat received while older chats are waiting for catch-up", async () => {
+    const earlier = await writeSqliteSession({ sessionId: "earlier" });
+    const harness = await Harness.create([], true);
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    await harness.catchUp();
+    const later = await writeSqliteSession({ sessionId: "later" });
+    harness.addPendingSessionTarget({ agentId: "main", sessionId: later.sessionId });
+
+    await flushSessionSync(harness);
+    await flushSessionSync(harness, 1);
+    expect(harness.indexedPaths).toEqual([earlier.corpusPath, later.corpusPath]);
+  });
+
   it("compares transcript statistics only for indexed SQLite sessions", async () => {
     const indexed = await writeSqliteSession({ sessionId: "indexed" });
     const fresh = await writeSqliteSession({ sessionId: "fresh" });

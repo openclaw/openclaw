@@ -49,6 +49,7 @@ import {
 } from "./manager-sync-control.js";
 import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
+import { resolveIndexSources } from "./session-index-readers.js";
 
 const log = createSubsystemLogger("memory");
 
@@ -129,10 +130,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               agentId,
               settings,
             });
+          const sources = resolveIndexSources(cfg, settings);
           const key = resolveMemoryIndexManagerCacheKey({
             agentId,
             workspaceDir,
-            settings,
+            settings: { ...settings, sources },
             providerRequirement,
             purpose,
             acquireLocalService: params.acquireLocalService,
@@ -173,6 +175,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   workspaceDir,
                   memoryFiles,
                   settings,
+                  sources,
                   providerRequirement,
                   purpose,
                   signal: params.signal,
@@ -232,6 +235,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     agentId: string;
     workspaceDir: string;
     settings: ResolvedMemorySearchConfig;
+    sources: ResolvedMemorySearchConfig["sources"];
     providerRequirement: MemoryEmbeddingProviderRequirement;
     purpose: MemoryIndexManagerPurpose;
     signal?: AbortSignal;
@@ -272,7 +276,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       this.providerUnavailableReason = source.embeddingBootstrapFailure.reason;
       this.embeddingProbeCache.set(this.cacheKey, cachedProbe);
     }
-    for (const memorySource of effectiveSettings.sources) {
+    for (const memorySource of params.sources) {
       this.sources.add(memorySource);
     }
     this.publishedDatabase = params.publishedDatabase;

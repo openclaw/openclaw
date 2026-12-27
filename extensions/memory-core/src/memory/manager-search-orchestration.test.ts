@@ -11,6 +11,7 @@ import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
+  countMemoryIndexFtsMatches,
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
@@ -438,11 +439,11 @@ describe("memory index", () => {
   });
 
   it("keeps remember-only session transcripts out of ordinary manager searches", async () => {
-    const manager = await getFreshManager(keywordConfig({ rememberAcrossConversations: true }));
-    if (!manager.status().fts?.available) {
+    const cfg = keywordConfig({ rememberAcrossConversations: true });
+    const idle = await getFreshManager(cfg);
+    if (!idle.status().fts?.available) {
       return;
     }
-
     await seedMemoryIndexSessionTranscript({
       sessionId: "remember-only",
       messages: [
@@ -454,6 +455,12 @@ describe("memory index", () => {
       ],
     });
 
+    await idle.sync({ reason: "test", force: true });
+    expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
+    const manager = await getFreshManager({
+      ...cfg,
+      plugins: { entries: { "active-memory": { enabled: true } } },
+    });
     await manager.sync({ reason: "test", force: true });
 
     const query = "Recall-only canary NEBULA-47";
