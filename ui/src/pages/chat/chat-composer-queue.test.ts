@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -25,8 +26,10 @@ import {
   mutateChatPendingInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
+import { selectChatInputDisplay } from "./history-merge.ts";
 
 type QueueProps = Parameters<typeof renderChatQueueSolid>[0];
 const keydown = (key: string, extra: KeyboardEventInit = {}) =>
@@ -191,6 +194,35 @@ describe("chat composer steering queue", () => {
       "chat.steerNow",
       "chat.history",
     ]);
+  });
+
+  it("moves a queued message to steering on the first click and ignores repeats", async () => {
+    const reply = createDeferred<unknown>();
+    const steer = vi.fn(() => reply.promise);
+    const { host, view } = pendingSteerFixture({ "chat.steerNow": steer });
+    const publish = vi.spyOn(chatRunPresentation(host), "publish");
+    const id = `pending-input:${input.id}`;
+    const first = host.steerQueuedChatMessage(id);
+    expect(publish).toHaveBeenCalled();
+    const display = selectChatInputDisplay([], [], view.queuedInputs);
+    expect(display.queuedInputs).toEqual([]);
+    expect(display.pendingInputs).toMatchObject([
+      { id: input.id, steerNow: { status: "blocked", tools: [] } },
+    ]);
+    await host.steerQueuedChatMessage(id);
+    expect(steer).toHaveBeenCalledOnce();
+    reply.resolve({ status: "queued", reason: "busy" });
+    await first;
+    expect(selectChatInputDisplay([], [], view.queuedInputs).queuedInputs).toHaveLength(1);
+  });
+
+  it("returns the message to the queue when neither Steer nor the refresh gets through", async () => {
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": () => Promise.reject(new Error("refused")),
+      "chat.history": () => Promise.reject(new Error("unavailable")),
+    });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(view.queuedInputs).toEqual([queued]);
   });
 
   it("moves the original input out of the queue when Steer needs its own turn", async () => {

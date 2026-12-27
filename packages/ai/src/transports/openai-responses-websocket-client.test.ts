@@ -52,6 +52,7 @@ const transport = vi.hoisted(() => ({
   responseBatches: [] as StreamMessage[][],
   sdkOutcomes: [] as Array<Error | SdkResponse>,
   sdkRequests: [] as Array<Record<string, unknown>>,
+  sdkBodies: [] as Uint8Array<ArrayBuffer>[],
   closeCount: 0,
   wsClients: [] as Array<{ apiKey?: string; baseURL?: string }>,
   wsOptions: [] as Array<{ headers?: Record<string, string> }>,
@@ -63,6 +64,7 @@ vi.mock("openai", async () => {
   return createResponsesSdkMock({
     outcomes: transport.sdkOutcomes,
     requests: transport.sdkRequests,
+    requestBodies: transport.sdkBodies,
   });
 });
 
@@ -557,11 +559,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       error: new Error("fixture handshake failure"),
     });
     transport.sdkOutcomes.push(sdkCompletion("resp_recovered_default"));
-    const result = await run(history(user("hello", 1)), {
-      cacheRetentionDefault: "none",
-      promptCacheTtl: "12h",
+    const options = {
+      cacheRetentionDefault: "none" as const,
+      promptCacheTtl: "12h" as const,
       model: { ...model, compat: { sendSessionIdHeader: true } },
-    });
+    };
+    const onDigest = vi.fn();
+    modelRequestBodyState(options).onRequestDigest = onDigest;
+    const result = await run(history(user("hello", 1)), options);
+    expect(onDigest).toHaveBeenCalledWith(expect.any(String));
     expect(result.stopReason).toBe("stop");
     expect(transport.sdkRequests[0]).toMatchObject({
       prompt_cache_key: "session-1",
@@ -630,6 +636,109 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       input: [{ type: "function_call_output", call_id: "call_read", output: "file contents" }],
     });
   });
+
+  it.for(["websocket", "duplicate", "changed", "tier recovery"] as const)(
+    "applies final policy once and checks the actual HTTP retry after socket setup (%s)",
+    async (scenario, { onTestFinished }) => {
+      const {
+        beginThinkingAttempt,
+        clearProviderPromptState,
+        getProviderPromptState,
+        markRejectedThinkingRequest,
+        readSessionForkContext,
+        wrapStreamFnWithProviderPromptState,
+      } = await import("../../../../src/agents/embedded-agent-runner/provider-prompt-state.js");
+      const runId = "socket-" + scenario;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const route = new Set<"high" | "low">();
+      const rejection = "Unsupported reasoning effort";
+      if (scenario === "websocket") {
+        transport.responseBatches.push(reply("resp_socket", "ok"));
+      } else {
+        transport.handshakeMessages.push({ type: "error", error: new Error("connect failed") });
+        if (scenario === "tier recovery") {
+          const rejectTier = () =>
+            Object.assign(new Error("Invalid service_tier argument"), { status: 400 });
+          transport.sdkOutcomes.push(
+            rejectTier(),
+            new Error(rejection),
+            rejectTier(),
+            sdkCompletion("resp_retry"),
+          );
+        } else {
+          transport.sdkOutcomes.push(new Error(rejection), sdkCompletion("resp_retry"));
+        }
+      }
+      // A replacement hook can pin both the effort and normally varying turn metadata.
+      const policy = vi.fn(async (payload: unknown) => {
+        if (!isRecord(payload)) {
+          throw new Error("Expected a request object");
+        }
+        return {
+          ...payload,
+          metadata: { stable: "yes" },
+          ...(scenario === "tier recovery" ? { service_tier: "priority" } : {}),
+          reasoning: scenario === "changed" ? payload.reasoning : { effort: "high" },
+        };
+      });
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        streamFn: createStreamFn(),
+        state: getProviderPromptState(runId),
+        effectiveContextTokenBudget: 200_000,
+        transformPayload: policy,
+      });
+      const request = async (level: "high" | "low") => {
+        beginThinkingAttempt(runId, route, level);
+        const options = {
+          apiKey: "test-key",
+          sessionId: runId,
+          ...writerState(runId),
+          transport: "websocket-cached" as const,
+          reasoningEffort: level,
+        };
+        const stream = await wrapped(model, history(user("hello", 1)), options);
+        return stream.result();
+      };
+      const first = await request("high");
+      expect(policy).toHaveBeenCalledOnce();
+      if (scenario === "websocket") {
+        expect(first.stopReason).toBe("stop");
+        expect(transport.wsRequests[0]?.metadata).toEqual({ stable: "yes" });
+        expectCounts(1, 0);
+        return;
+      }
+      expect(first.errorMessage).toContain(rejection);
+      markRejectedThinkingRequest({
+        runId,
+        route,
+        level: "low",
+        message: rejection,
+        responseApi: first.api,
+      });
+      const second = await request("low");
+      expect(policy).toHaveBeenCalledTimes(2);
+      if (scenario !== "changed") {
+        expectCounts(0, scenario === "tier recovery" ? 3 : 1);
+        if (scenario === "tier recovery") {
+          expect(transport.sdkRequests.map((body) => body.service_tier)).toEqual([
+            "priority",
+            "default",
+            "priority",
+          ]);
+        }
+        expect(second.errorMessage).toContain(rejection);
+        expect(
+          readSessionForkContext({ runId, model, modelId: model.id }).preparedRequest,
+        ).toBeUndefined();
+      } else {
+        expectCounts(0, 2);
+        expect(second.stopReason).toBe("stop");
+        expect(
+          transport.sdkBodies.map((body) => JSON.parse(new TextDecoder().decode(body)).reasoning),
+        ).toMatchObject([{ effort: "high" }, { effort: "low" }]);
+      }
+    },
+  );
 
   it("awaits the SSE response hook before start after a WebSocket fallback", async () => {
     transport.handshakeMessages.push({ type: "error", error: new Error("connect failed") });

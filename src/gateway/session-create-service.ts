@@ -25,6 +25,7 @@ import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/sessio
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
+import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -490,6 +491,7 @@ async function createGatewaySessionInScope(
       );
       const workspaceDir = resolveAgentWorkspaceDir(params.cfg, parentAgentId);
       if (hasInternalHookListeners("command", "new")) {
+        params.markEffects?.();
         await triggerInternalHook(
           createInternalHookEvent("command", "new", canonicalParentSessionKey, {
             agentId: parentAgentId,
@@ -510,6 +512,7 @@ async function createGatewaySessionInScope(
         storePath: parentSessionTarget.storePath,
         entry: parentEntry,
         reason: "new",
+        beforeRun: params.markEffects,
       });
     }
 
@@ -639,6 +642,9 @@ async function createGatewaySessionInScope(
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
+    if (incognito) {
+      params.markEffects?.();
+    }
     startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {
@@ -715,6 +721,13 @@ async function createGatewaySessionInScope(
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
           existingEntry: targetEntry,
+          validationSelection:
+            currentParentSessionEntry &&
+            !requestedModel &&
+            !params.catalogTarget &&
+            (requestedContextWindow || requestedThinkingLevel)
+              ? inheritSessionSelection(currentParentSessionEntry)
+              : undefined,
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,

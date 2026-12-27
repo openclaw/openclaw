@@ -4,6 +4,10 @@ import {
   createMainThreadStallMonitor,
   getMainThreadTaskName,
 } from "../../../infra/main-thread-stall.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
@@ -154,6 +158,27 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     },
   );
 
+  it("leaves an unconsumed dispatch pending when shutdown rejects it without a restart reason", async () => {
+    setChildren();
+    deliverSpy.mockImplementationOnce(async (params) => {
+      await prepareDispatch(params);
+      markGatewayRestartDraining("stop (SIGTERM)");
+      return { delivered: false, path: "direct", error: "Gateway is shutting down" };
+    });
+    try {
+      expect(await wake()).toBe(false);
+      expect(completeBatchSpy).not.toHaveBeenCalled();
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(await wake()).toBe(true);
+    expect(deliverSpy).toHaveBeenCalledTimes(2);
+    expect(completeBatchSpy).toHaveBeenCalledExactlyOnceWith(["run-a", "run-b"], undefined, {
+      delivered: true,
+      path: "direct",
+    });
+  });
+
   it("preserves delivered replies when consumption bookkeeping fails", async () => {
     setChildren();
     const failure = new Error("consumption registry write failed");
@@ -224,6 +249,95 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       "Keep this runtime-authored model-route change notice internal on this shared surface.",
     );
     expect(result).toContain("worker-hydrated child findings");
+  });
+
+  it("tells read results apart and keeps every one in a long list", async () => {
+    const { buildRequesterSettleWakeMessage } =
+      await import("./subagent-announce.requester-settle-message.js");
+    const message = (children: Child[]) =>
+      buildRequesterSettleWakeMessage({
+        children: children.map((child) => ({ ...child, delivery: { status: "delivered" } })),
+        requireVisibleReply: false,
+        requesterOrigin: undefined,
+      });
+    const few = message([
+      makeSettledChild({ runId: "run-a", taskName: "lookup", task: "Find the green crate" }),
+      makeSettledChild({ runId: "run-b", taskName: "lookup", task: "Find the\namber crate" }),
+      makeSettledChild({
+        runId: "run-c-resumed",
+        taskRunId: "run-c",
+        task: "Find the violet crate",
+      }),
+    ]);
+    expect(few).toContain(
+      "- run-a: lookup: Find the green crate\n- run-b: lookup: Find the amber crate\n- run-c: Find the violet crate\n",
+    );
+
+    const runIds = Array.from({ length: 200 }, (_, index) => `run-${index}-`);
+    const many = message(
+      runIds.map((runId) => makeSettledChild({ runId, task: "x".repeat(10_000) })),
+    );
+    expect(runIds.filter((runId) => !many.includes(runId))).toEqual([]);
+    expect(many.length).toBeLessThan(10_000);
+  });
+
+  it.each([false, true])(
+    "covers a result read while a sibling was still working (record removed=%s)",
+    async (removed) => {
+      const batch = ["run-a", "run-b"];
+      const [first, last] = batch.map((runId) =>
+        makeSettledChild({
+          runId,
+          task: `Task of ${runId}`,
+          delivery: { status: "delivered", deliveredAt: 4_000 },
+          requesterSettleWake: wakeState(batch),
+        }),
+      ) as [Child, Child];
+      const working: Child = {
+        ...last,
+        execution: { status: "running", startedAt: 2_000 },
+        delivery: { status: "pending" },
+      };
+      setChildren([first, working]);
+      await expectNoWake({ settledEntry: first });
+      expect(first.requesterSettleWake).toBeUndefined();
+
+      setChildren(removed ? [last] : [first, last]);
+      await expectWake({ settledEntry: last });
+      if (removed) {
+        expectMessage(["continue any unfinished work"], ["Leave every other request alone"]);
+      } else {
+        expectMessage(["- run-a: Task of run-a\n- run-b: Task of run-b\n"]);
+      }
+    },
+  );
+
+  it("still names a result read earlier when a restart rebuilds the queued turn", async () => {
+    const batch = ["run-a", "run-b"];
+    const [first, last] = batch.map((runId) =>
+      makeSettledChild({
+        runId,
+        task: `Task of ${runId}`,
+        delivery: { status: "delivered", deliveredAt: 4_000 },
+        requesterSettleWake: runId === "run-b" ? wakeState(batch) : undefined,
+      }),
+    ) as [Child, Child];
+    setChildren([first, last]);
+    registryRuntimeMock.listSubagentRunsForRequester.mockImplementation(
+      (_key, _options, runIds = batch) =>
+        [first, last].filter((entry) => runIds.includes(entry.runId)),
+    );
+    deliverSpy.mockImplementationOnce(async (params) => {
+      await prepareDispatch(params);
+      return { delivered: false, path: "direct", reason: "gateway_restarting" };
+    });
+    expect(await wake({ settledEntry: last })).toBe(false);
+
+    last.requesterSettleWake!.privateInput = undefined;
+    expect(await wake({ settledEntry: last })).toBe(true);
+    expect(String(deliverSpy.mock.calls[1]![0].triggerMessage)).toContain(
+      "- run-a: Task of run-a\n- run-b: Task of run-b\n",
+    );
   });
 
   it.each([

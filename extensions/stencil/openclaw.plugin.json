@@ -5,6 +5,9 @@
   ],
   "name": "omp pass",
   "description": "omp pass models through Stencil Cloud",
+  "homepage": "https://pass.omp.sh/",
+  "privacyPolicyUrl": "https://stencil.so/legal/privacy",
+  "termsOfServiceUrl": "https://stencil.so/legal/terms",
   "activation": {
     "onStartup": false
   },
@@ -15,6 +18,7 @@
   "providerNames": {
     "stencil": "omp pass"
   },
+  "providerUsageProfileTypes": { "stencil": ["api_key", "oauth"] },
   "contracts": {
     "usageProviders": [
       "stencil"

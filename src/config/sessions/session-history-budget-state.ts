@@ -1,3 +1,4 @@
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
 import {
   onSqliteWalCheckpoint,
@@ -66,6 +67,7 @@ export type SessionHistoryCheckpointGate = {
   databasePath: string;
   afterNs: bigint;
   completedAtNs: bigint;
+  pagesBlockedBy?: SqliteWalCheckpointSnapshot;
 };
 
 type BudgetKickState = {
@@ -116,7 +118,7 @@ export function deferPhysicalBudgetForCheckpoint(
   state.protected = undefined;
   state.checkpointGate ??= {
     databasePath: sqliteReaderDatabasePathKey(databasePath),
-    afterNs: checkpoint?.observedAtNs ?? process.hrtime.bigint(),
+    afterNs: checkpoint?.observedAtNs ?? readProcessClockNs(),
     completedAtNs: 0n,
   };
   state.checkpointBlocked = { checkpoint, warned: state.checkpointBlocked?.warned };

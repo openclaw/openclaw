@@ -365,6 +365,15 @@ export async function handleAgentExecutionError(params: {
     );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  if (
+    params.shouldSurfaceToControlUi &&
+    failoverFacts.code === "runner-offline" &&
+    run.inputProvenance?.kind !== "internal_system"
+  ) {
+    const recorder =
+      turn.followupRun.userTurnTranscriptRecorder ?? turn.opts?.userTurnTranscriptRecorder;
+    await recorder?.persistFallback().catch(() => undefined);
+  }
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,

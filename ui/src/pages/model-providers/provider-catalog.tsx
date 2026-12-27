@@ -20,9 +20,11 @@ function waysIn(provider: LoginProvider, connected: boolean): string {
   for (const choice of provider.choices) {
     ways.add(
       t(
-        choice.kind === "secret"
-          ? "modelProviders.catalog.token"
-          : "modelProviders.catalog.browserSignIn",
+        choice.kind !== "secret"
+          ? "modelProviders.catalog.browserSignIn"
+          : choice.requiresSetup
+            ? "modelProviders.status.apiKey"
+            : "modelProviders.catalog.token",
       ),
     );
   }
@@ -41,7 +43,7 @@ export function ProviderCatalog(props: {
   disabled: boolean;
   providerQuery?: string;
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (providerId: string) => void;
+  onConnect: (providerId: string, trigger: HTMLButtonElement) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
 }) {
@@ -158,7 +160,7 @@ export function ProviderCatalog(props: {
                             action: t("modelProviders.catalog.connect"),
                             name: provider().label,
                           })}
-                          onClick={() => props.onConnect(provider().id)}
+                          onClick={(event) => props.onConnect(provider().id, event.currentTarget)}
                         >
                           {t("modelProviders.catalog.connect")}
                         </button>

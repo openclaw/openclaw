@@ -8,6 +8,7 @@ import {
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
+import type { FailoverError } from "../../failover/error.js";
 import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
@@ -20,6 +21,7 @@ import { withSessionManagerAppend } from "../../sessions/session-manager-append-
 import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
+import { getProviderPromptState } from "../provider-prompt-state.js";
 import {
   persistToolResultProjections,
   persistSessionSystemPrompt,
@@ -34,6 +36,7 @@ import {
 import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
+  saveWithdrawnMail,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
@@ -53,6 +56,7 @@ type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPrefli
 export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
   requestBoundaryCompacted?: true;
   engineCompactionRequested?: true;
+  boundarySummaryFailure?: FailoverError;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -160,9 +164,8 @@ export async function runEmbeddedAttemptPromptPhase(
       projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
-      applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
-        return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
-      },
+      applyPromptBuildToolsAllow: (toolsAllow) =>
+        promptToolPolicy.apply(toolsAllow).callableToolNames,
       registerSystemPromptTransform: prepared.systemPrompt.registerSystemPromptTransform,
       prepareSystemPrompt: async (currentSystemPrompt) => {
         const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
@@ -226,6 +229,7 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt,
       prompt: promptContext.promptSubmission.prompt,
       skipPromptSubmission,
+      signal: runAbortController.signal,
     });
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();
@@ -577,6 +581,17 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                ...(attempt.summaryFallback
+                  ? {
+                      onFallbackRequested: (failure: FailoverError) => {
+                        requestBoundaryCompacted = true;
+                        promptState.boundarySummaryFailure = failure;
+                      },
+                      ...(attempt.summaryFallback.handOff
+                        ? { summaryHandOff: attempt.summaryFallback.handOff }
+                        : {}),
+                    }
+                  : {}),
               }),
             }
           : {}),
@@ -663,7 +678,7 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
-      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
+      withdrawnMail: preparedStreamRuntime.stream.withdrawnMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
@@ -690,14 +705,21 @@ export async function runEmbeddedAttemptPromptPhase(
   }
 
   if (requestBoundaryCompacted) {
-    await withTranscriptWrite(() =>
-      removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
-    );
+    await withTranscriptWrite(async () => {
+      await removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager });
+      if (!runAbortController.signal.aborted) {
+        await saveWithdrawnMail(activeSession, preparedStreamRuntime.stream.withdrawnMail);
+      }
+    });
     promptState.requestBoundaryCompacted = true;
     if (engineCompactionRequested) {
       promptState.engineCompactionRequested = true;
     }
     setFailure(new RequestBoundaryCompactedSignal(), "precheck");
+  }
+  const { policyDenial } = getProviderPromptState(attempt.runId);
+  if (policyDenial) {
+    setFailure(policyDenial, "prompt");
   }
 
   return { promptStartedAt, transcriptLeafId };

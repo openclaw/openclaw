@@ -22,14 +22,3 @@ export function readSessionResetRecallCutoffMetadata(value: unknown): SessionRes
     ? { state, cutoffLine }
     : { state: "invalid" };
 }
-
-export function readSessionArchiveReasonFromHitPath(
-  hitPath: string,
-): "reset" | "deleted" | undefined {
-  const match =
-    /\.jsonl\.(reset|deleted)\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{3})?Z(?:\.zst)?$/.exec(
-      hitPath,
-    );
-  const reason = match?.[1];
-  return reason === "reset" || reason === "deleted" ? reason : undefined;
-}

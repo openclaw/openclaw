@@ -9,6 +9,7 @@ import {
   type ReplyPayload,
 } from "../reply-payload.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
+import { hasExecApprovalPayload } from "./dispatch-from-config.payloads.js";
 import {
   ReplyDispatchDeliveryError,
   resolveRoutedReplyDeliveryOutcome,
@@ -74,12 +75,14 @@ export function createReplyTurnLedger(
   let observedPartial = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
   let queuedTerminalDeliveries = 0;
+  let finalFailed = false;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
     outcome: ReplyDispatchDeliveryOutcome,
     pending: boolean,
+    needsFailureNotice: boolean,
     partial = false,
   ) => {
     pendingDelivery ||= pending;
@@ -93,6 +96,12 @@ export function createReplyTurnLedger(
     if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
+    const metadata = getReplyPayloadMetadata(payload);
+    finalFailed ||=
+      needsFailureNotice &&
+      !payload.isError &&
+      !metadata?.commandReply &&
+      !hasExecApprovalPayload(payload);
     const delivery =
       outcome === "delivered" && !pending
         ? "delivered"
@@ -103,7 +112,6 @@ export function createReplyTurnLedger(
       if (terminalDelivery !== "delivered") {
         terminalDelivery = delivery;
       }
-      const metadata = getReplyPayloadMetadata(payload);
       if (
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
@@ -132,7 +140,7 @@ export function createReplyTurnLedger(
       return { queued: false };
     }
     if (!capture || !capture.isTracked()) {
-      recordDelivery(kind, payload, "failed-deliver", false);
+      recordDelivery(kind, payload, "failed-deliver", false, false);
       return { queued: true };
     }
     const terminal =
@@ -148,6 +156,7 @@ export function createReplyTurnLedger(
         capture.getDeliveredPayload() ?? capture.getAttemptedPayload() ?? payload,
         settled,
         capture.hasPendingDelivery(),
+        capture.needsFailureNotice(),
       );
       return settled;
     });
@@ -169,6 +178,10 @@ export function createReplyTurnLedger(
         payload,
         outcome,
         result.queueCustody === "held" || result.ambiguous === true || outcome === "recovery-owned",
+        kind === "final" &&
+          outcome === "failed-deliver" &&
+          !result.ok &&
+          (result.delivered || result.queueCustody !== "held"),
         result.delivered && !result.ambiguous && !result.ok,
       );
     },
@@ -204,6 +217,8 @@ export function createReplyTurnLedger(
     mayHaveDelivered,
     hasObservedDelivery: () => observedPartial || outcomes.has("delivered"),
     hasObservedPartialDelivery: () => observedPartial,
+    hasFailedFinal: () => finalFailed,
+    hasQueuedTerminal: () => queuedTerminalDeliveries > 0,
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: (): ReplyDeliveryState =>

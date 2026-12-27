@@ -37,6 +37,7 @@ import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js"
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
@@ -44,6 +45,7 @@ import {
   loadSetupInferencePluginGeneration,
   revalidateStableSetupInferenceOwner,
   runSetupInferenceTurn,
+  verifySetupInference,
   verifySetupInferenceConfig,
 } from "./setup-inference-turn.js";
 import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
@@ -117,6 +119,24 @@ function revalidateOwner(
     stagedOwnerPluginArtifacts: binding,
   });
 }
+
+it.each([
+  ["work", undefined, "openclaw --profile work onboard"],
+  ["default", undefined, "openclaw --profile default onboard"],
+  ["work", "demo", "openclaw --container demo onboard"],
+])("scopes setup errors (profile=%s, hint=%s)", async (profile, container, command) => {
+  const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  const hint = `Run \`${command}\` first.`;
+  await withOpenClawTestState({ label: "setup-onboard" }, () =>
+    withEnvAsync(env, async () => {
+      const missing = await verifySetupInference({ runtime });
+      const empty = await verifySetupInferenceConfig({ runtime, config: {} });
+      expect.soft(missing).toMatchObject({ error: `No OpenClaw config exists. ${hint}` });
+      expect(empty).toMatchObject({ error: `No agent model is configured. ${hint}` });
+    }),
+  );
+});
 
 describe("setup inference plugin ownership", () => {
   it.each([

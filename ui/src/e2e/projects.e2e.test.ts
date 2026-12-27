@@ -62,6 +62,41 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("keeps a shared project identifiable and its actions on screen on a phone", () =>
+    suite.withPage({ viewport: { width: 390, height: 844 }, hasTouch: true }, async ({ page }) => {
+      const definitions = Object.fromEntries(
+        ["design", "engineering", "operations", "product", "support", "marketing"].map((name) => [
+          name,
+          config.gateway.roles.definitions.contractor,
+        ]),
+      );
+      const shared = { gateway: { roles: { default: "design", definitions } } };
+      await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "projects.list"],
+        methodResponses: {
+          "projects.list": { projects },
+          "config.get": {
+            raw: JSON.stringify(shared),
+            config: shared,
+            hash: "shared",
+            valid: true,
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "projects");
+      const site = page.getByRole("listitem").filter({ hasText: "openclaw/site" });
+      await site.getByText(/engineering/).waitFor();
+      const name = site.getByText("site", { exact: true });
+      expect(await name.evaluate((node) => node.clientWidth >= node.scrollWidth)).toBe(true);
+      const actions = site.getByRole("button", { name: "Project actions: site" });
+      expect(
+        await actions.evaluate((node) => node.getBoundingClientRect().right <= innerWidth),
+      ).toBe(true);
+      await actions.tap();
+      await page.getByRole("menuitem", { name: "Rename" }).tap();
+      expect(await page.locator(".input-dialog").getByRole("textbox").inputValue()).toBe("site");
+    }));
+
   it("lists projects, shares one with a role, and explains locked roles", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

@@ -450,6 +450,7 @@ export type StagedCandidate = {
 };
 export type StageFailure = { error: string };
 export type SaveSetupCredentialParams = {
+  agentId?: string;
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;

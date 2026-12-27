@@ -49,8 +49,11 @@ export const EXEC_MANUAL_COLLECTION_FOLLOW_UP =
   "Automatic completion wake is unavailable after ending this turn. If the task needs this result, use poll with a timeout to collect it before ending the turn, unless another continuation is already arranged.";
 export const MAX_EXEC_YIELD_MS = 120_000;
 
-export function renderProcessFollowUp(toolName = "process"): string {
-  return `Use ${toolName} (${PROCESS_TOOL_ACTIONS.join("/")}) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use ${toolName} kill when it is no longer needed. This is not a saved, restartable automation.`;
+export function renderProcessFollowUp(toolName = "process", endsWithTask = false): string {
+  const lifetime = endsWithTask
+    ? "A plain reply ends your task and stops this command"
+    : "Ending the turn does not stop it";
+  return `Use ${toolName} (${PROCESS_TOOL_ACTIONS.join("/")}) to control it. New output while it runs does not start another turn. ${lifetime}; use ${toolName} kill when it is no longer needed. This is not a saved, restartable automation.`;
 }
 
 export const EXEC_WAIT_RECIPE =
@@ -62,8 +65,10 @@ type ExitWakeFacts = {
   notifySessionTarget?: object;
   sessionKey?: string;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   requiredSubagentHandoff?: true;
+  startedByTaskRunId?: string;
   processActivity?: { deadlineAtMs?: number };
 };
 
@@ -84,8 +89,11 @@ export function describeExitWake(session: ExitWakeFacts): string | undefined {
   if (!hasExitWake(session)) {
     return undefined;
   }
-  return session.exitWakeAfterYield
-    ? "This run resumes with its result when it exits, silent success included, if you call sessions_yield. If only waiting remains, call sessions_yield"
+  if (session.exitWakeAfterYield) {
+    return "This run resumes with its result when it exits, silent success included, if you call sessions_yield. If only waiting remains, call sessions_yield";
+  }
+  return session.parentAwaitsReply?.()
+    ? "Its exit wakes this conversation with the result, silent success included. Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield"
     : "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn";
 }
 
@@ -101,7 +109,7 @@ export function buildBackgroundExecFollowUp(
       `${exitWake} now; do not poll it or start another command for the same result. ${EXEC_WAIT_RECIPE}`,
     otherRunning.length > 0 &&
       `Also running in this conversation: ${otherRunning.join("; ")}. Keep one command per awaited result.`,
-    renderProcessFollowUp(),
+    renderProcessFollowUp(undefined, session.startedByTaskRunId !== undefined),
     !exitWake && EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   ]
     .filter(Boolean)

@@ -154,7 +154,7 @@ export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute 
 type ActivePromptModel = {
   provider: string;
   modelId: string;
-  model: { id?: string; api: string; baseUrl?: string };
+  model: { id?: string; wireModelId?: string; api: string; baseUrl?: string };
 };
 
 export function matchesSystemPromptModel(
@@ -164,22 +164,32 @@ export function matchesSystemPromptModel(
   return (
     route.provider === active.provider &&
     route.model === active.modelId &&
-    route.wireModel === (active.model.id ?? active.modelId) &&
+    route.wireModel === (active.model.wireModelId ?? active.model.id ?? active.modelId) &&
     route.api === active.model.api &&
     route.baseUrl === (active.model.baseUrl ?? null)
   );
 }
 
-function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+function sameSystemPromptRoute(
+  previous: unknown,
+  current: string,
+  ignoreAudience = false,
+): boolean {
   if (previous === current) {
     return true;
   }
   const before = parseSystemPromptRouteKey(previous);
   const after = before && parseSystemPromptRouteKey(current);
+  const read = (route: SystemPromptRoute, part: SystemPromptRoutePart) =>
+    ignoreAudience && part === "surface"
+      ? String(route.surface).replace(/:shared$/u, "")
+      : route[part];
   return Boolean(
     before &&
     after &&
-    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+    SYSTEM_PROMPT_ROUTE_PARTS.every(
+      (part) => part === null || read(before, part) === read(after, part),
+    ),
   );
 }
 
@@ -375,7 +385,7 @@ export function readSessionToolSnapshot(params: ToolScope) {
       modelChanged,
     };
   }
-  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey);
+  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey, true);
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;

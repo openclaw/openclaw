@@ -54,6 +54,16 @@ describe("renderSystemdUnavailableHints", () => {
     ]);
   });
 
+  it.each([
+    [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+    [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+    [{ OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+  ])("keeps the selected CLI context in the foreground command for %j", (env, selector) => {
+    expect(renderSystemdUnavailableHints({ kind: "generic_unavailable", env }).at(-1)).toBe(
+      `If you're in a container, run the gateway in the foreground instead of as a service: \`openclaw ${selector} gateway run\`.`,
+    );
+  });
+
   it("skips headless recovery hints when container context is known", () => {
     const env = { OPENCLAW_CONTAINER_HINT: "sandbox" };
     expect(

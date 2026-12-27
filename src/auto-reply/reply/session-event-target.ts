@@ -964,6 +964,30 @@ function commandOwnerRequesterKey(target: SessionEventTarget): string | undefine
     : undefined;
 }
 
+/** The original target with the conversation and permission of a new check. All its limits stay. */
+export function renewSessionEventTargetForHost(
+  original: SessionEventTarget,
+  admitted: SessionEventTarget,
+): SessionEventTarget {
+  const renewed: SessionEventTarget = {
+    ...original,
+    sessionId: admitted.sessionId,
+    lifecycleRevision: admitted.lifecycleRevision,
+    generation: admitted.generation,
+    assertCurrent: admitted.assertCurrent,
+    settings: narrowSessionEventSettings(original.settings, admitted.settings),
+    toolsAllow: intersectSessionEventToolsAllow(original.toolsAllow, admitted.toolsAllow),
+    deliver: admitted.deliver === false ? false : original.deliver,
+  };
+  targetScopes.set(renewed, {
+    ...targetScopes.get(original),
+    operatorAuthority: targetScopes.get(admitted)?.operatorAuthority,
+    queuedRequester: undefined,
+  });
+  bindGatewayContextResolver(renewed, getGatewayContextResolver(admitted));
+  return renewed;
+}
+
 export function combineSessionEventTargetsForHost(
   targets: readonly SessionEventTarget[],
 ): SessionEventTarget {

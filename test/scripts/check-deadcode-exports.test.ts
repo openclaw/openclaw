@@ -15,6 +15,7 @@ import {
 import { readUpdateCompatibilityInventory } from "../../scripts/lib/update-compat-chunks.mts";
 import { vitestWorkerBuildEntries } from "../../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../../scripts/lib/vitest-worker-declarations.mts";
+import * as directoryWalk from "../../src/infra/directory-walk.ts";
 import {
   runtimeProcessDeployManifest,
   runtimeProcessScriptEntrypoints,
@@ -361,24 +362,26 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
 
   it("models named Solid lazy consumers in every UI loader without retaining a deleted loader", () => {
     const sources: Record<string, string> = {
-      "settings-sidebar-lazy.tsx": `const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
+      "settings-sidebar-lazy.tsx": `import { lazy } from "solid-js";
+const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsSidebar",
 });`,
-      "chat-message-bubble-view.tsx": `const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
+      "chat-message-bubble-view.tsx": `import { lazy } from "solid-js";
+const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
-      "chat-message-bubble-view.test.tsx": `lazy(() => import("./test-only.tsx"), { export: "TestOnly" });`,
+      "chat-message-bubble-view.test.tsx": `import { lazy } from "solid-js";
+lazy(() => import("./test-only.tsx"), { export: "TestOnly" });`,
     };
     const dirs: Record<string, string> = {
       "settings-sidebar-lazy.tsx": path.resolve("ui/src/components"),
       "chat-message-bubble-view.tsx": path.resolve("ui/src/pages/chat/components"),
       "chat-message-bubble-view.test.tsx": path.resolve("ui/src/pages/chat/components"),
     };
-    vi.spyOn(fs, "readdirSync").mockReturnValue(
+    vi.spyOn(directoryWalk, "listDirectoryTreeStrictSync").mockReturnValue(
       Object.keys(sources).map((name) => ({
-        name,
-        parentPath: dirs[name],
-        isFile: () => true,
+        relativePath: path.relative(path.resolve("ui/src"), path.join(dirs[name]!, name)),
+        dirent: { name, isFile: () => true },
       })) as never,
     );
     const read = vi
@@ -398,6 +401,135 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
     expect(compile("// config", "config/knip-vite-consumers.mjs")).not.toContain(
       "ShellSettingsSidebar",
     );
+  });
+
+  it("models shared Solid preload consumers without retaining removed or shadowed reads", () => {
+    const sharedSource = `import { lazy } from "solid-js";
+export const Renderer = lazy(async () => {
+  const [ready, renderer, unused] = await Promise.all([
+    prepare(), import("./views.tsx"), import("./unused.tsx"),
+  ]);
+  return renderer;
+}, { export: "View" });
+const Pane = lazy(Renderer.preload, { export: "Pane" });
+async function prepareMenu() {
+  const renderer = await Renderer.preload();
+  renderer.createWork();
+}
+function shadowed(Renderer) {
+  return lazy(Renderer.preload, { export: "Shadowed" });
+}
+void prepareMenu();`;
+    const sources: Record<string, string> = {
+      "shared.tsx": sharedSource,
+      "consumer.ts": `import { Renderer as Shared } from "./shared.tsx";
+Shared.preload().then(({ Identity, Unused }) => Identity.preload());
+Shared.preload().then(({ Replaced }) => { Replaced = replacement; Replaced(); });
+async function mutations() {
+  const renderer = await Shared.preload();
+  renderer.WriteOnly = replacement;
+  renderer.Compound += 1;
+  ({ value: renderer.PatternWrite } = replacement);
+  [renderer.ArrayWrite] = values;
+  ({ nested: { value: renderer.DeepWrite } } = replacement);
+  ({ [renderer.ReadKey]: target } = replacement);
+  renderer[renderer.IndexRead] = replacement;
+  [renderer.DefaultWrite = renderer.DefaultRead] = values;
+  delete renderer.Deleted;
+  type Value = typeof renderer.TypeOnly;
+}
+void mutations();
+function unrelated(lazy) {
+  return lazy(Shared.preload, { export: "FakeLazy" });
+}
+type Loader = typeof Shared;
+// Shared.preload().then(({ CommentOnly }) => CommentOnly());`,
+    };
+    vi.spyOn(directoryWalk, "listDirectoryTreeStrictSync").mockReturnValue(
+      Object.keys(sources).map((name) => ({
+        relativePath: path.join("components", name),
+        dirent: { name, isFile: () => true },
+      })) as never,
+    );
+    const read = vi
+      .spyOn(fs, "readFileSync")
+      .mockImplementation(((file: string) => sources[path.basename(file)] ?? "") as never);
+    const compile = () => knipConfig.compilers.mjs("", "config/knip-vite-consumers.mjs");
+    const compiled = compile();
+    for (const name of [
+      "View",
+      "Pane",
+      "createWork",
+      "Identity",
+      "Compound",
+      "ReadKey",
+      "IndexRead",
+      "DefaultRead",
+    ]) {
+      expect(compiled).toContain(`import { ${name} as __solidLazy`);
+    }
+    expect(compiled).toContain('from "../ui/src/components/views.tsx";');
+    for (const name of [
+      "Unused",
+      "Shadowed",
+      "CommentOnly",
+      "unused.tsx",
+      "WriteOnly",
+      "PatternWrite",
+      "ArrayWrite",
+      "DeepWrite",
+      "DefaultWrite",
+      "Deleted",
+      "TypeOnly",
+      "Replaced",
+      "FakeLazy",
+    ]) {
+      expect(compiled).not.toContain(name);
+    }
+    const aliasedSource =
+      sharedSource
+        .replaceAll("Renderer", "Current")
+        .replace("export const Current", "const Current") + "\nexport { Current as Renderer };";
+    for (const shadow of [
+      "",
+      'const Renderer = lazy(() => import("./old.tsx"), { export: "LocalOnly" });',
+    ]) {
+      read.mockImplementation(((file: string) =>
+        path.basename(file) === "shared.tsx"
+          ? aliasedSource + "\n" + shadow
+          : (sources[path.basename(file)] ?? "")) as never);
+      expect(compile()).toMatch(
+        /import \{ Identity as [^\n]+from "\.\.\/ui\/src\/components\/views\.tsx";/u,
+      );
+    }
+    for (const options of [
+      '{ export: "Stale", ...options }',
+      '{ export: "Stale", [key]: value }',
+      '{ export: "Stale", export: "View" }',
+    ]) {
+      read.mockImplementation(((file: string) =>
+        path.basename(file) === "shared.tsx"
+          ? sharedSource.replace('{ export: "View" }', options)
+          : (sources[path.basename(file)] ?? "")) as never);
+      expect(compile()).not.toContain("Stale as");
+    }
+    for (const source of [
+      sharedSource.replace("async () =>", "async (Promise) =>"),
+      sharedSource.replace("prepare(), import", "...prepare(), import"),
+      sharedSource.replace("return renderer;", "if (ready) return unused; return renderer;"),
+    ]) {
+      read.mockImplementation(((file: string) =>
+        path.basename(file) === "shared.tsx"
+          ? source
+          : (sources[path.basename(file)] ?? "")) as never);
+      expect(compile()).not.toContain('from "../ui/src/components/views.tsx";');
+    }
+    read.mockImplementation(((file: string) =>
+      (sources[path.basename(file)] ?? "").replace("Identity.preload()", "undefined")) as never);
+    expect(compile()).not.toContain("Identity as");
+    read.mockImplementation(((file: string) =>
+      (sources[path.basename(file)] ?? "").replace("return renderer;", "return unused;")) as never);
+    expect(compile()).not.toContain('from "../ui/src/components/views.tsx";');
   });
 
   it("models only Vite runner members consumed by the build", () => {

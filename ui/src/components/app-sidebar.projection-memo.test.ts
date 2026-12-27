@@ -215,8 +215,8 @@ it("reuses live roster IDs while admitting restored cards separately", async () 
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const roster = owner.sessionData.rosterSnapshot!;
   const readId = vi.fn((id: string) => id);
   const cards = roster.cards.map((card) => ({
@@ -247,8 +247,8 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const live = owner.rosterSessionSource!;
   const reversed = live.agentIds.toReversed();
   const cards = reversed.map((id) => ({ id, name: id, mainKey: `agent:${id}:main` }));
@@ -418,8 +418,8 @@ it("shares one navigation read across roster Homes per publication", async () =>
   ]);
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   owner.shouldPublishSessionData();
   const homes = vi.spyOn(owner, "projectHomeSession");
   const navigation = vi.spyOn(owner, "getSessionNavigationState");
@@ -1787,9 +1787,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
     const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
+    expect(sections).not.toHaveBeenCalled();
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
@@ -1799,14 +1801,14 @@ describe("sidebar projection memo", () => {
     narrate("Second activity");
     await settleLitElement(sidebar);
     projectRows.mockClear();
-    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
+    sections.mockClear();
     await advanceSidebarTime(sidebar, 1_499);
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(sections).not.toHaveBeenCalled();
     await advanceSidebarTime(sidebar, 1);
     expect(row(target.key)?.textContent).toContain("Second activity");
     expect(row(target.key)?.textContent).not.toContain("First activity");
-    expect(sections).toHaveBeenCalledTimes(1);
+    expect(sections).not.toHaveBeenCalled();
     expect(projectRows).not.toHaveBeenCalled();
   });
 });

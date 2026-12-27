@@ -134,11 +134,10 @@ This handler runs after ordinary hooks and tool restrictions settle, not in the
 ordinary phase. Embedded, CLI, Copilot, and Codex runtimes support it. A runtime
 that cannot prove the authority skips the handler.
 
-Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment: the
-Decision tool prefilter can narrow the tools before the hook runs. Before reading
-plugin-private data for a tool, check
-`ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)` and return early if
-the route is absent.
+Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment.
+Decision assistance can withhold tools from this hook while keeping them available
+to the assistant. Before reading plugin-private data, return early if
+`ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)` is absent.
 
 `toolAuthority` is valid only during this dispatch:
 
@@ -414,7 +413,8 @@ Background calls such as `llm.complete` from handlers skip screening.
 Avoid starting agent runs inside handlers. They invoke the hook again.
 
 Throwing or timing out (default 10 seconds) blocks the request.
-For background requests, OpenClaw stops without trying another model.
+For chat and background requests, OpenClaw stops without trying a
+[fallback model](/concepts/model-failover).
 For CLI requests, it stops dispatch or refuses steered input.
 To allow requests during outages, catch errors and return nothing.
 
@@ -443,9 +443,10 @@ The hook also needs conversation access and prompt modification, like
 `llm_output` observations stay suppressed.
 
 <Warning>
-This hook changes only the outgoing request. A value redacted in `payload` stays in the
-transcript and reaches every later request that is not gated. To keep it out of history,
-redact it on write with `tool_result_persist` or `before_message_write`.
+Blocking or masking a request doesn't remove the original text from chat history.
+If your scanner blocks follow-ups, start a new session.
+Unscreened requests can still include that text. To redact it on write,
+use `tool_result_persist` or `before_message_write`.
 </Warning>
 
 ### Session extensions and next-turn injections

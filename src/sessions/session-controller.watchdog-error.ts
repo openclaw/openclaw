@@ -19,6 +19,7 @@ export class SessionWatchdogError extends Error {
       awaiting?: readonly DiagnosticToolAwaiting[];
     }[],
     assessment?: ReplyBackendTurnAssessment & { durationMs: number },
+    readonly stalled = false,
   ) {
     super(message);
     if (assessment) {
@@ -48,8 +49,19 @@ export function describeWatchdogStop(
     rateLimitMessage === undefined ? "no_activity" : "rate_limited",
     pendingTools,
     assessment,
+    rateLimitMessage === undefined && assessment?.state !== "closed" && !executionDeadline,
   );
 }
+
+export const SESSION_STALL_ERROR = "the agent made no progress, so OpenClaw stopped it";
+
+export const STALLED_TURN_SUMMARY = "This turn was interrupted because it stopped making progress.";
+export const STALLED_TURN_NOTICE_TEXT = `⚠️ ${STALLED_TURN_SUMMARY} Please try again.`;
+
+export const readSessionStallFields = (reason: unknown) =>
+  reason instanceof SessionWatchdogError && reason.stalled
+    ? { error: SESSION_STALL_ERROR, errorNotice: STALLED_TURN_NOTICE_TEXT }
+    : {};
 
 export function readSessionWatchdogFailure(error: unknown) {
   for (const candidate of collectNestedErrorCandidates(error)) {
@@ -60,7 +72,7 @@ export function readSessionWatchdogFailure(error: unknown) {
   return undefined;
 }
 
-export function readSessionWatchdogExecStopMessage(error: unknown): string | undefined {
+export function readSessionWatchdogStopMessage(error: unknown): string | undefined {
   for (const candidate of collectNestedErrorCandidates(error)) {
     if (
       candidate instanceof SessionWatchdogError &&
@@ -68,6 +80,9 @@ export function readSessionWatchdogExecStopMessage(error: unknown): string | und
       candidate.pendingTools.some((tool) => tool.awaiting?.some((wait) => wait.kind === "exec"))
     ) {
       return candidate.message;
+    }
+    if (candidate instanceof SessionWatchdogError && candidate.stalled) {
+      return SESSION_STALL_ERROR;
     }
   }
   return undefined;

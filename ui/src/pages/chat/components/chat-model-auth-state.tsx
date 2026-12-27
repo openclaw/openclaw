@@ -1,7 +1,8 @@
 import { For, Show } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { FAVORITES_GROUP, type ChatModelPickerOption } from "./chat-model-picker-options.ts";
+import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
+import { FAVORITES_GROUP } from "./chat-model-picker-options.tsx";
 
 function modelAuthState(options: ChatModelPickerOption[]) {
   if (

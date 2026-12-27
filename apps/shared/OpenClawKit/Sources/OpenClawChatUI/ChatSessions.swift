@@ -150,12 +150,16 @@ public struct OpenClawChatFastModeProfile: Sendable, Equatable {
         self.supportsFastMode || self.override != nil
     }
 
+    private static func supportsFastMode(_ model: OpenClawChatModelChoice) -> Bool {
+        model.supportsFastMode ?? ["anthropic", "openai", "xai"].contains(model.provider.lowercased())
+    }
+
     public static func resolve(
         session: OpenClawChatSessionEntry?,
         model: OpenClawChatModelChoice?) -> Self
     {
         Self(
-            supportsFastMode: model?.supportsFastMode == true,
+            supportsFastMode: model.map(self.supportsFastMode) ?? false,
             override: session?.fastMode,
             effective: session?.effectiveFastMode ?? session?.fastMode ?? model?.effectiveFastMode)
     }

@@ -366,7 +366,7 @@ export async function prepareEmbeddedAttemptHistory(
       const start = historyLengthBeforeUser(
         heartbeatFiltered,
         activeContextEngine &&
-          (attempt.resumeAfterEngineCompaction ||
+          (attempt.preserveActiveTurn ||
             (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route, replaySource)))
           ? admission?.idempotencyKey
           : undefined,

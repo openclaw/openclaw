@@ -203,7 +203,7 @@ it("drops sandbox-mapped media when staging fails instead of retrying the worksp
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
   expectOutboundAttachmentCall(0, path.join("/tmp/sandboxes/session-1", "out", "photo.png"));
-  expect(result.text).toBe("⚠️ photo.png: Delivery failed. Try sending this file again.");
+  expect(result.text).toBe("⚠️ photo.png: Delivery failed. Try again.");
 });
 
 it.each<

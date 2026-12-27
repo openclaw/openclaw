@@ -283,9 +283,39 @@ Keep fields bounded and free of message content. This does not enable
 returns only the recognized ones, or `undefined` when any supplied field is
 invalid. It does not show that an event is trusted.
 
+To link a plugin request to the current OpenTelemetry span, read the context
+when you send the request. Only share trace IDs with trusted destinations.
+
+```typescript
+import {
+  formatDiagnosticTraceparent,
+  getActiveDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
+
+const headers = new Headers();
+const traceparent = formatDiagnosticTraceparent(getActiveDiagnosticTraceContext());
+if (traceparent) {
+  headers.set("traceparent", traceparent);
+}
+```
+
+`getActiveDiagnosticTraceContext()` returns a frozen snapshot of the span
+that OpenClaw can match to the current callback. No hook guarantees a span.
+If tracing is off or there is no match, the getter returns `undefined`.
+It preserves the sampling flags, so a trace ID does not guarantee that a
+collector will receive the span. The getter does not start a trace or send
+headers for you.
+
 `onInternalDiagnosticEvent(listener, interest?)` filters events with `include` and
 `exclude`. Optional `includeTrusted` further restricts trusted events; an empty
 list accepts only untrusted events. Listeners receive frozen payloads.
+
+OpenClaw can load a second, read-only instance of your plugin in the same process.
+If `register()` subscribes in every mode, both instances receive each event with
+the same `seq`, and a module-level guard does not stop it, so a listener that
+records usage or cost counts events twice. Subscribe only when
+`api.registrationMode === "full"`, or from a service `start()`. See
+[Registration mode](/plugins/sdk-entrypoints/registration-mode#registration-mode).
 
 ## Darwin process inspection
 

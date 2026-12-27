@@ -61,7 +61,7 @@ import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
-  shouldUseRuntimeOnlyVitestWorkers,
+  canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
@@ -1149,7 +1149,7 @@ export async function runVitest(
             (canonicalSelection &&
               (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
                 relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
-                shouldUseRuntimeOnlyVitestWorkers(
+                canUseRuntimeVitestWorkers(
                   relativeConfig,
                   vitestArgs,
                   invocationEnv,

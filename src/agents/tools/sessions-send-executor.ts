@@ -38,7 +38,10 @@ import { CollectorContinuationError } from "../subagents/collector-input-contrac
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
-import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./in-process-gateway.js";
 import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
@@ -91,11 +94,13 @@ export async function executeSessionsSend(
     mode,
     timeoutSeconds,
     onAdmissionComplete,
+    onSteerPending,
   }: {
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
     onAdmissionComplete: () => void;
+    onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
 ) {
@@ -518,7 +523,11 @@ export async function executeSessionsSend(
       const senderMode =
         opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
       // A child's report to its completion owner keeps its own delivery and carries no ceiling.
+      // Neither does another agent's request to the agent trusted at Gateway startup to act as
+      // the owner. That agent's own sends still limit its workers, even ones on the same agent.
       const senderCeiling =
+        (targetAgentId !== requesterAgentId &&
+          getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
         requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
         mode === "resume"
@@ -562,10 +571,6 @@ export async function executeSessionsSend(
           senderPermissionLabel: senderLabel,
           inputProvenance: forwarded,
           allowWorkerMessage: mode !== "notify" && mode !== "resume" && params.user === undefined,
-          revisionOf:
-            mode === "followup" && typeof params.revisionOf === "string"
-              ? params.revisionOf
-              : undefined,
           access: {
             sandboxed: opts?.sandboxed,
             requesterOwned: !runKey && visibleSession.requesterOwned,
@@ -659,6 +664,7 @@ export async function executeSessionsSend(
             sessionStoreTarget: targetSession,
             preparedTargetSessionId: targetSessionEntry?.sessionId,
             assertSendCurrent: communication.assertCurrent,
+            onSteerPending: (pending) => onSteerPending(pending ? displayKey : undefined),
             displayKey,
           });
         }
@@ -710,6 +716,7 @@ export async function executeSessionsSend(
           ...targetScope,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
+          onSteerPending: (pending) => onSteerPending(pending ? receiptKey : undefined),
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({

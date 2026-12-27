@@ -35,7 +35,10 @@ Exceptions:
 
 - **Codex sessions:** the side question runs in a temporary Codex thread with the main
   thread's tools, sandbox, and approval policy. Tools that change files are therefore
-  available. Send a normal message first; `/btw` needs an existing Codex thread.
+  available. If the agent's [tool policy](/gateway/config-tools/tool-policy) limits tools, for
+  example `tools.profile: "coding"`, the side question is answered without tools. `/btw` can
+  still be refused when tools are limited for one sender or channel conversation. Send a
+  normal message first; `/btw` needs an existing Codex thread.
 - **CLI backends:** some do not support side questions. `/btw` then replies with an error
   that names the backend. Ask in the chat instead.
 

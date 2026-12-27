@@ -160,6 +160,7 @@ export type CreateGatewaySessionParams = {
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   prepareLifecycle?: PrepareGatewaySessionLifecycle;
+  markEffects?: () => void;
   onLifecycleCleanupError?: (error: unknown) => void;
   execNode?: string;
   execCwd?: string;
