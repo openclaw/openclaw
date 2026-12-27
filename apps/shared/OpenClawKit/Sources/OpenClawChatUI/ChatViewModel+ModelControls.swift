@@ -268,6 +268,9 @@ extension OpenClawChatViewModel {
     }
 
     public var selectedModelUnavailableReason: OpenClawChatModelUnavailableReason? {
+        #if os(iOS)
+        if self.isWaitingForComposerModelName { return nil }
+        #endif
         guard self.modelAvailabilityIsSessionScoped,
               let selectedKey = self.selectedModelAvailabilityKey()
         else { return nil }

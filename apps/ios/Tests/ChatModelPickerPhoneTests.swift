@@ -41,12 +41,21 @@ struct ChatModelPickerPhoneTests {
             return true
         }
 
-        func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
+        func loadModelCatalog(
+            sessionKey _: String,
+            agentID _: String?) async throws -> OpenClawChatModelCatalogSnapshot
+        {
             await self.catalog?.read()
-            return [
-                .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
-                .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
-            ]
+            let locked = OpenClawChatModelChoice(
+                modelID: "atlas",
+                name: "Atlas",
+                provider: "fixture",
+                available: false,
+                unavailableReason: "missing-auth",
+                contextWindow: nil)
+            return .init(
+                choices: [locked, .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil)],
+                availabilityIsSessionScoped: true)
         }
 
         func listSessions(
@@ -126,6 +135,7 @@ struct ChatModelPickerPhoneTests {
         #expect(started)
         #expect(model.hasReceivedModelCatalog)
         #expect(model.isWaitingForComposerModelName)
+        #expect(model.composerModelAvailabilityMessage == nil)
         transport.publish.open()
         await model.bootstrapTask?.value
         #expect(!model.isWaitingForComposerModelName)
