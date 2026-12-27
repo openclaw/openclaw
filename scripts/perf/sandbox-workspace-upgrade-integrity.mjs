@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
+export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
+
+export function readSandboxUpgradeBuildInfo(file, run) {
+  const info = JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
+  assert(
+    typeof info?.commit === "string" && /^[a-f0-9]{40}$/u.test(info.commit),
+    `Benchmark package ${file} needs a full source commit. Build from a Git checkout or set GIT_COMMIT to its full 40-character SHA.`,
+  );
+  return info;
+}
+
+export async function waitForSandboxBenchmarkProcess(child, probe, label, timeout = 180_000) {
+  const end = Date.now() + timeout;
+  while (child.exitCode === null && child.signalCode === null) {
+    if (Date.now() >= end) {
+      throw new Error(`Timed out: ${label}`);
+    }
+    try {
+      if (await probe()) {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          break;
+        }
+        return;
+      }
+    } catch {}
+    await delay(100);
+  }
+  throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}`);
+}
+
+export function getSandboxEngineOperation(args) {
+  const optionsWithValues = new Set([
+    "--config",
+    "--connection",
+    "--context",
+    "--host",
+    "--identity",
+    "--log-level",
+    "--root",
+    "--runroot",
+    "--runtime",
+    "--storage-driver",
+    "--storage-opt",
+    "--tlscacert",
+    "--tlscert",
+    "--tlskey",
+    "--url",
+    "-c",
+    "-H",
+    "-l",
+  ]);
+  const operations = new Set([
+    "context",
+    "info",
+    "ps",
+    "inspect",
+    "create",
+    "start",
+    "stop",
+    "rename",
+    "update",
+    "rm",
+    "exec",
+    "export",
+    "cp",
+    "pause",
+    "unpause",
+    "image",
+  ]);
+  let container = false;
+  for (let index = 0; index < args.length; index++) {
+    const value = args[index];
+    if (value.startsWith("-")) {
+      if (optionsWithValues.has(value)) {
+        index++;
+      }
+      continue;
+    }
+    if (!container && value === "container") {
+      container = true;
+      continue;
+    }
+    if (container && (value === "ls" || value === "list")) {
+      return "ps";
+    }
+    if (container && value === "remove") {
+      return "rm";
+    }
+    return operations.has(value) ? value : container ? "container" : "other";
+  }
+  return container ? "container" : "other";
+}
+
+export function assertSandboxUpgradeRegistration(current, expected) {
+  assert(Number.isSafeInteger(expected.createdAtMs), "Missing saved registry creation time");
+  for (const field of [
+    "sessionKey",
+    "createdAtMs",
+    "backendId",
+    "backendTarget",
+    "configHash",
+    "workspaceDir",
+    "workspaceSource",
+  ]) {
+    assert.deepEqual(current[field], expected[field], `Private runtime registry ${field} changed`);
+  }
+  assert(
+    current.runtimeState === undefined || current.runtimeState === "ready",
+    "Private runtime registration is not ready",
+  );
+}
+
+export function getSandboxIdleEligibleNames(rows, now) {
+  return rows
+    .filter(
+      (row) =>
+        (row.backendId === undefined || row.backendId === "docker" || row.backendId === "podman") &&
+        (row.runtimeState === undefined || row.runtimeState === "ready") &&
+        row.idleStoppedAtLastUsedMs !== row.lastUsedAtMs &&
+        now - row.lastUsedAtMs > SANDBOX_IDLE_STOP_MS,
+    )
+    .map((row) => row.containerName)
+    .toSorted();
+}
+
+function chatOverlapMs(command, chat) {
+  return Math.max(
+    0,
+    Math.min(command.finishedAtMs, chat.finishedAtMs) -
+      Math.max(command.startedAtMs, chat.startedAtMs),
+  );
+}
+
+export function withSandboxChatEngineActivity(chat, commands) {
+  const counts = {};
+  let engineMs = 0;
+  for (const command of commands) {
+    const overlapMs = chatOverlapMs(command, chat);
+    if (!overlapMs) {
+      continue;
+    }
+    counts[command.operation] = (counts[command.operation] ?? 0) + 1;
+    engineMs += overlapMs;
+  }
+  return { ...chat, counts, engineMs };
+}
+
+export function getSandboxIdleChatOverlaps(commands, settled, chats) {
+  const names = new Set(settled);
+  const inspections = commands.filter((row) => {
+    const args = row.args.slice(row.args.indexOf("inspect"));
+    return (
+      row.operation === "inspect" &&
+      row.code === 0 &&
+      args.length === 4 &&
+      args[1] === "-f" &&
+      names.has(args[3])
+    );
+  });
+  return chats.map((chat) =>
+    inspections.filter((row) => chatOverlapMs(row, chat) > 0).map((row) => row.args.at(-1)),
+  );
+}
+
+export function assertSandboxUpgradeFilesResponse(response, expectedRoot) {
+  assert.equal(response.root, expectedRoot, "Files served a different workspace root");
+  assert.equal(response.file.content, "shared-notes");
+}
+
+export async function assertSandboxUpgradeProjectFiles(directory, count) {
+  const names = Array.from({ length: count }, (_, index) => `file-${index}`);
+  assert.deepEqual(
+    (await fs.readdir(directory)).toSorted(),
+    names.toSorted(),
+    "Project files changed",
+  );
+  for (let index = 0; index < count; index++) {
+    const name = `file-${index}`;
+    assert.equal(await fs.readFile(path.join(directory, name), "utf8"), `value-${index}`, name);
+  }
+}
