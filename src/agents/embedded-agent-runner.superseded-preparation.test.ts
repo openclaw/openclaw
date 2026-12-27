@@ -72,6 +72,7 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   replaceHandoff?: boolean;
+  attachment?: string;
   userProfileFallback?: boolean;
   modelOnlyPrompt?: string;
   publishDuringInPlaceRetry?:
@@ -145,6 +146,10 @@ async function runWithPublicationDuringPreparation(params: {
         agentDir: state.agentDir(),
       });
     }
+    const toolResult = {
+      content: [{ type: "text", text: "synthetic tool result" }],
+      ...(params.attachment ? { details: { media: { mediaUrls: [params.attachment] } } } : {}),
+    };
     writeTempPlugin({
       dir: state.path("plugins"),
       id: "preparation-proof",
@@ -156,7 +161,7 @@ async function runWithPublicationDuringPreparation(params: {
             ? `api.on("before_agent_finalize", () => { if (!globalThis.openclawPreparationRevisionRuns) { globalThis.openclawPreparationRevisionRuns = 1; return { action: "revise", reason: ${JSON.stringify(revisionInstruction)} }; } });`
             : ""
         }
-        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
+        api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return ${JSON.stringify(toolResult)}; } });
       }};`,
     });
     const config = cacheRunnerConfig({
@@ -544,6 +549,26 @@ it.each([
       userTexts(lastRequest).filter((text) => text.includes("Children finished.")),
     ).toHaveLength(1);
     expect(result?.payloads).toEqual([expect.objectContaining({ text: "Children reported." })]);
+  },
+  120_000,
+);
+
+it.each(["direct-limit", "direct-limit-superseded"] as const)(
+  "keeps a pending tool attachment once during %s",
+  async (scenario) => {
+    const attachment = "https://example.test/result.png";
+    const { result, error, requestAccounts, toolRuns } = await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: scenario,
+      attachment,
+    });
+    expect(error).toBeUndefined();
+    expect(requestAccounts).toEqual(["first", "first", "second"]);
+    expect(toolRuns).toBe(1);
+    expect(result?.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([attachment]);
+    expect(result?.meta.agentMeta?.terminalReceipt?.successfulToolNames).toContain(
+      "preparation_probe",
+    );
   },
   120_000,
 );

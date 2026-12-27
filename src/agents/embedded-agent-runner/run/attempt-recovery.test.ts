@@ -924,6 +924,11 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each([
       { errorMessage: "429 Organization-wide usage limit reached" },
+      { errorMessage: "429 Organization-wide monthly usage limit reached" },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({ detail: "Organization-wide monthly usage limit reached" }),
+      },
       {
         errorMessage: "HTTP 429: Usage limit reached",
         errorBody: JSON.stringify({ detail: "Organization-wide usage limit reached" }),

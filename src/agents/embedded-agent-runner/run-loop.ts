@@ -636,6 +636,9 @@ export async function runPreparedEmbeddedLoop(
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
           nextHandoff = recovery.profileHandoff;
+          if (nextHandoff) {
+            refresh.retainAttempt(attempt);
+          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

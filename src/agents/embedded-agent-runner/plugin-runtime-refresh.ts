@@ -70,6 +70,14 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     refresh.close();
   };
 
+  function retainAttempt(attempt: ReturnType<typeof normalizeEmbeddedRunAttemptResult>) {
+    for (const name of resolveSuccessfulToolNames(attempt)) {
+      successfulToolNames.add(name);
+    }
+    delivered = copyAttemptDeliveryState(attempt);
+    pendingToolMedia.capture(attempt);
+  }
+
   function buildContinuation(
     input: ContinuationInput,
     assertActive: () => void,
@@ -84,11 +92,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      for (const name of resolveSuccessfulToolNames(attempt)) {
-        successfulToolNames.add(name);
-      }
-      delivered = copyAttemptDeliveryState(attempt);
-      pendingToolMedia.capture(attempt);
+      retainAttempt(attempt);
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
@@ -185,6 +189,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
     continueAfterAttempt,
     continueAfterSupersededRuntime,
+    retainAttempt,
     mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
