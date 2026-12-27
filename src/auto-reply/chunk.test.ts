@@ -122,7 +122,7 @@ describe("chunkMarkdownText", () => {
       "next two",
       "last",
     ]);
-    expect(scans.mock.calls.map(([, , , skipTo]) => Boolean(skipTo))).toEqual([false, true, false]);
+    expect(scans.mock.calls.map((call) => Boolean(call[3]))).toEqual([false, true, false]);
   });
 
   it.each([
