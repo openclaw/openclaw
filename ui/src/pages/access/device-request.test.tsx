@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { button, hostFor, linked } from "./people-page.test-support.tsx";
@@ -79,7 +79,10 @@ async function setup(
   });
   const reviewDevice = vi.fn(async (_operationId: string) => {});
   Object.assign(harness.host, { reviewDevice });
-  const { container } = mountSolid(() => <PeoplePage host={harness.host} params={{}} />);
+  const [member, setMember] = createSignal<string>();
+  const { container } = mountSolid(() => (
+    <PeoplePage host={harness.host} params={member() ? { member: member() } : {}} />
+  ));
   const settle = async (ms = 0) => {
     await vi.advanceTimersByTimeAsync(ms);
     flush();
@@ -90,6 +93,7 @@ async function setup(
     reviewDevice,
     settle,
     connect: harness.connect,
+    openMember: setMember,
     fail: (next: boolean) => {
       failing = next;
     },
@@ -329,28 +333,28 @@ it("keeps looking for a member whose first inventory never arrives", async () =>
   visibility.mockRestore();
 });
 
-it.each([true, false])(
-  "keeps a keyboard user on the page when the request goes later (focused: %s)",
-  async (focused) => {
+type View = Awaited<ReturnType<typeof setup>>;
+const gone = async (view: View) => {
+  view.set(null);
+  await view.changed();
+};
+it.each<[string, (view: View) => Promise<void> | void]>([
+  ["answered or expired", gone],
+  ["left for one member", (view) => void view.openMember("acct-river")],
+  ["cut off by a reconnect", (view) => view.connect(false)],
+])("moves keyboard focus only from a row that is %s", async (_reason, leave) => {
+  for (const focused of [true, false]) {
     const view = await setup("owner", waiting("owner"));
     document.body.append(view.container);
     const elsewhere = document.body.appendChild(document.createElement("button"));
     (focused ? button(view.container, "Review request")! : elsewhere).focus();
-    view.set(null);
-    await view.changed();
+    await leave(view);
+    await view.settle();
     expect(view.container.textContent).not.toContain(title);
     expect(document.activeElement).toBe(
       focused ? view.container.querySelector(".ocid-access") : elsewhere,
     );
     elsewhere.remove();
-  },
-);
-
-it("keeps a keyboard user on the page when the connection is replaced", async () => {
-  const view = await setup("owner", waiting("owner"));
-  document.body.append(view.container);
-  button(view.container, "Review request")!.focus();
-  view.connect(false);
-  await view.settle();
-  expect(document.activeElement).toBe(view.container.querySelector(".ocid-access"));
+    view.container.remove();
+  }
 });

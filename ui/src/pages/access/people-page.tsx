@@ -1,5 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
   type IrohEndpointKey,
@@ -110,13 +110,15 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
-  const showPendingDevice = (device: PendingDevice | null) => {
-    // The row goes with its button, so a keyboard user moves to the page first.
+  // The only thing that decides whether the row shows. Whatever takes the row away takes its button
+  // too, so a keyboard user who is in it moves to the page, which every layout shows.
+  const waitingDevice = createMemo(() => {
+    const device = viewer() && !props.params?.member ? pendingDevice() : null;
     if (!device && pendingRow?.contains(document.activeElement)) {
       page?.focus({ preventScroll: true });
     }
-    setPendingDevice(device);
-  };
+    return device;
+  });
 
   // Separate from the inventory, so neither waits for the other. Later answers win.
   const checkPendingDevice = async () => {
@@ -125,7 +127,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       const device = await readPendingDevice(host().bindRequest());
       if (!disposed && lookup > pendingShown) {
         pendingShown = lookup;
-        showPendingDevice(device);
+        setPendingDevice(device);
         if (lookup > pendingFailure) {
           setPendingFailed(false);
         }
@@ -224,7 +226,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   onSettled(() => {
     observer = observePeople(host(), read, () => {
       setState(null);
-      showPendingDevice(null);
+      setPendingDevice(null);
       // Answers from the old connection must not reach the new one.
       pendingShown = pendingLookups;
       setPendingFailed(false);
@@ -586,7 +588,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         )}
       </Show>
-      <Show when={viewer() && !props.params?.member && pendingDevice()}>
+      <Show when={waitingDevice()}>
         {(device) => (
           <DeviceRequest
             device={device()}
