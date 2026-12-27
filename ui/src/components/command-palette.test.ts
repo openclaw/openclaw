@@ -152,7 +152,9 @@ describe("CommandPalette search", () => {
     expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
     expect(palette.textContent).not.toContain("Searching commands");
     findPaletteOption(palette, "Cafe\u0301 model")?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("model-providers");
+    expect(palette.onNavigate).toHaveBeenCalledWith("model-providers", {
+      search: "?provider=fixture",
+    });
 
     await searchPalette(palette, "CAFÉ");
     automations.resolve(automationPage("needle-job", "Café automation"));
