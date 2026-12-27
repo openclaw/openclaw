@@ -18,6 +18,7 @@ import {
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
 import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { readMcpOAuthStoreReadOnly, type McpOAuthStore } from "./mcp-oauth-store.js";
 import {
   scopedMcpServerConfig,
@@ -434,6 +435,54 @@ it("asks for a new sign-in when the provider rejects the scope of a refresh", as
   await signIn(READ_ONLY);
   expect(await accessToken(READ_ONLY)).toBe("fixture-access-1");
 });
+
+it.each(["operator", "requester"] as const)(
+  "tells the %s what to do about a refused scope",
+  async (principal) => {
+    const identity = principal === "operator" ? operator() : requester("first");
+    const action =
+      principal === "operator" ? /`oauth\.scope`/ : /Ask an operator to review this permission/;
+    const refused = async (attempt: () => Promise<unknown>) => {
+      const error = await attempt().then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(error).toBeInstanceOf(McpOAuthScopeLimitError);
+      expect(String(error)).toMatch(action);
+      expect(String(error).includes("`oauth.scope`")).toBe(principal === "operator");
+    };
+    seedGrant("docs.read", {}, identity);
+    await refused(() =>
+      resolveMcpOAuthAccessToken({
+        identity,
+        config: READ_ONLY,
+        authorizationChallenge: true,
+        interactiveAuthorizationRequired: true,
+        rejectedAccessToken: "fixture-saved",
+        scope: "docs.write",
+      }),
+    );
+    const covered = resolveMcpOAuthAccessToken({
+      identity,
+      config: READ_ONLY,
+      authorizationChallenge: true,
+      interactiveAuthorizationRequired: true,
+      rejectedAccessToken: "fixture-saved",
+    });
+    await expect(covered).rejects.toThrow(
+      principal === "operator"
+        ? /would not change this\.$/
+        : /would not change this\. Ask an operator to review which scopes are allowed\.$/,
+    );
+    for (const control of [{ refreshScope: "docs.write" }, { rejectsRefreshScope: true }]) {
+      seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, identity);
+      Object.assign(fixture.control, control);
+      await refused(() => accessToken(READ_ONLY, identity));
+    }
+    fixture.control.codeScope = "docs.write";
+    await refused(() => signIn(READ_ONLY, identity));
+  },
+);
 
 it("keeps a refresh with a wider scope unsaved and requires a new sign-in", async () => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });

@@ -30,9 +30,9 @@ function describeScopes(names: readonly string[]): string {
   return `OAuth scope${names.length === 1 ? "" : "s"} ${shown}${hidden > 0 ? ` and ${hidden} more` : ""}`;
 }
 
-function nextStep(identity: McpOAuthIdentity, operatorStep: string): string {
+function nextStep(identity: McpOAuthIdentity, operatorStep: string, requesterEnd = ""): string {
   return identity.principal === "requester"
-    ? "Ask an operator to review this permission."
+    ? `Ask an operator to review this permission${requesterEnd}.`
     : operatorStep;
 }
 
@@ -101,14 +101,14 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
   const refused = requested.filter((name) => !limit.includes(name));
   if (refused.length > 0) {
     throw new McpOAuthScopeLimitError(
-      `MCP server "${params.identity.serverName}" asked for ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The saved sign-in was not changed. To allow this request, add the scope to \`oauth.scope\` and sign in again.`,
+      `MCP server "${params.identity.serverName}" asked for ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The saved sign-in was not changed. ${nextStep(params.identity, "To allow this request, add the scope to `oauth.scope` and sign in again.")}`,
     );
   }
   const granted = scopeNames(params.granted);
   const needed = requested.length > 0 ? requested : limit.filter((name) => name !== OFFLINE_ACCESS);
   if (needed.every((name) => granted.includes(name))) {
     throw new McpOAuthScopeLimitError(
-      `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this.`,
+      `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this.${params.identity.principal === "requester" ? " Ask an operator to review which scopes are allowed." : ""}`,
     );
   }
 }
@@ -124,7 +124,7 @@ export function confirmMcpOAuthGrantedScope(
   const refused = scopeNames(scope).filter((name) => !limit.includes(name));
   throw new McpOAuthScopeLimitError(
     refused.length > 0
-      ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. Add the scope to \`oauth.scope\`, or limit what the service grants, then sign in again.`
+      ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`
       : `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`,
   );
 }
