@@ -30,6 +30,7 @@ import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
+  currentExecRequestAnswersWaitingRequest,
   execRequestAbortSignal,
   readExecRequestOwners,
   withExecRequestOwners,
@@ -123,6 +124,7 @@ export function prepareExecExitNotification(
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       } else if (sessionsYieldAvailable && session.sessionKey) {
+        session.requesterAwaitsReply = currentExecRequestAnswersWaitingRequest;
         const childSessionKey = session.sessionKey;
         const { getLatestLiveSubagentRunByChildSessionKey } =
           await import("./subagents/registry/subagent-registry-read.js");

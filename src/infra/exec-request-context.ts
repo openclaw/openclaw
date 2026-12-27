@@ -52,6 +52,7 @@ export type ExecRequestIdentity = {
   workerRequester?: StartedWorkRequester;
   controlUiVisible?: boolean;
   turnKind?: "main" | "btw";
+  answersWaitingRequest?: true;
 };
 
 export type ExecRequestOwner = {
@@ -141,6 +142,10 @@ export function createExecRequestOwner(identity: ExecRequestIdentity): ExecReque
     cleanupUncertain: false,
     unansweredUserReply: false,
   };
+}
+
+export function currentExecRequestAnswersWaitingRequest(): boolean {
+  return state.context.getStore()?.identity.answersWaitingRequest === true;
 }
 
 export function captureCurrentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
