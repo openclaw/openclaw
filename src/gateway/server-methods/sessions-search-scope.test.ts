@@ -947,6 +947,61 @@ test("scope reports only authorized cold transcripts without restoring them", as
   });
 });
 
+test("scoped search drops the cold count when its only contributing chat is archived", async () => {
+  await withColdSearchState(async (cfg, owner) => {
+    const read = transcriptSearch.searchSessionTranscripts;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementationOnce(
+      async (...args) => {
+        const page = await read(...args);
+        expect(page).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: "agent:main:visible" },
+          { archivedAt: Date.now() },
+        );
+        return page;
+      },
+    );
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      scope: {},
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload).toEqual({ results: [], sessions: [] });
+  });
+});
+
+test("scoped search drops truncation when the omitted match is archived", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("truncated-search@example.test").id;
+    const first = await seed("main", "first", owner, "needle");
+    const second = await seed("main", "second", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    let retained: string | undefined;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementationOnce(
+      async (...args) => {
+        const page = await read(...args);
+        expect(page.truncated).toBe(true);
+        retained = expectDefined(page.hits[0], "first search hit").sessionKey;
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: retained === first ? second : first },
+          { archivedAt: Date.now() },
+        );
+        return page;
+      },
+    );
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      limit: 1,
+      scope: {},
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([retained]);
+    expect(result.payload).not.toHaveProperty("truncated");
+  });
+});
+
 test("offers a narrower transcript search when the worker runs out of memory", async () => {
   await withSearchState(async () => {
     const context = requestContext({ agents: { entries: { main: {} } } });

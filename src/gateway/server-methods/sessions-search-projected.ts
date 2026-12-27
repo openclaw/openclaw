@@ -146,10 +146,13 @@ export async function searchProjectedSessionTranscripts(params: {
         pages.every(({ path, page }) => {
           const { rows, target } = selected.stores.get(path)!;
           const next = current.stores.get(path);
+          const complete = !page.truncated && !page.archivedTranscriptsExcluded && !page.indexing;
           for (const [key, row] of rows) {
             const live =
               next?.rows.get(key) ??
-              (!params.scope.archived && !page.hits.some((hit) => hit.sessionKey === key)
+              (complete &&
+              !params.scope.archived &&
+              !page.hits.some((hit) => hit.sessionKey === key)
                 ? select(deviceFilter, key).stores.get(path)?.rows.get(key)
                 : undefined);
             if (
