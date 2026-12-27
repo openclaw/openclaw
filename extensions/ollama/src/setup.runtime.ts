@@ -403,7 +403,7 @@ function resolveOllamaFallbackRejection(
   model: OllamaModelWithContext,
 ): string | undefined {
   if (isOllamaNonChatModel(model)) {
-    return "does not support chat";
+    return `Ollama model ${model.name} does not support chat`;
   }
   const configured = applyOllamaProviderConfig(
     cfg,
@@ -412,7 +412,7 @@ function resolveOllamaFallbackRejection(
     new Map([[model.name, model]]),
   ).models?.providers?.ollama?.models[0];
   if (typeof configured?.contextWindow !== "number") {
-    return "does not report a usable chat limit";
+    return `Ollama model ${model.name} does not report a usable chat limit`;
   }
   const contextTokens = Math.min(
     configured.contextWindow,
@@ -428,7 +428,18 @@ function resolveOllamaFallbackRejection(
   );
   return contextTokens >= CONTEXT_WINDOW_HARD_MIN_TOKENS
     ? undefined
-    : `has too little room for a chat (${contextTokens} available; ${CONTEXT_WINDOW_HARD_MIN_TOKENS} required)`;
+    : `Ollama model ${model.name} has too little room for a chat (${contextTokens} available; ${CONTEXT_WINDOW_HARD_MIN_TOKENS} required)`;
+}
+
+function createOllamaFallbackError(baseUrl: string, rejection?: string): Error {
+  return new Error(
+    [
+      `No usable Ollama chat models are available at ${baseUrl}.`,
+      ...(rejection ? [`${rejection}.`] : []),
+      "Review the model's configured limit or download another chat model, then re-run setup.",
+      "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+    ].join("\n"),
+  );
 }
 
 export async function validateOllamaNonInteractive(
@@ -504,15 +515,18 @@ export async function validateOllamaNonInteractive(
       capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
     });
   } else {
+    let modelRejection: string | undefined;
     for (const model of models) {
       const [inspected] = await enrichOllamaModelsWithContext(baseUrl, [model]);
-      if (inspected && !resolveOllamaFallbackRejection(ctx.config, baseUrl, inspected)) {
-        return true;
+      if (inspected) {
+        const rejection = resolveOllamaFallbackRejection(ctx.config, baseUrl, inspected);
+        if (!rejection) {
+          return true;
+        }
+        modelRejection ??= rejection;
       }
     }
-    throw new Error(
-      `No usable Ollama chat models are available at ${baseUrl}.\nPull a chat model with at least ${CONTEXT_WINDOW_HARD_MIN_TOKENS} tokens of context, then re-run setup.`,
-    );
+    throw createOllamaFallbackError(baseUrl, modelRejection);
   }
   return true;
 }
@@ -633,53 +647,47 @@ export async function configureOllamaNonInteractive(params: {
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let preferredFallbackModelId: string | undefined;
     if (!explicitModel) {
-      const eligibleModels = [...discoveredModelsByName.values()].filter(
-        (model) => !resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model),
+      const remainingModels = await enrichOllamaModelsWithContext(
+        baseUrl,
+        fallbackModels.filter((model) => !discoveredModelsByName.has(model.name)),
       );
-      preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(eligibleModels);
-      if (!preferredFallbackModelId) {
-        const remainingModels = await enrichOllamaModelsWithContext(
-          baseUrl,
-          fallbackModels.filter((model) => !discoveredModelsByName.has(model.name)),
-        );
-        for (const model of remainingModels) {
-          discoveredModelsByName.set(model.name, model);
-          if (!resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model)) {
-            eligibleModels.push(model);
-          }
-        }
-        preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(eligibleModels);
+      for (const model of remainingModels) {
+        discoveredModelsByName.set(model.name, model);
       }
+      preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(
+        [...discoveredModelsByName.values()].filter(
+          (model) => !resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model),
+        ),
+      );
     }
     let fallbackModelId: string | undefined;
+    let fallbackRejection = defaultModelRejection;
     for (const name of preferredFallbackModelId
       ? [preferredFallbackModelId, ...allModelNames]
       : allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
-      if (
-        availableName &&
-        !resolveOllamaFallbackRejection(
-          params.nextConfig,
-          baseUrl,
-          await inspectAvailableModel(availableName),
-        )
-      ) {
-        fallbackModelId = availableName;
-        break;
+      if (!availableName) {
+        continue;
       }
+      const rejection = resolveOllamaFallbackRejection(
+        params.nextConfig,
+        baseUrl,
+        await inspectAvailableModel(availableName),
+      );
+      if (rejection) {
+        fallbackRejection ??= rejection;
+        continue;
+      }
+      fallbackModelId = availableName;
+      break;
     }
     if (!fallbackModelId) {
-      throw new Error(
-        [
-          `No usable Ollama chat models are available at ${baseUrl}.`,
-          `Pull a chat model with at least ${CONTEXT_WINDOW_HARD_MIN_TOKENS} tokens of context, then re-run setup.`,
-        ].join("\n"),
-      );
+      throw createOllamaFallbackError(baseUrl, fallbackRejection);
     }
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `Ollama model ${requestedDefaultModelId} ${defaultModelRejection ?? "was not available"}; using ${defaultModelId} instead.${
+      `${defaultModelRejection ?? `Ollama model ${requestedDefaultModelId} was not available`}; using ${defaultModelId} instead.${
         defaultModelRejection ? "\nLearn more: https://docs.openclaw.ai/providers/ollama/setup" : ""
       }`,
     );

@@ -87,6 +87,10 @@ sidebarTitle: "Setup"
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
 
+    Native setup checks saved model limits as well as the advertised window. If
+    an installed model is skipped, review its
+    [context settings](/providers/ollama/advanced) before downloading another model.
+
     These setup checks do not validate `num_ctx` overrides in
     [OpenAI-compatible mode](/providers/ollama/advanced).
 

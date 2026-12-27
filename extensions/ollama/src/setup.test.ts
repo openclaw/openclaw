@@ -1092,7 +1092,7 @@ describe("Ollama non-interactive onboarding", () => {
       agentNumCtx: 2_048,
     },
   ])(
-    "rejects $name before reset and after an incomplete pull",
+    "rejects $name without changing config before or after an incomplete pull",
     async ({ tags, contextWindow = 2_048, agentNumCtx }) => {
       const { body, error } = {
         body: '{"status":"pulling manifest"}\n',
@@ -1117,6 +1117,8 @@ describe("Ollama non-interactive onboarding", () => {
             },
       );
       const originalConfig = structuredClone(nextConfig);
+      const refusal =
+        tags.length > 0 ? /small-chat.*2048 available; 4000 required/ : /No .*Ollama.*models/;
 
       await expect(
         validateOllamaNonInteractive({
@@ -1127,16 +1129,11 @@ describe("Ollama non-interactive onboarding", () => {
           runtime,
           resolveApiKey: async () => null,
         }),
-      ).rejects.toThrow(/No .*Ollama.*models/);
+      ).rejects.toThrow(refusal);
       expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
         "http://127.0.0.1:11434/api/pull",
       );
-      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-        [
-          "No usable Ollama chat models are available at http://127.0.0.1:11434.",
-          "Pull a chat model with at least 4000 tokens of context, then re-run setup.",
-        ].join("\n"),
-      );
+      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(refusal);
       expect(runtime.error).toHaveBeenCalledWith(error);
       expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
       expect(runtime.exit).not.toHaveBeenCalled();
@@ -1283,7 +1280,13 @@ describe("Ollama non-interactive onboarding", () => {
   );
 
   it.each([
-    { name: "uncapped", cappedModels: [], primary: "ollama/small-tools" },
+    {
+      name: "uncapped",
+      cappedModels: [],
+      nonChatModels: 197,
+      expectedShows: 200,
+      primary: "ollama/small-tools",
+    },
     {
       name: "preferred model capped",
       cappedModels: ["small-tools"],
@@ -1291,8 +1294,14 @@ describe("Ollama non-interactive onboarding", () => {
     },
     {
       name: "eligible tools beyond the initial scan",
+      cappedModels: ["small-tools", "thinking-tools"],
+      nonChatModels: 197,
+      primary: "ollama/large-tools",
+    },
+    {
+      name: "non-thinking tools beyond an eligible thinking model in the initial scan",
       cappedModels: ["small-tools"],
-      nonChatModels: 198,
+      nonChatModels: 197,
       primary: "ollama/large-tools",
     },
     {
@@ -1321,6 +1330,7 @@ describe("Ollama non-interactive onboarding", () => {
       agentCappedModels = [],
       modelNumCtx = 2_048,
       nonChatModels = 0,
+      expectedShows = 4 + nonChatModels,
       primary,
       rejectionNotice,
     }) => {
@@ -1335,9 +1345,9 @@ describe("Ollama non-interactive onboarding", () => {
           tagModels: [
             { name: "plain-chat", size: 100 },
             { name: "small-tools", size: 200 },
+            { name: "thinking-tools", size: 100 },
             ...nonChatNames.map((name) => ({ name, size: 100 })),
             { name: "large-tools", size: 400 },
-            { name: "thinking-tools", size: 100 },
           ],
           show: {
             ...Object.fromEntries(nonChatNames.map((name) => [name, 32_768])),
@@ -1383,7 +1393,7 @@ describe("Ollama non-interactive onboarding", () => {
       expect(result.agents?.defaults?.model).toEqual({ primary });
       expect(
         fetchMock.mock.calls.filter(([input]) => requestUrl(input).endsWith("/api/show")),
-      ).toHaveLength(4 + nonChatModels);
+      ).toHaveLength(expectedShows);
       if (rejectionNotice) {
         expect(runtime.log).toHaveBeenCalledWith(expect.stringMatching(rejectionNotice));
       }
