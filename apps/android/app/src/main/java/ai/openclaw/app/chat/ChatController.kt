@@ -7120,7 +7120,8 @@ class ChatController internal constructor(
           val wasTimedOut = runId != null && timedOutRunIds.remove(runId)
           if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null && !isOwned && !wasTimedOut) {
-            if (turnToolCallsById.keys.any { (run, _) -> run != null && run.runId == runId && ownsSessionToolRun(run, payload) }) {
+            val owner = liveRunOwner(runId)
+            if (owner != null && ownsSelectedSessionRun(owner, payload)) {
               retireRunTelemetry(runId)
               publishRunPresentation()
             }
@@ -7456,12 +7457,12 @@ class ChatController internal constructor(
     val terminalRunId =
       payload
         .nonBlankString("runId")
-        ?.takeIf { phase == "end" || phase == "error" }
+        ?.takeIf { eventKey == _sessionKey.value && (phase == "end" || phase == "error") }
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
-    val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
-    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
+    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalRunId in advertisedRunIds())
     val applied =
       synchronized(gatewayScopeApplyLock) {
+        if (settlesSelectedRun) retireRunTelemetry(terminalRunId)
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
@@ -7473,10 +7474,8 @@ class ChatController internal constructor(
       }
     acknowledgeUnreadIfNeeded(applied.key, applied, requireActive = true)
     if (!settlesSelectedRun) return
-    val settledRunId = terminalRunId
-    if (!entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
     if (terminalWasLocal) {
-      clearPendingRun(settledRunId)
+      clearPendingRun(terminalRunId)
     } else {
       publishRunPresentation()
     }
@@ -7510,7 +7509,7 @@ class ChatController internal constructor(
 
   private fun ownsLiveRunTelemetry(runId: String): Boolean = isLocallyOwnedRun(runId) || runId in advertisedRunIds()
 
-  private fun ownsSessionToolRun(
+  private fun ownsSelectedSessionRun(
     run: ChatRunOwner,
     payload: JsonObject,
   ): Boolean {
@@ -7594,6 +7593,7 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
+          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val existing = turnToolCallsById[owner to toolCallId]
           if (existing?.isComplete == true && activity.phase != "end") return
           turnToolCallsById[owner to toolCallId] =
@@ -7612,7 +7612,7 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
-          if (sessionTool && (owner == null || !ownsSessionToolRun(owner, payload))) return
+          if (sessionTool && (owner == null || !ownsSelectedSessionRun(owner, payload))) return
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return

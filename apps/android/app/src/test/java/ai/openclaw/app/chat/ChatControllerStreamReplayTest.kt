@@ -87,9 +87,10 @@ class ChatControllerStreamReplayTest {
       id: String,
       callId: String,
       phase: String = "start",
+      event: String = "agent",
     ) {
       controller.handleGatewayEvent(
-        "agent",
+        event,
         buildJsonObject {
           put("sessionKey", JsonPrimitive(owner.sessionKey))
           put("runId", JsonPrimitive(id))
@@ -973,14 +974,32 @@ class ChatControllerStreamReplayTest {
   @Test
   fun delayedLegacyResultCannotRecreateATerminalRunsTool() =
     runTest {
+      for (kind in listOf("lifecycle-end", "session-end")) {
+        withPendingRunReplay {
+          assertTrue(send("z-original"))
+          tool("z-original", "late-call")
+          assertEquals(1, controller.toolActivities.value.size)
+          terminal("z-original", kind)
+          assertTrue(controller.toolActivities.value.isEmpty())
+          for (event in listOf("agent", "session.tool")) {
+            tool("z-original", "late-call", "result", event)
+            assertTrue("$kind: $event", controller.toolActivities.value.isEmpty())
+          }
+        }
+      }
+    }
+
+  @Test
+  fun remoteCompletionBeforeTheFirstToolFrameKeepsOnlyTheOngoingRun() =
+    runTest {
       withPendingRunReplay {
-        assertTrue(send("z-original"))
-        tool("z-original", "late-call")
-        assertEquals(1, controller.toolActivities.value.size)
-        terminal("z-original", "lifecycle-end")
-        assertTrue(controller.toolActivities.value.isEmpty())
-        tool("z-original", "late-call", "result")
-        assertTrue(controller.toolActivities.value.isEmpty())
+        assertTrue(send("local"))
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote","other"],"hasActiveRun":true}}""")
+        terminal("remote", "chat-final")
+        tool("remote", "shared", "result", "session.tool")
+        tool("other", "shared", "result", "session.tool")
+        assertEquals(listOf("other"), controller.toolActivities.value.map { it.runId })
+        assertEquals(1, controller.pendingRunCount.value)
       }
     }
 

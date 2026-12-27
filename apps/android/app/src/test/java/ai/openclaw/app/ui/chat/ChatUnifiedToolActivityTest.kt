@@ -252,9 +252,12 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
-    val rows = timeline(listOf(user, result("read"), answer), listOf(first.copy(isComplete = true)), runs = 0).items
-    assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
-    assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    val completed = first.copy(isComplete = true)
+    for (live in listOf(completed, completed.copy(isError = true, result = "stale failure"))) {
+      val rows = timeline(listOf(user, result("read"), answer), listOf(live), runs = 0).items
+      assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+      assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    }
   }
 
   @Test fun acknowledgementRekeyDoesNotRetainTheProvisionalRow() {

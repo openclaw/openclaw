@@ -74,9 +74,11 @@ internal fun PreparedChatHistory.projectToolActivity(
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
-    val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
-    if (folded && !alert) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    if (folded) {
+      val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true && key !in hiddenOwner?.settledToolKeys.orEmpty()
+      if (!alert) return@forEach
+    }
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
