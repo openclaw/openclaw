@@ -11,7 +11,6 @@ import {
   debugEmbeddingsLog,
   embeddingResponseLogMeta,
 } from "../../packages/memory-host-sdk/src/host/embeddings-debug.js";
-import { fetchWithSsrFGuard } from "../../packages/memory-host-sdk/src/host/openclaw-runtime-network.js";
 import { withRemoteHttpResponse } from "../../packages/memory-host-sdk/src/host/remote-http.js";
 import {
   createProviderHttpError,
@@ -43,7 +42,6 @@ import {
 import type {
   EmbeddingProviderAdapter,
   EmbeddingProviderCreateOptions,
-  EmbeddingProviderCreateResult,
 } from "./embedding-provider-types.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
@@ -357,8 +355,7 @@ const fetchWithCallerDeadline: typeof fetchWithRuntimeDispatcher = (url, init) =
 
 async function postEmbeddingRequest(params: {
   client: OpenAICompatibleEmbeddingClient;
-  assertDirectLoopback?: (url: string) => void;
-  input: Array<string | Record<string, unknown>>;
+  input: string[];
   callOptions?: EmbeddingProviderCallOptions;
 }): Promise<number[][]> {
   const { client, input, callOptions } = params;
@@ -396,12 +393,8 @@ async function postEmbeddingRequest(params: {
       url: client.endpointUrl,
       headers: client.headers,
     });
-    params.assertDirectLoopback?.(target.url);
     return await withRemoteHttpResponse({
       url: target.url,
-      fetchWithSsrFGuardImpl: params.assertDirectLoopback
-        ? (request) => fetchWithSsrFGuard({ ...request, maxRedirects: 0 })
-        : undefined,
       init: {
         method: "POST",
         headers: target.headers,
@@ -520,21 +513,7 @@ async function createOpenAICompatibleEmbeddingClient(
   };
 }
 
-export type OpenAICompatibleEmbeddingProviderCreateOptions = EmbeddingProviderCreateOptions & {
-  openAICompatibleMedia?: {
-    model: string;
-    assertDirectLoopback: (url: string) => void;
-    serialize: (input: Exclude<EmbeddingInput, string>) => Record<string, unknown>;
-  };
-};
-
-export type OpenAICompatibleEmbeddingProviderAdapter = Omit<EmbeddingProviderAdapter, "create"> & {
-  create: (
-    options: OpenAICompatibleEmbeddingProviderCreateOptions,
-  ) => Promise<EmbeddingProviderCreateResult>;
-};
-
-export const openAICompatibleEmbeddingProviderAdapter: OpenAICompatibleEmbeddingProviderAdapter = {
+export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   transport: "remote",
   resolveIndexModel: normalizeModel,
@@ -544,17 +523,9 @@ export const openAICompatibleEmbeddingProviderAdapter: OpenAICompatibleEmbedding
       if (inputs.length === 0) {
         return [];
       }
-      const media = options.openAICompatibleMedia;
-      const input = inputs.map((item) =>
-        media && typeof item !== "string" && item.parts?.some((part) => part.type === "inline-data")
-          ? media.serialize(item)
-          : embeddingInputToText(item),
-      );
-      const route = input.some((item) => typeof item !== "string") ? media : undefined;
       return await postEmbeddingRequest({
-        client: route ? { ...client, model: route.model } : client,
-        assertDirectLoopback: route?.assertDirectLoopback,
-        input,
+        client,
+        input: inputs.map(embeddingInputToText),
         callOptions,
       });
     };

@@ -2,8 +2,13 @@ import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { json as readJson } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import {
+  EMBEDDING_DEADLINE_CONTROL,
+  type AcquireConfiguredProviderLocalService,
+} from "openclaw/plugin-sdk/embedding-providers";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type {
   OpenClawPluginApi,
@@ -391,26 +396,175 @@ describe("llama.cpp provider plugin", () => {
     );
     expect(result.runtime?.cacheKeyData).toEqual(plain.runtime?.cacheKeyData);
     expect(result.runtime?.inlineMedia?.preservesTextEmbeddings).toBe(true);
-    const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
-    expect(media.model).toBe("embeddinggemma-2-media");
-    const serialize = (mimeType: string) =>
-      media.serialize({
-        text: "label",
-        parts: [
-          { type: "text", text: "label" },
-          { type: "inline-data", data: "AA==", mimeType },
-        ],
-      }).content;
-    expect(serialize("image/png")).toEqual([
-      { type: "text", text: "label" },
-      { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
-    ]);
-    expect(serialize("audio/mpeg")[1]).toEqual({
-      type: "input_audio",
-      input_audio: { data: "AA==", format: "mp3" },
-    });
-    expect(() => serialize("image/heic")).toThrow("Unsupported");
+    expect(result.runtime?.inlineMedia?.mimeTypes).toContain("audio/mpeg");
   });
+
+  it("routes mixed batches to the managed worker and leaves text with the text adapter", async () => {
+    const requests: unknown[] = [];
+    const text = embeddingResult([0.6, 0.8], [[1, 0]]);
+    const query = vi.spyOn(text.provider, "embed");
+    const batch = vi.spyOn(text.provider, "embedBatch");
+    mocks.genericCreate.mockResolvedValueOnce(text);
+    const release = vi.fn();
+    const onUsage = vi.fn();
+    const report = vi.fn();
+    const control = { report, subscribe: () => () => {} };
+    const signal = new AbortController().signal;
+    const acquire = vi.fn<AcquireConfiguredProviderLocalService>(async (target) => {
+      target.onReadinessWait?.(true);
+      target.onReadinessWait?.(false);
+      return { release };
+    });
+    await withServer(
+      async (req, res) => {
+        requests.push({ url: req.url, body: await readJson(req), remote: req.headers["x-remote"] });
+        const data =
+          requests.length === 1
+            ? [
+                { index: 1, embedding: [3, 4] },
+                { index: 0, embedding: [0, 1] },
+              ]
+            : [{ embedding: [1, 0] }];
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data, usage: { prompt_tokens: 2, total_tokens: 2 } }));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image", "audio"],
+          acquireLocalService: acquire,
+          remote: { baseUrl: "https://example.test", headers: { "x-remote": "not-local" } },
+        });
+        const local = expectDefined(provider, "local adapter");
+        const media = (mimeType: string) => ({
+          text: "label",
+          parts: [
+            { type: "text" as const, text: "label" },
+            { type: "inline-data" as const, mimeType, data: "AA==" },
+          ],
+        });
+        await expect(local.embed(media("image/heic"))).rejects.toThrow("Unsupported");
+        expect(requests).toHaveLength(0);
+        await expect(
+          local.embedBatch(["label", media("image/png")], {
+            signal,
+            onUsage,
+            [EMBEDDING_DEADLINE_CONTROL]: control,
+          }),
+        ).resolves.toEqual([
+          [0, 1],
+          [0.6, 0.8],
+        ]);
+        await expect(local.embed(media("audio/mpeg"))).resolves.toEqual([1, 0]);
+        await expect(local.embed("question")).resolves.toEqual([0.6, 0.8]);
+        await expect(local.embedBatch(["plain"])).resolves.toEqual([[1, 0]]);
+        expect(query).toHaveBeenCalledExactlyOnceWith("question", undefined);
+        expect(batch).toHaveBeenCalledExactlyOnceWith(["plain"], undefined);
+        expect(acquire).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            baseUrl: origin + "/v1",
+            providerId: PROVIDER_ID,
+            reconcile: expect.any(Function),
+          }),
+          signal,
+        );
+      },
+    );
+    expect(report.mock.calls).toEqual([["pause"], ["resume"]]);
+    expect(onUsage).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(requests).toEqual([
+      {
+        url: "/v1/embeddings",
+        remote: undefined,
+        body: {
+          model: "embeddinggemma-2-media",
+          input: [
+            "label",
+            {
+              content: [
+                { type: "text", text: "label" },
+                { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        url: "/v1/embeddings",
+        remote: undefined,
+        body: {
+          model: "embeddinggemma-2-media",
+          input: [
+            {
+              content: [
+                { type: "text", text: "label" },
+                { type: "input_audio", input_audio: { data: "AA==", format: "mp3" } },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("rejects redirects and malformed media responses and releases the worker", async () => {
+    const release = vi.fn();
+    const responses = [
+      { data: [] },
+      { data: [{ embedding: [1, "2"] }] },
+      { data: [{ embedding: [] }] },
+      {
+        data: [
+          { index: 0, embedding: [1] },
+          { index: 0, embedding: [2] },
+        ],
+      },
+      { data: [{ index: 0, embedding: [1] }, { embedding: [2] }] },
+      { data: [{ index: 1, embedding: [1] }] },
+    ];
+    const paths: (string | undefined)[] = [];
+    await withServer(
+      (req, res) => {
+        paths.push(req.url);
+        req.resume();
+        if (paths.length === 1) {
+          res.writeHead(307, { location: "/other" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(responses[paths.length - 2]));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image"],
+          acquireLocalService: async () => ({ release }),
+        });
+        const local = expectDefined(provider, "local adapter");
+        const image = {
+          text: "image",
+          parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
+        };
+        await expect(local.embed(image)).rejects.toThrow(/redirect/i);
+        expect(paths).toEqual(["/v1/embeddings"]);
+        for (const { data } of responses) {
+          await expect(
+            local.embedBatch(data.length === 2 ? [image, image] : [image]),
+          ).rejects.toThrow("Malformed");
+        }
+      },
+    );
+    expect(release).toHaveBeenCalledTimes(responses.length + 1);
+    expect(paths).toEqual(Array.from({ length: responses.length + 1 }, () => "/v1/embeddings"));
+  });
+
   it("checks media and creates the provider against the configured cache directory", async () => {
     const cacheDir = path.resolve("custom-cache");
     fixture.providerConfig.params = { modelCacheDir: cacheDir };
@@ -535,22 +689,59 @@ describe("llama.cpp provider plugin", () => {
 
   it("requires a direct worker before preparing media and again at dispatch", async () => {
     const options = { ...fixture.options, mediaModalities: ["image" as const] };
-    const endpoint = fixture.providerConfig.baseUrl + "/embeddings";
     vi.stubEnv("http_proxy", "http://proxy.example.test:8080");
     vi.stubEnv("no_proxy", "");
+    const requests: string[] = [];
+    const release = vi.fn();
+    const controller = new AbortController();
     try {
       await expect(createEmbedding(options)).rejects.toThrow("NO_PROXY");
       expect(mocks.ensureModel).not.toHaveBeenCalled();
       vi.stubEnv("no_proxy", "127.0.0.1");
-      mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
-      await createEmbedding(options);
-      const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
-      expect(() => media.assertDirectLoopback(endpoint)).not.toThrow();
-      expect(() => media.assertDirectLoopback("http://127.0.0.1:8081/embeddings")).toThrow(
-        "direct loopback",
+      await withServer(
+        (req, res) => {
+          requests.push(req.url ?? "");
+          res.end();
+        },
+        async (origin) => {
+          const url = origin + "/v1";
+          fixture.providerConfig.baseUrl = url;
+          mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+          const acquire = vi
+            .fn<AcquireConfiguredProviderLocalService>()
+            .mockImplementationOnce(async () => {
+              fixture.providerConfig.baseUrl = origin + "/changed";
+              return { release };
+            })
+            .mockImplementationOnce(async () => {
+              vi.stubEnv("no_proxy", "");
+              return { release };
+            })
+            .mockImplementationOnce(async () => {
+              controller.abort(new Error("cancelled"));
+              return { release };
+            });
+          const { provider } = await createEmbedding({ ...options, acquireLocalService: acquire });
+          const local = expectDefined(provider, "local adapter");
+          const image = {
+            text: "image",
+            parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
+          };
+          fixture.providerConfig.baseUrl = "http://127.0.0.1:8081/v1";
+          await expect(local.embed(image)).rejects.toThrow("direct loopback");
+          expect(acquire).not.toHaveBeenCalled();
+          fixture.providerConfig.baseUrl = url;
+          await expect(local.embed(image)).rejects.toThrow("direct loopback");
+          fixture.providerConfig.baseUrl = url;
+          await expect(local.embed(image)).rejects.toThrow("NO_PROXY");
+          vi.stubEnv("no_proxy", "127.0.0.1");
+          await expect(local.embed(image, { signal: controller.signal })).rejects.toThrow(
+            "cancelled",
+          );
+        },
       );
-      vi.stubEnv("no_proxy", "");
-      expect(() => media.assertDirectLoopback(endpoint)).toThrow("NO_PROXY");
+      expect(release).toHaveBeenCalledTimes(3);
+      expect(requests).toHaveLength(0);
     } finally {
       vi.unstubAllEnvs();
     }

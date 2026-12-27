@@ -1,8 +1,6 @@
 import path from "node:path";
 import {
   getEmbeddingProvider,
-  type EmbeddingInput,
-  type EmbeddingMediaModality,
   type AcquireConfiguredProviderLocalService,
   type EmbeddingProvider,
   type EmbeddingProviderCreateOptions,
@@ -16,12 +14,11 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
-  LLAMA_CPP_EMBEDDING_MEDIA_ID,
   LLAMA_CPP_EMBEDDING_PROJECTOR,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { audioFormats, embeddingMediaMimeTypes } from "./embedding-media.js";
+import { embeddingMedia, hasInlineMedia } from "./embedding-media.runtime.js";
 import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
 import {
   runServerCommand,
@@ -40,41 +37,10 @@ import {
   reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
-import { isManagedLlamaCppMediaProvider, resolveLlamaCppMediaModels } from "./media-config.js";
+import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
-
-function embeddingMedia(
-  modalities: readonly EmbeddingMediaModality[],
-  provider: ModelProviderConfig,
-) {
-  const origin = new URL(provider.baseUrl).origin;
-  const assertDirectLoopback = (url: string) => {
-    if (!isManagedLlamaCppMediaProvider(provider) || new URL(url).origin !== origin) {
-      throw new Error(
-        "Local media embeddings require a direct loopback llama.cpp server. Remove any explicit provider proxy and add the server address to NO_PROXY when using an environment proxy.",
-      );
-    }
-  };
-  assertDirectLoopback(provider.baseUrl);
-  const mimeTypes = embeddingMediaMimeTypes(modalities);
-  const serialize = (input: Exclude<EmbeddingInput, string>) => ({
-    content: input.parts?.map((part) => {
-      if (part.type === "text") {
-        return part;
-      }
-      if (!mimeTypes.includes(part.mimeType)) {
-        throw new Error("Unsupported or disabled llama.cpp embedding media type.");
-      }
-      const format = audioFormats.get(part.mimeType);
-      return format
-        ? { type: "input_audio", input_audio: { data: part.data, format } }
-        : { type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.data}` } };
-    }),
-  });
-  return { model: LLAMA_CPP_EMBEDDING_MEDIA_ID, mimeTypes, serialize, assertDirectLoopback };
-}
 
 function resolveProviderPort(provider: ModelProviderConfig): number {
   const port = Number(new URL(provider.baseUrl ?? "").port);
@@ -98,7 +64,7 @@ async function prepareEmbeddingServer(
     );
   }
   const media = options.mediaModalities?.length
-    ? embeddingMedia(options.mediaModalities, provider)
+    ? embeddingMedia(options.mediaModalities, provider, options)
     : undefined;
   if (media && (!preset || canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL)) {
     throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
@@ -199,29 +165,26 @@ export async function createLlamaCppEmbeddingProvider(
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
   }
   const acquireLocalService = options.acquireLocalService;
+  const acquire: AcquireConfiguredProviderLocalService | undefined = acquireLocalService
+    ? (target, signal) =>
+        acquireLocalService(
+          {
+            ...target,
+            reconcile: weights.changed
+              ? (ctx) => reconcileLocalService(ctx, weights.changed)
+              : reconcileLocalService,
+          },
+          signal,
+        )
+    : undefined;
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
     model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
     remote: undefined,
-    openAICompatibleMedia: weights.media,
+    mediaModalities: undefined,
     dimensions: undefined,
-    ...(acquireLocalService
-      ? {
-          acquireLocalService: (
-            ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
-          ) =>
-            acquireLocalService(
-              {
-                ...target,
-                reconcile: weights.changed
-                  ? (ctx) => reconcileLocalService(ctx, weights.changed)
-                  : reconcileLocalService,
-              },
-              signal,
-            ),
-        }
-      : {}),
+    acquireLocalService: acquire,
   });
   if (!result.provider) {
     return result;
@@ -277,9 +240,23 @@ export async function createLlamaCppEmbeddingProvider(
     dimensions,
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
     embed: (input, callOptions) =>
-      withFacts(async () => normalize(await provider.embed(input, callOptions))),
+      withFacts(async () => {
+        if (!weights.media || !hasInlineMedia(input)) {
+          return normalize(await provider.embed(input, callOptions));
+        }
+        const [vector] = await weights.media.embedBatch([input], callOptions, acquire);
+        if (!vector) {
+          throw new Error("Missing llama.cpp media embedding.");
+        }
+        return normalize(vector);
+      }),
     embedBatch: (inputs, callOptions) =>
-      withFacts(async () => (await provider.embedBatch(inputs, callOptions)).map(normalize)),
+      withFacts(async () =>
+        (weights.media && inputs.some(hasInlineMedia)
+          ? await weights.media.embedBatch(inputs, callOptions, acquire)
+          : await provider.embedBatch(inputs, callOptions)
+        ).map(normalize),
+      ),
     close: provider.close,
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {

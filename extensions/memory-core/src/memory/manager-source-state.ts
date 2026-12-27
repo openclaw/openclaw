@@ -73,7 +73,6 @@ export async function resolveMemorySourceFileEntries(params: {
         if (!classifyMemoryMultimodalPath(file, params.settings.multimodal)) {
           return true;
         }
-        // Discovery matches suffixes even for dotfiles like ".webp", where extname is empty.
         const mimeType = mimeTypeFromFilePath(`media-${path.basename(file).trimEnd()}`);
         if (!mimeType || mediaMimeTypes.includes(mimeType)) {
           return true;
@@ -94,7 +93,6 @@ export async function resolveMemorySourceFileEntries(params: {
     params.concurrency,
   );
   params.signal?.throwIfAborted();
-  // Extensions can rule a file out, but only inspected bytes can admit it.
   const eligible = entries.filter((entry): entry is MemoryFileEntry => {
     if (
       entry?.kind === "multimodal" &&
