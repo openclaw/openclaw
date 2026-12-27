@@ -210,6 +210,52 @@ describe("sessions.title.prepare", () => {
     }
   });
 
+  it("returns at the configured deadline and releases a late operator profile", async ({
+    signal,
+  }) => {
+    const entered = createTestCheckpoint();
+    const resume = createDeferredCore();
+    const released = vi.fn();
+    const original = profileReader.prepareUserProfileIdentity;
+    const spy = vi
+      .spyOn(profileReader, "prepareUserProfileIdentity")
+      .mockImplementation(async (...args) => {
+        const prepared = await original(...args);
+        entered.resolve();
+        await resume.promise;
+        return {
+          ...prepared,
+          release() {
+            released();
+            prepared.release();
+          },
+        };
+      });
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const settled = vi.fn();
+    const running = prepare(
+      { agentId: "main", message: "Title after account setup", model: "title-test/primary" },
+      { ...cfg, timeouts: { "session-title": 1_000 } },
+      connectedClient(ownerId),
+    ).then(settled);
+    try {
+      await entered.waitBefore(running, "Title settled before operator preparation", signal);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith([[true, { title: null }]]);
+    } finally {
+      resume.resolve();
+      await running;
+      await vi.advanceTimersByTimeAsync(0);
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+    expect(released).toHaveBeenCalledOnce();
+    expect(mocks.runIsolatedCompletion).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledOnce();
+  });
+
   const withoutInference = [
     ...["", "invalid/"].map((utilityModel) =>
       titleCase(`disabled or malformed utility ${JSON.stringify(utilityModel)}`, {

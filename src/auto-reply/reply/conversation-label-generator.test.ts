@@ -253,6 +253,25 @@ describe("generateConversationLabel", () => {
     },
   );
 
+  it("keeps the full default for the main model after a slow utility failure", async () => {
+    vi.useFakeTimers();
+    try {
+      runIsolatedCompletion
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(14_000);
+          throw unavailable();
+        })
+        .mockResolvedValueOnce({ text: "Primary title" });
+      await expect(fallback({})).resolves.toBe("Primary title");
+      expect(attemptedRoutes("model", "timeoutMs")).toEqual([
+        ["gpt-mini", 15_000],
+        ["gpt-main", 15_000],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("spends only the remaining budget on the main model and aborts it at the original deadline", async () => {
     vi.useFakeTimers();
     const started = createDeferredCore();

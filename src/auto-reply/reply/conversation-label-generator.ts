@@ -141,8 +141,11 @@ type LabelAttemptParams = ConversationLabelParams & {
 async function runLabelAttempts(params: LabelAttemptParams): Promise<string | null> {
   const timeoutMs = resolvePositiveInteger(
     params.timeoutMs,
-    resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg),
+    resolveTimeoutMs("session-title", 0, params.cfg),
   );
+  if (!timeoutMs) {
+    return await runLabelAttemptsBeforeDeadline(params);
+  }
   const deadline = monotonicDeadlineAfter(timeoutMs);
   const timeout = new AbortController();
   const expire = () => timeout.abort(new Error("Conversation label generation timed out."));
@@ -168,11 +171,14 @@ async function runLabelAttempts(params: LabelAttemptParams): Promise<string | nu
 }
 
 async function runLabelAttemptsBeforeDeadline(
-  params: LabelAttemptParams & { assertCurrent: () => void; abortSignal: AbortSignal },
-  deadline: number,
+  params: LabelAttemptParams,
+  deadline?: number,
 ): Promise<string | null> {
   const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
-  const { assertCurrent } = params;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+  };
   const seen = new Set(
     params.skipAttempts?.map((attempt) => resolveAttemptPlan(params, attempt).key),
   );
@@ -231,7 +237,10 @@ async function runLabelAttemptsBeforeDeadline(
           "The JSON object is an input envelope, not an output format. Return only the label as plain text, without JSON, field names, quotation marks, or code fences.",
         ].join(" "),
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
-        timeoutMs: Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
+        timeoutMs:
+          deadline === undefined
+            ? resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg)
+            : Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
