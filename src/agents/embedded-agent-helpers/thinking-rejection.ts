@@ -527,15 +527,16 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
   const status = isNonValidationClientStatus(innerStatus)
     ? innerStatus
     : (wrapper ?? innerStatus ?? selected?.upstreamStatus);
+  const evidence = { status, attempt, superseded, type: selected?.type };
   if (selected?.hasRejectionField || (!selected && (proseField || REJECTED_PARAMETER.test(text)))) {
-    return { kind: "field", status, attempt, superseded } as const;
+    return { kind: "field", ...evidence } as const;
   }
   const specific =
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
     prose.some((s) => REJECTED_LABEL.test(s));
   const generic =
     prose.some((s) => REQUEST_LABEL.test(s)) || (status !== undefined && status >= 500);
-  return { kind: !specific && generic ? "request" : "value", status, attempt, superseded } as const;
+  return { kind: !specific && generic ? "request" : "value", ...evidence } as const;
 }
 
 // A matching diagnostic may be clipped mid-string. Check a complete
@@ -643,6 +644,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     return { signal: input, rejectedInput: undefined, retryMessage: raw, retryDiagnostic };
   }
   const signal = { ...input, message, details };
+  let selectedErrorType: string | undefined;
   // An SDK can append a transport header outside the attempted response.
   // Keep that floor even when a selected attempt replaces its headline.
   const timing = raw?.slice(stripRetryTiming(raw).length) ?? "";
@@ -659,6 +661,9 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       if (rejection.status === 429 && selected !== undefined) {
         signal.message = selected;
         signal.details = undefined;
+        // Flattened text alone cannot distinguish a billing type from
+        // an ambiguous balance message on a temporary rate limit.
+        selectedErrorType = rejection.type;
       } else {
         signal.message = outer?.rest ?? message;
       }
@@ -678,6 +683,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   return {
     signal,
     rejectedInput: rejection.kind,
+    selectedErrorType,
     retryDiagnostic,
     retryMessage: keepHeadline ? `${message}\n${selected}` : (selected ?? signal.message),
   };

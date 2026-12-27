@@ -232,7 +232,11 @@ export function classifyFailoverClassificationFromHttpStatus(
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
+  opts?: {
+    preserveProviderSignalClassification?: boolean;
+    details?: readonly string[];
+    selectedErrorType?: string;
+  },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
   if (status === undefined || !Number.isFinite(status)) {
@@ -263,10 +267,15 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    if (messageReason === "billing" && !isAmbiguousGeneric429BalanceMessage(message ?? "")) {
+    const ambiguous = isAmbiguousGeneric429BalanceMessage(message ?? "", opts?.selectedErrorType);
+    if (messageReason === "billing" && !ambiguous) {
       return toReasonClassification("billing");
     }
-    if (message && isBilling429MessageForProvider(message, provider)) {
+    if (
+      message &&
+      isBillingErrorMessage(message) &&
+      (!ambiguous || treatsBalanceAsBilling(provider))
+    ) {
       return toReasonClassification("billing");
     }
     return toReasonClassification("rate_limit");
@@ -404,32 +413,27 @@ export function classifyCoreFailoverReasonFromErrorType(
   const reason = normalized ? FAILOVER_ERROR_TYPE_REASONS.get(normalized) : undefined;
   return reason ?? (format === "field" ? "format" : null);
 }
-function hasStructuredBilling429Signal(raw: string): boolean {
-  if (hasBillingApiErrorType(raw)) {
-    return true;
-  }
-  const leadingStatus = extractLeadingHttpStatus(raw.trim());
-  return Boolean(leadingStatus?.rest && hasBillingApiErrorType(leadingStatus.rest));
-}
-function hasBillingApiErrorType(raw: string): boolean {
-  const type = normalizeOptionalLowercaseString(parseApiErrorInfo(raw)?.type);
+function isBillingErrorType(value?: string): boolean {
+  const type = normalizeOptionalLowercaseString(value);
   if (!type) {
     return false;
   }
   return isBillingErrorMessage(type) || isBillingErrorMessage(type.replaceAll("_", " "));
 }
-function isAmbiguousGeneric429BalanceMessage(raw: string): boolean {
-  return /\binsufficient\s+account\s+balance\b/i.test(raw) && !hasStructuredBilling429Signal(raw);
-}
-function isBilling429MessageForProvider(raw: string, provider: string | undefined): boolean {
-  if (!isBillingErrorMessage(raw)) {
+function isAmbiguousGeneric429BalanceMessage(raw: string, selectedType?: string): boolean {
+  if (
+    !/\binsufficient\s+account\s+balance\b/i.test(raw) ||
+    isBillingErrorType(selectedType) ||
+    isBillingErrorType(parseApiErrorInfo(raw)?.type)
+  ) {
     return false;
   }
+  const leadingStatus = extractLeadingHttpStatus(raw.trim());
+  return !leadingStatus?.rest || !isBillingErrorType(parseApiErrorInfo(leadingStatus.rest)?.type);
+}
+function treatsBalanceAsBilling(provider: string | undefined): boolean {
   const normalizedProvider = normalizeOptionalLowercaseString(provider) ?? "";
-  return (
-    ["xai", "moonshot", "kimi"].some((name) => normalizedProvider.includes(name)) ||
-    !isAmbiguousGeneric429BalanceMessage(raw)
-  );
+  return ["xai", "moonshot", "kimi"].some((name) => normalizedProvider.includes(name));
 }
 const REPLAY_INVALID_RE =
   /\bprevious_response_id\b.*\b(?:invalid|unknown|not found|does not exist|expired|mismatch)\b|\btool_(?:use|call)\.(?:input|arguments)\b.*\b(?:missing|required)\b|\bincorrect role information\b|\broles must alternate\b|\binput item id does not belong to this connection\b/i;

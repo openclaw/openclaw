@@ -1048,6 +1048,19 @@ describe("recoverEmbeddedRunAttempt", () => {
       [undefined, `Invalid value for 'mode': "daily"`, true],
       ["Your credit balance is too low", "Too many requests", true],
       ["Too many requests", "Your credit balance is too low", false],
+      [
+        "Proxy failed",
+        { error: { type: "insufficient_balance", message: "Insufficient account balance" } },
+        false,
+        429,
+      ],
+      [
+        "Proxy failed",
+        { error: { code: "insufficient_balance", message: "Insufficient account balance" } },
+        false,
+        429,
+      ],
+      ["Proxy failed", { error: { message: "Insufficient account balance" } }, true, 429],
       [undefined, `Invalid value for 'mode': "daily". Daily limit reached.`, false],
       [daily, mode, true],
       [
@@ -1111,6 +1124,38 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     );
   }
+
+  it("respects a typed minimum wait on a serialized SDK response list", async () => {
+    const error = new APIError(
+      429,
+      [
+        {
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+          attempts: [
+            {
+              status: 429,
+              details: { message: "Too many requests", details: [{ retryDelay: "2s" }] },
+            },
+          ],
+        },
+      ],
+      undefined,
+      new Headers({ "retry-after": "2" }),
+    );
+    expect(projectProviderError(error).retryAfterMs).toBe(75_000);
+    await expect(
+      recoverAfterTransportDrop({
+        ...promptError(error),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxDelayMs:
+          SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+        content: [],
+        diagnostics: [],
+      }),
+    ).rejects.toBe(error);
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+  });
 
   it.each(["body", "errorBody"])("paces a thrown 429 using its detached %s", async (key) => {
     for (const encoded of [false, true]) {

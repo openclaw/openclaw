@@ -154,11 +154,18 @@ describe("provider error retry authority", () => {
     for (const value of [body, { error: body }]) {
       expect(googleDelay(value)).toBe(12);
       expect(googleDelay("503 " + JSON.stringify(value))).toBe(12);
+      expect(googleDelay("503 " + JSON.stringify([{}, value]))).toBe(12);
     }
     expect(
       googleDelay(JSON.stringify({ details: [{ retryDelay: "12s" }], attempts })),
     ).toBeUndefined();
     expect(googleDelay(JSON.stringify({ received: body, attempts }))).toBeUndefined();
+    expect(
+      googleDelay(JSON.stringify([{ details: [{ retryDelay: "75s" }], attempts }])),
+    ).toBeUndefined();
+    expect(
+      googleDelay(JSON.stringify([...Array.from({ length: 16 }, () => null), body])),
+    ).toBeUndefined();
   });
 
   it("keeps delays on selected attempts but skips intervening proxy headlines", () => {

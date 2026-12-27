@@ -298,12 +298,17 @@ function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
   visitRetryDetails(value, {
     maxRecords: MAX_GOOGLE_DIAGNOSTICS,
     maxItems: MAX_GOOGLE_ERROR_DETAILS,
-    envelope(status) {
-      floor = maxDefined(
-        floor,
-        googleStatusFloor(status),
-        googleStatusFloor(ownDataValue(status, "error")),
-      );
+    envelope(body) {
+      // Each entry in an SDK's serialized response list can state a
+      // minimum wait. This does not apply to intervening proxy attempts.
+      const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
+      for (const status of responses) {
+        floor = maxDefined(
+          floor,
+          googleStatusFloor(status),
+          googleStatusFloor(ownDataValue(status, "error")),
+        );
+      }
     },
     record(detail, encoded) {
       floor = maxDefined(floor, googleDetailDelaySeconds(detail, encoded));
