@@ -89,17 +89,10 @@ async function storedTranscriptEntries(page: Page, key: string): Promise<boolean
   }, key);
 }
 
-const warmHistorySubscriptionCases = [
-  "current",
-  "new messages",
-  "compaction",
-  "branch change",
-  "scope change",
-  "scope change in WebKit",
-] as const;
+const historyCases = ["current", "new messages", "compaction", "branch change"] as const;
 
 suite.define(() => {
-  it.each(warmHistorySubscriptionCases)(
+  it.each([...historyCases, "scope change", "scope change in WebKit"] as const)(
     "revalidates a persisted transcript after %s on warm reload",
     async (change) => {
       const run = async (page: Page) => {

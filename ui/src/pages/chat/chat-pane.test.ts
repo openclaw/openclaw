@@ -549,21 +549,19 @@ describe("chat pane initialization", () => {
     const scopePrefix = resolveChatSnapshotScopeKey(state) + "\u0000";
     expect(scopePrefix).toMatch(/^scope:\[/);
     onTestFinished(subscribeChatPaneSnapshotInvalidation(() => state));
-    const invalidate = (reason?: string) =>
+    const eviction = "openclaw.control.chatSnapshots.evict.v1";
+    const invalidate = (key: string) =>
       window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: "openclaw.control.chatSnapshots.invalidate.v1",
-          newValue: JSON.stringify({ scopePrefix, reason }),
-        }),
+        new StorageEvent("storage", { key, newValue: JSON.stringify({ scopePrefix }) }),
       );
     state.chatMessages = messages;
-    invalidate("cache-eviction");
+    invalidate(eviction);
     expect(state.chatMessages).toEqual(messages);
-    invalidate();
+    invalidate("openclaw.control.chatSnapshots.invalidate.v1");
     expect(state.chatMessages).toEqual([]);
     state.connected = false;
     state.chatMessages = messages;
-    invalidate("cache-eviction");
+    invalidate(eviction);
     expect(state.chatMessages).toEqual([]);
   });
 

@@ -41,6 +41,7 @@ export function sidebarSnapshotDeletedSessionKey(
 }
 
 const SNAPSHOT_INVALIDATION_STORAGE_KEY = "openclaw.control.chatSnapshots.invalidate.v1";
+const SCOPE_EVICTION_KEY = "openclaw.control.chatSnapshots.evict.v1";
 const invalidationListeners = new Set<SnapshotInvalidationListener>();
 export let snapshotStoreGeneration = 0;
 
@@ -53,16 +54,19 @@ function notifySnapshotInvalidation(invalidation: SnapshotInvalidation): Promise
   ).then(() => undefined);
 }
 
-function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
+function parseSnapshotInvalidation(value: string, evict: boolean): SnapshotInvalidation {
   try {
     const parsed = asNullableObjectRecord(JSON.parse(value));
-    const eviction =
-      parsed?.reason === "cache-eviction" ? { reason: "cache-eviction" as const } : {};
     if (typeof parsed?.scopePrefix === "string" && parsed.scopePrefix.startsWith("scope:[")) {
-      return { scopePrefix: parsed.scopePrefix, ...eviction };
+      return { scopePrefix: parsed.scopePrefix, reason: evict ? "cache-eviction" : undefined };
     }
     if (typeof parsed?.sessionKey === "string" && parsed.sessionKey) {
-      return { sessionKey: parsed.sessionKey, ...eviction };
+      return {
+        sessionKey: parsed.sessionKey,
+        ...("reason" in parsed && parsed.reason === "cache-eviction"
+          ? { reason: "cache-eviction" as const }
+          : {}),
+      };
     }
   } catch {}
   return {};
@@ -71,8 +75,12 @@ function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
 export function publishSnapshotInvalidation(invalidation: SnapshotInvalidation): Promise<void> {
   const notified = notifySnapshotInvalidation(invalidation);
   try {
-    localStorage.setItem(SNAPSHOT_INVALIDATION_STORAGE_KEY, JSON.stringify(invalidation));
-    localStorage.removeItem(SNAPSHOT_INVALIDATION_STORAGE_KEY);
+    const key =
+      invalidation.scopePrefix && invalidation.reason
+        ? SCOPE_EVICTION_KEY
+        : SNAPSHOT_INVALIDATION_STORAGE_KEY;
+    localStorage.setItem(key, JSON.stringify(invalidation));
+    localStorage.removeItem(key);
   } catch {}
   return notified;
 }
@@ -84,8 +92,9 @@ export function subscribeSnapshotInvalidation(listener: SnapshotInvalidationList
 
 if (typeof window !== "undefined") {
   listen(window, "storage", (event) => {
-    if (event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY && event.newValue !== null) {
-      void notifySnapshotInvalidation(parseSnapshotInvalidation(event.newValue)).catch(
+    const evict = event.key === SCOPE_EVICTION_KEY;
+    if ((evict || event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY) && event.newValue !== null) {
+      void notifySnapshotInvalidation(parseSnapshotInvalidation(event.newValue, evict)).catch(
         (error: unknown) => {
           console.error("[chat-snapshot-cache] cross-tab invalidation failed", error);
         },
