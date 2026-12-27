@@ -1807,7 +1807,6 @@
   "ui/src/pages/chat/components/chat-message-text-preparation.ts",
   "ui/src/pages/chat/components/chat-message-text-view.tsx",
   "ui/src/pages/chat/components/chat-message-timestamp-view.tsx",
-  "ui/src/pages/chat/components/chat-missing-file-links.ts",
   "ui/src/pages/chat/components/chat-notice-view.tsx",
   "ui/src/pages/chat/components/chat-pane-header-identity.tsx",
   "ui/src/pages/chat/components/chat-pane-header.tsx",

@@ -1,17 +1,6 @@
-import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
-import {
-  markdownFileLinkFromAnchor,
-  type MarkdownFileLinkTarget,
-} from "../../../components/markdown-file-links.ts";
-import {
-  fileLinkAgentId,
-  fileLinkOwnerScope,
-  rememberFileLinks,
-  rememberedFileLinkKey,
-  unavailableFileLinks,
-  unlinkFile,
-} from "./chat-missing-file-links.ts";
+import { markdownFileLinkFromAnchor } from "../../../components/markdown-file-links.ts";
+import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
@@ -21,22 +10,14 @@ type Availability = SessionWorkspaceStatResult["files"][number]["status"] | "pen
 type Reference = { path: string; messageEntryId?: string };
 
 const MAX_FILES_PER_REQUEST = 64;
-
 const checksByWorkspace = new WeakMap<
   SessionWorkspaceState,
   {
     scope: string;
-    client: GatewayBrowserClient | null;
-    connectionEpoch: number | undefined;
-    ownerScope: string | null;
     availability: Map<string, Availability>;
-    waiting: Map<string, Set<HTMLElement>>;
+    waiting: Map<string, Set<HTMLAnchorElement>>;
   }
 >();
-
-function fileLinkKey(sessionKey: string, messageEntryId: string | undefined, path: string): string {
-  return JSON.stringify([sessionKey, messageEntryId ?? null, path]);
-}
 
 export async function checkFileLinkAvailability(
   state: SessionWorkspaceHost,
@@ -44,25 +25,9 @@ export async function checkFileLinkAvailability(
   links: HTMLElement[],
   scope = "",
 ) {
-  const client = state.client;
-  const connectionEpoch = state.connectionEpoch;
-  const ownerScope = fileLinkOwnerScope(state);
   let checks = checksByWorkspace.get(workspace);
-  if (
-    !checks ||
-    checks.scope !== scope ||
-    checks.client !== client ||
-    checks.connectionEpoch !== connectionEpoch ||
-    checks.ownerScope !== ownerScope
-  ) {
-    checks = {
-      scope,
-      client,
-      connectionEpoch,
-      ownerScope,
-      availability: new Map(),
-      waiting: new Map(),
-    };
+  if (!checks || checks.scope !== scope) {
+    checks = { scope, availability: new Map(), waiting: new Map() };
     checksByWorkspace.set(workspace, checks);
   }
   const { availability, waiting } = checks;
@@ -77,37 +42,32 @@ export async function checkFileLinkAvailability(
     if (!(anchor instanceof HTMLAnchorElement)) {
       continue;
     }
-    const target = resolveFileLinkTarget(element, anchor, previous?.target);
-    if (!target || target.documentRelative) {
-      if (previous) {
-        relink(element, previous.anchor);
+    if (previous) {
+      const focused = element.ownerDocument.activeElement === element;
+      anchor.append(...element.childNodes);
+      element.replaceWith(anchor);
+      if (focused) {
+        anchor.focus({ preventScroll: true });
       }
+      unavailableFileLinks.delete(element);
+    }
+    const target = markdownFileLinkFromAnchor(anchor);
+    if (!target || target.documentRelative) {
       continue;
     }
     const sessionKey = target.sessionKey ?? workspace.sessionKey;
     if (sessionKey === workspace.sessionKey && state.sessionWorkspaceReadDisabledReason) {
-      if (previous) {
-        relink(element, previous.anchor);
-      }
       continue;
     }
-    const key = fileLinkKey(sessionKey, target.messageEntryId, target.path);
+    const key = JSON.stringify([sessionKey, target.messageEntryId ?? null, target.path]);
     const known = availability.get(key);
     if (known === "missing") {
-      if (previous) {
-        unavailableFileLinks.set(element, { anchor: previous.anchor, target, checks });
-      } else {
-        unlinkFile(anchor, checks, target);
-      }
+      unlink(anchor, checks);
     } else if (known === "pending") {
-      waiting.get(key)?.add(element);
-    } else if (known !== undefined) {
-      if (previous) {
-        relink(element, previous.anchor);
-      }
-    } else {
+      waiting.get(key)?.add(anchor);
+    } else if (known === undefined) {
       availability.set(key, "pending");
-      waiting.set(key, new Set([element]));
+      waiting.set(key, new Set([anchor]));
       const request = requests.get(sessionKey) ?? { files: [], keys: [] };
       requests.set(sessionKey, request);
       request.files.push({
@@ -119,67 +79,33 @@ export async function checkFileLinkAvailability(
   }
   const batches: Promise<void>[] = [];
   for (const [sessionKey, { files, keys }] of requests) {
-    const agentId = fileLinkAgentId(workspace, sessionKey);
+    const agentId =
+      sessionKey === workspace.sessionKey
+        ? workspace.agentId
+        : parseAgentSessionKey(sessionKey)?.agentId;
     for (let start = 0; start < files.length; start += MAX_FILES_PER_REQUEST) {
       const batch = files.slice(start, start + MAX_FILES_PER_REQUEST);
       const batchKeys = keys.slice(start, start + MAX_FILES_PER_REQUEST);
       const settle = (result: SessionWorkspaceStatResult | null) => {
-        const stale =
-          state.client !== client ||
-          state.connectionEpoch !== connectionEpoch ||
+        if (
           state.sessionWorkspaceState !== currentWorkspace ||
-          checksByWorkspace.get(workspace) !== checks;
-        const answers = new Map<string, boolean>();
+          checksByWorkspace.get(workspace) !== checks
+        ) {
+          return;
+        }
         for (const [index, key] of batchKeys.entries()) {
-          const targets = waiting.get(key);
-          waiting.delete(key);
-          if (stale) {
-            continue;
-          }
           const answer = result?.files[index];
-          const ref = batch[index];
-          const status = answer?.path === ref?.path ? answer?.status : undefined;
+          const status = answer?.path === batch[index]?.path ? answer?.status : undefined;
+          const anchors = waiting.get(key);
+          waiting.delete(key);
           if (!status) {
             availability.delete(key);
-            targets?.forEach((node) => {
-              const previous = unavailableFileLinks.get(node);
-              if (previous) {
-                relink(node, previous.anchor);
-              }
-            });
           } else {
             availability.set(key, status);
-            if (ownerScope && ref) {
-              answers.set(
-                rememberedFileLinkKey(ownerScope, workspace, sessionKey, ref, scope),
-                status === "missing",
-              );
-            }
             if (status === "missing") {
-              targets?.forEach((node) => {
-                const previous = unavailableFileLinks.get(node);
-                if (previous) {
-                  unavailableFileLinks.set(node, {
-                    anchor: previous.anchor,
-                    target: resolveFileLinkTarget(node, previous.anchor, previous.target),
-                    checks,
-                  });
-                } else if (node instanceof HTMLAnchorElement) {
-                  unlinkFile(node, checks);
-                }
-              });
-            } else {
-              targets?.forEach((node) => {
-                const previous = unavailableFileLinks.get(node);
-                if (previous) {
-                  relink(node, previous.anchor);
-                }
-              });
+              anchors?.forEach((anchor) => unlink(anchor, checks));
             }
           }
-        }
-        if (answers.size) {
-          rememberFileLinks(answers);
         }
       };
       batches.push(
@@ -190,41 +116,25 @@ export async function checkFileLinkAvailability(
   await Promise.all(batches);
 }
 
-function resolveFileLinkTarget(
-  element: HTMLElement,
-  anchor: HTMLAnchorElement,
-  fallbackTarget?: MarkdownFileLinkTarget | null,
-): MarkdownFileLinkTarget | null {
-  if (element === anchor) {
-    return markdownFileLinkFromAnchor(anchor);
-  }
-  const base = markdownFileLinkFromAnchor(anchor);
-  if (!base) {
-    return fallbackTarget ?? null;
-  }
-  const sessionKey =
-    element.closest<HTMLElement>("[data-file-session-key]")?.dataset.fileSessionKey ??
-    fallbackTarget?.sessionKey;
-  const messageEntryId =
-    element.closest<HTMLElement>("[data-file-entry-id]")?.dataset.fileEntryId ??
-    (!sessionKey ? element.closest<HTMLElement>("[data-entry-id]")?.dataset.entryId : undefined) ??
-    fallbackTarget?.messageEntryId;
-  return {
-    ...base,
-    ...(sessionKey ? { sessionKey } : {}),
-    ...(messageEntryId ? { messageEntryId } : {}),
-  };
-}
+const unavailableFileLinks = new WeakMap<
+  HTMLElement,
+  { anchor: HTMLAnchorElement; checks: object }
+>();
 
-function relink(element: HTMLElement, anchor: HTMLAnchorElement) {
-  unavailableFileLinks.delete(element);
-  if (!element.isConnected) {
+function unlink(anchor: HTMLAnchorElement, checks: object) {
+  if (!anchor.isConnected) {
     return;
   }
-  const focused = element.ownerDocument.activeElement === element;
-  anchor.append(...element.childNodes);
-  element.replaceWith(anchor);
+  const text = document.createElement("span");
+  text.dataset.filePath = anchor.dataset.filePath;
+  text.append(...anchor.childNodes);
+  const focused = anchor.ownerDocument.activeElement === anchor;
   if (focused) {
-    anchor.focus({ preventScroll: true });
+    text.tabIndex = -1;
+  }
+  unavailableFileLinks.set(text, { anchor, checks });
+  anchor.replaceWith(text);
+  if (focused) {
+    text.focus({ preventScroll: true });
   }
 }

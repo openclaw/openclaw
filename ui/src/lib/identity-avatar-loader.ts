@@ -17,7 +17,6 @@ const IDENTITY_AVATAR_CACHE_MAX_ENTRIES = 128;
 const IDENTITY_AVATAR_FETCH_TIMEOUT_MS = 30_000;
 const IDENTITY_AVATAR_FAILURE_TTL_MS = 60_000;
 const KNOWN_AVATAR_STORAGE_PREFIX = "openclaw.identityAvatars.v1:";
-const FAILED_AVATAR_STORAGE_PREFIX = "openclaw.failedIdentityAvatars.v1:";
 const KNOWN_AVATAR_STORAGE_MAX_BYTES = 64 * 1024;
 
 type CachedIdentityAvatar = {
@@ -25,14 +24,12 @@ type CachedIdentityAvatar = {
   references: number;
   settled: boolean;
   retryAt?: number;
-  notFound?: boolean;
   promise: Promise<string | null>;
 };
 
 const identityAvatarCache = new Map<string, CachedIdentityAvatar>();
 let identityAvatarGeneration = 0;
 let knownAvatarUrls: Set<string> | undefined;
-let failedAvatarsRestored = false;
 let pendingAvatarTurn: Promise<void> | undefined;
 
 function nextAvatarTurn(): Promise<void> {
@@ -49,49 +46,6 @@ function knownAvatarStorageKey(): string | null {
   return origin && storageScope
     ? KNOWN_AVATAR_STORAGE_PREFIX + JSON.stringify([origin, resourceBasePath, storageScope])
     : null;
-}
-
-function failedAvatar(retryAt: number): CachedIdentityAvatar {
-  return {
-    blobUrl: null,
-    references: 0,
-    settled: true,
-    retryAt,
-    promise: Promise.resolve(null),
-  };
-}
-
-function failedAvatarStorageKey(): string {
-  const { origin, resourceBasePath } = readAvatarGatewayContext();
-  return FAILED_AVATAR_STORAGE_PREFIX + JSON.stringify([origin, resourceBasePath]);
-}
-
-function restoreFailedAvatars(): void {
-  if (failedAvatarsRestored) {
-    return;
-  }
-  failedAvatarsRestored = true;
-  try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(failedAvatarStorageKey()) ?? "[]");
-    for (const [url, retryAt] of Array.isArray(stored) ? stored : []) {
-      if (typeof url === "string" && typeof retryAt === "number" && !identityAvatarCache.has(url)) {
-        identityAvatarCache.set(url, { ...failedAvatar(retryAt), notFound: true });
-      }
-    }
-  } catch {}
-}
-
-function persistFailedAvatars(): void {
-  try {
-    sessionStorage.setItem(
-      failedAvatarStorageKey(),
-      JSON.stringify(
-        [...identityAvatarCache].flatMap(([url, { notFound, retryAt }]) =>
-          notFound ? [[url, retryAt]] : [],
-        ),
-      ),
-    );
-  } catch {}
 }
 
 function readKnownAvatarUrls(): Set<string> {
@@ -133,19 +87,12 @@ function persistKnownAvatarUrls(): void {
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  listen(window, "pagehide", () => {
-    persistKnownAvatarUrls();
-    persistFailedAvatars();
-  });
+  listen(window, "pagehide", persistKnownAvatarUrls);
 }
 
 function clearIdentityAvatarCache(): void {
   identityAvatarGeneration += 1;
   knownAvatarUrls = undefined;
-  failedAvatarsRestored = false;
-  try {
-    sessionStorage.removeItem(failedAvatarStorageKey());
-  } catch {}
   const key = knownAvatarStorageKey();
   if (key) {
     try {
@@ -181,7 +128,6 @@ function loadIdentityAvatar(
   url: string,
   directImage: boolean,
 ): string | Promise<string | null> | null {
-  restoreFailedAvatars();
   const cached = identityAvatarCache.get(url);
   identityAvatarCache.delete(url);
   if (cached && (cached.retryAt === undefined || Date.now() < cached.retryAt)) {
@@ -206,7 +152,6 @@ function loadIdentityAvatar(
       }
       const response = await fetchGatewayContextResource(url, IDENTITY_AVATAR_FETCH_TIMEOUT_MS);
       if (!response.ok) {
-        entry.notFound = response.status === 404;
         return null;
       }
       const blob = await response.blob();
@@ -305,7 +250,13 @@ export function recordAvatarImageError(value: string | Promise<string | null> | 
   if (!url || !knownAvatarUrls?.delete(url) || identityAvatarCache.has(url)) {
     return;
   }
-  identityAvatarCache.set(url, failedAvatar(Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS));
+  identityAvatarCache.set(url, {
+    blobUrl: null,
+    references: 0,
+    settled: true,
+    retryAt: Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS,
+    promise: Promise.resolve(null),
+  });
   trimIdentityAvatarCache();
 }
 

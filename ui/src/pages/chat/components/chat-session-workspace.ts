@@ -14,7 +14,6 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts";
-import { unlinkRememberedFileLinks } from "./chat-missing-file-links.ts";
 import { resolveSessionWorkspaceDiff } from "./chat-session-workspace-diff.ts";
 import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { openWorkspaceItem } from "./chat-session-workspace-preview.ts";
@@ -208,9 +207,8 @@ function checkSessionWorkspaceFileLinks(
   scope: string,
 ) {
   const workspace = getSessionWorkspace(state);
-  const current = unlinkRememberedFileLinks(state, workspace, links, scope);
   readWorkspaceContent(state, workspace, (runtime) =>
-    runtime.checkFileLinkAvailability(state, workspace, current, scope),
+    runtime.checkFileLinkAvailability(state, workspace, links, scope),
   ).catch(() => {});
 }
 
