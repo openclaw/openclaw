@@ -481,10 +481,15 @@ describe("model selection policy", () => {
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
   const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
 
-  it.each([{ pendingProviders: ["fixture"] }, { refreshFailed: true }])(
+  it.each([
+    { model: "fixture/previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "fixture/previous", partial: { refreshFailed: true } },
+    { model: "previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "previous", partial: { refreshFailed: true } },
+  ])(
     "retains saved model and effort across an incomplete catalog %j",
-    async (partial) => {
-      const saved = { model: "fixture/previous", thinkingLevel: "high" };
+    async ({ model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
       const previous = testModel("fixture", "previous", {
         available: true,
         reasoning: true,
@@ -504,13 +509,15 @@ describe("model selection policy", () => {
       await loadModelCatalog(client, scope);
       control.reset();
       draft.place.adoptAgentDefaults();
+      await control.metadataRead;
       expect(writes).not.toHaveBeenCalled();
       expect(prefs.stored()).toMatchObject(saved);
       catalog = { models: [...models, previous] };
       control.invalidate();
       await loadModelCatalog(client, scope);
       draft.place.adoptAgentDefaults();
-      expect(control).toMatchObject({ selected: saved.model, thinkingLevel: "high" });
+      await control.metadataRead;
+      expect(control).toMatchObject({ selected: "fixture/previous", thinkingLevel: "high" });
     },
   );
 
