@@ -146,7 +146,7 @@ function compareModelUsage(left: SessionModelUsage, right: SessionModelUsage): n
   );
 }
 
-export function createUsageAggregateAccumulator() {
+export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string>) {
   const totals = createEmptyCostUsageTotals();
   const messages = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 };
   const tools = new Map<string, number>();
@@ -219,15 +219,19 @@ export function createUsageAggregateAccumulator() {
     addAttribution(row);
   }
 
+  function addMessages(counts: SessionsUsageAggregates["messages"]) {
+    messages.total += counts.total;
+    messages.user += counts.user;
+    messages.assistant += counts.assistant;
+    messages.toolCalls += counts.toolCalls;
+    messages.toolResults += counts.toolResults;
+    messages.errors += counts.errors;
+  }
+
   function addUsage(usage: NonNullable<SessionUsageEntry["usage"]>) {
     addCostUsageTotals(totals, usage);
-    if (usage.messageCounts) {
-      messages.total += usage.messageCounts.total;
-      messages.user += usage.messageCounts.user;
-      messages.assistant += usage.messageCounts.assistant;
-      messages.toolCalls += usage.messageCounts.toolCalls;
-      messages.toolResults += usage.messageCounts.toolResults;
-      messages.errors += usage.messageCounts.errors;
+    if (usage.messageCounts && (!messageDays?.size || !usage.dailyMessageCounts)) {
+      addMessages(usage.messageCounts);
     }
     for (const tool of usage.toolUsage?.tools ?? []) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
@@ -252,6 +256,9 @@ export function createUsageAggregateAccumulator() {
     }
     for (const day of usage.dailyMessageCounts ?? []) {
       const existing = getDay(day.date);
+      if (messageDays?.has(day.date)) {
+        addMessages(day);
+      }
       existing.messages += day.total;
       existing.toolCalls += day.toolCalls;
       existing.errors += day.errors;
@@ -308,16 +315,7 @@ export function createUsageAggregateAccumulator() {
       longestSessionDurationMs,
       aggregates.longestSessionDurationMs ?? 0,
     );
-    for (const key of [
-      "total",
-      "user",
-      "assistant",
-      "toolCalls",
-      "toolResults",
-      "errors",
-    ] as const) {
-      messages[key] += aggregates.messages[key];
-    }
+    addMessages(aggregates.messages);
     for (const tool of aggregates.tools.tools) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }

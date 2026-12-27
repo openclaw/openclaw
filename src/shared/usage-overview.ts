@@ -526,7 +526,7 @@ export function buildUsageOverview(params: {
   );
   const toRow = (session: SessionUsageEntry) =>
     params.compact === false ? session : compactUsageOverviewSession(session, days);
-  const accumulator = createUsageAggregateAccumulator();
+  const accumulator = createUsageAggregateAccumulator(days);
   const overview: SessionsUsageOverview = {
     total: roster.length,
     unfilteredSessionCount: sessions.length,
@@ -740,7 +740,7 @@ export function buildSummedUsageOverview(params: {
       hourlyMessages: Array.from({ length: 24 }, () => 0),
       hourlyErrors: Array.from({ length: 24 }, () => 0),
     };
-    const scoped = createUsageAggregateAccumulator();
+    const scoped = createUsageAggregateAccumulator(days);
     for (const usage of matchedRows.usage) {
       scoped.addUsage(usage);
       addOverviewHours(view, { usage, updatedAt: undefined }, calendar);
