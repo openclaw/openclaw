@@ -7,8 +7,7 @@ import {
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
-import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
-import * as pluginMetadataReaders from "../../plugins/plugin-metadata-snapshot-required.js";
+import * as pluginMetadata from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { modelsAuthListCommand, renderGatewayModelsAuthList } from "./auth-list.js";
@@ -31,8 +30,7 @@ const mocks = vi.hoisted(() => ({
   }),
 }));
 
-vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/agent-scope.js")>()),
+vi.mock("../../agents/agent-scope.js", () => ({
   resolveAgentDir: (_cfg: OpenClawConfig, agentId: string) => `/tmp/openclaw/agents/${agentId}`,
   resolveDefaultAgentId: () => "main",
 }));
@@ -344,10 +342,7 @@ describe("modelsAuthListCommand", () => {
       ],
     });
     const emptySnapshot = createPluginMetadataSnapshotFixture();
-    vi.spyOn(
-      pluginMetadataReaders,
-      "getCurrentPluginMetadataSnapshotRequiredRuntime",
-    ).mockImplementation((params) =>
+    vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockImplementation((params) =>
       params?.workspaceDir === workspaceDir ? snapshot : emptySnapshot,
     );
     mocks.loadModelsConfig.mockResolvedValue(cfg);
@@ -441,7 +436,7 @@ describe("modelsAuthListCommand", () => {
     };
 
     const { filtered, unfiltered, liveFiltered, liveCanonical, liveUnfiltered } =
-      await withPluginMetadataSnapshotScope(
+      await pluginMetadata.withPluginMetadataSnapshotScope(
         snapshot,
         async () => ({
           filtered: await list({ provider: "arcee", json: true }),

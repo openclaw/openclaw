@@ -8,7 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { ModelProviderConfig, OpenClawConfig } from "../config/types.js";
-import * as pluginMetadataReaders from "../plugins/plugin-metadata-snapshot-required.js";
+import * as currentPluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
@@ -290,7 +290,7 @@ describe("explicit profile provider binding", () => {
         ],
       });
       const metadata = vi
-        .spyOn(pluginMetadataReaders, "getCurrentPluginMetadataSnapshotRequiredRuntime")
+        .spyOn(currentPluginMetadata, "getCurrentPluginMetadataSnapshot")
         .mockReturnValue(snapshot);
       try {
         await expect(

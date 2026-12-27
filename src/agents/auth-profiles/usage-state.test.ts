@@ -105,12 +105,9 @@ it("names the first account reset only when every admitted account has its own",
     rateLimitReset: { at, model: sonnet },
     ...extra,
   });
-  const store = makeStore({ [anthropic]: limited(last) });
-  store.profiles[work] = { type: "api_key", provider: "anthropic", key: "synthetic" };
-  const resets = (stats: Stats, ids = [work, anthropic]) => {
-    store.usageStats = { ...store.usageStats, [work]: stats };
-    return getStoredRateLimitReset(store, ids, sonnet).rateLimitAccounts;
-  };
+  const resets = (stats: Stats, ids = [work, anthropic]) =>
+    getStoredRateLimitReset(makeStore({ [anthropic]: limited(last), [work]: stats }), ids, sonnet)
+      .rateLimitAccounts;
   expect(resets(limited(soon))).toEqual({
     earliest: { account: 2, at: soon },
     latest: { account: 1, at: last },

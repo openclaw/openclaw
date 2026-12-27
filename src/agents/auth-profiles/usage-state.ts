@@ -2,10 +2,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isStringOption } from "../../utils/string-readers.js";
-import {
-  resolveProviderIdForAuth,
-  type ProviderAuthAliasLookupParams,
-} from "../provider-auth-aliases.js";
 import type {
   AuthProfileFailureReason,
   AuthProfileStore,
@@ -392,7 +388,7 @@ export function getStoredRateLimitReset(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
-  authAliasLookupParams?: ProviderAuthAliasLookupParams,
+  resolveAccountProfileIds?: () => readonly string[],
 ): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
   const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
   return rateLimitResetAt === undefined
@@ -403,7 +399,7 @@ export function getStoredRateLimitReset(
           store,
           profileIds,
           model,
-          authAliasLookupParams,
+          resolveAccountProfileIds,
         ),
       };
 }
@@ -419,7 +415,7 @@ function resolveRateLimitAccountResets(
   store: AuthProfileStore,
   profileIds: readonly string[],
   model: string,
-  authAliasLookupParams?: ProviderAuthAliasLookupParams,
+  resolveAccountProfileIds?: () => readonly string[],
 ): RateLimitAccountResets | undefined {
   const now = Date.now();
   const ids = [...new Set(profileIds)];
@@ -428,12 +424,7 @@ function resolveRateLimitAccountResets(
   }
   let earliest: RateLimitAccountReset | undefined;
   let latest: RateLimitAccountReset | undefined;
-  const lookup = { ...authAliasLookupParams, storedCredential: true };
-  const provider = resolveProviderIdForAuth(store.profiles[ids[0] ?? ""]?.provider ?? "", lookup);
-  const accountIds = Object.entries(store.profiles)
-    .filter(([, profile]) => resolveProviderIdForAuth(profile.provider, lookup) === provider)
-    .map(([id]) => id)
-    .toSorted((a, b) => a.localeCompare(b));
+  const accountIds = (resolveAccountProfileIds?.() ?? ids).toSorted((a, b) => a.localeCompare(b));
   for (const id of ids.toSorted((a, b) => a.localeCompare(b))) {
     const account = accountIds.indexOf(id) + 1;
     const usage = readAuthProfileUsageStats(store, id);

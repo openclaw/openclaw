@@ -28,11 +28,6 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", () => ({
   loadPluginMetadataSnapshot: pluginRegistryMocks.loadPluginMetadataSnapshot,
 }));
 
-vi.mock("../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot-required.js")>()),
-  loadPluginMetadataSnapshotRuntime: pluginRegistryMocks.loadPluginMetadataSnapshot,
-}));
-
 vi.mock("../plugins/provider-runtime.js", () => ({
   resolveProviderSyntheticAuthWithPlugin: vi.fn(() => undefined),
 }));

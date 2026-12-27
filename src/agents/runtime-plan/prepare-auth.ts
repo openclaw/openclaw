@@ -75,6 +75,7 @@ export function createAuthProfileCooldownError(params: {
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): FailoverError {
   const { store, profileIds, provider } = params;
+  const resetProfileIds = params.resetProfileIds ?? profileIds;
   const reason =
     (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
     "unknown";
@@ -86,12 +87,19 @@ export function createAuthProfileCooldownError(params: {
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       ...(reason === "rate_limit" && store
-        ? getStoredRateLimitReset(
-            store,
-            params.resetProfileIds ?? profileIds,
-            params.modelId,
-            params.authAliasLookupParams,
-          )
+        ? getStoredRateLimitReset(store, resetProfileIds, params.modelId, () => {
+            const lookup = { ...params.authAliasLookupParams, storedCredential: true };
+            const resetProvider = resolveProviderIdForAuth(
+              store.profiles[resetProfileIds[0] ?? ""]?.provider ?? "",
+              lookup,
+            );
+            return Object.entries(store.profiles)
+              .filter(
+                ([, profile]) =>
+                  resolveProviderIdForAuth(profile.provider, lookup) === resetProvider,
+              )
+              .map(([id]) => id);
+          })
         : {}),
       provider: params.provider,
       model: params.modelId,
@@ -241,7 +249,6 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
       provider: params.provider,
       modelId: params.modelId,
       profileIds: [reference.profileId],
-      authAliasLookupParams: params,
     });
   }
   return reference;
