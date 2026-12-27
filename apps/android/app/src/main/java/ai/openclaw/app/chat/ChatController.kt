@@ -10284,6 +10284,7 @@ internal fun withStreamingNotes(
   val segments = mutableMapOf<List<ChatController.StreamingNote>, MutableList<Int>>()
   messages.forEachIndexed { index, source ->
     if (source.role != "assistant" || source.content.none { !it.text.isNullOrBlank() }) return@forEachIndexed
+    if (pending.removeAll { it.message.id == source.id }) return@forEachIndexed
     // Native history can put the call in a separate row. The local transcript can omit it entirely.
     val next = messages.getOrNull(index + 1)?.takeIf { it.role == "assistant" && it.content.none { part -> !part.text.isNullOrBlank() } }
     val toolRow = if (source.content.any { it.toolActivity != null }) source else next
@@ -10331,7 +10332,6 @@ internal fun withStreamingNotes(
   }
   if (!includePending) return result
   for ((afterId, note) in pending.asReversed()) {
-    if (messages.any { it.id == note.id }) continue
     val anchor = messages.indexOfLast { it.id == afterId }
     val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)

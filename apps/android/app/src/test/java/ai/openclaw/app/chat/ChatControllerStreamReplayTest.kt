@@ -414,7 +414,12 @@ class ChatControllerStreamReplayTest {
         val earlier = later.copy(id = "earlier", idempotencyKey = "cli-assistant:a:interim:s:earlier")
         assertEquals(listOf(later), withStreamingNotes(listOf(later), notes, includePending = false))
         assertEquals(ids, withStreamingNotes(listOf(later), notes).map { it.id })
-        assertEquals(ids, withStreamingNotes(listOf(earlier, later), notes).map { it.id })
+        val users = controller.messages.value.filter { it.role == "user" }
+        val full = withStreamingNotes(listOf(users.first(), earlier, users.last(), later), notes, includePending = false)
+        assertEquals(listOf(users.first().id, ids.first(), users.last().id, ids.last()), full.map { it.id })
+        val narrower = reconcileMessageIds(full, users + later)
+        assertEquals(ids.last(), narrower.last().id)
+        assertEquals(full.map { it.id }, withStreamingNotes(narrower, notes).map { it.id })
         val second = later.copy(idempotencyKey = "cli-assistant:a:narration:11")
         val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("foreign", "edit", null, null, false))
         val tool = later.copy(id = "tool", runId = "b", idempotencyKey = null, content = listOf(call))
