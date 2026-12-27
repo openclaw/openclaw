@@ -1185,9 +1185,6 @@ extension OpenClawChatViewModel {
             session: context.session,
             task: captureTask)
         self.pauseOutboxBranchScope(context.session)
-        #if os(iOS)
-        self.restoreCachedModelChoicesIfNeeded()
-        #endif
         if paintCachedTranscript {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
         }

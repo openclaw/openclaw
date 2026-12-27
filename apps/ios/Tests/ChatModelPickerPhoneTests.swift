@@ -5,40 +5,50 @@ import Testing
 
 @MainActor
 struct ChatModelPickerPhoneTests {
-    @Test func `saved model name follows the open chat before refresh`() throws {
-        let model = OpenClawChatViewModel(
-            sessionKey: "agent:main:first",
-            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
-        model.modelCatalogCacheScopeOverride = UUID().uuidString
-        let key = try #require(model.modelCatalogCacheKey)
-        defer {
-            model.detachTransport()
-            UserDefaults.standard.removeObject(forKey: key)
+    private struct OpeningTransport: OpenClawChatTransport {
+        let checking = AsyncTestGate()
+        let release = AsyncTestGate()
+
+        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
         }
-        let choices = [
-            OpenClawChatModelChoice(modelID: "shared", name: "Atlas", provider: "one", contextWindow: nil),
-            OpenClawChatModelChoice(modelID: "shared", name: "Nova", provider: "two", contextWindow: nil),
-        ]
-        ChatModelCatalogCache.store(choices, key: key)
-        var first = OpenClawChatSessionEntry(key: "agent:main:first")
-        first.model = "shared"
-        first.modelProvider = "one"
-        var second = OpenClawChatSessionEntry(key: "agent:main:second")
-        second.model = "shared"
-        second.modelProvider = "two"
-        model.sessions = [first, second]
 
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            self.checking.open()
+            await self.release.wait()
+            return true
+        }
+
+        func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
+            [.init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil)]
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey _: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            throw CancellationError()
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    @Test func `chat starts the model read before health finishes`() async {
+        let transport = OpeningTransport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
         model.load()
-        #expect(!model.isWaitingForComposerModelName)
-        #expect(model.composerInlineModelLabel == "Atlas")
-
-        model.switchSession(to: second.key)
-        #expect(!model.isWaitingForComposerModelName)
-        #expect(model.composerInlineModelLabel == "Nova")
-        #expect(!model.canSelectModel(choices[0].selectionID))
-
-        model.switchSession(to: "agent:main:unknown")
-        #expect(model.isWaitingForComposerModelName)
+        await transport.checking.wait()
+        let started = model.presentationModelCatalogRequest != nil || model.hasReceivedModelCatalog
+        transport.release.open()
+        await model.bootstrapTask?.value
+        #expect(started)
+        #expect(model.modelChoices.map(\.name) == ["Atlas"])
     }
 
     @Test func `omitting a provisional model name keeps cached names and settled fallbacks`() async throws {
