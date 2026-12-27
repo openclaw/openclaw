@@ -87,7 +87,7 @@ export async function withAgentExecSandboxBackend<T>(
           if (getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
             await settle("sandbox background work", () => waitForGatewayRootWorkIdle({}));
           }
-          await disposeMcp();
+          await settle("sandbox session MCP retirement", disposeMcp);
           await settle("sandbox plugin retirement", () =>
             acquired.release().finally(factories.clear),
           );
