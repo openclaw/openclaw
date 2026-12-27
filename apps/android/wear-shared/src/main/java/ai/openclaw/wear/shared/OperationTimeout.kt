@@ -69,6 +69,8 @@ enum class OperationTimeout(
   VoiceSessionClose(5_000),
   VoiceMarkAck(8_000),
   VoiceAgentTool(15_000),
+  VoiceAgentWait(10_000),
+  VoiceAgentWaitGrace(5_000),
   VoiceChatSend(30_000),
   VoiceMicReply(45_000),
   VoiceChange(70_000),

@@ -241,7 +241,9 @@ Chat shows pending Gateway questions as native cards for operator connections wi
 
 ### Operation timeouts
 
-Open **Settings → Gateway → Operation timeouts** or **Manual setup → Operation timeouts** before pairing. **Keys and defaults** lists each local wait, its default, and its allowed range in milliseconds. For example, save `{"gatewayConnect":60000}` to allow one minute for connection setup. Save `{}` to reset. Restart the app to apply changes to existing clients. On the watch, use **Controls → Operation timeouts**.
+Open **Settings → Gateway → Operation timeouts** or, before pairing, **Manual setup → Operation timeouts**. **Keys and defaults** lists waits, defaults, and ranges in milliseconds. Save `{"gatewayConnect":60000}` for a one-minute connection timeout or `{}` to reset. Restart existing clients. On the watch, open **Controls → Operation timeouts**.
+
+For a queued Talk answer, `voiceAgentWait` defaults to 10,000 ms. The Gateway request allows that wait plus `voiceAgentWaitGrace` (5,000 ms by default).
 
 ## Wear OS companion
 

@@ -79,6 +79,15 @@ extension OpenClawChatViewModel {
         !self.abortableRunIDs.isEmpty
     }
 
+    /// Runs known to be replying. Nil when queued inputs may be advertised too and nothing seen here
+    /// tells them apart.
+    var replyingRunIDs: [String]? {
+        let runIDs = self.abortableRunIDs
+        let held = self.gatewayHeldInputRunIDs
+        let replying = runIDs.filter { self.pendingRuns.contains($0) && !held.contains($0) || self.runStarted($0) }
+        return replying.isEmpty ? nil : replying
+    }
+
     var workingIndicatorIdentity: String {
         let run = self.liveUsageRunID
         let selectedRunIDs = run.map { Set([$0]) } ?? []

@@ -967,9 +967,14 @@ extension RealtimeTalkRelaySession {
                     runId: runId,
                     stream: completionStream)
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
+                let text = if completion.failed || completion.text != nil {
+                    completion.text
+                } else {
+                    try await self.terminalReplyText(runId: runId, lifecycleGeneration: lifecycleGeneration)
+                }
                 result = completion.failed
                     ? ["error": AnyCodable("OpenClaw tool call failed")]
-                    : ["text": AnyCodable(completion.text ?? "OpenClaw finished with no text.")]
+                    : ["text": AnyCodable(text ?? "OpenClaw finished with no text.")]
             }
             try await self.submitToolResult(
                 callId: callId,
@@ -1041,6 +1046,19 @@ extension RealtimeTalkRelaySession {
             payload: payload,
             decodeAs: TalkSessionOkResult.self,
             lifecycleGeneration: lifecycleGeneration)
+    }
+
+    private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
+        try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        let waitMs = NativeTimeouts.milliseconds("talk.terminalReplyWait", default: 10000)
+        let graceMs = NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000)
+        let payload: [String: AnyCodable] = [
+            "runId": AnyCodable(runId),
+            "timeoutMs": AnyCodable(waitMs),
+        ]
+        let response = try? await self.transport.request("agent.wait", payload, Double(waitMs + graceMs))
+        try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(

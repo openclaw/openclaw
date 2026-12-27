@@ -169,7 +169,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
         NativeTimeouts.milliseconds("ios.talk.toolCall", default: 12000)
     }
 
-    private static let agentWaitSliceSeconds = 3
+    private static var agentWaitSliceMs: Int {
+        NativeTimeouts.milliseconds("ios.talk.toolWait", default: 3000)
+    }
+
     private static let stillWorkingDelaySeconds = 6
     private static let assistantPlaybackDrainGraceSeconds = 1.8
 
@@ -218,12 +221,28 @@ final class TalkRealtimeWebRTCSession: NSObject {
         var args: String
     }
 
+    actor ObservedConsultReply {
+        private(set) var text: String?
+
+        func record(_ text: String?) {
+            if let text {
+                self.text = text
+            }
+        }
+    }
+
+    private enum ConsultWaitOutcome: Sendable {
+        case text(String)
+        case emptyFinal
+    }
+
     private struct AgentWaitResponse: Decodable {
         let status: String?
         let startedAt: Double?
         let error: String?
         let stopReason: String?
         let providerStarted: Bool?
+        let terminalReply: RealtimeTalkTerminalReply?
     }
 
     init(
@@ -877,7 +896,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     {
         let runId = run.id
         let target = run.target
-        return try await withThrowingTaskGroup(of: String.self) { group in
+        let observedReply = ObservedConsultReply()
+        let outcome = try await withThrowingTaskGroup(of: ConsultWaitOutcome.self) { group in
             group.addTask { [runId, target] in
                 for await evt in stream {
                     guard let payload = evt.payload,
@@ -900,7 +920,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
                         continue
                     }
                     if chatEvent.state == "final" {
-                        return OpenClawChatEventText.assistantText(from: chatEvent) ?? "OpenClaw finished with no text."
+                        if let text = OpenClawChatEventText.assistantText(from: chatEvent) {
+                            return ConsultWaitOutcome.text(text)
+                        }
+                        return ConsultWaitOutcome.emptyFinal
                     }
                     if chatEvent.state == "aborted" {
                         throw Self.failure(9, "OpenClaw realtime tool call aborted")
@@ -912,11 +935,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 throw Self.failure(11, "OpenClaw realtime tool event stream ended")
             }
             group.addTask { [gateway, target] in
-                try await Self.waitForAgentResult(
+                try await ConsultWaitOutcome.text(Self.waitForAgentResult(
                     gateway: gateway,
                     target: target,
                     runId: runId,
-                    timeoutMs: timeoutMs)
+                    timeoutMs: timeoutMs,
+                    observedReply: observedReply))
             }
             group.addTask {
                 try await Task.sleep(for: .milliseconds(timeoutMs))
@@ -928,13 +952,20 @@ final class TalkRealtimeWebRTCSession: NSObject {
             group.cancelAll()
             return result
         }
+        switch outcome {
+        case let .text(text):
+            return text
+        case .emptyFinal:
+            return await Self.replyForEmptyFinal(gateway: self.gateway, runId: runId, observedReply: observedReply)
+        }
     }
 
     private static func waitForAgentResult(
         gateway: GatewayNodeSession,
         target: OpenClawChatSessionTarget,
         runId: String,
-        timeoutMs: Int) async throws -> String
+        timeoutMs: Int,
+        observedReply: ObservedConsultReply) async throws -> String
     {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
         var sawProviderStart = false
@@ -942,7 +973,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         while Date() < deadline {
             try Task.checkCancellation()
             let remaining = max(1, Int(ceil(deadline.timeIntervalSinceNow * 1000)))
-            let slice = min(Self.agentWaitSliceSeconds * 1000, remaining)
+            let slice = min(Self.agentWaitSliceMs, remaining)
             let wait = try await Self.agentWait(
                 gateway: gateway,
                 runId: runId,
@@ -954,6 +985,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             }
             switch status {
             case "ok":
+                await observedReply.record(wait.terminalReply?.visibleText)
                 if let text = try await Self.waitForAssistantTextFromHistory(
                     gateway: gateway,
                     target: target,
@@ -977,11 +1009,26 @@ final class TalkRealtimeWebRTCSession: NSObject {
         throw Self.failure(16, "OpenClaw realtime tool call timed out in \(phase)")
     }
 
+    static func replyForEmptyFinal(
+        gateway: GatewayNodeSession,
+        runId: String,
+        observedReply: ObservedConsultReply) async -> String
+    {
+        if let text = await observedReply.text {
+            return text
+        }
+        let wait = try? await Self.agentWait(
+            gateway: gateway,
+            runId: runId,
+            timeoutMs: Self.agentWaitSliceMs)
+        return wait?.terminalReply?.visibleText ?? "OpenClaw finished with no text."
+    }
+
     private static func agentWait(
         gateway: GatewayNodeSession,
         runId: String,
         timeoutMs: Int,
-        remainingMs: Int) async throws -> AgentWaitResponse
+        remainingMs: Int = .max) async throws -> AgentWaitResponse
     {
         let request = OpenClawChatGatewayRequests.agentWait(
             runID: runId,

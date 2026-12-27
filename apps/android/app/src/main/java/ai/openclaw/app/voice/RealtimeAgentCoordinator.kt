@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.node.parseJsonParamsObject
 import ai.openclaw.wear.shared.OperationTimeout
 import android.util.Log
@@ -34,6 +35,7 @@ internal enum class RealtimeAgentConsultPhase {
 }
 
 private data class RealtimeAgentRun(
+  val runId: String,
   val call: RealtimeAgentPendingCall,
   val agentSessionKey: String,
 )
@@ -276,7 +278,7 @@ internal class RealtimeAgentCoordinator(
       }
       // Stable v2026.8.1 Gateways omit the target; newer ACKs own chat correlation
       // while the original session key continues to identify the voice relay.
-      val run = RealtimeAgentRun(pendingCall, ack?.get("agentSessionKey").asJsonStringOrNull() ?: session.sessionKey)
+      val run = RealtimeAgentRun(runId, pendingCall, ack?.get("agentSessionKey").asJsonStringOrNull() ?: session.sessionKey)
       if (!isPending(pendingCall)) {
         synchronized(lock) { retireRunLocked(runId) }
         return
@@ -400,7 +402,10 @@ internal class RealtimeAgentCoordinator(
       .launch {
         when (completion.state) {
           "final" -> {
-            val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
+            val text =
+              ChatEventText.assistantTextFromMessage(completion.message).orEmpty().ifBlank {
+                terminalReplyText(run.runId)
+              }
             if (text.isNotBlank()) onConsult(call, RealtimeAgentConsultPhase.AnswerSubmitting)
             submitResult(
               call.session,
@@ -458,6 +463,33 @@ internal class RealtimeAgentCoordinator(
       callId = callId,
       result = buildJsonObject { put("error", JsonPrimitive(message)) },
     )
+  }
+
+  private suspend fun terminalReplyText(runId: String): String {
+    val waitMs = OperationTimeout.VoiceAgentWait.millis
+    val requestMs = waitMs + OperationTimeout.VoiceAgentWaitGrace.millis
+    val params =
+      buildJsonObject {
+        put("runId", JsonPrimitive(runId))
+        put("timeoutMs", JsonPrimitive(waitMs))
+      }
+    val response =
+      try {
+        requestGateway("agent.wait", params.toString(), requestMs)
+      } catch (err: TimeoutCancellationException) {
+        return ""
+      } catch (err: CancellationException) {
+        throw err
+      } catch (err: Throwable) {
+        return ""
+      }
+    val reply = parseJsonParamsObject(response)?.get("terminalReply").asObjectOrNull()
+    if (reply?.get("disposition").asJsonStringOrNull() != "visible") return ""
+    return reply
+      ?.get("text")
+      .asJsonStringOrNull()
+      ?.takeIf { it.isNotBlank() }
+      .orEmpty()
   }
 
   private suspend fun submitResult(

@@ -12,7 +12,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
-import { configuredUiTimeoutMs, resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
@@ -60,6 +60,10 @@ export function captureChatHistoryRun(
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
+
+function historyRequestBudget() {
+  return resolveUiRequestTimeoutMs("ui.chat.history-request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+}
 
 function historyRetryWindow() {
   return resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
@@ -191,10 +195,7 @@ export function requestSharedHistory(
     const controller = new AbortController();
     const deadline = new AbortController();
     const window = historyRetryWindow();
-    const attemptBudget = resolveUiRequestTimeoutMs(
-      "ui.chat.history-request",
-      DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-    );
+    const attemptBudget = historyRequestBudget();
     const subscribers = new Set([consumer]);
     const attempt = async (signal: AbortSignal, afterTimeout: boolean, remainingMs: number) => {
       const initial = prepared;
@@ -327,7 +328,7 @@ export async function requestOlderChatHistoryPage(
   const window = compactFill
     ? resolveUiRequestTimeoutMs("ui.chat.history-compact-fill", COMPACT_FILL_TIMEOUT_MS)
     : historyRetryWindow();
-  const attemptOverride = configuredUiTimeoutMs("ui.chat.history-request");
+  const attemptBudget = historyRequestBudget();
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
@@ -352,9 +353,11 @@ export async function requestOlderChatHistoryPage(
           },
           {
             signal: readSignal,
-            ...(!window.defaultTimeout || attemptOverride !== undefined
-              ? { timeoutMs: Math.min(remainingMs, attemptOverride ?? remainingMs) }
-              : {}),
+            ...(!attemptBudget.defaultTimeout
+              ? { timeoutMs: Math.min(remainingMs, attemptBudget.timeoutMs) }
+              : !window.defaultTimeout
+                ? { timeoutMs: remainingMs }
+                : {}),
           },
         ),
     }),
