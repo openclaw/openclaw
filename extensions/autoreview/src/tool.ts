@@ -179,7 +179,7 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
         code: completed.code,
         stdout: terminal ?? "",
         stderr:
-          (await reviewerDiagnostic(completed.stderr)) ||
+          completed.stderr.trim() ||
           (eof
             ? "Auto Review exited without a final report. Rerun the review against the current tree."
             : ""),
@@ -430,19 +430,27 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           model?: string,
         ) => {
           context.assertInvocationCurrent();
-          const diagnostic = [completed.stderr, engineFailure].filter(Boolean).join("\n");
-          const failureMessage =
-            diagnostic || "Auto Review did not produce a complete validated report.";
+          const fail = async (
+            guidance = "Auto Review did not produce a complete validated report.",
+            includeGuidance = false,
+          ): Promise<never> => {
+            const diagnostic = [await reviewerDiagnostic(completed.stderr), engineFailure]
+              .filter(Boolean)
+              .join("\n");
+            context.assertInvocationCurrent();
+            throw new Error(
+              includeGuidance && diagnostic ? `${diagnostic}\n${guidance}` : diagnostic || guidance,
+            );
+          };
           if (!completed.stdout || ![0, 1, 2].includes(completed.code)) {
-            throw new Error(failureMessage);
+            return fail();
           }
           let result: unknown;
           try {
             result = JSON.parse(completed.stdout);
           } catch {
-            throw new Error(
-              diagnostic ||
-                "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
+            return fail(
+              "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
             );
           }
           if (
@@ -452,12 +460,13 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             ((windows || completed.code === 2) &&
               !matchesReportStatus(result.status, result.report, completed.code, model))
           ) {
-            throw new Error(failureMessage);
+            return fail();
           }
           if (completed.code === 2) {
-            const recovery =
-              "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.";
-            throw new Error(diagnostic ? `${diagnostic}\n${recovery}` : recovery);
+            return fail(
+              "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.",
+              true,
+            );
           }
           const details = { report: result.report, status: result.status };
           const text = JSON.stringify(details);

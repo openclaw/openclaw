@@ -320,18 +320,29 @@ it("preserves helper diagnostics without a report", async () => {
   helperFailure = "source changed; rerun autoreview against the updated tree";
   await expect(execute()).rejects.toThrow(helperFailure);
 });
-it("explains how to recover from invalid helper JSON without returning its contents", async () => {
-  const run = context.sandbox!.run;
-  context.sandbox!.run = async (options) => {
-    const reply = await run(options);
-    return options.argv[3] === "autoreview-capture"
-      ? { code: 1, stdout: "private malformed fixture", stderr: "" }
-      : reply;
-  };
-  await expect(execute()).rejects.toThrow(
-    /^Auto Review returned an invalid final report\. Verify or reinstall the matching skill and retry\.$/u,
-  );
-});
+it.each(["", " \r\n", "Authorization: Bearer unrelated-fake-secret-token"])(
+  "redacts and handles malformed helper output with stderr %j",
+  async (stderr) => {
+    const run = context.sandbox!.run;
+    context.sandbox!.run = async (options) => {
+      const reply = await run(options);
+      return options.argv[3] === "autoreview-capture"
+        ? { code: 1, stdout: "private malformed fixture", stderr }
+        : reply;
+    };
+    const failure = await execute().catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).not.toContain("private malformed fixture");
+    expect(failure.message).not.toContain("unrelated-fake-secret-token");
+    if (stderr.trim()) {
+      expect(failure.message).toContain("Authorization");
+    } else {
+      expect(failure.message).toBe(
+        "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
+      );
+    }
+  },
+);
 it.each(["exit", "throw"] as const)(
   "preserves the helper failure when late submission fails by %s",
   async (failure) => {
