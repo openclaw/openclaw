@@ -72,6 +72,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
       try {
         record = await store.lookup(key);
         if (record === undefined) {
+          failureReported = false;
           return false;
         }
         if (params.ttlMs <= 0) {
@@ -82,6 +83,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
             const entries = await metadataStore.entries();
             if (Array.isArray(entries)) {
               const entry = entries.find((candidate) => candidate.key === key);
+              failureReported = false;
               if (!entry) {
                 return false;
               }
