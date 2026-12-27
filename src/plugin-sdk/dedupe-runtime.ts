@@ -13,36 +13,22 @@ type PersistentDedupeEntryMetadata = {
   expiresAt?: number;
 };
 
-/** Dual-layer presence cache: process-memory dedupe plus best-effort persistent state. */
 export type PersistentDedupeCache<TRecord> = {
-  /** Memory-only presence check without refreshing recency. */
   peek(key: string): boolean;
-  /** Memory-first presence check; falls back to persistence and re-primes memory on a hit. */
   lookup(key: string): Promise<boolean>;
-  /** Records presence in memory and best-effort persistence. Never rejects. */
   register(key: string, record: TRecord, opts?: { at?: number }): Promise<void>;
-  /** Clears memory and re-enables a persistent layer disabled by an earlier failure. */
   clearForTest(): void;
 };
 
-/**
- * Creates a channel-family presence cache backed by a global in-memory dedupe layer
- * plus a lazily opened plugin keyed store. Persistence is best effort: the first
- * open/read/write failure disables the persistent layer for the process so message
- * handling never breaks on state errors, matching the shipped channel-cache contract.
- */
 export function createPersistentDedupeCache<TRecord>(params: {
-  /** Global symbol key so the memory layer stays shared across bundled chunks. */
   globalKey: symbol;
   ttlMs: number;
   maxSize: number;
   persistent: {
     namespace: string;
     maxEntries: number;
-    /** Usually `() => runtime?.state.openKeyedStore(options)`; undefined skips persistence. */
     openStore: (options: OpenKeyedStoreOptions) => PersistentDedupeStore<TRecord> | undefined;
     logError?: (error: unknown) => void;
-    /** Memory re-prime timestamp after a persistent hit; defaults to now. */
     readTimestamp?: (record: TRecord) => number | undefined;
   };
 }): PersistentDedupeCache<TRecord> {
@@ -50,31 +36,24 @@ export function createPersistentDedupeCache<TRecord>(params: {
     ttlMs: params.ttlMs,
     maxSize: params.maxSize,
   });
-  let persistentStore: PersistentDedupeStore<TRecord> | undefined;
-  let persistentStoreDisabled = false;
+  let failureReported = false;
 
-  const disablePersistentStore = (error: unknown) => {
-    persistentStoreDisabled = true;
-    persistentStore = undefined;
-    params.persistent.logError?.(error);
+  const reportFailure = (error: unknown) => {
+    if (!failureReported) {
+      failureReported = true;
+      params.persistent.logError?.(error);
+    }
   };
 
-  const getPersistentStore = (): PersistentDedupeStore<TRecord> | undefined => {
-    if (persistentStoreDisabled) {
-      return undefined;
-    }
-    if (persistentStore) {
-      return persistentStore;
-    }
+  const openPersistentStore = (): PersistentDedupeStore<TRecord> | undefined => {
     try {
-      persistentStore = params.persistent.openStore({
+      return params.persistent.openStore({
         namespace: params.persistent.namespace,
         maxEntries: params.persistent.maxEntries,
         ...(params.ttlMs > 0 ? { defaultTtlMs: params.ttlMs } : {}),
       });
-      return persistentStore;
     } catch (error) {
-      disablePersistentStore(error);
+      reportFailure(error);
       return undefined;
     }
   };
@@ -85,7 +64,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
       if (memory.peek(key)) {
         return true;
       }
-      const store = getPersistentStore();
+      const store = openPersistentStore();
       if (!store) {
         return false;
       }
@@ -93,6 +72,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
       try {
         record = await store.lookup(key);
         if (record === undefined) {
+          failureReported = false;
           return false;
         }
         if (params.ttlMs <= 0) {
@@ -103,20 +83,21 @@ export function createPersistentDedupeCache<TRecord>(params: {
             const entries = await metadataStore.entries();
             if (Array.isArray(entries)) {
               const entry = entries.find((candidate) => candidate.key === key);
+              failureReported = false;
               if (!entry) {
                 return false;
               }
               if (entry.expiresAt !== undefined) {
-                // Legacy TTL-bound entries must never become permanent memory hits.
                 return entry.expiresAt > Date.now();
               }
             }
           }
         }
       } catch (error) {
-        disablePersistentStore(error);
+        reportFailure(error);
         return false;
       }
+      failureReported = false;
       const recordedAt = params.persistent.readTimestamp?.(record);
       if (recordedAt !== undefined && params.ttlMs > 0 && Date.now() - recordedAt >= params.ttlMs) {
         return false;
@@ -126,20 +107,20 @@ export function createPersistentDedupeCache<TRecord>(params: {
     },
     register: async (key, record, opts) => {
       memory.check(key, opts?.at);
-      const store = getPersistentStore();
+      const store = openPersistentStore();
       if (!store) {
         return;
       }
       try {
         await store.register(key, record);
+        failureReported = false;
       } catch (error) {
-        disablePersistentStore(error);
+        reportFailure(error);
       }
     },
     clearForTest: () => {
       memory.clear();
-      persistentStore = undefined;
-      persistentStoreDisabled = false;
+      failureReported = false;
     },
   };
 }

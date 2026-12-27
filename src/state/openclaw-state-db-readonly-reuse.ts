@@ -29,7 +29,6 @@ const maintenanceReaders = new WeakMap<
   Map<string, { read: <T>(operation: (db: OpenClawStateReadOnlyDatabase) => T) => T }>
 >();
 
-/** Mutable maintenance owns this live reader until drainage; each guard queries current rows. */
 export function withMaintenanceOpenClawStateDatabaseReadOnly<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
@@ -90,7 +89,6 @@ export function withMaintenanceOpenClawStateDatabaseReadOnly<T>(
   return { reused: true, value: reader.read(operation) };
 }
 
-/** Current-authority guards can borrow their writer; discovery sees committed rows. */
 export function withCachedOpenClawStateDatabaseReadOnly<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
@@ -109,7 +107,6 @@ export function withCachedOpenClawStateDatabaseReadOnly<T>(
           return { reused: false };
         }
         try {
-          // Cache admission and the consuming read share this operation's fresh revision.
           assertStateReadSchema(opened.db, pathname);
           observeOpenClawDatabaseMaintenanceResource(opened.db);
           const value = operation(opened);
@@ -128,7 +125,6 @@ export function withCachedOpenClawStateDatabaseReadOnly<T>(
   );
 }
 
-/** A native read borrow can avoid copying only while its original physical path still matches. */
 export function canReadWarmNativeSourceIndependently(
   database: OpenClawStateDatabase,
   pathname: string,
@@ -142,7 +138,6 @@ export function canReadWarmNativeSourceIndependently(
     assertExistingDatabaseIdentity(pathname, identity.key);
     return true;
   } catch {
-    // An unavailable or replaced path keeps the original native snapshot source.
     return false;
   }
 }

@@ -1,5 +1,3 @@
-// Synthetic source-CLI benchmark: node scripts/perf/doctor-sqlite-inspection.mjs --samples 5.
-// macOS needs cc; Linux needs cc and uses LD_PRELOAD. No operator state is read.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -37,7 +35,6 @@ if (values.child) {
     );
     const shared = openOpenClawStateDatabase();
     const agent = openOpenClawAgentDatabase({ agentId: "main" });
-    // Deliberate opaque payload makes integrity scans and snapshots pay real I/O.
     for (const database of [shared, agent]) {
       database.db.exec(
         "CREATE TABLE benchmark_payload (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)",

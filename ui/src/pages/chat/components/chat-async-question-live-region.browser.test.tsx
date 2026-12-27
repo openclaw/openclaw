@@ -128,7 +128,6 @@ it("keeps Retry inline beside the delivery label, above the error", () => {
   const button = retry!.getBoundingClientRect();
   const error = errorRegion!.getBoundingClientRect();
 
-  // Main has always rendered the label and Retry on one line, with the error beneath.
   expect(button.top).toBeLessThan(label.bottom);
   expect(button.bottom).toBeGreaterThan(label.top);
   expect(error.top).toBeGreaterThanOrEqual(Math.max(label.bottom, button.bottom) - 1);
@@ -143,11 +142,9 @@ it("keeps the grid row gap between multiple questions", () => {
 
   const region = container.querySelector<HTMLElement>('[aria-live="polite"]');
   expect(region).toBeTruthy();
-  // The live region wraps the question lines, so it must keep participating in the grid.
   expect(getComputedStyle(region!).display).toBe("grid");
   expect(getComputedStyle(region!).rowGap).toBe("3px");
 
-  // Measured in layout, not inferred from CSS: the two question blocks must not touch.
   const blocks = Array.from(region!.children).filter(
     (child): child is HTMLElement => child instanceof HTMLElement,
   );

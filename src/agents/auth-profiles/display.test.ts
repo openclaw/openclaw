@@ -1,7 +1,3 @@
-/**
- * Tests auth profile display labels.
- * Verifies configured display names/emails are used without fabricating labels.
- */
 import { describe, expect, it } from "vitest";
 import {
   createAuthProfileStoreFixture,
@@ -34,7 +30,7 @@ describe("resolveAuthProfileDisplayLabel", () => {
   it("does not synthesize bogus labels when no human metadata exists", () => {
     const label = resolveAuthProfileDisplayLabel({
       store: createAuthProfileStoreFixture({
-        "openai:id-abc": createOAuthRefreshCredential({ access: "token" }),
+        "openai:id-abc": createOAuthRefreshCredential(),
       }),
       profileId: "openai:id-abc",
     });

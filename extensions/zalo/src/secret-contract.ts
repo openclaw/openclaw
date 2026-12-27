@@ -10,7 +10,6 @@ export const channelSecrets = createChannelSecretContract({
   channelKey: "zalo",
   account: ["botToken", "webhookSecret"],
   channel: ["botToken", "webhookSecret"],
-  // Match the credential sources used for the implicit default in account listing.
   hasImplicitDefaultAccount: ({ channel, context }) =>
     [channel.botToken, channel.tokenFile, context.env.ZALO_BOT_TOKEN].some(
       hasConfiguredAccountValue,

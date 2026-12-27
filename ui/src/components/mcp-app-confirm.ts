@@ -4,11 +4,11 @@ type Confirmation = {
   frame: HTMLIFrameElement;
   title: string;
   text: string;
+  messageSummary?: { excerpt: string; count: number; bytes: number };
   kind: "message" | "file";
   isCurrent: () => boolean;
 };
 
-/** One synchronous admission owner for pending App decisions. */
 export function createMcpAppConfirm() {
   let pending: (Confirmation & { resolve: (accepted: boolean) => void }) | null = null;
   const listeners = createChangeListeners();

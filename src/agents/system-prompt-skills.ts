@@ -3,23 +3,13 @@ import { decodeSkillXml } from "../skills/loading/skill-contract.js";
 import { parseSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
 
-// `skills_read(name)` resolves by name, so path-based loading prose and `<location>` only cost context.
-// With `skills_search` usable, descriptions stay out too: search matches them on demand, and they
-// were 4.2 KB of every fresh-install request. Without search they are the only selection signal.
-// Matches the one-tag-per-line shape `formatSkillCatalog` renders.
 const CATALOG_INTRO =
   /^The following skills provide[^\n]*\n[^\n]*\nWhen a skill file references[^\n]*\n\n/mu;
 const CATALOG_ENTRY =
   /^ {2}<skill>\n {4}<name>(.*)<\/name>\n(?: {4}<description>([\s\S]*?)<\/description>\n)? {4}<location>.*<\/location>\n(?: {4}<location_note>(.*)<\/location_note>\n)? {2}<\/skill>$/gmu;
-// Names are JSON-quoted and byte-exact: `skills_read` matches them with === and any character
-// (including `: ` or ` (`) may appear in one. Only prose is whitespace-folded.
 const prose = (value: string) => decodeSkillXml(value).replace(/\s+/gu, " ").trim();
 
-/** Idempotent: an already-compact catalog has no XML entries to rewrite. */
-export function compactCatalogForSkillRead(
-  skillsPrompt: string,
-  withDescriptions: boolean,
-): string {
+export function compactCatalogForSkillRead(skillsPrompt: string, withDescriptions = true): string {
   return skillsPrompt
     .replace(CATALOG_INTRO, "")
     .replace(
@@ -40,12 +30,10 @@ export function buildSkillsSection(params: {
 }) {
   const { availableTools, visibleTools } = params;
   const installedSkillRead = availableTools.has("skills_read");
-  // CLI backends own native file tools outside OpenClaw's projected tool list.
   const canAccess = params.codeModeActive
     ? visibleTools.has("exec") && installedSkillRead
     : visibleTools.has("read") || installedSkillRead || params.promptSurface === "cli_backend";
   const installedSkillSearch = availableTools.has("skills_search");
-  // Code Mode searches the admitted skill catalog; listing it again only consumes context.
   const skillsPrompt =
     canAccess && !(params.codeModeActive && installedSkillSearch)
       ? (params.skillsPrompt?.trim() ?? "")
@@ -78,24 +66,24 @@ export function buildSkillsSection(params: {
             params.codeModeActive && installedSkillRead
               ? 'Scan `<available_skills>` for a matching workflow; load a known name or clear match with `skills.read("<name>")` inside `exec` before acting.'
               : installedSkillRead && installedSkillSearch
-                ? `\`<available_skills>\` lists names only; load an exact name that clearly fits by ${readCall} before acting.`
+                ? `\`<available_skills>\` lists names only. For a clear match, ${readCall} before acting.`
                 : installedSkillRead
-                  ? `Scan \`<available_skills>\` for a matching workflow; load a known name or clear match by ${readCall} before acting.`
+                  ? `Scan \`<available_skills>\` for a matching workflow. For a clear match, ${readCall} before acting.`
                   : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with \`${params.readToolName}\` before acting.`,
           ]
         : [
             params.codeModeActive && installedSkillRead
               ? 'No skills listed here; load a known skill with `skills.read("<name>")` inside `exec`.'
               : installedSkillRead
-                ? `No skills listed here; load a known skill by ${readCall}.`
+                ? `No skills listed here. For a known skill, ${readCall}.`
                 : "No skills listed here.",
           ]),
       ...(installedSkillSearch
         ? [
-            `For specialized, unfamiliar, or reusable workflows, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} by goal/terms (it matches descriptions of installed skills only; skip for simple local file work or self-contained answers).`,
+            `Only when the task needs workflow instructions or domain knowledge you lack, search ${searchCall} unless you can read a clear match directly. Use the exact name or a few workflow keywords. If a result fits, read it by its returned ${installedSkillRead ? "name" : "location"} before acting. Read named local files or data first.`,
           ]
         : []),
-      "Pick at most one (most specific) up front; read none if irrelevant; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
+      "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],

@@ -15,7 +15,6 @@ export type SessionActorMemoryReaction = {
   identityLabel?: string;
   createdAt: number;
 };
-/** Logical-session side data survives transcript-window rotation. */
 export type SessionActorMemoryCollaborationState = {
   suggestions: Map<string, SessionActorMemorySuggestion>;
   reactions: SessionActorMemoryReaction[];

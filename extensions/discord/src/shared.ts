@@ -59,6 +59,11 @@ const discordDoctor: ChannelDoctorAdapter = {
     (await loadDiscordDoctorModule()).discordDoctor.collectPreviewWarnings?.(params) ?? [],
   collectMutableAllowlistWarnings: async (params) =>
     (await loadDiscordDoctorModule()).discordDoctor.collectMutableAllowlistWarnings?.(params) ?? [],
+  runConfigSequence: async (params) =>
+    (await loadDiscordDoctorModule()).discordDoctor.runConfigSequence?.(params) ?? {
+      changeNotes: [],
+      warningNotes: [],
+    },
   repairConfig: async (params) =>
     (await loadDiscordDoctorModule()).discordDoctor.repairConfig?.(params) ?? {
       config: params.cfg,
@@ -160,7 +165,12 @@ export function createDiscordPluginBase(params: {
     },
     reload: {
       configPrefixes: ["channels.discord"],
-      noopPrefixes: [...livePolicyConfigPrefixes, "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        ...livePolicyConfigPrefixes,
+        "messages.inbound",
+        "messages.ackReactionScope",
+        "channels.modelByChannel",
+      ],
     },
     configSchema: DiscordChannelConfigSchema,
     config: {

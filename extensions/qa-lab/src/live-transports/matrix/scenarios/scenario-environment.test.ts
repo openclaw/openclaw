@@ -104,7 +104,7 @@ function healthyMatrixStatus(lastStartAt: number) {
 }
 
 describe("matrix scenario environment", () => {
-  it("restores isolated E2EE room policy in the next preparation without a restore boot", async () => {
+  it("installs and restores isolated E2EE room policy without rebooting the Gateway", async () => {
     const configModule =
       await vi.importActual<typeof import("../substrate/config.js")>("../substrate/config.js");
     await withTempDir("matrix-qa-e2ee-config-", async (tempRoot) => {
@@ -158,7 +158,7 @@ describe("matrix scenario environment", () => {
         }),
       );
       expect(nextPatchParams.replacePaths).toContain("channels.matrix.accounts.sut.groupAllowFrom");
-      expect(gateway.restartAfterStateMutation).toHaveBeenCalledOnce();
+      expect(gateway.restartAfterStateMutation).not.toHaveBeenCalled();
     });
   });
 

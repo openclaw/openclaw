@@ -1,14 +1,13 @@
-import type { Serializable, SpawnOptions } from "node:child_process";
+import type { Serializable } from "node:child_process";
 import type {
   ReadFilePage,
   ReadFilePageParams,
 } from "../../agents/sessions/tools/read-file-page.js";
+import type { OomSpawnOptions } from "../linux-oom-score-spawn.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
 
-// Startup backpressure is separate from custody of already running children.
 export const MAX_PENDING_SPAWNS = 256;
 export const MAX_NATIVE_RESOURCES = 256;
-// Keep 64 child slots available to commands even when MCP custody is full.
 const MAX_OWNED_CHILDREN = 512;
 const MAX_MCP_CHILDREN = 448;
 export type BrokerAdmission = "command" | "mcp";
@@ -35,10 +34,11 @@ export function childCapacityError(
 }
 
 export type BrokerSpawnOptions = Pick<
-  SpawnOptions,
+  OomSpawnOptions,
   | "cwd"
   | "env"
   | "argv0"
+  | "sandboxTransport"
   | "detached"
   | "shell"
   | "windowsHide"
@@ -91,7 +91,6 @@ export type BrokerError = {
 };
 export type BrokerResponse =
   | ({ type: "file-output"; id: number } & ({ bytes: number } | { error: BrokerError }))
-  // Initialization failed before any native resource server or child launch was admitted.
   | { type: "startup-failed"; error: BrokerError }
   | { type: "file-read-chunk"; id: number; bytes: Buffer }
   | { type: "file-read-result"; id: number; page?: ReadFilePage; error?: Error; code?: string }

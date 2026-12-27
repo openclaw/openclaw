@@ -1,7 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-// Stream-json output limits and raw-line framing for the CLI streaming parser.
-// Kept beside `cli-output-stream.ts` so the parser stays within the file-size
-// budget; the limits are process constants, not per-backend configuration.
 import { normalizeClaudeCliStreamJsonRecord } from "./cli-output-echoed-binary.js";
 import { readClaudeAttributedSubagentProgressId } from "./cli-output-records.js";
 
@@ -13,9 +10,6 @@ export const CLI_STREAM_JSON_OUTPUT_LIMITS = Object.freeze({
   maxTurnLines: CLI_STREAM_JSON_DEFAULT_MAX_TURN_LINES,
 });
 
-// Claude Code attaches `api_message_id` to every stream event frame and the
-// `thinking_display` display setting to thinking frames. The parser reads
-// neither; both stay bounded, and `thinking_display` only on thinking deltas.
 const PARTIAL_RECORD_METADATA_LIMITS = {
   uuid: 128,
   session_id: 128,
@@ -30,7 +24,6 @@ const PARTIAL_RECORD_KEYS = new Set([
 ]);
 const PARTIAL_EVENT_KEYS = new Set(["type", "index", "delta"]);
 
-/** The event of a stream_event record with bounded metadata and a valid block index. */
 function readBoundedStreamEvent(
   parsed: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
@@ -57,7 +50,6 @@ function readBoundedStreamEvent(
   return parsed.event;
 }
 
-/** Discount recognized token envelopes, retaining payload, padding, and a per-frame budget. */
 function measureClaudePartialMessage(
   parsed: Record<string, unknown>,
   rawLine: string,
@@ -100,13 +92,6 @@ function measureClaudePartialMessage(
   ) {
     return undefined;
   }
-  // The fixed charge bounds tiny delta floods and retained chunk bookkeeping:
-  // the smallest frame costs 36 characters with its newline, so the 8 MiB
-  // budget admits at most 233,016 partial frames. Metadata is not charged: the
-  // per-field caps allow up to 480 characters of values per frame, so a flood
-  // can pass more raw bytes through the parser than the budget counts. Empty
-  // deltas, unknown fields, and oversized metadata keep the ordinary raw/frame
-  // limits.
   return (
     JSON.stringify(payload).length +
     32 +
@@ -126,15 +111,8 @@ const CONTROL_FRAME_EVENT_KEYS = new Map<unknown, ReadonlySet<string>>([
 ]);
 const PROGRESS_DELTA_KEYS = new Set(["type", "thinking", "estimated_tokens"]);
 const SIGNATURE_DELTA_KEYS = new Set(["type", "signature"]);
-// At most 8 KiB of a discarded signature or envelope goes uncharged.
 const CONTROL_FRAME_DISCARDED_ALLOWANCE_CHARS = 8 * 1024;
 
-/**
- * Fixed charge for stream events whose content the parser discards: thinking
- * progress (only `estimated_tokens` is read), block starts (only the block
- * header is kept), block/message stops, and signatures and message deltas,
- * which are charged beyond their discarded allowance.
- */
 function measureClaudeStreamControlFrame(
   parsed: Record<string, unknown>,
   rawLine: string,
@@ -178,10 +156,6 @@ function measureClaudeStreamControlFrame(
   return 32 + retainedChars + padding;
 }
 
-/**
- * Each model request opens with a `message_start` event and a `system/status`
- * record whose metadata the parser discards; it reads at most their ids and usage.
- */
 function measureClaudeRequestEnvelope(
   parsed: Record<string, unknown>,
   rawLine: string,
@@ -196,7 +170,6 @@ function measureClaudeRequestEnvelope(
     : undefined;
 }
 
-/** Assistant snapshots keep only their content blocks; envelope and metadata are discarded. */
 function measureClaudeAssistantMessage(parsed: Record<string, unknown>): number | undefined {
   const content = isRecord(parsed.message) ? parsed.message.content : undefined;
   return parsed.type === "assistant" && Array.isArray(content)
@@ -204,7 +177,6 @@ function measureClaudeAssistantMessage(parsed: Record<string, unknown>): number 
     : undefined;
 }
 
-/** Pure tool-result records keep only their tool ids; payloads go to consumers unretained. */
 function measureClaudeToolResultMessage(parsed: Record<string, unknown>): number | undefined {
   const content = isRecord(parsed.message) ? parsed.message.content : undefined;
   if (parsed.type !== "user" || !Array.isArray(content) || content.length === 0) {
@@ -220,11 +192,8 @@ function measureClaudeToolResultMessage(parsed: Record<string, unknown>): number
   return 32 + idChars;
 }
 
-// Forwarded child message payloads are discarded; only their progress id survives.
-// Stream events can retain text even with child attribution, so keep their full charge.
 const CLAUDE_SUBAGENT_RECORD_CHARS = 64;
 
-/** Fixed charge only for child message records the parser discards. */
 function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | undefined {
   if ((parsed.type !== "assistant" && parsed.type !== "user") || parsed.item != null) {
     return undefined;
@@ -236,14 +205,8 @@ function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | 
   return CLAUDE_SUBAGENT_RECORD_CHARS;
 }
 
-// The character budget bounds every frame: discounted frames pay at least 32
-// characters (at most about 254,000 per turn) and other frames their raw length.
-// The frame limit bounds only the JSON the budget does not see: a frame that
-// leaves more than 1 KiB of its raw line uncharged counts toward it, so uncounted
-// frames add at most about 254 MiB of discarded JSON to a turn's parse work.
 const UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS = 1024;
 
-/** Budget charge for one Claude stream-json line, and whether it counts toward the frame limit. */
 export function chargeClaudeStreamJsonLine(
   record: Record<string, unknown> | undefined,
   rawLine: string,
@@ -258,11 +221,8 @@ export function chargeClaudeStreamJsonLine(
         measureClaudeAssistantMessage(record) ??
         measureClaudeToolResultMessage(record))
       : undefined;
-  } catch {
-    // A record too deep to re-serialize keeps raw accounting.
-  }
+  } catch {}
   const normalized = record ? normalizeClaudeCliStreamJsonRecord(record) : undefined;
-  // Media omission may not erase wire whitespace.
   const chars =
     discountedChars ??
     (normalized
@@ -271,7 +231,6 @@ export function chargeClaudeStreamJsonLine(
   return { chars, countsFrame: rawLine.length - chars > UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS };
 }
 
-/** Frames arbitrary stdout chunks while bounding each individual raw JSONL line. */
 export function frameBoundedCliJsonlChunk(
   state: { pending: string },
   chunk: string,
@@ -289,7 +248,6 @@ export function frameBoundedCliJsonlChunk(
       return true;
     }
     const line = state.pending;
-    // Control-response writes can synchronously reenter stdout framing.
     state.pending = "";
     offset = newlineIndex + 1;
     if (onLine(line) === false) {

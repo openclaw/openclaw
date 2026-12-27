@@ -1,4 +1,3 @@
-// Structural formatting stays policy-free; diagnostic adapters supply their redaction policy.
 export { toStringifiedError } from "./stringified-error.js";
 
 export type FormatErrorMessageOptions = {
@@ -40,7 +39,6 @@ function isErrorObject(value: unknown): value is Error {
     if (value instanceof Error) {
       return true;
     }
-    // VM and worker realms have distinct Error constructors; retain their diagnostic fields.
     return Object.prototype.toString.call(value) === "[object Error]";
   } catch {
     return false;
@@ -58,9 +56,7 @@ function isAggregateErrorObject(error: Error): boolean {
         return true;
       }
     }
-  } catch {
-    // An opaque prototype must not promote arbitrary errors-array metadata into causes.
-  }
+  } catch {}
   return false;
 }
 
@@ -85,9 +81,7 @@ function formatStatusAndCode(value: unknown): string | undefined {
     if (Object.keys(value).some((key) => key !== "status" && key !== "code")) {
       return undefined;
     }
-  } catch {
-    // Proxy enumeration can fail; retain the safe status/code fallback below.
-  }
+  } catch {}
   const statusValue = readProperty(value, "status");
   const codeValue = readProperty(value, "code");
   if (statusValue === undefined && codeValue === undefined) {
@@ -111,9 +105,7 @@ function stringifyUnknown(value: unknown): string {
     if (json !== undefined) {
       return json;
     }
-  } catch {
-    // Fall through to the stable object tag below.
-  }
+  } catch {}
   try {
     return Object.prototype.toString.call(value);
   } catch {
@@ -127,11 +119,9 @@ export function readErrorCauses(current: Record<string, unknown>): unknown[] {
   }
   const cause = readProperty(current, "cause");
   const errors = isAggregateErrorObject(current) ? readProperty(current, "errors") : undefined;
-  // Cleanup is the native cause; keep initiating failures first in operator diagnostics.
   const persistenceFailures = isProviderAuthPersistenceError(current)
     ? [readProperty(current, "persistenceError"), readProperty(current, "cleanupError")]
     : [];
-  // Downlevel await-using emits a named Error; both failure fields exist even for nullish throws.
   const suppressed =
     readErrorText(current, "name") === "SuppressedError"
       ? [readProperty(current, "error"), readProperty(current, "suppressed")].map((failure) =>
@@ -146,7 +136,6 @@ export function readErrorCauses(current: Record<string, unknown>): unknown[] {
   ];
 }
 
-/** Formats unknown errors with cause/aggregate details and optional diagnostic redaction. */
 export function formatErrorMessage(
   value: unknown,
   options: FormatErrorMessageOptions = {},
@@ -172,7 +161,6 @@ export function formatErrorMessage(
     for (const cause of causes.slice(1)) {
       if (isErrorObject(cause)) {
         const message = readErrorText(cause, "message");
-        // Wrappers may already embed the cause message; codes remain separate below.
         if (message && formatted.includes(message)) {
           seenMessages.add(message);
         } else {
@@ -194,11 +182,6 @@ export function formatErrorMessage(
   return options.redact ? options.redact(formatted) : formatted;
 }
 
-/**
- * Formats an error's stack so it always names the error. Bun can materialize
- * `stack` during garbage collection with a bare `Error` header, dropping the
- * message that V8-style stacks carry.
- */
 export function formatErrorStackWithMessage(error: Error): string {
   const name = readErrorText(error, "name") || "Error";
   const message = readErrorText(error, "message") ?? "";
@@ -215,11 +198,6 @@ export function formatErrorStackWithMessage(error: Error): string {
   return firstLine === name ? header + stack.slice(firstLine.length) : `${header}\n${stack}`;
 }
 
-/**
- * Normalizes an unknown thrown value into an Error. Non-Error objects become
- * the `cause` and have their enumerable fields copied so structured details
- * (codes, statuses) survive the coercion.
- */
 export function toErrorObject(value: unknown, fallbackMessage: string): Error {
   if (value instanceof Error) {
     return value;
@@ -234,7 +212,6 @@ export function toErrorObject(value: unknown, fallbackMessage: string): Error {
   return error;
 }
 
-/** Preserves structured details while isolating hostile object field access. */
 export function toStructuredErrorObject(value: unknown): Error {
   if (value instanceof Error) {
     return value;
@@ -260,22 +237,16 @@ export function toStructuredErrorObject(value: unknown): Error {
           enumerable: true,
           configurable: true,
         });
-      } catch {
-        // Skip fields whose getters or property definitions reject access.
-      }
+      } catch {}
     }
-  } catch {
-    // Opaque proxies may reject enumeration; preserve the original failure as the cause.
-  }
+  } catch {}
   return error;
 }
 
-/** Reads Error messages unchanged and stringifies every other value. */
 export function coerceErrorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
 }
 
-/** Renders a non-Error cause as useful text without throwing. */
 export function stringifyNonErrorCause(value: unknown): string {
   if (value === null) {
     return "null";
@@ -293,7 +264,6 @@ export function stringifyNonErrorCause(value: unknown): string {
   }
 }
 
-/** Renders an error and up to eight causes without choosing log formatting or redaction. */
 export function mapErrorCauseChain(error: Error, renderError: (error: Error) => string): string[] {
   const segments = [renderError(error)];
   let current: unknown = error.cause;
@@ -338,7 +308,6 @@ export function collectErrorGraphCandidates(
   const candidates: unknown[] = [err];
   const seen = new Set<unknown>().add(err);
 
-  // First discovery fixes breadth-first order; the returned array is also the worklist.
   for (const current of candidates) {
     if (!current || typeof current !== "object" || !resolveNested) {
       continue;

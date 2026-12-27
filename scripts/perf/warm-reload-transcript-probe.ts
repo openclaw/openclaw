@@ -1,4 +1,3 @@
-/** Retained-row geometry shared by warm-reload proof and browser regressions. */
 export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end") {
   const frames: Array<{
     atMs: number;
@@ -19,7 +18,6 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
     if (thread && inner?.checkVisibility({ checkOpacity: true, visibilityProperty: true })) {
       if (!readerReady) {
         if (!readerFrame) {
-          // Deliver reader input after the cached frame and its mount listeners commit.
           readerFrame = requestAnimationFrame(() => {
             readerFrame = requestAnimationFrame(() => {
               thread.addEventListener(
@@ -38,9 +36,7 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
         return;
       }
       const viewport = thread.getBoundingClientRect();
-      const rows = [
-        ...inner.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-      ].map((row) => {
+      const rows = [...inner.querySelectorAll<HTMLElement>(".chat-virtual-row")].map((row) => {
         const rect = row.getBoundingClientRect();
         return {
           key: row.dataset.virtualRowKey ?? "",
@@ -50,7 +46,6 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
           size: Number.parseFloat(row.dataset.rowSize ?? ""),
         };
       });
-      // Establish the reader after the gesture's admitted rows are measured, before live history.
       if (
         mode === "reader" &&
         !anchor &&

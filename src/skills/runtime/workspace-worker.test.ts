@@ -4,6 +4,8 @@ import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveWorkspaceWorkerArgv } from "../../agents/workspace-worker.js";
+import { runExec } from "../../process/exec.js";
 import { serveWorkspaceSkills } from "./workspace-worker.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -24,9 +26,11 @@ it("validates dependency recipes without source paths", async () => {
   expect(messages).toMatchObject([expected]);
 });
 
-it("serializes completed skill discovery", async () => {
+it("discovers tools added to a new user bin directory in a fresh worker", async ({ signal }) => {
   const f = fixture();
-  await f.invoke("discovery", {
+  const bin = "openclaw-workspace-tool";
+  await fs.mkdir(f.workspace);
+  const request = {
     sourcePlan: {
       workspaceDir: f.workspace,
       managedSkillsDir: path.join(f.home, "managed"),
@@ -34,9 +38,40 @@ it("serializes completed skill discovery", async () => {
       roots: [],
     },
     limits: {},
-    additionalBins: [],
+    additionalBins: [bin],
+  };
+  const discover = async () => {
+    const { stdout } = await runExec(
+      process.execPath,
+      [...resolveWorkspaceWorkerArgv("skills"), f.workspace, f.home, "discovery"],
+      {
+        cwd: f.workspace,
+        baseEnv: {
+          HOME: f.home,
+          USERPROFILE: f.home,
+          PATH: path.dirname(process.execPath),
+          SystemRoot: process.env.SystemRoot,
+          TMPDIR: process.env.TMPDIR,
+          TMP: process.env.TMP,
+          TEMP: process.env.TEMP,
+        },
+        input: JSON.stringify(request),
+        signal,
+      },
+    );
+    return JSON.parse(stdout);
+  };
+  expect(await discover()).toMatchObject({ runtime: { bins: expect.not.arrayContaining([bin]) } });
+  const binDir = path.join(f.home, ".local", "bin");
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(path.join(binDir, process.platform === "win32" ? `${bin}.cmd` : bin), "", {
+    mode: 0o700,
   });
-  expect(f.messages).toMatchObject([{ entries: [], executionEntries: [] }]);
+  expect(await discover()).toMatchObject({
+    entries: [],
+    executionEntries: [],
+    runtime: { bins: expect.arrayContaining([bin]) },
+  });
 });
 
 function fixture() {

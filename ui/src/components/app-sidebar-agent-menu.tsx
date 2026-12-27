@@ -34,7 +34,6 @@ type SidebarAgentMenuSwitcherParams = {
   resolveAvatarUrl: (url: string) => string | null;
   avatarErrorHandler: (url: string) => () => void;
   agentUnreadCount: (agentId: string) => number;
-  /** Absent while this connection cannot turn an agent into a Template. */
   onAgentShare?: (agentId: string) => void;
   onAgentSettings: (agentId: string) => void;
 };
@@ -207,14 +206,19 @@ function renderSidebarAgentMenuSwitcher(
   params: SidebarAgentMenuSwitcherParams,
   controls?: MenuControls,
 ): () => MenuEntry[] {
-  const agents = createMemo(() => {
-    const pending = params.pendingAgent;
-    const roster = pending
-      ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
-      : [...params.agents];
-    const firstId = pending?.id ?? params.recentlyCreatedAgentId;
-    return roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
-  });
+  const agents = createMemo(
+    () => {
+      const pending = params.pendingAgent;
+      const roster = pending
+        ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
+        : params.agents;
+      const firstId = pending?.id ?? params.recentlyCreatedAgentId;
+      return firstId === undefined
+        ? roster
+        : roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
+    },
+    { equals: (a, b) => a?.length === b.length && a.every((row, i) => row === b[i]) },
+  );
   const autofocusAll = createMemo(
     () => params.openMode === "click" && params.allAgentsScope && agents().length > 1,
   );
@@ -249,7 +253,6 @@ function renderSidebarAgentMenuSwitcher(
       </span>
     ),
   };
-  // Embedded controls share their agent row's lifetime, not an inventory refresh.
   const rows = mapArray(
     agents,
     (agent) => renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls),
@@ -353,8 +356,9 @@ export function renderSidebarAgentMenu(
     }),
     controls,
   );
+  const showAgentsTitle = createMemo(() => params.agents.length > 0);
   const items = createMemo<MenuEntry[]>(() => [
-    ...(params.agents.length > 0
+    ...(showAgentsTitle()
       ? [
           {
             kind: "content" as const,

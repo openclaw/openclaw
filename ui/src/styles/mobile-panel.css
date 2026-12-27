@@ -1,4 +1,3 @@
-/* Shared visual primitives for mobile panels. Placement, gestures and actions stay with each host. */
 .sidebar-region--mobile-host,
 .oc-mobile-panel {
   --mobile-sheet-radius: 26px;

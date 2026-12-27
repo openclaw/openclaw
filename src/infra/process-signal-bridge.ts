@@ -2,7 +2,6 @@ export type ProcessSignal = "SIGINT" | "SIGTERM";
 
 const PROCESS_SIGNALS: readonly ProcessSignal[] = ["SIGINT", "SIGTERM"];
 
-/** Bridges process signals into run cancellation so cleanup can unwind. */
 export function createProcessSignalBridge() {
   const controller = new AbortController();
   let receivedSignal: ProcessSignal | undefined;

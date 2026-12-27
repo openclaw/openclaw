@@ -8,7 +8,6 @@ import { resolveCheckoutRootFromRealPath } from "./repository-paths.js";
 import type { ManagedWorktreeBranch, ManagedWorktreeBranchesResult } from "./types.js";
 
 const BRANCH_SUGGESTIONS_PER_KIND = 100;
-// Names keep their 256 KiB budget; each row's NUL and Unix commit time add at most 12 bytes.
 const BRANCH_INVENTORY_MAX_OUTPUT_BYTES = 256 * 1024 + BRANCH_SUGGESTIONS_PER_KIND * 12;
 
 type RepositoryBranchRef = {
@@ -31,7 +30,6 @@ async function listRepositoryBranchRefs(
       "core.warnAmbiguousRefs=true",
       "for-each-ref",
       `--count=${count}`,
-      // Recent work is what people branch from; the bound keeps those refs, not the alphabet's head.
       "--sort=-committerdate",
       "--format=%(refname)%00%(refname:short)%00%(committerdate:unix)",
       ...patterns,
@@ -87,7 +85,6 @@ export async function readRepositoryBranches(
     sourceRoot = admitted.root;
   } catch (error) {
     if (options.includeRepositoryStatus) {
-      // An unborn checkout supports direct sessions, but has no worktree base yet.
       if (error instanceof WorktreeRepositoryError && error.reason === "unborn") {
         return { branches: [], repositoryStatus: "not_git" };
       }
@@ -108,7 +105,6 @@ export async function readRepositoryBranches(
         if (!entry.branchName) {
           continue;
         }
-        // Keep one suggestion per short name: local branches win, then origin.
         if (
           entry.branch.kind === "remote" &&
           (entry.branchName === "HEAD" ||
@@ -142,7 +138,6 @@ export async function readRepositoryBranches(
         : undefined;
     }
     try {
-      // Patterns can match descendants; only the exact priority ref is eligible.
       return (await listRepositoryBranchRefs(sourceRoot, [ref], 1)).find(
         (entry) =>
           entry.ref === ref &&
@@ -157,7 +152,6 @@ export async function readRepositoryBranches(
   const localDefaultRef = defaultRef?.startsWith("refs/remotes/origin/")
     ? `refs/heads/${defaultRef.slice("refs/remotes/origin/".length)}`
     : undefined;
-  // Priority refs must survive the inventory bound and use the same disambiguation.
   const defaultEntry = (await resolveBranch(localDefaultRef)) ?? (await resolveBranch(defaultRef));
   const headEntry = headRef === defaultEntry?.ref ? defaultEntry : await resolveBranch(headRef);
   for (const entry of [defaultEntry, headEntry]) {
@@ -186,7 +180,6 @@ export async function readRepositoryBranches(
   };
 }
 
-/** Worker-only observation paths keep ref watching independent of checkout/object inventories. */
 export async function readRepositoryBranchSnapshot(
   repoRoot: string,
   options: { includeRepositoryStatus?: boolean } = {},
@@ -202,8 +195,6 @@ export async function readRepositoryBranchSnapshot(
         observation: { root, gitDir, commonDir: resolveGitRefsBase(head.headPath) },
       };
     }
-  } catch {
-    // Unavailable metadata is already represented by the discovery result.
-  }
+  } catch {}
   return result;
 }

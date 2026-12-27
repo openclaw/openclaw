@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Host-only snapshot preparation/publication shared by upgrade harnesses.
+
 prepare_diagnostics_capture() {
-  # A previous attempt must never be published as this container's evidence.
+
   if [ -L "$ARTIFACT_DIR" ] || [ -L "$ARTIFACT_DIR/diagnostics" ] || [ -L "$ARTIFACT_DIR/missing-load-path" ] ||
     ! rm -f "$ARTIFACT_DIR/diagnostics/raw.json" "$ARTIFACT_DIR/diagnostics/post-core.json" "$ARTIFACT_DIR/summary.json" \
       "$ARTIFACT_DIR"/formerly-bundled-doctor-*.{out,err,log} \
@@ -9,6 +9,7 @@ prepare_diagnostics_capture() {
       "$ARTIFACT_DIR"/{update,recovery-update}.json.{serving-before,trial,trial.after,status,settled,probe,probe.err} \
       "$ARTIFACT_DIR"/pending-activation{.json,-launcher.log} \
       "$ARTIFACT_DIR"/update-noop.{json,err} \
+      "$ARTIFACT_DIR"/doctor-lint.{json,err} \
       "$ARTIFACT_DIR/candidate-cohort.json" \
       "$ARTIFACT_DIR"/deferred-schema-private.json{,.after} \
       "$ARTIFACT_DIR"/deferred-schema-doctor-private.{json,err} "$ARTIFACT_DIR/deferred-schema-doctor.json" \
@@ -41,7 +42,7 @@ prepare_diagnostics_capture() {
   diagnostics_ready=1
 }
 publish_diagnostics() {
-  # This directory is host-owned and is never mounted into the candidate.
+
   local log_root="${OPENCLAW_DOCKER_ALL_LOG_DIR:-$ROOT_DIR/.artifacts/docker-tests}"
   local diagnostic_dir
   local private_root

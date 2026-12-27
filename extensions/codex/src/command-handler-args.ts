@@ -186,7 +186,6 @@ export function splitArgsWithTail(value: string | undefined): {
     } else if (/\s/.test(char)) {
       if (tokenStarted) {
         if (args.length === 0) {
-          // Skip only the command separator, not whitespace inside its free-text tail.
           tail = input.slice(index + 1);
         }
         args.push(current);
@@ -216,7 +215,6 @@ export function parseReviewArgs(
   if (args.length === 0) {
     return { type: "uncommittedChanges" };
   }
-  // A quoted flag is prose, not an explicit target selector.
   const selector = /^\s*(--base|--commit)(?:\s|$)/u.exec(tail)?.[1];
   if (selector) {
     const value =

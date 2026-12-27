@@ -107,7 +107,6 @@ it.each([undefined, 0] as const)(
       await clock.advanceBy(60_000);
       expect(manager.peekSession({ sessionId: params.sessionId })).toBe(runtime);
       await manager.reloadConfig({ cfg: idleConfig() });
-      // A turn prepared before publication must not restore its former idle policy.
       expect(await manager.getOrCreate(params)).toBe(runtime);
       expect(scheduler.nextWakeAtMs).toBeNull();
       await clock.advanceBy(86_400_000);

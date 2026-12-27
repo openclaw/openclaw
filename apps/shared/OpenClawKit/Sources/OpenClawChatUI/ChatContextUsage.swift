@@ -7,13 +7,17 @@ public struct OpenClawChatContextUsage: Equatable, Sendable {
     public let contextWindowTokens: Int?
     public let totalCost: Double?
 
-    public var fractionUsed: Double? {
+    private var usageRatio: Double? {
         guard let contextWindowTokens, contextWindowTokens > 0 else { return nil }
-        return min(1, max(0, Double(self.usedTokens) / Double(contextWindowTokens)))
+        return Double(max(0, self.usedTokens)) / Double(contextWindowTokens)
+    }
+
+    public var fractionUsed: Double? {
+        self.usageRatio.map { min(1, $0) }
     }
 
     public var percentUsed: Int? {
-        self.fractionUsed.map { Int(($0 * 100).rounded()) }
+        self.usageRatio.flatMap { Int(exactly: ($0 * 100).rounded()) }
     }
 }
 
@@ -23,14 +27,12 @@ enum ChatContextUsageCalculator {
     static func usage(
         messages: [OpenClawChatMessage],
         sessionEntry: OpenClawChatSessionEntry?,
-        defaults: OpenClawChatSessionsDefaults?,
         modelContextWindow: Int?) -> OpenClawChatContextUsage?
     {
         let sessionTokens = sessionEntry?.totalTokensFresh == false ? nil : sessionEntry?.totalTokens
         let usedTokens = self.latestRunTokens(in: messages) ?? sessionTokens
         guard let usedTokens, usedTokens > 0 else { return nil }
         let contextWindow = self.positive(sessionEntry?.contextTokens)
-            ?? self.positive(defaults?.contextTokens)
             ?? self.positive(modelContextWindow)
         return OpenClawChatContextUsage(
             usedTokens: usedTokens,
@@ -74,22 +76,18 @@ enum ChatContextUsageCalculator {
 
 extension OpenClawChatViewModel {
     public var contextUsage: OpenClawChatContextUsage? {
-        let entry = self.currentSessionEntry()
+        let entry = self.activeSessionEntry()
         return ChatContextUsageCalculator.usage(
             messages: self.messages,
             sessionEntry: entry,
-            defaults: self.sessionDefaults,
             modelContextWindow: self.selectedModelContextWindow(sessionEntry: entry))
     }
 
     private func selectedModelContextWindow(sessionEntry: OpenClawChatSessionEntry?) -> Int? {
-        let selection = self.modelSelectionID != Self.defaultModelSelectionID
-            ? self.modelSelectionID
-            : (sessionEntry?.model ?? self.sessionDefaults?.model)
-        guard let selection else { return nil }
-        return self.modelChoices.first {
-            $0.selectionID == selection || $0.modelID == selection
-        }?.contextWindow
+        if self.modelSelectionID != Self.defaultModelSelectionID {
+            return self.modelChoice(modelID: self.modelSelectionID, provider: nil)?.contextWindow
+        }
+        return self.modelChoice(modelID: sessionEntry?.model, provider: sessionEntry?.modelProvider)?.contextWindow
     }
 }
 

@@ -4,7 +4,6 @@ import {
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
 
-// Voice wake config stores trigger words used by local voice integrations.
 type VoiceWakeConfig = {
   triggers: string[];
 };
@@ -27,7 +26,6 @@ export function defaultVoiceWakeTriggers() {
   return [...DEFAULT_TRIGGERS];
 }
 
-/** Load persisted voice wake triggers, falling back to defaults. */
 export async function loadVoiceWakeConfig(baseDir?: string): Promise<VoiceWakeConfig> {
   const state = await readVoiceWakeMachineState(
     VOICEWAKE_TRIGGERS_STATE_KEY,

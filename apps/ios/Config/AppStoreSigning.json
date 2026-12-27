@@ -32,7 +32,8 @@
       "platform": "IOS",
       "profileKey": "OPENCLAW_ACTIVITY_WIDGET_PROFILE",
       "profileName": "OpenClaw App Store ai.openclawfoundation.app.activitywidget",
-      "capabilities": []
+      "capabilities": ["APP_GROUPS"],
+      "appGroups": ["group.ai.openclawfoundation.app.shared"]
     },
     {
       "target": "OpenClawWatchApp",

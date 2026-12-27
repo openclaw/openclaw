@@ -93,8 +93,6 @@ export function createSessionMcpRuntimeManagerInstall(
       });
     }
     if (store.requiredRetirementSessionIds.has(sessionId)) {
-      // Reset/delete retirement deliberately survives late creation and reuse;
-      // otherwise a racing run could escape the required session teardown.
       store.deferredRetirementSessionIds.add(sessionId);
       revokeMcpAppModelContext(runtime);
       return;
@@ -103,7 +101,6 @@ export function createSessionMcpRuntimeManagerInstall(
     allowMcpAppModelContext(runtime);
   };
 
-  /** Install under the runtime-key queue shared by acquisition and disposal. */
   const getOrCreateRuntimeEntry = async (
     params: RuntimeEntryParams,
     config: ReturnType<typeof loadSessionMcpConfig>,
@@ -153,8 +150,6 @@ export function createSessionMcpRuntimeManagerInstall(
           ...runtimeParams,
           configFingerprint: nextFingerprint,
         });
-      // Transfer ownership before cleanup yields so publication can immediately
-      // revoke changed servers, including calls still using the previous facade.
       store.runtimesBySessionId.delete(runtimeKey);
       if (runtime) {
         store.runtimesBySessionId.set(runtimeKey, runtime);
@@ -170,7 +165,6 @@ export function createSessionMcpRuntimeManagerInstall(
       store.runtimeSlots.set(runtime, slot);
       store.runtimesBySessionId.set(runtimeKey, runtime);
       const next = store.configReload;
-      // Catch up once after creation; published runtimes receive later reloads directly.
       if (next && next !== configReloadAtAdmission) {
         await sessionMcpRuntimeOwners.get(runtime)?.reload({
           ...next,
@@ -185,7 +179,6 @@ export function createSessionMcpRuntimeManagerInstall(
       return runtime;
     } catch (error) {
       store.runtimesBySessionId.delete(runtimeKey);
-      // A transferred slot covers both owners until every cleanup is confirmed.
       const cleanup = await Promise.allSettled([
         previousCleanup ?? (existing && lifecycle.disposeRuntime(runtimeKey, existing, false)),
         runtime && lifecycle.disposeRuntime(runtimeKey, runtime, false),
@@ -200,7 +193,6 @@ export function createSessionMcpRuntimeManagerInstall(
     }
   };
 
-  /** Install or reuse one requester runtime. Must run under its runtime-key lock. */
   const installRequesterRuntime = async (
     params: RuntimeEntryParams & {
       connectionOverrides: Map<string, McpServerConnectionResolved>;
@@ -220,10 +212,6 @@ export function createSessionMcpRuntimeManagerInstall(
     return runtime;
   };
 
-  /**
-   * Full requester section for one runtimeKey: reuse / resolve / install / revoke.
-   * Always invoked under runExclusiveOnRuntimeKey.
-   */
   const resolveAndInstallRequesterRuntime = async (
     params: RequesterRuntimeParams,
   ): Promise<SessionMcpRuntime | undefined> => {
@@ -251,9 +239,6 @@ export function createSessionMcpRuntimeManagerInstall(
     );
     const existing = store.runtimesBySessionId.get(params.runtimeKey);
     const meta = store.connectionMetaByRuntimeKey.get(params.runtimeKey);
-    // Full-set + within revalidation window: skip resolver I/O.
-    // Revocation/rotation takes effect within MCP_CONNECTION_REVALIDATE_MS even for
-    // continuously active requesters (markUsed does not extend this clock alone).
     const withinRevalidateWindow =
       meta !== undefined && store.scheduler.now() - meta.resolvedAt < MCP_CONNECTION_REVALIDATE_MS;
     if (withinRevalidateWindow && existing && matchesRuntime(existing, params, scopedFingerprint)) {
@@ -273,8 +258,6 @@ export function createSessionMcpRuntimeManagerInstall(
       ...connectionOverrides.keys(),
     ]);
     if (activeNameSet.size === 0 && !requesterConnect) {
-      // Empty re-resolution revokes cached scoped credentials.
-      // Leases do not block: this is an authorization boundary.
       if (store.runtimesBySessionId.has(params.runtimeKey)) {
         await lifecycle.disposeRuntimeKeyNow(params.runtimeKey);
       }

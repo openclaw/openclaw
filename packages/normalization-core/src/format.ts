@@ -19,7 +19,6 @@ const BYTE_SIZE_STYLES = {
 
 export type RelativeTimeUnit = "second" | "minute" | "hour" | "day";
 
-/** Buckets an absolute duration, rounding each display unit from the original milliseconds. */
 export function bucketRelativeTimeMs(durationMs: number): {
   value: number;
   unit: RelativeTimeUnit;
@@ -38,7 +37,6 @@ export function bucketRelativeTimeMs(durationMs: number): {
     : { value: Math.round(durationMs / 86_400_000), unit: "day" };
 }
 
-/** Formats a byte count with caller-explicit scale, labels, precision, and unit cap. */
 export function formatByteSize(bytes: number, options: ByteSizeFormatOptions): string {
   const { base, labels } = BYTE_SIZE_STYLES[options.style];
   const maxUnitIndex = BYTE_SIZE_UNITS.indexOf(options.maxUnit);
@@ -62,7 +60,6 @@ export function formatByteSize(bytes: number, options: ByteSizeFormatOptions): s
     const shown = options.floorUnits?.includes(unit)
       ? Math.floor(value * 10 ** fractionDigits) / 10 ** fractionDigits
       : value;
-    // Rounding can reach the next unit ("1024 MiB"); show it in that unit instead.
     if (unitIndex < maxUnitIndex && Number(shown.toFixed(fractionDigits)) >= base) {
       value /= base;
       unitIndex += 1;
@@ -72,7 +69,6 @@ export function formatByteSize(bytes: number, options: ByteSizeFormatOptions): s
   }
 }
 
-/** Formats token units while callers retain input validation and whole-token rounding. */
 export function formatCompactTokenCount(
   tokens: number,
   options: {
@@ -87,7 +83,6 @@ export function formatCompactTokenCount(
     return String(Math.round(tokens));
   }
   const trim = (value: string) => (options.trimTrailingZero ? value.replace(/\.0$/, "") : value);
-  // Billion presentation is based on the count, not rounded millions.
   if (options.maxUnit === "billion" && tokens >= 1_000_000_000) {
     return `${trim((tokens / 1_000_000_000).toFixed(1))}B`;
   }

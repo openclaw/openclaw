@@ -281,7 +281,6 @@ describe("handleFileWrite", () => {
       }
       const writeChunk = handle.write.bind(handle);
       handle.write = (async (buffer: Buffer, offset: number, length: number, position: number) => {
-        // The prefix failure is one-shot so rollback can restore the original.
         const fail =
           stage === "extension"
             ? position >= original.length
@@ -569,7 +568,6 @@ describe("handleDirList", () => {
       if (stage === "before") {
         await fixture.swap();
       } else {
-        // Retarget immediately after real chdir, before the worker validates cwd.
         preload = `(() => {
         const fs = require("node:fs");
         const chdir = process.chdir;

@@ -1,10 +1,12 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ModelDefinitionConfig } from "../config/types.js";
 import type {
   ConfiguredModelProviderRequest,
   ConfiguredProviderRequest,
 } from "../config/types.provider-request.js";
-import { assertSecretInputResolved } from "../config/types.secrets.js";
+import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
+import { resolveGoogleToolSchemaPolicy } from "../infra/google-api-base-url.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Api, ModelRequestHeaders } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -12,12 +14,14 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import type { ProviderPreparedRuntimeAuth } from "../plugins/provider-runtime.types.js";
 import { TLS_SECRET_FIELDS } from "../secrets/provider-request-secret-fields.js";
 import {
   type ProviderRequestCapabilities,
   type ProviderRequestCapability,
   type ProviderRequestTransport,
   resolveProviderRequestCapabilities,
+  resolveProviderEndpoint,
 } from "./provider-attribution.js";
 import type {
   ModelProviderRequestTransportOverrides,
@@ -37,8 +41,6 @@ const FORBIDDEN_INSECURE_TLS_MESSAGE =
 const FORBIDDEN_RUNTIME_TRANSPORT_OVERRIDE_MESSAGE =
   "Runtime auth request overrides do not allow proxy or TLS transport settings";
 
-// Provider/model/caller request inputs are merged through one path so SSRF,
-// header precedence, and Copilot dynamic headers stay consistent.
 type ResolveProviderRequestPolicyConfigParams = {
   provider?: string;
   api?: RequestApi;
@@ -62,8 +64,6 @@ type ResolveProviderRequestPolicyConfigParams = {
 
 function sanitizeConfiguredRequestString(value: unknown, path: string): string | undefined {
   if (typeof value !== "string") {
-    // Config transport overrides are sanitized after secrets runtime resolution.
-    // Fail closed if a raw SecretRef leaks into this path instead of silently dropping it.
     assertSecretInputResolved({ value, path });
     return undefined;
   }
@@ -71,7 +71,14 @@ function sanitizeConfiguredRequestString(value: unknown, path: string): string |
   return trimmed ? trimmed : undefined;
 }
 
-/** Sanitizes provider-level request overrides after secret resolution. */
+export function resolveConfiguredBearerToken(value: SecretInput): string {
+  const token = sanitizeConfiguredRequestString(value, "request.auth.token");
+  if (!token) {
+    throw new Error("request.auth.token must resolve to a non-empty value");
+  }
+  return token;
+}
+
 export function sanitizeConfiguredProviderRequest(
   request: ConfiguredProviderRequest | undefined,
 ): ProviderRequestTransportOverrides | undefined {
@@ -99,11 +106,7 @@ export function sanitizeConfiguredProviderRequest(
     if (rawAuth.mode === "provider-default") {
       auth = { mode: "provider-default" };
     } else if (rawAuth.mode === "authorization-bearer") {
-      const token = sanitizeConfiguredRequestString(rawAuth.token, "request.auth.token");
-      if (!token) {
-        throw new Error("request.auth.token must resolve to a non-empty value");
-      }
-      auth = { mode: "authorization-bearer", token };
+      auth = { mode: "authorization-bearer", token: resolveConfiguredBearerToken(rawAuth.token) };
     } else if (rawAuth.mode === "header") {
       const headerName = sanitizeConfiguredRequestString(
         rawAuth.headerName,
@@ -178,7 +181,6 @@ export function sanitizeConfiguredProviderRequest(
   };
 }
 
-/** Sanitizes model-level request overrides after secret resolution. */
 export function sanitizeConfiguredModelProviderRequest(
   request: ConfiguredModelProviderRequest | undefined,
 ): ModelProviderRequestTransportOverrides | undefined {
@@ -194,7 +196,6 @@ export function sanitizeConfiguredModelProviderRequest(
   };
 }
 
-/** Merges model request overrides, preserving the latest private-network policy. */
 export function mergeModelProviderRequestOverrides(
   ...overrides: Array<ModelProviderRequestTransportOverrides | undefined>
 ): ModelProviderRequestTransportOverrides | undefined {
@@ -240,19 +241,17 @@ export function normalizeBaseUrl(
   return raw.replace(/\/+$/, "");
 }
 
-// Header keys are compared case-insensitively and prototype-polluting names are
-// dropped before values are attached to outbound provider requests.
-function mergeProviderRequestHeaders(
-  ...headerSets: Array<ModelRequestHeaders | undefined>
-): ModelRequestHeaders | undefined {
-  let merged: ModelRequestHeaders | undefined;
+export function mergeProviderRequestHeaders<T>(
+  ...headerSets: Array<Record<string, T> | undefined>
+): Record<string, T> | undefined {
+  let merged: Record<string, T> | undefined;
   const headerNamesByLowerKey = new Map<string, string>();
   for (const headers of headerSets) {
     if (!headers) {
       continue;
     }
     if (!merged) {
-      merged = Object.create(null) as ModelRequestHeaders;
+      merged = Object.create(null) as Record<string, T>;
     }
     for (const [key, value] of Object.entries(headers)) {
       const normalizedKey = normalizeLowercaseStringOrEmpty(key);
@@ -336,7 +335,6 @@ function resolveAuthOverride(params: {
 
 type ResolvedProviderRequestAuthConfig = ReturnType<typeof resolveAuthOverride>;
 
-/** Sanitizes runtime-only provider request overrides for auth request paths. */
 function sanitizeRuntimeProviderRequestOverrides(
   request: ProviderRequestTransportOverrides | undefined,
 ): ProviderRequestTransportOverrides | undefined {
@@ -357,10 +355,19 @@ function sanitizeRuntimeProviderRequestOverrides(
   };
 }
 
-/** Applies provider-prepared runtime auth overrides to a resolved model. */
-export function applyPreparedRuntimeAuthToModel<
+function hasCredentialHeader(headers: ModelRequestHeaders | undefined): boolean {
+  return Object.entries(headers ?? {}).some(
+    ([name, value]) =>
+      value != null && ["authorization", "api-key", "x-api-key"].includes(name.toLowerCase()),
+  );
+}
+
+/** Prices buckets the bundled catalog left unpriced when prepared auth quotes them. */
+function applyPreparedFallbackPricing<
   T extends {
     provider: string;
+    id?: string;
+    cost?: ModelDefinitionConfig["cost"];
     api?: RequestApi;
     baseUrl?: string;
     headers?: ModelRequestHeaders;
@@ -368,44 +375,103 @@ export function applyPreparedRuntimeAuthToModel<
 >(
   model: T,
   preparedAuth:
-    | { baseUrl?: string; request?: ModelProviderRequestTransportOverrides }
+    | Pick<ProviderPreparedRuntimeAuth, "baseUrl" | "request" | "fallbackPricing">
     | null
     | undefined,
 ): T {
+  const pricing = preparedAuth?.fallbackPricing;
+  const missing = model.cost?.unpriced;
+  if (
+    !pricing ||
+    !missing?.length ||
+    !model.cost ||
+    // Tiers replace base rates, so a flat quote cannot price a tiered model.
+    model.cost.tieredPricing?.length ||
+    model.provider !== pricing.provider ||
+    model.id !== pricing.modelId ||
+    (preparedAuth?.baseUrl ?? model.baseUrl) !== pricing.baseUrl
+  ) {
+    return model;
+  }
+  const overrides = getModelProviderRequestTransport(model);
+  const authOverridden =
+    [overrides, preparedAuth?.request].some(
+      (request) =>
+        (request?.auth && request.auth.mode !== "provider-default") ||
+        hasCredentialHeader(request?.headers),
+    ) || hasCredentialHeader(model.headers);
+  if (authOverridden) {
+    return model;
+  }
+  const cost = { ...model.cost };
+  const unpriced = missing.filter((bucket) => {
+    const rate = pricing.rates[bucket];
+    if (rate === undefined || !Number.isFinite(rate) || rate < 0) {
+      return true;
+    }
+    cost[bucket] = rate;
+    return false;
+  });
+  if (unpriced.length === missing.length) {
+    return model;
+  }
+  if (unpriced.length) {
+    cost.unpriced = unpriced;
+  } else {
+    delete cost.unpriced;
+  }
+  return { ...model, cost };
+}
+
+export function applyPreparedRuntimeAuthToModel<
+  T extends {
+    provider: string;
+    id?: string;
+    cost?: ModelDefinitionConfig["cost"];
+    api?: RequestApi;
+    baseUrl?: string;
+    headers?: ModelRequestHeaders;
+  },
+>(
+  model: T,
+  preparedAuth:
+    | Pick<ProviderPreparedRuntimeAuth, "baseUrl" | "request" | "fallbackPricing">
+    | null
+    | undefined,
+): T {
+  const pricedModel = applyPreparedFallbackPricing(model, preparedAuth);
   if (!preparedAuth?.baseUrl && !preparedAuth?.request) {
-    return attachProviderAuthAuthority(model, getProviderAuthAuthority(preparedAuth));
+    return attachProviderAuthAuthority(pricedModel, getProviderAuthAuthority(preparedAuth));
   }
   const providerHeaders = preparedAuth.request?.auth
     ? Object.fromEntries(
-        Object.entries(model.headers ?? {}).filter(
+        Object.entries(pricedModel.headers ?? {}).filter(
           ([key]) => !["authorization", "api-key", "x-api-key"].includes(key.toLowerCase()),
         ),
       )
-    : model.headers;
+    : pricedModel.headers;
   const runtimeRequest = sanitizeRuntimeProviderRequestOverrides(preparedAuth.request);
   const request = mergeModelProviderRequestOverrides(
-    getModelProviderRequestTransport(model),
+    getModelProviderRequestTransport(pricedModel),
     runtimeRequest,
   );
   const requestConfig = resolveProviderRequestConfig({
-    provider: model.provider,
-    api: model.api,
-    baseUrl: preparedAuth.baseUrl ?? model.baseUrl,
+    provider: pricedModel.provider,
+    api: pricedModel.api,
+    baseUrl: preparedAuth.baseUrl ?? pricedModel.baseUrl,
     providerHeaders,
     request: runtimeRequest,
     capability: "llm",
     transport: "stream",
   });
   const next = {
-    ...model,
+    ...pricedModel,
     ...(preparedAuth.baseUrl ? { baseUrl: preparedAuth.baseUrl } : {}),
     headers: requestConfig.headers,
   };
-  // Private transport readers must observe the same exchanged auth/headers as the model.
-  // Keep authored network policy while replacing credential-bearing request facts.
   return attachProviderAuthAuthority(
     inheritModelProviderRequestRouteFacts(
-      model,
+      pricedModel,
       attachModelProviderRequestTransport(
         next,
         request ? { ...request, headers: requestConfig.headers } : undefined,
@@ -548,12 +614,14 @@ export function resolveProviderRequestPolicyConfig(
         ),
       )
     : undefined;
-  const mergedDefaults = mergeProviderRequestHeaders(extraHeaders, capabilities.attributionHeaders);
+  const mergedDefaults = mergeProviderRequestHeaders<ModelRequestHeaders[string]>(
+    extraHeaders,
+    capabilities.attributionHeaders,
+  );
   const headers =
     params.precedence === "caller-wins"
       ? mergeProviderRequestHeaders(mergedDefaults, unprotectedCallerHeaders)
       : mergeProviderRequestHeaders(unprotectedCallerHeaders, mergedDefaults);
-  // Runtime/caller policy takes precedence over model config.
   const allowPrivateNetwork = params.allowPrivateNetwork ?? params.request?.allowPrivateNetwork;
 
   return {
@@ -575,7 +643,6 @@ export function resolveProviderRequestPolicyConfig(
   };
 }
 
-/** Resolves request config used during model/catalog setup paths. */
 export function resolveProviderRequestConfig(params: {
   provider: string;
   api?: RequestApi;
@@ -593,9 +660,6 @@ export function resolveProviderRequestConfig(params: {
   return {
     api: resolved.api,
     baseUrl: resolved.baseUrl,
-    // Model resolution intentionally excludes attribution headers. Those are
-    // applied later at transport/request time so native-host gating stays tied
-    // to the final resolved route instead of the catalog/config merge step.
     headers: resolved.extraHeaders.headers,
     extraHeaders: resolved.extraHeaders,
     auth: resolved.auth,
@@ -657,7 +721,6 @@ type ModelWithProviderRequestRouteFacts = {
   [MODEL_PROVIDER_REQUEST_ROUTE_FACTS_SYMBOL]?: ProviderRequestRouteFacts;
 };
 
-/** Attaches model-scoped provider request transport metadata without mutating the model. */
 export function attachModelProviderRequestTransport<TModel extends object>(
   model: TModel,
   request: ModelProviderRequestTransportOverrides | undefined,
@@ -674,7 +737,6 @@ export function getModelProviderRequestTransport(
   return (model as ModelWithProviderRequestTransport)[MODEL_PROVIDER_REQUEST_TRANSPORT_SYMBOL];
 }
 
-/** Resolves and attaches the final provider route against one lifecycle-owned metadata generation. */
 export function attachModelProviderRequestRouteFacts<TModel extends ProviderRequestRouteModel>(
   model: TModel,
   providerMetadataOwners: PluginMetadataSnapshotOwnerMaps | undefined,
@@ -710,13 +772,21 @@ export function getModelProviderRequestRouteFacts(
   return (model as ModelWithProviderRequestRouteFacts)[MODEL_PROVIDER_REQUEST_ROUTE_FACTS_SYMBOL];
 }
 
-/** Re-resolves a projected transport model against the source model's metadata generation. */
 export function inheritModelProviderRequestRouteFacts<TModel extends ProviderRequestRouteModel>(
   source: object,
   target: TModel,
 ): TModel {
-  return attachModelProviderRequestRouteFacts(
-    target,
-    getModelProviderRequestRouteFacts(source)?.providerMetadataOwners,
+  const owners = getModelProviderRequestRouteFacts(source)?.providerMetadataOwners;
+  const model = attachModelProviderRequestRouteFacts(target, owners);
+  const compat = isRecord(model.compat) ? model.compat : undefined;
+  const geminiToolSchema = resolveGoogleToolSchemaPolicy(
+    model,
+    compat?.toolSchemaProfile,
+    () =>
+      getModelProviderRequestRouteFacts(model)?.capabilities.endpointClass ??
+      resolveProviderEndpoint(model.baseUrl, owners).endpointClass,
   );
+  return compat?.geminiToolSchema === geminiToolSchema
+    ? model
+    : { ...model, compat: { ...compat, geminiToolSchema } };
 }

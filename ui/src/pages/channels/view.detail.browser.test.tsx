@@ -4,7 +4,6 @@ import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import "../../styles.css";
-import "../../styles/channels.css";
 import "../../styles/settings.css";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { ChannelConfig } from "./view.config.tsx";

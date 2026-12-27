@@ -33,7 +33,6 @@ let output: string;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   root = tempDirs.make("openclaw-upgrade-baselines-");
-  // Exercise PATH tools in ESM scope even outside workspace-local temp roots.
   writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
   bin = path.join(root, "bin");
   output = path.join(root, "output");
@@ -120,7 +119,6 @@ describe("scripts/resolve-upgrade-survivor-baselines", () => {
         (step) => step.id === "upgrade_survivor_baselines",
       )?.run;
       assert(run);
-      // Mixed prereleases put the requested cutoff beyond the first 100 records.
       const releases = Array.from({ length: 130 }, (_, index) => {
         const publishedAt = new Date(Date.UTC(2026, 8, 30) - index * 86_400_000);
         const version = `${publishedAt.getUTCFullYear()}.${publishedAt.getUTCMonth() + 1}.${publishedAt.getUTCDate()}`;

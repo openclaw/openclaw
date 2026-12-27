@@ -33,7 +33,6 @@ it("bounds fleet roster traversal and observes later speech configuration change
     "base",
     "persona-provider",
   ]);
-  // Inventory scans must stay bounded as agents grow; each agent still resolves its own TTS.
   expect(rosterTraversals).toBeLessThanOrEqual(4);
 
   entries[lastAgent] = { tts: { provider: "changed-agent", persona: "narrator" } };

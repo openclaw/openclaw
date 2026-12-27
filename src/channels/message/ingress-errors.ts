@@ -1,4 +1,3 @@
-/** Named ingress error factory shared by channel payload and admission failures. */
 type ChannelIngressErrorClass<TError extends Error, TArgs extends unknown[]> = {
   new (...args: TArgs): TError;
   readonly name: string;

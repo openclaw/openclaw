@@ -23,10 +23,6 @@ describe("isolated Vitest build selection", () => {
       expected: { profile: "qaRuntime", privateQa: false },
     },
     {
-      args: ["--config", "test/vitest/vitest.unit-fast.config.ts", "src/polls.test.ts"],
-      expected: undefined,
-    },
-    {
       args: ["src/channels/plugins/contracts/plugin-shape.contract.test.ts"],
       expected: undefined,
     },

@@ -70,7 +70,6 @@ describe("plugin release cohort real synchronization", () => {
         source: source === "none" ? "npm" : source,
         spec: "@example/llm-task",
         sourcePath: linkedPath,
-        // Retained package metadata disagrees with the explicitly selected source.
         installPath:
           source === "npm" && channel === "dev"
             ? path.join(root, "missing-shadowed-package")

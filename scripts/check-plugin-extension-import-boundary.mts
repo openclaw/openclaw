@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Inventories core plugin imports that cross into bundled extension files.
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
@@ -22,7 +21,6 @@ const RETIRED_WEB_SEARCH_CORE_MODULES = [
   "src/plugins/bundled-web-search-registry",
   "src/plugins/web-search-providers",
 ] as const;
-// Skill Workshop moved into extensions/skill-workshop; these core paths stay retired.
 const RETIRED_SKILL_WORKSHOP_CORE_DIR = "src/skills/workshop";
 const RETIRED_SKILL_WORKSHOP_CORE_MODULES = [
   "src/agents/skill-workshop-prompt",
@@ -33,7 +31,6 @@ const RETIRED_SKILL_WORKSHOP_CORE_MODULES = [
   "src/flows/doctor-skill-workshop-check",
 ] as const;
 const SKILL_WORKSHOP_PLUGIN_PREFIX = "extensions/skill-workshop/";
-// Core and core tests reach the plugin only through its public barrel.
 const SKILL_WORKSHOP_PUBLIC_BARRELS = new Set([
   "extensions/skill-workshop/api.ts",
   "extensions/skill-workshop/api.js",
@@ -87,7 +84,6 @@ const boundaryChecker = createExtensionImportBoundaryChecker({
   compareEntries,
 });
 
-/** Rejects retired core registries whose ownership now comes from plugin manifests. */
 export function collectRetiredWebSearchCorePathEntries(
   rootDir = repoRoot,
 ): PluginExtensionInventoryEntry[] {
@@ -105,12 +101,10 @@ export function collectRetiredWebSearchCorePathEntries(
     }));
 }
 
-/** Rejects core modules Skill Workshop retired when it moved into its bundled plugin. */
 export function collectRetiredSkillWorkshopCorePathEntries(
   rootDir = repoRoot,
 ): PluginExtensionInventoryEntry[] {
   return [
-    // Any file there restores the retired directory; one entry names it.
     ...(existsSync(path.join(rootDir, RETIRED_SKILL_WORKSHOP_CORE_DIR))
       ? [RETIRED_SKILL_WORKSHOP_CORE_DIR]
       : []),
@@ -127,7 +121,6 @@ export function collectRetiredSkillWorkshopCorePathEntries(
   }));
 }
 
-// Core, UI and packages may import Skill Workshop only through its public barrel.
 const skillWorkshopBoundaryChecker = createExtensionImportBoundaryChecker({
   roots: ["src", "ui/src", "packages"],
   skipSourcesWithoutBundledPluginPrefix: true,
@@ -153,7 +146,6 @@ const skillWorkshopBoundaryChecker = createExtensionImportBoundaryChecker({
   compareEntries,
 });
 
-/** Inventory of src/plugins extension imports, core Skill Workshop imports and retired paths. */
 async function collectPluginExtensionImportBoundaryInventory() {
   return [
     ...(await boundaryChecker.collectInventory()),

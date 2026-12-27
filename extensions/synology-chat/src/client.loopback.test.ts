@@ -22,7 +22,6 @@ vi.mock("./outbound-media.js", () => ({
 
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
-  // client.test.ts covers send-slot timing; keep retry and deadline timers real.
   sleep: async () => undefined,
 }));
 
@@ -51,7 +50,6 @@ function readPayload(req: http.IncomingMessage, done: (payload: Record<string, u
 }
 
 function drip(res: http.ServerResponse) {
-  // Keep bytes flowing so the socket-idle timeout cannot end the response.
   const timer = setInterval(() => {
     if (!res.writableEnded && !res.destroyed) {
       res.write("x");
@@ -294,9 +292,10 @@ describe("Synology Chat client loopback", () => {
           deliveryResult: {
             visibleReplySent: true,
             content: "x".repeat(2_000),
-            receipt: { threadId: "42", platformMessageIds: [] },
+            receipt: { platformMessageIds: [] },
           },
         });
+        await expect(delivery).rejects.not.toHaveProperty("deliveryResult.receipt.threadId");
       }
       expect(payloads).toEqual([
         { file_url: hostedCapabilityUrl, text: "x".repeat(2_000), user_ids: [42] },
@@ -344,8 +343,12 @@ describe("Synology Chat client loopback", () => {
         channel: "synology-chat",
         messageId: ids[0] ?? "",
         target: { kind: "chat", id: "123456" },
-        receipt: { platformMessageIds: ids, threadId: "123456" },
+        receipt: { platformMessageIds: ids },
       });
+      expect(result?.receipt).not.toHaveProperty("threadId");
+      for (const part of result?.receipt.parts ?? []) {
+        expect(part).not.toHaveProperty("threadId");
+      }
       expect(result?.receipt.parts.map((part) => part.platformMessageId)).toEqual(ids);
       if (missingChunk === 0) {
         expect(result?.receipt.parts).toEqual([]);

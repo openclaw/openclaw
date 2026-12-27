@@ -1,7 +1,6 @@
 import type { Page } from "playwright";
 import type { EngineConfiguration } from "./control-ui-engine-configurations.ts";
 
-/** Observe preference arrival without holding the boot path until translations load. */
 export async function installEngineConfigurationObserver(
   page: Page,
   configuration: EngineConfiguration,
@@ -41,7 +40,6 @@ export async function installEngineConfigurationObserver(
   );
 }
 
-/** Resource timing and styles are collected after timing; they never fetch extra assets. */
 export async function readEngineConfigurationObservation(
   page: Page,
   configuration: EngineConfiguration,

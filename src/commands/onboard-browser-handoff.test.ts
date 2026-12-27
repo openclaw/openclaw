@@ -90,6 +90,26 @@ async function runHandoff(
   return (await Promise.all([result, vi.advanceTimersByTimeAsync(advanceMs)]))[0];
 }
 
+it.each(["", "/control"])(
+  "opens the returned chat through the protected entry under %s",
+  async (basePath) => {
+    sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+    expect(
+      await runHandoff({
+        sessionKey: "agent:ada:dashboard:saved-welcome",
+        config: { gateway: { controlUi: { basePath } } },
+      }),
+    ).toBe(true);
+    const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
+    expect(url.pathname).toBe(`${basePath}/__openclaw__/session-entry`);
+    expect(url.searchParams.get("path")).toBe(
+      `${basePath}/chat/ada/dashboard/saved-welcome?__openclawComposerFocus=1`,
+    );
+    expect(url.search).not.toContain("one-time-bootstrap");
+    expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
+  },
+);
+
 it("opens utility-only setup on the custodian route", async () => {
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
   const result = await runHandoff({

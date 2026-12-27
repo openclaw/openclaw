@@ -4,11 +4,8 @@ import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { isRecord } from "../utils.js";
 
 type PluginConfigContractMatch = {
-  /** Concrete config path matched by the contract pattern. */
   path: string;
-  /** Config value stored at the matched path. */
   value: unknown;
-  /** Exact matched container and key so assignments update the original location directly. */
   parent: Record<string, unknown> | unknown[];
   key: string;
 };
@@ -23,7 +20,6 @@ function normalizePathPattern(pathPattern: string): string[] {
   return normalizeStringEntries(pathPattern.split("."));
 }
 
-/** Match declared migration sources without widening a scoped config edit. */
 export function hasPluginConfigMigrationSource(params: {
   root: unknown;
   pathPatterns?: readonly string[];
@@ -51,7 +47,6 @@ function parseCanonicalArrayIndex(segment: string, length: number): number | nul
   return index !== undefined && index < length ? index : null;
 }
 
-/** Collect concrete config values that match a plugin contract path pattern. */
 export function collectPluginConfigContractMatches(params: {
   root: unknown;
   pathPattern: string;
@@ -66,7 +61,6 @@ export function collectPluginConfigContractMatches(params: {
     const nextStates: TraversalState[] = [];
     for (const state of states) {
       if (segment === "*") {
-        // Wildcards fan out across arrays and records so contracts can cover account maps/lists.
         if (Array.isArray(state.value) || isRecord(state.value)) {
           const entries = Array.isArray(state.value)
             ? state.value.entries()

@@ -5,6 +5,9 @@ import {
   findLlamacppGbnfSchemaViolations,
   findOpenAIStrictSchemaViolations,
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
+  extractToolSchemaModelCompat,
+  resolveGeminiUnsupportedSchemaKeywords,
+  getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
   SCHEMA_MAP_KEYS,
@@ -41,15 +44,9 @@ export {
   stripUnsupportedSchemaKeywords,
 };
 
-/**
- * Finds unsupported JSON-schema keywords and reports their nested schema paths.
- */
 export function findUnsupportedSchemaKeywords(
-  /** JSON schema node to inspect recursively. */
   schema: unknown,
-  /** Dot/bracket path prefix used in returned diagnostics. */
   path: string,
-  /** Schema keywords unsupported by the target provider family. */
   unsupportedKeywords: ReadonlySet<string>,
 ): string[] {
   return inspectSchemaKeywords(truncateToolSchemaDepth(schema), path, unsupportedKeywords);
@@ -129,36 +126,32 @@ function inspectToolSchemas(
   });
 }
 
-/**
- * Rewrites tool schemas into Gemini-compatible JSON schema before provider dispatch.
- */
 export function normalizeGeminiToolSchemas(
-  /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  return normalizeToolSchemasIfChanged(ctx, cleanSchemaForGemini);
-}
-
-/**
- * Reports Gemini-incompatible schema keywords without mutating tool definitions.
- */
-export function inspectGeminiToolSchemas(
-  /** Provider tool-schema inspection context containing the active tool list. */
-  ctx: ProviderNormalizeToolSchemasContext,
-): ProviderToolSchemaDiagnostic[] {
-  return inspectToolSchemas(ctx, (schema, path) =>
-    inspectSchemaKeywords(schema, path, GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS),
+  const policy = extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema;
+  return normalizeToolSchemasIfChanged(ctx, (schema, name) =>
+    cleanSchemaForGemini(schema, name, policy),
   );
 }
 
-/** Rewrites tool schemas into the JSON Schema subset accepted by llama.cpp GBNF. */
+export function inspectGeminiToolSchemas(
+  ctx: ProviderNormalizeToolSchemasContext,
+): ProviderToolSchemaDiagnostic[] {
+  const unsupported = resolveGeminiUnsupportedSchemaKeywords(
+    extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema,
+  );
+  return inspectToolSchemas(ctx, (schema, path) =>
+    inspectSchemaKeywords(schema, path, unsupported),
+  );
+}
+
 export function normalizeLlamacppGbnfToolSchemas(
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
   return normalizeToolSchemasIfChanged(ctx, cleanSchemaForLlamacppGbnf);
 }
 
-/** Reports tool-schema constraints that llama.cpp GBNF cannot compile. */
 export function inspectLlamacppGbnfToolSchemas(
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
@@ -169,11 +162,7 @@ const normalizeOpenAIParameters = memoizeFrozenPlainDataProjection((schema: obje
   normalizeOpenAIStrictCompatSchema(schema),
 );
 
-/**
- * Rewrites OpenAI-native tool schemas to satisfy strict object-schema requirements.
- */
 export function normalizeOpenAIToolSchemas(
-  /** Provider tool-schema normalization context used to detect native OpenAI strict routes. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
   if (!shouldApplyOpenAIToolCompat(ctx)) {
@@ -183,8 +172,10 @@ export function normalizeOpenAIToolSchemas(
     if (tool.parameters != null && typeof tool.parameters !== "object") {
       return tool;
     }
-    const parameters = normalizeOpenAIParameters(tool.parameters ?? {});
-    // Warnings belong to the current tool name, even when its frozen schema is shared.
+    const source = tool.parameters ?? {};
+    const parameters = getPublishedRuntimeToolInputSchema(source)
+      ? normalizeOpenAIStrictCompatSchema(source, tool.name)
+      : normalizeOpenAIParameters(source);
     if (wasToolSchemaTruncated(parameters)) {
       reportToolSchemaTruncation(parameters, tool.name);
     }
@@ -199,14 +190,10 @@ function shouldApplyOpenAIToolCompat(ctx: ProviderNormalizeToolSchemasContext): 
 
   if (provider === "openai") {
     if (api === "openai-responses") {
-      // Strict-schema normalization is only safe for the native OpenAI endpoint;
-      // OpenAI-compatible proxies may accept broader schemas or define their own rules.
       return !baseUrl || isOpenAIResponsesBaseUrl(baseUrl);
     }
     return (
       api === "openai-chatgpt-responses" &&
-      // Codex/ChatGPT Responses uses the same strict object-schema contract as native
-      // OpenAI Responses, but only on the known first-party backend URLs.
       (!baseUrl || isOpenAIResponsesBaseUrl(baseUrl) || isOpenAICodexBaseUrl(baseUrl))
     );
   }
@@ -221,24 +208,15 @@ function isOpenAICodexBaseUrl(baseUrl: string): boolean {
   return /^https:\/\/chatgpt\.com\/backend-api(?:\/|$)/i.test(baseUrl);
 }
 
-/**
- * Reports OpenAI strict-schema diagnostics for transports that enforce them before dispatch.
- */
 export function inspectOpenAIToolSchemas(
-  /** Provider tool-schema inspection context used to detect native OpenAI strict routes. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
   if (!shouldApplyOpenAIToolCompat(ctx)) {
     return [];
   }
-  // Compatibility normalization runs before runtime inspection. Registration
-  // diagnostics own open-object warnings while the raw schemas are available.
   return [];
 }
 
-/**
- * DeepSeek rejects union keywords in tool schemas.
- */
 export const DEEPSEEK_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(["anyOf", "oneOf"]);
 
 function isNullSchemaVariant(schema: unknown): boolean {
@@ -310,7 +288,6 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
       return literals === undefined || literals.includes(null);
     });
 
-  // Keep every string literal selectable when flattening the unsupported union.
   if (nonNullVariants.length > 1 && nonNullVariants.every(isStringConstVariant)) {
     return {
       ...normalized,
@@ -320,7 +297,6 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
     };
   }
 
-  // Selecting the first object would make valid later branches fail local validation.
   const selected =
     nonNullVariants.length > 1 && nonNullVariants.every(isObjectSchemaVariant)
       ? (flattenObjectVariants(nonNullVariants) ?? nonNullVariants[0])
@@ -333,7 +309,6 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
     hasNullVariant && nonNullVariants.length > 0 && nonNullVariants.every(isObjectSchemaVariant);
   let selectedSchema = selected;
   if (nullableObject) {
-    // Lift branch constraints before applying the outer schema's restrictions.
     selectedSchema = { ...selected, type: ["object", "null"] };
     const literals = readLiteralSchemaValues(selected);
     if (literals) {
@@ -365,8 +340,6 @@ function isObjectSchemaVariant(entry: unknown): entry is Record<string, unknown>
   );
 }
 
-// Union properties and intersect required keys so every branch remains expressible.
-// Pool discriminating literals; retain the first conflicting non-literal constraint.
 function flattenObjectVariants(
   variants: Record<string, unknown>[],
 ): Record<string, unknown> | undefined {
@@ -379,7 +352,6 @@ function flattenObjectVariants(
       return undefined;
     }
     for (const [key, value] of Object.entries(variantProperties)) {
-      // Schema properties may be named `constructor` or `toString`.
       if (!Object.hasOwn(properties, key)) {
         properties[key] = value;
         continue;
@@ -395,8 +367,6 @@ function flattenObjectVariants(
       if (pooled) {
         properties[key] = pooled;
       }
-      // Otherwise keep the first definition. Widening it would mean putting a
-      // union keyword back, which is the one thing DeepSeek will not accept.
     }
     const variantRequired = Array.isArray(variant.required)
       ? variant.required.filter((key): key is string => typeof key === "string")
@@ -406,7 +376,6 @@ function flattenObjectVariants(
         ? variantRequired
         : required.filter((key) => variantRequired.includes(key));
   }
-  // Undeclared keys accepted by another branch must retain annotations without constraints.
   for (const key of Object.keys(properties)) {
     if (variants.some((variant) => acceptsUndeclaredKey(variant, key))) {
       properties[key] = schemaAnnotationsOnly(properties[key]);
@@ -419,7 +388,6 @@ function flattenObjectVariants(
   return flattened;
 }
 
-// Pattern properties can accept an undeclared key even with additionalProperties: false.
 function acceptsUndeclaredKey(variant: Record<string, unknown>, key: string): boolean {
   const declared = variant.properties;
   if (isSchemaRecord(declared) && Object.hasOwn(declared, key)) {
@@ -436,28 +404,18 @@ function acceptsUndeclaredKey(variant: Record<string, unknown>, key: string): bo
     try {
       return new RegExp(pattern).test(key);
     } catch {
-      // An uncompilable pattern covers nothing, so it cannot widen acceptance
-      // and must not make the merge throw.
       return false;
     }
   });
 }
 
-/**
- * Rewrites DeepSeek-incompatible union schemas into the closest accepted shape.
- */
 export function normalizeDeepSeekToolSchemas(
-  /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
   return normalizeToolSchemasIfChanged(ctx, normalizeDeepSeekSchema);
 }
 
-/**
- * Reports DeepSeek-incompatible union schema paths without mutating tool definitions.
- */
 export function inspectDeepSeekToolSchemas(
-  /** Provider tool-schema inspection context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
   return inspectToolSchemas(ctx, (schema, path) =>
@@ -465,21 +423,10 @@ export function inspectDeepSeekToolSchemas(
   );
 }
 
-/**
- * Supported provider tool-schema compatibility families.
- */
 export type ProviderToolCompatFamily = "deepseek" | "gemini" | "llamacpp-gbnf" | "openai";
 
-/**
- * Returns the normalizer and inspector pair for a provider tool-schema compatibility family.
- */
-export function buildProviderToolCompatFamilyHooks(
-  /** Provider tool-schema compatibility family to route to normalizer/inspector hooks. */
-  family: ProviderToolCompatFamily,
-): {
-  /** Mutating-compatible hook that returns tool definitions accepted by the provider family. */
+export function buildProviderToolCompatFamilyHooks(family: ProviderToolCompatFamily): {
   normalizeToolSchemas: (ctx: ProviderNormalizeToolSchemasContext) => AnyAgentTool[];
-  /** Non-mutating hook that reports provider-family schema incompatibilities. */
   inspectToolSchemas: (ctx: ProviderNormalizeToolSchemasContext) => ProviderToolSchemaDiagnostic[];
 } {
   switch (family) {

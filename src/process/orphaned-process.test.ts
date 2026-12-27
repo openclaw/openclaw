@@ -53,7 +53,7 @@ function reap(
     ...options,
   });
 }
-async function expectUntouched(options: Parameters<typeof reap>[0] = {}) {
+async function expectUntouched(options: Parameters<typeof reap>[0]) {
   expect(await reap(options)).toEqual([]);
   expect(killSpy).not.toHaveBeenCalled();
   expect(processes.has(100)).toBe(true);

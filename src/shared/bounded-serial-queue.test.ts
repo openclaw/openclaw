@@ -10,9 +10,9 @@ function completion<T>(
   return admission.completion;
 }
 
-function blockedQueue(count = 1, weight = count) {
+function blockedQueue(count = 1) {
   const first = createDeferred();
-  const queue = new BoundedSerialQueue({ maxPendingCount: count, maxPendingWeight: weight });
+  const queue = new BoundedSerialQueue({ maxPendingCount: count, maxPendingWeight: count });
   const active = queue.enqueue(() => first.promise);
   return { first, queue, active };
 }

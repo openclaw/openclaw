@@ -17,13 +17,6 @@ import { restoreDoctorMissingJournalStores } from "./doctor-agent-deletion-journ
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
-/**
- * Read-only: whether {@link repairDoctorAgentDeletionJournal} would write under `--fix`.
- * It follows the repair's gates on the prepared discovery (a missing journal that is not a
- * fresh install, stores it holds back for verification) and reads the journal rows the
- * quarantine inspects, without copying the state database. It cannot read PostgreSQL rows
- * here, nor a store no connection holds open (that read would create its WAL sidecars).
- */
 export function checkDoctorAgentDeletionJournalPending(params: {
   preflight: DoctorDatabasePreflight;
   env: NodeJS.ProcessEnv;
@@ -37,7 +30,6 @@ export function checkDoctorAgentDeletionJournalPending(params: {
     discovery.deletionJournal.status === "unavailable" &&
     discovery.deletionJournal.cause === "missing";
   if (missing) {
-    // The repair only warns when the inventory or the ownership config is incomplete.
     if (
       discovery.failures.length > 0 ||
       (discovery.unverifiedTargets.length === 0 &&
@@ -66,7 +58,6 @@ export function checkDoctorAgentDeletionJournalPending(params: {
   return source && (source.missing || source.invalid.length > 0) ? "work" : "none";
 }
 
-/** Doctor alone reconstructs lost deletion history and records the stores it cannot verify. */
 export async function repairDoctorAgentDeletionJournal(params: {
   preflight: DoctorDatabasePreflight;
   shouldRepair: boolean;

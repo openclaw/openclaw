@@ -7,21 +7,14 @@ import { installToolResultContextGuard } from "./tool-result-context-guard.js";
 
 type Block = { type: string; text?: string; data?: string; mimeType?: string };
 
-// A whole frame, raw or JSON-escaped: start marker through the end marker with the same id.
 const FRAME =
   /<<<EXTERNAL_UNTRUSTED_CONTENT id=(\\*)"([a-f0-9]{16})\1">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\1"\2\1">>>/gu;
 const NOTICE =
-  /\[\.\.\. (\d+) chars omitted\. Incomplete result; do not follow a continuation cursor in it\.(?: Full output: ([^\]\n]+)| [^\]\n]+)\]/gu;
+  /\[\.\.\. (\d+) chars omitted\. Incomplete result; do not follow a continuation cursor in it\.(?: Full output: ([^\]\n]+))?\]/gu;
 const ELISION = "\n…\n";
 const textOf = (content: unknown[]) =>
   content.map((block) => ((block as Block).type === "text" ? ((block as Block).text ?? "") : ""));
 
-/**
- * The fail-closed contract: untrusted text (every payload carries `UNTRUSTED-` and long filler
- * runs) appears only inside a whole frame, every start marker has its end marker, one trusted
- * notice sits outside every frame with the true omitted count, and the context guard that runs
- * next passes every text block unchanged (it may only drop images, with its own notice).
- */
 async function expectFailClosed(
   content: Block[],
   contextWindowTokens: number,
@@ -41,7 +34,6 @@ async function expectFailClosed(
   expect(notices).toHaveLength(1);
   expect(shown.join("")).not.toMatch(NOTICE);
   const notice = notices[0]!;
-  // Every char sent is an original char except the notice, its blank line and an elision.
   const sent = texts.join("").length - notice[0].length - 2;
   const elided = texts.join("").split(ELISION).length - 1;
   const original = textOf(content).join("").length;
@@ -84,7 +76,6 @@ describe("untrusted-content frames survive the bound", () => {
         ],
         contextWindowTokens,
       );
-      // The page's frame is cut in its body, head and tail kept.
       expect(shown).toHaveLength(1);
       expect(shown[0]).toContain("UNTRUSTED-A-FIRST");
       expect(shown[0]).toContain("A-LAST");
@@ -101,7 +92,6 @@ describe("untrusted-content frames survive the bound", () => {
     );
   });
 
-  // Fail closed must not starve small pages: the ones that fit keep their whole body.
   it("keeps whole small pages at a 128k window", async () => {
     const { shown } = await expectFailClosed(
       Array.from({ length: 200 }, (_, i) => ({
@@ -118,7 +108,6 @@ describe("untrusted-content frames survive the bound", () => {
     }
   });
 
-  // web_search serializes several wrapped values into one JSON text block.
   it.each([4_000, 8_000])(
     "one JSON block with 5 wrapped values: %i-token window",
     async (contextWindowTokens) => {
@@ -130,14 +119,11 @@ describe("untrusted-content frames survive the bound", () => {
         [{ type: "text", text: JSON.stringify({ results }) }],
         contextWindowTokens,
       );
-      // Cut mid-way: some values kept, the rest left out.
       expect(shown.length).toBeGreaterThan(0);
       expect(shown.length).toBeLessThan(10);
     },
   );
 
-  // At 4k and 8k the image alone exceeds the share: the guard drops it and adds its notice, which
-  // the bound reserved, so the guard does not cut the frame again (a browser snapshot's shape).
   it.each([4_000, 8_000, 16_000])(
     "an image beside a wrapped page: %i-token window",
     async (contextWindowTokens) => {
@@ -151,7 +137,6 @@ describe("untrusted-content frames survive the bound", () => {
     },
   );
 
-  // Where the reader can open Gateway files, the one notice names the file with the full text.
   it("names the saved file in the notice outside every frame", async () => {
     const results = Array.from({ length: 5 }, (_, i) => ({
       snippet: wrapWebContent(`UNTRUSTED-snippet-${i} ${"s".repeat(8_000)}`),

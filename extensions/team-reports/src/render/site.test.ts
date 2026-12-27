@@ -101,7 +101,6 @@ describe("Team Reports site behavior", () => {
       };
     });
     const html = home({ day: days });
-    // Allow the overview's sorting, labels and links, but not a history scan for every row.
     expect(keyReads).toBeLessThan(days.length * 32);
     contains(html, 'aria-label="Activity dateline"', "400 report days");
     contains(html, 'href="/reports/day/2026-09-07/"', days.at(-1)!.key);

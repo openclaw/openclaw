@@ -68,7 +68,6 @@ export async function createInterruptedPackagePublication(
     const preparation = await preparePackagePublication(f, publicationActivation(fence));
     const { anchor, journal, initial } = preparation;
     if (phase === "prepared") {
-      // An external install selected the candidate without advancing the journal.
       fs.renameSync(f.packageRoot, path.join(anchor, "previous"));
       fs.renameSync(path.join(anchor, "candidate"), f.packageRoot);
       fs.unlinkSync(f.launcher);

@@ -28,7 +28,6 @@ suite.define(() => {
         ];
         const initial = models.map(({ provider, id }) => provider + "/" + id);
         const [first, second, third] = initial;
-        // An unavailable model ref must not disappear from the saved preference.
         const missing = "test/unlisted";
         const gateway = await installMockGateway(page, {
           agentModel: first,
@@ -58,7 +57,6 @@ suite.define(() => {
             .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).color).toSorted());
         const brandColors = ["rgb(16, 163, 127)", "rgb(217, 119, 87)", "rgb(66, 133, 244)"];
         await expect.poll(order).toEqual(initial);
-        // Favorites and Search both show model-row marks, not the muted provider rail.
         await expect.poll(providerColors).toEqual(brandColors);
         expect(await handle(third!).count()).toBe(0);
         const firstRow = row(first!);
@@ -212,8 +210,6 @@ suite.define(() => {
         await expect.poll(() => list.getAttribute("data-at-start")).toBe("false");
         await expect.poll(() => list.getAttribute("data-at-end")).toBe("false");
         await page.mouse.wheel(0, 2000);
-        // Newly mounted rows replace size estimates; finish the native scroll
-        // after the final row has been measured instead of assuming a wheel delta is an edge.
         const last = picker.locator('[data-chat-model-option="openai/model-23"]');
         await last.waitFor();
         await expect.poll(() => last.evaluate((el) => el.getBoundingClientRect().height)).toBe(36);
@@ -313,7 +309,6 @@ suite.define(() => {
             return first && second ? second.y - first.y - first.height : null;
           })
           .toBe(1);
-        // The saved, non-selected model remains identifiable without hover.
         const opacity = () =>
           picker
             .locator("[data-chat-model-favorite]:visible")
@@ -342,7 +337,6 @@ suite.define(() => {
         await expect.poll(() => selectedStar.getAttribute("aria-pressed")).toBe("false");
         await page.mouse.move(0, 0);
         expect.soft(await opacity()).toEqual(["0", "0", "1"]);
-        // Keyboard users see the active control, including when it replaces the selection check.
         await selected.focus();
         await page.keyboard.press("Tab");
         await expect
@@ -584,11 +578,9 @@ suite.define(() => {
           });
         }
         await expect.poll(() => star.isEnabled()).toBe(true);
-        await expect
-          .poll(() => picker.locator('[role="alert"]').textContent())
-          .toContain(
-            outcome === "conflict" ? "Favorites changed" : "Synthetic favorite save rejected",
-          );
+        const notice = page.locator("openclaw-toast-host").getByRole("alert");
+        await expect.poll(() => notice.textContent()).toContain("Couldn’t save favorites.");
+        expect(await picker.getByRole("alert").count()).toBe(0);
         const settledActiveTag = await page.evaluate(() => document.activeElement?.tagName);
         expect({ pendingActiveTag, settledActiveTag }).toEqual({
           pendingActiveTag: "INPUT",

@@ -27,7 +27,6 @@ export type SessionEntryMetadataReceipt = SqliteCommitReceipt<
   SessionEntryPublicationSource
 >;
 
-/** Reuse the native entry owner's already selected postimage and exact delta semantics. */
 export function captureSessionEntryMetadataReceipts(changes: readonly SessionRowChange[]) {
   const members = new Map<string, Extract<SessionRowFacts, { kind: "member" }>[]>();
   for (const change of changes) {
@@ -91,7 +90,6 @@ export function captureSessionEntryMetadataReceipts(changes: readonly SessionRow
   return receipts;
 }
 
-/** Metadata shares an envelope with transcript authority; only full-entry enrichment may be shed. */
 export function boundSessionEntryMetadataReceipts(
   receipts: readonly SessionEntryMetadataReceipt[],
   envelope: unknown = receipts,

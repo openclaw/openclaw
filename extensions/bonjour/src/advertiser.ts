@@ -26,9 +26,6 @@ function formatBonjourError(err: unknown): string {
 
 const CIAO_NETMASK_ASSERTION_MESSAGE_RE =
   /IP ADDRESS VERSION MUST MATCH\.\s+NETMASK CANNOT HAVE A VERSION DIFFERENT FROM THE ADDRESS!?/u;
-// Restricted sandboxes (NemoClaw, Docker-in-Docker, k3s with locked-down policy)
-// can refuse os.networkInterfaces(), which ciao calls during NetworkManager init.
-// Node surfaces this as a SystemError mentioning the libuv syscall by name.
 const CIAO_INTERFACE_ENUMERATION_FAILURE_RE = /\bUV_INTERFACE_ADDRESSES\b/u;
 
 type CiaoProcessErrorClassification =
@@ -75,10 +72,6 @@ type GatewayBonjourAdvertiseOpts = {
 const CIAO_SELF_PROBE_RETRY_FRAGMENT =
   "failed probing with reason: Error: Can't probe for a service which is announced already.";
 
-// Ciao already treats EADDRNOTAVAIL / EHOSTDOWN / ENETUNREACH / EHOSTUNREACH /
-// EPERM / EINVAL as transient socket errors and keeps the socket valid, but
-// ENODEV (device gone — a short-lived Docker bridge removed between interface
-// polls) is not in that set, so ciao logs a full warning stack trace per send.
 const CIAO_MDNS_SOCKET_ERROR_FRAGMENT = "Encountered MDNS socket error on socket";
 const CIAO_ENODEV_SOCKET_ERROR_FRAGMENT = "send ENODEV";
 
@@ -163,7 +156,6 @@ function createCiaoLogger(logger: Pick<PluginLogger, "info" | "warn" | "error">)
   };
 }
 
-// Loopback is outside macOS Local Network privacy, so this check never prompts.
 function acceptsLoopbackConnections(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.connect({ host: "127.0.0.1", port });
@@ -188,9 +180,6 @@ export async function startGatewayBonjourAdvertiser(
   ) {
     return { stop: async () => {} };
   }
-  // Multicast triggers the macOS Local Network prompt. Other devices can reach a loopback-only
-  // Gateway in minimal mode only over SSH, so skip advertising when SSH is not listening.
-  // If Remote Login is turned on later, the next Gateway start picks it up.
   if (
     opts.minimal &&
     !opts.gatewayDirectReachable &&
@@ -219,9 +208,6 @@ export async function startGatewayBonjourAdvertiser(
       }
 
       if (classification.kind === "interface-enumeration-failure") {
-        // Restricted sandboxes can refuse os.networkInterfaces(); mDNS cannot
-        // function without it, so surface a single warning and skip recovery.
-        // Recovery would just re-enter the same failing syscall.
         logger.warn(
           `bonjour: disabling mDNS — networkInterfaces() unavailable in this environment: ${classification.formatted}`,
         );
@@ -330,14 +316,10 @@ export async function startGatewayBonjourAdvertiser(
         stopPromise ??= (async () => {
           try {
             await gateway.destroy();
-          } catch {
-            /* ignore */
-          }
+          } catch {}
           try {
             await responder.shutdown();
-          } catch {
-            /* ignore */
-          }
+          } catch {}
           cleanupProcessHandlers();
         })();
         return stopPromise;

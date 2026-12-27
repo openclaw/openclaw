@@ -1,4 +1,3 @@
-/** Resolves the exact root and entry selected by the plugin runtime loader. */
 import path from "node:path";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import {
@@ -13,7 +12,6 @@ export function clearPluginRuntimeArtifactResolutionMemo(): void {
   getActivePluginRegistry()?.pluginRuntimeArtifacts.clear();
 }
 
-/** Applies both loader selection phases in their runtime order. */
 export function resolvePluginRuntimeArtifact(
   params: PluginRuntimeArtifactSelectionParams & {
     pluginId: string;
@@ -30,8 +28,6 @@ export function resolvePluginRuntimeArtifact(
     return { ...cached };
   }
   const resolved = resolvePluginRuntimeArtifactSelection(params);
-  // A registry binds hooks and tools to one entry even when callers disagree on
-  // source/build preference. Only filesystem selection facts belong to the cache.
   targetRegistry.pluginRuntimeArtifacts.set(memoKey, resolved);
   return { ...resolved };
 }

@@ -51,8 +51,6 @@ await build({
   },
 });
 
-// Isolate new native resources from pre-existing shell singletons. This document is
-// emitted only by the explicit benchmark build and imports no application entry.
 const shippingHtml = await readFile(path.join(outDir, "index.html"), "utf8");
 const styles = [...shippingHtml.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gu)]
   .map(([tag]) => tag.replace(/\smedia="print"/gu, ' media="all"'))

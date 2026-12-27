@@ -19,7 +19,6 @@ const TOOL_NAME_MIGRATIONS = [
   },
 ] as const;
 
-/** One-shot: once `meta.migrations.skillLibraryToolSplit` is recorded, policy stays as authored. */
 const SKILL_LIBRARY_TOOL_SPLIT: LegacyConfigMigrationSpec = {
   id: "tools.skill-library-split",
   legacyRules: TOOL_POLICY_ROOTS.map((root) => ({
@@ -33,7 +32,6 @@ const SKILL_LIBRARY_TOOL_SPLIT: LegacyConfigMigrationSpec = {
   })),
   apply: (raw, changes) => {
     const migrated = materializeSkillLibraryToolSplit(raw);
-    // Marker-only conversion is stamped by the config writer, not an unrelated Doctor repair.
     if (migrated.changes.length === 0) {
       return;
     }

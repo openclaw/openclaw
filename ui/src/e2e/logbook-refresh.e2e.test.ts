@@ -114,7 +114,6 @@ suite.define(() => {
         console.log("Logbook proof", suite.artifactDir, kind, observations);
         expect(await slot.textContent()).toBe(settledText);
         expect(await slot.boundingBox()).toEqual(settledBounds);
-        // The next action changes request identity; never retain the previous day.
         const previousDay = "2026-11-28";
         const previous = await gateway.deferNext("logbook.timeline", { day: previousDay });
         await view.getByRole("button", { name: "Previous day" }).click();
@@ -125,7 +124,6 @@ suite.define(() => {
         await slot.getByText("Loading…", { exact: true }).waitFor();
         expect(await slot.locator(".logbook-card, .logbook__empty").count()).toBe(0);
         expect(await view.locator(".logbook__day").textContent()).toBe(previousDay);
-        // Leave that request held, return to today, then deliver its stale result.
         await view.getByRole("button", { name: "Next day" }).click();
         await (
           populated ? slot.locator(".logbook-card").first() : slot.locator(".logbook__empty")
@@ -142,7 +140,6 @@ suite.define(() => {
           await slot
             .getByText("Reviewed the fixes and prepared the summary.", { exact: true })
             .waitFor();
-          // Reconnection retires the accepted snapshot, including a pending refresh.
           const oldAfter = await gateway.deferNext("logbook.timeline");
           await refresh.click();
           await gateway.waitForRequest("logbook.timeline", { after: oldAfter });

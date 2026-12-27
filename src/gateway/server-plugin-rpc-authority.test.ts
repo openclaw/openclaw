@@ -40,7 +40,6 @@ function fixture(
       entered.resolve();
       await release.promise;
     }
-    // Exercise the ordinary mutation owner's final fence, not a test-only liveness check.
     if (fence === "session") {
       options.sessionMutationAuthorization?.assertCurrent();
     } else {
@@ -312,7 +311,6 @@ describe("registered plugin RPC authority through the real dispatcher", () => {
     }
   });
 
-  // Before handler entry, both fence variants exercise the same admission guard.
   describe.each([
     { phase: "outer", fence: "commit" },
     { phase: "authorization", fence: "commit" },
@@ -335,7 +333,6 @@ describe("registered plugin RPC authority through the real dispatcher", () => {
           },
         ),
       );
-      // Cancellation returns before the tracked handlers finish. Join them before assertions.
       const rejected = expect(pending).rejects.toThrow("caller cancelled");
       try {
         await waitForPause(f, pending);

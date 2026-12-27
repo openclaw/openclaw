@@ -23,7 +23,6 @@ import type {
   SessionSharingWorkerOperations,
 } from "./session-sharing-store.types.js";
 
-/** One logical-node owner for explicit personal choices and committed mentions. */
 export function updatePreparedSessionProfileInvolvement(
   scope: SessionAccessScope,
   params: SessionInvolvementMutation & { assertCurrent?: () => void },
@@ -42,7 +41,6 @@ export function updatePreparedSessionProfileInvolvement(
   );
 }
 
-/** Original transcript commits reuse this effect inside their existing transaction. */
 export function updateSessionProfileInvolvementInTransaction(
   database: OpenClawAgentDatabase,
   resolved: Pick<ResolvedSqliteScope, "agentId" | "sessionKey">,
@@ -72,7 +70,6 @@ export function updateSessionProfileInvolvementInTransaction(
     );
     const lastMention = previous?.lastMention;
     const change = params.change;
-    // Inbox retention cannot turn an old source replay into a fresh mention.
     if (
       change.kind === "mention" &&
       lastMention &&
@@ -84,8 +81,6 @@ export function updateSessionProfileInvolvementInTransaction(
     if (change.kind === "visibility" && previous?.hidden === hidden) {
       continue;
     }
-    // Commit the grant with its replay watermark. Removing membership preserves that
-    // watermark, so retries of an old message cannot restore a revoked invitation.
     if (
       change.kind === "mention" &&
       change.invitation?.profileIds.some((id) => id === profileId || aliases.includes(id))

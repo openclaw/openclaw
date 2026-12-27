@@ -17,12 +17,12 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
   statIfExists,
 } from "../infra/path-existence.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
-/** Only definite absence permits climbing past a missing service database. */
 async function resolveInspectedServiceDatabasePath(databasePath: string): Promise<string> {
   let current = databasePath;
   const suffix: string[] = [];
@@ -43,7 +43,6 @@ async function resolveInspectedServiceDatabasePath(databasePath: string): Promis
   }
 }
 
-/** Resolve this Gateway's own manager, never a same-named unit in another scope. */
 export async function readOwnGatewayServiceCommand(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceCommandConfig | undefined> {
@@ -79,7 +78,6 @@ export async function readOwnGatewayServiceCommand(
           ? "/etc/systemd/system/" + unit
           : resolveSystemdUnitPathForName(env, unit.slice(0, -".service".length)),
     } as const;
-    // Identity only: do not read EnvironmentFile secrets or query enablement.
     const [location, runtime] = await Promise.all([
       readSystemdServiceCommandLocation(env, target),
       readSystemdServiceRuntime(env, {
@@ -89,9 +87,6 @@ export async function readOwnGatewayServiceCommand(
         timeoutMs: 2_000,
       }),
     ]);
-    // Cgroup membership alone is not authority: child CLIs can inherit it.
-    // Both readers require native loaded facts for this explicit manager target.
-    // DelegateSubgroup=gateway leaves the manager's ControlGroup at the unit root.
     return location.kind === "command" &&
       location.command.programArguments.length > 0 &&
       runtime.status === "running" &&
@@ -105,13 +100,17 @@ export async function readOwnGatewayServiceCommand(
       ? location.command
       : undefined;
   } catch {
-    // Failed self-proof must retain the existing installed-service migration guard.
     return undefined;
   }
 }
 
-/** Unknown service installations retain normal CLI behavior; only proven older installs restrict migration. */
 export async function inspectCliGatewayServiceInstallation(
+  env: NodeJS.ProcessEnv,
+): Promise<GatewayServiceInstallation | undefined> {
+  return await withWorkspaceNeutralProcessExecution(() => readCliGatewayServiceInstallation(env));
+}
+
+async function readCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceInstallation | undefined> {
   try {
@@ -129,13 +128,11 @@ export async function inspectCliGatewayServiceInstallation(
     ) {
       return undefined;
     }
-    // Inspect a foreign unit's state without adopting its environment for caller probes.
     const serviceEnv = ownCommand
       ? env
       : command?.foreignServiceAccount !== undefined
         ? { ...command.environment }
         : mergeGatewayServiceEnv(env, command);
-    // The Windows service projection already applies command-line profiles.
     if (!ownCommand && command && process.platform !== "win32") {
       const entrypoint = resolveServiceEntrypointIndex(command.programArguments);
       if (entrypoint !== undefined) {
@@ -152,7 +149,6 @@ export async function inspectCliGatewayServiceInstallation(
       resolveOpenClawStateSqlitePath(env),
     );
     let databasePath = callerDatabasePath;
-    // Relative service selectors depend on its cwd, not this CLI's invocation base.
     const relativeServiceSelector = [
       "HOME",
       "USERPROFILE",
@@ -171,7 +167,6 @@ export async function inspectCliGatewayServiceInstallation(
           statIfExists(callerDatabasePath),
           statIfExists(serviceDatabasePath),
         ]);
-        // Bind mounts and hard links can expose the same database under different paths.
         databasePath =
           callerDatabase &&
           serviceDatabase &&
@@ -179,9 +174,7 @@ export async function inspectCliGatewayServiceInstallation(
           callerDatabase.ino === serviceDatabase.ino
             ? callerDatabasePath
             : serviceDatabasePath;
-      } catch {
-        // Keep the older-service restriction when its state identity cannot be inspected.
-      }
+      } catch {}
     }
     return {
       root: drift.serviceRoot,
@@ -190,7 +183,6 @@ export async function inspectCliGatewayServiceInstallation(
       databasePath,
     };
   } catch {
-    // Service inspection is best effort and must not make an uninspectable host unusable.
     return undefined;
   }
 }

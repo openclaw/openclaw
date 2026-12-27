@@ -52,7 +52,6 @@ export function isToolResultError(result: unknown): boolean {
 
 export type ToolResultFailureKind = "blocked" | "cancelled" | "failed" | "timed_out";
 
-/** Classify a resolved structured tool result through the shared terminal contract. */
 export function resolveToolResultFailureKind(result: unknown): ToolResultFailureKind | undefined {
   const details = readToolResultDetails(result);
   if (!details) {

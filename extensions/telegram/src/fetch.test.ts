@@ -36,7 +36,6 @@ const { AgentCtor, EnvHttpProxyAgentCtor, ProxyAgentCtor } = vi.hoisted(() => {
   const constructor = () =>
     vi.fn(function (this: MockDispatcherInstance, options?: MockDispatcherInstance["options"]) {
       this.options = options;
-      // Fetch is mocked here; the socket-backed suite exercises the interceptor itself.
       this.compose = () => this;
       this.destroy = vi.fn(async () => undefined);
       this.close = vi.fn(async () => undefined);
@@ -626,6 +625,54 @@ describe("resolveTelegramFetch", () => {
     }
   });
 
+  it.each(["ECONNRESET", "EPIPE", "ECONNREFUSED"] as const)(
+    "moves getFile to the next route on %s without changing the sticky route",
+    async (code) => {
+      undiciFetch
+        .mockRejectedValueOnce(buildFetchFallbackError(code))
+        .mockResolvedValueOnce({ ok: true } as Response)
+        .mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
+          ok: true,
+        });
+        await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+          ok: true,
+        });
+        expect(undiciFetch).toHaveBeenCalledTimes(3);
+        const primary = getDispatcherFromUndiciCall(1);
+        expectStickyAutoSelectDispatcher(primary);
+        expect(getDispatcherFromUndiciCall(2).options?.connect).toMatchObject({
+          family: 4,
+          autoSelectFamily: false,
+        });
+        expect(getDispatcherFromUndiciCall(3)).toBe(primary);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  it.each(["sendMessage", "sendPhoto", "sendDocument"] as const)(
+    "does not replay %s on another route after a reset",
+    async (method) => {
+      const resetErr = buildFetchFallbackError("ECONNRESET");
+      undiciFetch.mockRejectedValueOnce(resetErr).mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch(`https://api.telegram.org/botx/${method}`)).rejects.toBe(
+          resetErr,
+        );
+        expect(undiciFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   it("does not arm sticky fallback from caller-provided dispatcher failures", async () => {
     primeStickyFallbackRetry();
 
@@ -678,7 +725,6 @@ describe("resolveTelegramFetch", () => {
             awaitGateBeforeSettlement(started.promise, pending, "Telegram fetch did not start"),
             context.signal,
           );
-          // Destruction cannot replace a network failure whose rejection is already queued.
           failed.reject(failure);
           await withinTest(transport.close(), context.signal);
           const settled = await withinTest(outcome, context.signal);
@@ -703,12 +749,10 @@ describe("resolveTelegramFetch", () => {
 
       const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
 
-      // Trigger fallback chain so the two lazy fallback dispatchers are instantiated.
       await transport.fetch("https://api.telegram.org/botx/getMe");
 
       undiciFetch.mockResolvedValueOnce({ ok: true } as Response);
       await transport.fetch("https://api.telegram.org/botx/sendMessage");
-      // Default + two pooled fallbacks + the selected fallback's fresh-send pool.
       expect(AgentCtor).toHaveBeenCalledTimes(4);
       const instances = AgentCtor.mock.instances;
       expect(instances).toHaveLength(4);

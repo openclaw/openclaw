@@ -1,5 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
+import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summary-request.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
@@ -7,11 +8,10 @@ type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
 type CompactResult = { ok: boolean; compacted: boolean; reason?: string };
 type SessionRow = { key: string; hasActiveRun?: boolean; status?: string };
 
-/** Holds every compaction summary request open; chat turns answer at once. */
 function holdCompaction(fixture: Fixture) {
   const held: Array<{ response: ServerResponse; closed: boolean }> = [];
   fixture.providerReplies.reply = (body, response) => {
-    if (!body.includes("context summarization assistant")) {
+    if (!isCompactionSummaryRequest(body)) {
       writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
       return;
     }
@@ -86,7 +86,6 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
       await until(() => held.length === 1, "compaction summary request held");
       expect(await row(fixture, signal, key)).toMatchObject({ hasActiveRun: true });
 
-      // Carol (non-admin, write access to others' shared sessions) did not start it: Stop refuses.
       const carolChat = await fixture.invited.request<{ aborted: boolean }>(
         "chat.abort",
         { agentId: "main", sessionKey: key },

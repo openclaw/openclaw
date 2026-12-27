@@ -29,7 +29,6 @@ export type EventLoadProducerGateway = {
 
 type EventLoadProgress = ReturnType<ReturnType<typeof createEventLoadProducer>["ready"]>;
 
-/** Owns synthetic server work outside the measured renderer. */
 export function createEventLoadProducer(
   gateway: EventLoadProducerGateway,
   options: EventLoadOptions,
@@ -122,7 +121,6 @@ export function createEventLoadProducer(
   for (const request of gateway.requests) {
     recordSubscription(request.method, request.params);
   }
-  // A later subscription gets current authoritative history, not replayed offscreen deltas.
   for (const method of ["chat.history", "chat.startup"]) {
     gateway.setRequestHandler(method, ({ params, respond }) => {
       const key = (params as { sessionKey?: string }).sessionKey ?? options.foreground;
@@ -163,11 +161,8 @@ export function createEventLoadProducer(
         .filter((field) => full[field] !== undefined)
         .map((field) => [field, full[field]]),
     );
-    // Unlike roster deltas, the observed OpenClaw agent tool path carries a
-    // plain full row plus its duplicated event receipts (server-chat.ts).
     return { ...options.receiptDefaults, ...fields, session: full };
   };
-  // Each connection starts without row baselines, then advances the negotiated delta wire.
   const wireRows = new Map<string, { version: number; row: Record<string, unknown> }>();
   let wireGeneration = gateway.generation();
   const emitSnapshot = (
@@ -210,8 +205,6 @@ export function createEventLoadProducer(
       ? { key, agentId: row.agentId, version, base: previous.version, set: changed, remove: [] }
       : { key, agentId: row.agentId, version, full: row };
     wireRows.set(key, { version, row });
-    // The wire contract indexes sorted defined fields of the reconstructed full
-    // row, not patch keys. Captured field names survive our fixture identities.
     const fields = Object.keys(row)
       .filter((field) => row[field] !== undefined)
       .toSorted();
@@ -242,7 +235,7 @@ export function createEventLoadProducer(
       unread: true,
       lastMessagePreview: text,
       ...(displayed ? { lastAssistantMessage: { text, timestamp: ts } } : {}),
-      ...(publishStatus ? { agentStatus: { note: text, expiresAt: ts + 60_000 } } : {}),
+      ...(publishStatus ? { agentStatus: { note: text, expiresAt: Date.now() + 60_000 } } : {}),
     };
     gateway.setSessionRow(row);
     const envelope = {
@@ -390,7 +383,7 @@ export function createEventLoadProducer(
       updatedAt: ts,
       snapshotAt: ts,
       lastMessagePreview: text,
-      ...(result ? { agentStatus: { note: text, expiresAt: ts + 60_000 } } : {}),
+      ...(result ? { agentStatus: { note: text, expiresAt: Date.now() + 60_000 } } : {}),
     };
     gateway.setSessionRow(row);
     const envelope = {
@@ -399,8 +392,6 @@ export function createEventLoadProducer(
       ancestorSessions: [],
       ts,
     };
-    // Hidden toolResult bodies advance the durable cursor through the same
-    // phase:message receipt used by server-session-events.ts.
     emitSnapshot(
       result ? "sessions.changed" : "session.message",
       {
@@ -476,8 +467,6 @@ export function createEventLoadProducer(
       gateway.getSessionRow(options.foreground),
     );
   };
-  // Delivery may be late, but a socket backlog preserves the producer's
-  // original ordering and lifetimes instead of restarting overdue tools.
   const toolEvents: Array<{ tool: number; stage: number; at: number }> = [];
   let toolEventIndex = 0;
   const toolInterval = Math.min(options.duration / 2, 6_000) / Math.max(1, options.toolCount - 1);
@@ -494,7 +483,6 @@ export function createEventLoadProducer(
     toolEvents.sort((left, right) => left.at - right.at);
   };
   if (options.toolCount) {
-    // Hold the first tool's proven live output until native typing begins.
     scheduleTool(1, performance.now(), 3);
   }
   admitTypingTools = () => {
@@ -510,7 +498,6 @@ export function createEventLoadProducer(
     sortToolEvents();
   };
   admitScrollTools = () => {
-    // A sole first-wave tool was already running before typing began.
     const at = Math.max(
       performance.now(),
       firstWaveTools === 1 ? 0 : firstWaveLastStart + toolInterval,
@@ -523,8 +510,6 @@ export function createEventLoadProducer(
   const timer = setInterval(() => {
     const producerStarted = performance.now();
     const now = performance.now();
-    // Independent sessions have deterministic phases and a finite socket-like
-    // backlog. Drain at most one due receipt/session/tick; never drop final work.
     for (const schedule of backgroundSchedules) {
       if (!backgroundStarted || schedule.tick >= ticksPerSession || now < schedule.next) {
         continue;
@@ -562,7 +547,6 @@ export function createEventLoadProducer(
     if (options.toolCount && completedTools === options.toolCount && !foregroundCompletedAt) {
       foregroundCompletedAt = performance.now();
     }
-    // Server-side elapsed work; browser application work runs in another process.
     producerElapsedMs += performance.now() - producerStarted;
     gateway.progress(ready());
   }, 20);

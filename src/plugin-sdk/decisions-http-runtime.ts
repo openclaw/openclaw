@@ -25,22 +25,16 @@ import { parseRetryAfterHeaderSeconds } from "./retry-runtime.js";
 
 export type DecisionHttpUnavailable = Extract<ProviderDecisionOutcomeV2, { status: "unavailable" }>;
 
-/** Provider-owned facts for one Decision HTTP request. */
 export type DecisionHttpRoute<T> = {
   readonly provider: string;
-  /** API prefix; `endpointPath` is appended to it. */
   readonly baseUrl: string;
   readonly endpointPath: string;
-  /** Serialized JSON request. Omit for a GET request. */
   readonly body?: string;
-  /** Auth headers for the active credential. Defaults to `Authorization: Bearer <key>`. */
   readonly authHeaders?: (apiKey: string) => ModelRequestHeaders;
-  /** Non-secret headers that describe this body; they win, and `null` removes one. */
   readonly requestHeaders?: ModelRequestHeaders;
-  /** Decodes the bounded JSON response. A throw means an invalid response. */
   readonly decode: (payload: unknown) => T | DecisionHttpUnavailable;
-  /** Documented provider statuses that differ from the shared mapping. */
   readonly statusReason?: (status: number) => ProviderFailureReason | undefined;
+  readonly isBadRequestAuthenticationError?: (payload: unknown) => boolean;
   readonly maxResponseBytes?: number;
 };
 
@@ -51,7 +45,6 @@ export type DecisionHttpExecution<T> = DecisionExecutionContext &
     readonly request?: ModelProviderRequestTransportOverrides | undefined;
   };
 
-/** Project the host-prepared context without loading a plugin's host-harness facade. */
 export function evaluateDecisionHttp<T = ProviderDecisionOutcomeV2>(
   context: DecisionProviderContextV2,
   route: DecisionHttpRoute<T>,
@@ -100,10 +93,6 @@ function failureForStatus(
   return { ...unavailable(reason), ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
 }
 
-/**
- * Execute one provider-owned JSON Decision request with prepared auth.
- * Admission is checked once when the request starts; a request that passed may finish.
- */
 export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
   execution: DecisionHttpExecution<T>,
 ): Promise<T | DecisionHttpUnavailable> {
@@ -113,7 +102,6 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
     return unavailable("credentials-unavailable");
   }
   const timeoutMs = execution.deadlineMonotonicMs - performance.now();
-  // A thrown caller authority assertion is terminal and passes through.
   if (timeoutMs <= 0 || !execution.isAdmissible()) {
     return unavailable("transport");
   }
@@ -144,7 +132,6 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
       baseUrl: execution.baseUrl,
       defaultBaseUrl: execution.baseUrl,
       defaultHeaders: {
-        // Prepared auth overrides already own the header; never restore a removed credential.
         ...(!preparedRequest?.auth || preparedRequest.auth.mode === "provider-default"
           ? (execution.authHeaders?.(auth.apiKey) ?? { Authorization: `Bearer ${auth.apiKey}` })
           : {}),
@@ -171,12 +158,10 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
         headers.set(name, value);
       }
     }
-    // Per-request values describe the body; the credential matcher must never collect them.
     const credentialHeaders = new Headers(headers);
     for (const [name] of perRequest) {
       credentialHeaders.delete(name);
     }
-    // Append to the configured prefix; an absolute path would escape it.
     const url = `${baseUrl.replace(/\/+$/u, "")}/${execution.endpointPath}`;
     const request = {
       url,
@@ -201,14 +186,27 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
         ? withTrustedEnvProxyGuardedFetchMode(request)
         : request,
     );
-    // Cancelling a captured (teed) body waits for its capture branch; release ends both.
     let releasing: Promise<void> | undefined;
     const release = () => (releasing ??= guarded.release());
     const response = responseWithRelease(guarded.response, release);
     try {
       if (!response.ok) {
-        // Error bodies can reflect credentials or state; never read them.
-        await response.body?.cancel();
+        if (response.status === 400 && execution.isBadRequestAuthenticationError) {
+          try {
+            const payload = await readProviderJsonResponse<unknown>(response, "Decision error", {
+              maxBytes: 16_384,
+              signal,
+              requestHeaders: headers,
+            });
+            if (execution.isBadRequestAuthenticationError(payload)) {
+              return unavailable("authentication");
+            }
+          } catch {
+            signal.throwIfAborted();
+          }
+        } else {
+          await response.body?.cancel();
+        }
         return failureForStatus(response, execution.statusReason);
       }
       let payload: unknown;
@@ -222,7 +220,6 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
         signal.throwIfAborted();
         return unavailable("invalid-response");
       }
-      // Vendor-controlled names/model strings must not reflect the active credential.
       const serialized = JSON.stringify(payload);
       if (
         serialized.includes(auth.apiKey) ||

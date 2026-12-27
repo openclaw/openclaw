@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { repositoryChatDispatchCredentialReader } from "../repository-dispatch.js";
+import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerDevicePlacementRequirementResolver } from "./placement-dispatch-startup.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
@@ -8,7 +9,9 @@ import type {
   WorkerPlacementDispatchContract,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
+import { WorkerRunnerUnavailableError } from "./tunnel-contract.js";
 
 export function createWorkerPlacementRedispatch(params: {
   placements: Pick<WorkerSessionPlacementStore, "readProjection">;
@@ -45,7 +48,7 @@ export function createWorkerPlacementRedispatch(params: {
     ) {
       throw new Error(`Worker recovery is not ready: ${placement.recoveryError}`);
     }
-    const { profileId, providerId, profileSnapshot, nodeDeviceId } = previousEnvironment;
+    const { profileId, providerId, nodeDeviceId } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
@@ -55,12 +58,17 @@ export function createWorkerPlacementRedispatch(params: {
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
     }
+    const workers = getRuntimeConfig().cloudWorkers;
+    const profileSnapshot = resolveWorkerRetryProfile(previousEnvironment, {
+      configured: workers?.profiles?.[profileId],
+      requiredProfile: workers?.requiredProfile,
+      sandboxExec: devicePlacement?.sandboxExec,
+    });
     signal?.throwIfAborted();
     assertCurrent();
     const machineClass =
       typeof profileSnapshot.machineClass === "string" ? profileSnapshot.machineClass : undefined;
     const os = typeof profileSnapshot.os === "string" ? profileSnapshot.os : undefined;
-    // Direct publication recovery carries its own live caller, without a chat turn.
     const readNativeCredential =
       suppliedCredential ??
       repositoryChatDispatchCredentialReader(
@@ -68,30 +76,40 @@ export function createWorkerPlacementRedispatch(params: {
         { profileId, providerId, profileSnapshot, executionMode },
         assertCurrent,
       );
-    const requiredProfile = getRuntimeConfig().cloudWorkers?.requiredProfile;
-    return await params.dispatch(
-      {
-        ...identity,
-        machineClass,
-        os,
-        readNativeCredential,
-        profileId,
-        ...(requiredProfile ? { requiredProfile } : {}),
-        expectedPlacement: {
-          state: placement.state,
-          generation: placement.generation,
-          environmentId: placement.environmentId,
-          activeOwnerEpoch: placement.activeOwnerEpoch,
+    const requiredProfile = workers?.requiredProfile;
+    return await params
+      .dispatch(
+        {
+          ...identity,
+          machineClass,
+          os,
+          readNativeCredential,
+          profileId,
+          ...(requiredProfile ? { requiredProfile } : {}),
+          expectedPlacement: {
+            state: placement.state,
+            generation: placement.generation,
+            environmentId: placement.environmentId,
+            activeOwnerEpoch: placement.activeOwnerEpoch,
+          },
+          ...(devicePlacement ? { devicePlacement } : {}),
+          ...(providerId === DEVICE_WORKER_PROVIDER_ID && nodeDeviceId
+            ? { deviceId: nodeDeviceId }
+            : {}),
+          inheritedProfile: { providerId, profileSnapshot },
+          reusePreparedSetup: true,
         },
-        ...(devicePlacement ? { devicePlacement } : {}),
-        ...(providerId === DEVICE_WORKER_PROVIDER_ID && nodeDeviceId
-          ? { deviceId: nodeDeviceId }
-          : {}),
-        inheritedProfile: { providerId, profileSnapshot },
-      },
-      undefined,
-      assertCurrent,
-      signal,
-    );
+        undefined,
+        assertCurrent,
+        signal,
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof DevicePlacementUnavailableError && error.offline)) {
+          throw error;
+        }
+        const unavailable = new WorkerRunnerUnavailableError();
+        unavailable.providerDispatchStarted = false;
+        throw unavailable;
+      });
   };
 }

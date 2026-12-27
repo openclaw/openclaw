@@ -3,12 +3,8 @@ import type { ApplicationConfigCapability } from "../../app/config.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 
-/** Uploaded avatars also mirror into prompt-injected IDENTITY.md. Keep their
-    encoded form below the per-file bootstrap limit with room for identity text. */
 const AVATAR_TARGET_SIZE = 96;
 const AVATAR_EDITOR_MAX_DATA_URL_CHARS = 16_000;
-/** PNG fallback edges, largest first. Browsers without canvas WebP encoding
-    (e.g. WebKit) emit PNG, which is several times larger for detailed art. */
 const AVATAR_PNG_FALLBACK_SIZES = [AVATAR_TARGET_SIZE, 64, 48] as const;
 
 export type AvatarDataUrlResult =
@@ -49,9 +45,6 @@ function isOpaque(context: CanvasRenderingContext2D, width: number, height: numb
   return true;
 }
 
-/** Convert a picked image file into a data URL bounded for identity storage.
-    Distinguishes files that cannot be used at all from images whose resized
-    encoding still exceeds the identity budget. */
 export async function fileToAvatarDataUrl(
   file: File,
   config?: ApplicationConfigCapability,
@@ -71,13 +64,10 @@ export async function fileToAvatarDataUrl(
       bitmap.close();
     }
   } catch {
-    // Non-rasterizable images (e.g. SVG without intrinsic size) pass through
-    // unscaled; the size gate above still bounds the persisted payload.
     return readFileAsDataUrl(file, config);
   }
 }
 
-/** Shared encoding budget for uploaded files and trusted rendered Blobsters. */
 export function imageToAvatarDataUrl(
   image: CanvasImageSource,
   width: number,
@@ -96,13 +86,10 @@ export function imageToAvatarDataUrl(
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
   };
   draw(AVATAR_TARGET_SIZE);
-  // toDataURL silently falls back to PNG when WebP is unsupported.
   const webp = canvas.toDataURL("image/webp", 0.8);
   if (webp.startsWith("data:image/webp")) {
     return boundAvatarDataUrl(webp);
   }
-  // Without WebP, JPEG keeps opaque images compact. JPEG would flatten
-  // transparency, so transparent images step down in size as PNG instead.
   if (isOpaque(context, canvas.width, canvas.height)) {
     const jpeg = canvas.toDataURL("image/jpeg", 0.85);
     if (fitsEditorBudget(jpeg, "image/jpeg")) {

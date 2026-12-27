@@ -6,7 +6,6 @@ import {
   SandboxStateOwnerRequiredError,
 } from "./state-owner-path.js";
 
-/** Retain hosted custody; standalone SDK preparation stays local when the root is offline. */
 export async function captureSandboxStateOwner() {
   try {
     const env = { ...process.env };

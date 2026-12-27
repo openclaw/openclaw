@@ -150,7 +150,7 @@ suite.define(() => {
     expect(await historyReads()).toHaveLength(1);
     await target.waitFor({ state: "detached" });
     await exactButton(page, "Show missing.pdf in chat").click();
-    await page.getByText("The original message is unavailable.", { exact: true }).waitFor();
+    await page.getByText("Couldn’t open the original message.", { exact: true }).waitFor();
     expect(await page.locator(".chat-bubble--reply-target").count()).toBe(0);
     expect(page.url()).toBe(url);
   });

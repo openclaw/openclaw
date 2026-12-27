@@ -96,7 +96,6 @@ suite.define(() => {
       await historyPage.goto(`${suite.server.baseUrl}chat`);
       await historyPage.locator(".chat-text").getByText(completed, { exact: true }).waitFor();
       const group = historyPage.locator(".chat-activity-group__summary").first();
-      // Completed work leaves failed and skipped steps to their rows.
       expect(await group.textContent()).not.toMatch(/failed|skipped|blocked/u);
       expect(await group.locator(".chat-activity-group__label").textContent()).not.toContain(
         "Write (failed)",

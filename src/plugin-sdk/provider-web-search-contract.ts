@@ -16,11 +16,9 @@ export { enablePluginInConfig } from "./provider-enable-config.js";
 export type { WebSearchProviderPlugin, WebSearchProviderToolDefinition };
 
 type CreateWebSearchProviderSelectionOptions = CreateWebSearchProviderContractFieldsOptions & {
-  /** Plugin id to enable when this provider is selected through setup/configuration flows. */
   selectionPluginId?: string;
 };
 
-/** Build the public web-search provider hooks, including optional selection-time plugin enabling. */
 export function createWebSearchProviderContractFields(
   options: CreateWebSearchProviderSelectionOptions,
 ): Pick<

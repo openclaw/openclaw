@@ -23,7 +23,6 @@ it.for([
         sessionStartedAt: Date.now(),
         permissionMode: "full",
       });
-      // A claude-cli run with many MCP connectors pins a surface beyond the 512-name bound.
       const surface = [
         "read",
         ...Array.from({ length: 512 }, (_, index) => `mcp_connector_${index}`),
@@ -46,7 +45,6 @@ it.for([
         return;
       }
       const target = await capture();
-      // The completion keeps the full pinned ceiling, including names past the old bound.
       expect(target.toolsAllow).toEqual(expect.arrayContaining(surface));
       expect(target.toolsAllow).not.toContain("write");
     });

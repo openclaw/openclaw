@@ -1,4 +1,3 @@
-// Discord approval message safety keeps operator metadata inert and bounded.
 export const DISCORD_APPROVAL_ALLOWED_MENTIONS = { parse: [] } as const;
 
 const DISCORD_MARKDOWN_META_CHARACTERS = new Set([
@@ -45,7 +44,6 @@ function escapeDiscordApprovalDisplayCharacter(character: string): string {
   return DISCORD_MARKDOWN_META_CHARACTERS.has(character) ? `\\${character}` : character;
 }
 
-/** Keep opaque approval metadata bounded, single-line, and inert in Discord Markdown. */
 export function formatDiscordApprovalDisplayValue(value: string): string {
   const limit = 200;
   let escaped = "";

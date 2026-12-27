@@ -5,6 +5,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { withinTest } from "../../../test/helpers/promise.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
 import {
+  buildEventToolRunContext,
   configureEventState,
   openEventToolHost,
   runEventFixture,
@@ -39,6 +40,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import {
   createChannelTestPluginBase,
@@ -52,7 +54,6 @@ import {
 } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
-import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
@@ -61,6 +62,7 @@ import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js"
 import { mutateSubagentRuns } from "../subagents/registry/subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "../subagents/registry/subagent-registry-run-pause.js";
 import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-registry.test-helpers.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -207,7 +209,6 @@ it.each([
         };
         if (refusesHandoff) {
           await expect(execute()).rejects.toThrow(expectedText || callerRequired);
-          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
           expect(runAbort.signal.aborted).toBe(false);
@@ -271,7 +272,6 @@ it.each([
       if (refusesHandoff) {
         return;
       }
-      // A queued turn arriving during cleanup must not enter the retiring generation.
       const queued = queueReloadSuccessor(sessionKey, sessionId, storePath, () => {
         successorAdmitted = true;
       });
@@ -493,12 +493,12 @@ it.for([
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
               sessionTarget: params.sessionTarget,
-              permissionMode: params.permissionMode,
+              permissionMode: admittedRunContext.executionGrant?.permissionMode,
               workspaceDir: params.workspaceDir,
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,
               toolExecutionAllow: params.toolExecutionAllow,
-              toolsAllow: params.toolsAllow,
+              ...projectToolGrant(params.toolsAllow),
               runtimePluginToolGrant: params.runtimePluginToolGrant,
               trigger: params.trigger,
             },
@@ -509,13 +509,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEmbeddedAttemptToolRunContext({
-                ...params,
-                model:
-                  params.provider && params.model
-                    ? { provider: params.provider, id: params.model }
-                    : undefined,
-              }),
+              ...buildEventToolRunContext(params).surface,
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,
@@ -523,13 +517,7 @@ it.for([
               workspaceDir: state.workspaceDir,
               cwd: state.workspaceDir,
               memoryAudience: audience.audience,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: false,
-                includePluginTools: true,
-              },
+              toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
             });
             const probe = tools.find((tool) => tool.name === "owner_probe");
             if (!isOwner) {
@@ -576,11 +564,9 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // The live operator source's admitted grant decides owner tools; the flag alone grants none.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
-              senderIsOwner: true,
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },
@@ -666,11 +652,8 @@ it.for([
 );
 
 it.for([
-  // The yielding turn is the task's execution: its resumed result continues that task.
   { scenario: "task", adopts: true },
-  // A kill between yield and resume leaves the stopped task alone.
   { scenario: "killed", adopts: false },
-  // The chat owns the paused task: a handoff from a later turn in the same child continues it.
   { scenario: "follow-up", adopts: true },
 ] as const)(
   "resumes a yielded subagent task through its reload handoff: $scenario",
@@ -706,7 +689,6 @@ it.for([
         value: undefined,
         postimages: new Map([[taskRunId, task]]),
       }));
-      // Stands in for the registry's yielded-terminal observation of the task run.
       const pauseTask = () =>
         mutateSubagentRuns([taskRunId], (rows) => {
           const draft = structuredClone(expectDefined(rows.get(taskRunId), "task row"));

@@ -82,8 +82,6 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
     resolveSystemAgentVerifiedInferenceRoute: (
       ...args: Parameters<typeof actual.resolveSystemAgentVerifiedInferenceRoute>
     ) => {
-      // Most cases own chat state, not inference ownership. Explicit bindings
-      // still run the real resolver so every drift and apply-boundary test stays end-to-end.
       if (args[0] === mocks.sharedVerifiedInference) {
         return Promise.resolve(args[0].execution);
       }
@@ -354,7 +352,6 @@ export { expectDefined } from "@openclaw/normalization-core";
 export { hashSystemAgentOperation } from "./operator-approval.js";
 export type { OpenClawConfig };
 export type { WizardPrompter } from "../wizard/prompts.js";
-export { classifySystemAgentApprovalText } from "./operator-approval.js";
 export { SystemAgentWizardAnswerError } from "./chat-engine.js";
 export type { SystemAgentChatEngineOptions } from "./chat-engine.js";
 export { SystemAgentInferenceUnavailableError } from "./inference-error.js";

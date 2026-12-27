@@ -8,6 +8,7 @@ import {
   type GatewayGuildCreateDispatchData,
   type GatewayGuildDeleteDispatchData,
   type GatewayMessageCreateDispatchData,
+  type GatewayMessageUpdateDispatchData,
   type GatewayPresenceUpdateDispatchData,
   type GatewayThreadDeleteDispatchData,
   type GatewayThreadUpdateDispatchData,
@@ -48,6 +49,7 @@ export type ListenerDataByEvent = {
   [GatewayDispatchEvents.GuildCreate]: GatewayGuildCreateDispatchData | APIUnavailableGuild;
   [GatewayDispatchEvents.GuildDelete]: GatewayGuildDeleteDispatchData;
   [GatewayDispatchEvents.MessageCreate]: GatewayMessageCreateDispatchData;
+  [GatewayDispatchEvents.MessageUpdate]: GatewayMessageUpdateDispatchData;
   [GatewayDispatchEvents.InteractionCreate]: APIInteraction;
   [GatewayDispatchEvents.MessageReactionAdd]: DiscordReactionDispatchData;
   [GatewayDispatchEvents.MessageReactionRemove]: DiscordReactionDispatchData;

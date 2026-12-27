@@ -48,8 +48,6 @@ export async function prepareCopiedSourceModules(
           return false;
         }
         const target = path.resolve(path.dirname(importer), id);
-        // Sparse wrapper fixtures intentionally omit lazy application modules.
-        // Leave those imports unresolved; taking that branch must still fail.
         return ![target, target.replace(/\.js$/u, ".ts"), target.replace(/\.mjs$/u, ".mts")].some(
           (candidate) => fs.existsSync(candidate),
         );

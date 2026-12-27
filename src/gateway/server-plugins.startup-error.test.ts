@@ -23,7 +23,6 @@ import {
 } from "./server-plugins.lifecycle.test-support.js";
 import { connectWebchatClient, installGatewayTestHooks, rpcReq } from "./test-helpers.server.js";
 
-// Keep hosted catalog transport outside this loader lifecycle proof.
 vi.mock("../plugins/official-external-plugin-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/official-external-plugin-catalog.js")>()),
   loadConfiguredHostedOfficialExternalPluginCatalogEntries: async () => ({
@@ -50,7 +49,6 @@ it.each(["module-load", "entry-open"] as const)(
   async (failureKind) => {
     const coordinator = installInstanceBindingProbeCoordinator({ reportReloadSettlement: true });
     const bundledRoot = tempDirs.make("openclaw-startup-error-");
-    // External source generations can change; bundled JS keeps process module identity.
     const healthyRoot = tempDirs.make("openclaw-startup-healthy-");
     await writeInstanceBindingProbePlugin(healthyRoot, coordinator.channelName);
     const healthyPlugin = path.join(healthyRoot, probeId);
@@ -78,7 +76,6 @@ it.each(["module-load", "entry-open"] as const)(
           options.absolutePath === brokenEntry &&
           options.boundaryLabel === "plugin root"
         ) {
-          // Change the inode only at the import boundary, after metadata admission.
           injected = true;
           const alias = path.join(healthyRoot, "entry-alias.js");
           linkSync(options.absolutePath, alias);
@@ -168,7 +165,6 @@ it.each(["module-load", "entry-open"] as const)(
 
       await waitForReloadSettlement();
 
-      // Break only B's code; recovery must register captured A code under a fresh owner.
       await fs.writeFile(
         path.join(healthyPlugin, "index.js"),
         'throw new Error("new candidate failure");',
@@ -186,7 +182,6 @@ it.each(["module-load", "entry-open"] as const)(
 
       const registrationsBeforeRepair = coordinator.runtimes.length;
       if (failureKind === "entry-open") {
-        // A repaired C would succeed, concealing the absence of captured A source.
         await fs.unlink(brokenEntry);
         await fs.writeFile(
           brokenEntry,

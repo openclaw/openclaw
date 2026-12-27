@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deviceApprover,
-  formatAgo,
-  memberDeviceRemovalCount,
+  memberDeviceRemovalKeys,
   memberPresence,
   memberRunning,
   removalNote,
@@ -33,7 +32,7 @@ describe("People page wording", () => {
     expect(memberPresence([device(1, NOW)], NOW)).toBe("active now");
     expect(memberPresence([device(0, NOW - 5 * 60_000)], NOW)).toBe("last seen 5 min ago");
     expect(memberPresence([device(0, null)], NOW)).toBe("not seen yet");
-    expect(formatAgo(NOW - 2 * 86_400_000, NOW)).toBe("2 days ago");
+    expect(memberPresence([device(0, NOW - 2 * 86_400_000)], NOW)).toBe("last seen 2 days ago");
   });
 
   it("uses persisted seconds after restart and the latest live activity when present", () => {
@@ -47,7 +46,9 @@ describe("People page wording", () => {
   it("identifies owner approvers and counts an unrecorded device alone", () => {
     const unrecorded = device(0, null);
     expect(deviceApprover(unrecorded, [unrecorded], [])).toBe("Approver unavailable");
-    expect(memberDeviceRemovalCount([unrecorded], unrecorded)).toBe(1);
+    expect(memberDeviceRemovalKeys([unrecorded], unrecorded)).toEqual(
+      new Set([unrecorded.peerKey]),
+    );
     const approved = {
       ...unrecorded,
       approvedBy: { kind: "owner" as const, by: "fp:owner" as const },
@@ -84,8 +85,12 @@ describe("People page wording", () => {
       approvedBy: { kind: "member_device" as const, device_fp: "fp:first" as const },
     };
     const independent = { ...device(0, null), peerKey: "iroh:independent" };
-    expect(memberDeviceRemovalCount([first, second, independent], first)).toBe(2);
-    expect(memberDeviceRemovalCount([first, second, independent], second)).toBe(2);
+    expect(memberDeviceRemovalKeys([first, second, independent], first)).toEqual(
+      new Set([first.peerKey, second.peerKey]),
+    );
+    expect(memberDeviceRemovalKeys([first, second, independent], second)).toEqual(
+      new Set([first.peerKey, second.peerKey]),
+    );
   });
 
   it("names a single run by its session title and counts several", () => {

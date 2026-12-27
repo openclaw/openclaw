@@ -1,4 +1,3 @@
-// Cron payload merge rules applied when cron.update patches an existing job.
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
 type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
@@ -12,13 +11,6 @@ function applyToolsAllowPatch(
   if (Array.isArray(patch.toolsAllow)) {
     const toolsAllow = patch.toolsAllow;
     payload.toolsAllow = toolsAllow;
-    // Same-kind edits keep the marker whenever the default-stamped list is
-    // unchanged — even when the patch omits toolsAllowIsDefault, because the
-    // cron tool's model-facing schema never sends it. Dropping the marker on an
-    // echoed list silently reclassifies "default" as an explicit restriction,
-    // which fail-closes the next run on CLI backends that cannot enforce
-    // runtime toolsAllow. Kind replacements (no existing payload) still require
-    // the cron-tool-stamped marker on the patch itself.
     const existingDefaultUnchanged =
       existing?.toolsAllowIsDefault === true &&
       Array.isArray(existing.toolsAllow) &&
@@ -41,8 +33,6 @@ function applyToolsAllowPatch(
 export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch): CronPayload {
   if (patch.kind !== existing.kind) {
     const next = mergePayloadFields(buildPayloadFromPatch(patch), patch);
-    // toolsAllow is shared security state. Kind changes must not silently
-    // reopen a restricted trigger runtime; null remains the explicit clear.
     if (patch.toolsAllow === undefined && Array.isArray(existing.toolsAllow)) {
       next.toolsAllow = [...existing.toolsAllow];
       if (existing.toolsAllowIsDefault === true) {

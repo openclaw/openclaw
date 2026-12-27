@@ -107,8 +107,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const remove = vi.fn(
       async (_params: LegacyTarget & { recursive?: boolean; force?: boolean }) => undefined,
     );
-    // Deliberately model the interface shipped before canonical mutation pins:
-    // no resolvePinnedMutationTarget method and no pinnedPath parameters.
     const legacyBridge = {
       resolvePath: ({ filePath }: LegacyTarget) => ({
         relativePath: filePath,
@@ -239,6 +237,29 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     expect(writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a deeper path allow override a Codex fs sandbox glob deny", async () => {
+    const readFile = vi.fn(async () => Buffer.from("secret"));
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({ readFile, writeFile });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("project_roots"), access: "write" },
+        { path: globPath("/workspace/**/*.pem"), access: "deny" },
+        { path: { type: "path", path: "file:///workspace/src" }, access: "write" },
+      ],
+    });
+    await expect(fileRpc(socket, "readFile", "src/key.pem", { sandbox: policy })).rejects.toThrow(
+      "Codex fs sandbox denied read access",
+    );
+    await expect(write(socket, uri("src/nested/prod.pem"), "overwrite", policy)).rejects.toThrow(
+      "Codex fs sandbox denied write access",
+    );
+    await write(socket, uri("src/notes.txt"), "ok", policy);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    socket.close();
   });
 
   it("denies a bridge-resolved read path before content or metadata leaves", async () => {
@@ -645,7 +666,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     const disconnected = waitForSocketClose(socket);
     socket.close();
     await disconnected;
-    // The client can close before the server observes and cancels the peer connection.
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     stats.get("/workspace/stat-pending.txt")?.(fileStat(5));
     reads.get("/workspace/pending.txt")?.(Buffer.from("small"));

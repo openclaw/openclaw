@@ -7,7 +7,7 @@ public enum OpenClawChatPermissionMode: String, Codable, CaseIterable, Hashable,
     case workspace
     case full
 
-    /// Names and summaries match the Control UI permission picker.
+    /// Names match the Control UI permission picker.
     public var displayName: String {
         switch self {
         case .readOnly: String(localized: "Read only")
@@ -19,8 +19,7 @@ public enum OpenClawChatPermissionMode: String, Codable, CaseIterable, Hashable,
 
     public var summary: String {
         switch self {
-        case .readOnly:
-            String(localized: "Can read files in this session’s workspace. Can’t edit files or run commands.")
+        case .readOnly: String(localized: "Reads workspace files. Can’t edit or run commands.")
         case .guarded: String(localized: "Asks you before doing anything outside the workspace.")
         case .workspace: String(localized: "An AI reviewer approves actions outside the workspace.")
         case .full: String(localized: "Edits files and runs commands anywhere, without review.")
@@ -79,6 +78,40 @@ public struct OpenClawChatSessionToolOverrides: Codable, Hashable, Sendable {
     }
 }
 
+struct ChatComposerAddCapabilities {
+    let catalog: OpenClawChatComposerCapabilityCatalog
+    let switches: ChatComposerCapabilitySwitches
+    let ownerID: String
+    let rows: ChatComposerAddRows?
+    let busy: Bool
+    let loading: Bool
+    let showsReset: Bool
+    let resetDisabled: Bool
+    let resetHint: String?
+}
+
+struct ChatComposerCapabilitySwitches {
+    let overrides: OpenClawChatSessionToolOverrides
+    let confirmed: OpenClawChatViewModel.ToolOverridesState?
+
+    func skillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
+        guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
+        return skill.learned || self.overrides.skills[skill.key] ?? !skill.agentFiltered
+    }
+
+    func connectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
+        self.overrides.mcpServers[connector.name] ?? connector.baseEnabled
+    }
+
+    func toolEnabled(_ tool: OpenClawChatComposerTool, server: String) -> Bool {
+        guard tool.baseEnabled else { return false }
+        if let confirmed = self.confirmed {
+            return confirmed.overrides?.mcpToolsDeny[server]?.contains(tool.name) != true
+        }
+        return !tool.sessionDenied
+    }
+}
+
 public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
     public let key: String
     public let name: String
@@ -87,6 +120,7 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
     public let missingDependencies: Bool
     public let blocked: Bool
     public let agentFiltered: Bool
+    public let learned: Bool
 
     public var id: String {
         self.key
@@ -99,7 +133,8 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
         baseEnabled: Bool,
         missingDependencies: Bool,
         blocked: Bool,
-        agentFiltered: Bool = false)
+        agentFiltered: Bool = false,
+        learned: Bool = false)
     {
         self.key = key
         self.name = name
@@ -108,6 +143,7 @@ public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
         self.missingDependencies = missingDependencies
         self.blocked = blocked
         self.agentFiltered = agentFiltered
+        self.learned = learned
     }
 }
 
@@ -162,11 +198,33 @@ public struct OpenClawChatComposerTool: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum OpenClawChatConnectorStatus: Equatable, Sendable {
+    case notConnected, toolsPending, toolsListed, noTools, signInRequired, signInPending
+    case error(String)
+
+    public var label: String {
+        switch self {
+        case .notConnected: String(localized: "Not connected yet")
+        case .toolsPending: String(localized: "Tools pending")
+        case .toolsListed: String(localized: "Tools listed")
+        case .noTools: String(localized: "No tools")
+        case .signInRequired: String(localized: "Sign-in required")
+        case .signInPending: String(localized: "Sign-in pending")
+        case .error: String(localized: "Failing")
+        }
+    }
+}
+
 public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
     public let name: String
     public let baseEnabled: Bool
     public let tools: [OpenClawChatComposerTool]
-    public let notice: String?
+    public let status: OpenClawChatConnectorStatus?
+
+    public func listLabel(allowed: Bool) -> String {
+        guard allowed else { return String(localized: "Blocked") }
+        return self.status?.label ?? String(localized: "Allowed")
+    }
 
     public var id: String {
         self.name
@@ -184,12 +242,12 @@ public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
         name: String,
         baseEnabled: Bool,
         tools: [OpenClawChatComposerTool],
-        notice: String? = nil)
+        status: OpenClawChatConnectorStatus? = nil)
     {
         self.name = name
         self.baseEnabled = baseEnabled
         self.tools = tools
-        self.notice = notice
+        self.status = status
     }
 }
 
@@ -210,6 +268,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
     public let toolOverrideMutationAvailable: Bool
     public let toolOverrideMutationRequiresGatewayUpgrade: Bool
     public let canSelectFullPermission: Bool
+    public let learnedSkillArchiveAvailable: Bool
     public let loadFailureMessage: String?
 
     public init(
@@ -229,6 +288,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         toolOverrideMutationAvailable: Bool = false,
         toolOverrideMutationRequiresGatewayUpgrade: Bool = false,
         canSelectFullPermission: Bool = false,
+        learnedSkillArchiveAvailable: Bool = false,
         loadFailureMessage: String? = nil)
     {
         self.sessionSettingsAvailable = sessionSettingsAvailable
@@ -247,6 +307,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         self.toolOverrideMutationAvailable = toolOverrideMutationAvailable
         self.toolOverrideMutationRequiresGatewayUpgrade = toolOverrideMutationRequiresGatewayUpgrade
         self.canSelectFullPermission = canSelectFullPermission
+        self.learnedSkillArchiveAvailable = learnedSkillArchiveAvailable
         self.loadFailureMessage = loadFailureMessage
     }
 }
@@ -259,8 +320,8 @@ struct ChatComposerAddRows: Equatable {
 
     init(_ catalog: OpenClawChatComposerCapabilityCatalog) {
         self.settings = catalog.sessionSettingsAvailable
-        self.skills = self.settings && (!catalog.skillsAvailable || catalog.skills.contains(where: \.isUsable))
-        self.connectors = self.settings && (!catalog.connectorsAvailable || !catalog.connectors.isEmpty)
+        self.skills = self.settings && catalog.skillsAvailable && catalog.skills.contains(where: \.isUsable)
+        self.connectors = self.settings && catalog.connectorsAvailable && !catalog.connectors.isEmpty
     }
 }
 

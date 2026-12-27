@@ -25,8 +25,6 @@ export function createInboundWorkDrain() {
         }
       };
     },
-    // Wait for actual completion instead of a polling deadline under worker load.
-    // Intentionally held handlers or debounce batches must use intermediate-state waits.
     async waitForDrained() {
       if (trackers.size === 0) {
         throw new Error("waitForDrained requires a tracked inbound listener");
@@ -41,7 +39,6 @@ export function createInboundWorkDrain() {
         }
         await idle.promise;
       }
-      // Let drained-callback continuations finish delivery bookkeeping.
       await new Promise((resolve) => {
         setImmediate(resolve);
       });

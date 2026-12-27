@@ -1,5 +1,16 @@
 import type { ManagedMediaKind } from "./managed-image-attachments.media-kind.js";
 
+export class ManagedMediaTooLargeError extends Error {
+  override name = "ManagedImageAttachmentError";
+
+  constructor(
+    message: string,
+    readonly kind?: ManagedMediaKind | null,
+  ) {
+    super(message);
+  }
+}
+
 export function createManagedImageAttachmentError(message: string) {
   const error = new Error(message);
   error.name = "ManagedImageAttachmentError";

@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../src/config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
@@ -181,7 +181,6 @@ const ownerSuite = createControlUiE2eSuite({
             });
           }
           signal.throwIfAborted();
-          // Both transcripts must fall inside the dashboard's current date window.
           await persistSessionTranscriptTurn(scope, {
             cwd: state.workspaceDir,
             updateMode: "none",
@@ -234,15 +233,33 @@ ownerSuite.define(() => {
           page.on("pageerror", (error) => pageErrors.push(String(error)));
 
           const gatewayUrl = new URL(`ws://127.0.0.1:${ownerPort}`).href;
-          let sessionRequests = 0;
+          const nameLookups: string[] = [];
           page.on("websocket", (socket) => {
             if (socket.url() !== gatewayUrl) {
               return;
             }
             socket.on("framesent", ({ payload }) => {
-              const frame: { type: string; method?: string } = JSON.parse(payload.toString());
-              if (frame.type === "req" && frame.method?.startsWith("sessions.")) {
-                sessionRequests++;
+              const frame: {
+                type: string;
+                method: string;
+                params?: { key?: string; sessionId?: string; search?: string; label?: string };
+              } = JSON.parse(payload.toString());
+              const params = frame.params;
+              if (
+                frame.type === "req" &&
+                [
+                  "sessions.describe",
+                  "sessions.get",
+                  "sessions.resolve",
+                  "sessions.list",
+                  "sessions.usage",
+                ].includes(frame.method) &&
+                (params?.key === scenario.storeKey ||
+                  params?.sessionId === scenario.sessionId ||
+                  params?.search === scenario.storeKey ||
+                  params?.label === scenario.label)
+              ) {
+                nameLookups.push(frame.method);
               }
             });
           });
@@ -270,18 +287,15 @@ ownerSuite.define(() => {
               exact: true,
             }),
           });
-          // A rendered usage row proves the handshake and requested report both arrived.
           await otherRow.waitFor();
           await expect.poll(() => otherRow.count()).toBe(1);
           await otherRow.scrollIntoViewIfNeeded();
           await capture(page, "01-other-owner.png", ownerSuite);
 
-          // The named family stays visible before its new current instance has a transcript.
           const namedButton = page.getByRole("button", { name: scenario.label, exact: true });
           const row = page.locator(".session-bar-row").filter({ has: namedButton });
           await row.waitFor();
           await expect.poll(() => row.count()).toBe(1);
-          // Usage rows can render before the agent-name roster finishes.
           await evaluateControlUiContext(page, async (app) => {
             const read = app.agents.listRead;
             if (!read) {
@@ -289,6 +303,16 @@ ownerSuite.define(() => {
             }
             await read;
           });
+          await page.mouse.move(0, 0);
+          await row.scrollIntoViewIfNeeded();
+          const title = namedButton.locator(".session-bar-title");
+          expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+            true,
+          );
+          nameLookups.length = 0;
+          await title.hover();
+          await page.getByRole("tooltip", { name: scenario.label, exact: true }).waitFor();
+
           for (const [ownerRow, agentId] of [
             [row, "main"],
             [otherRow, "opus"],
@@ -303,18 +327,7 @@ ownerSuite.define(() => {
           }
           await expect.poll(() => page.locator(".session-bar-row").count()).toBe(4);
 
-          await page.mouse.move(0, 0);
-          await row.scrollIntoViewIfNeeded();
-          const title = namedButton.locator(".session-bar-title");
-          expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
-            true,
-          );
-          const requestsBeforeHover = sessionRequests;
-          expect(requestsBeforeHover).toBeGreaterThan(0);
-          await title.hover();
-          const tooltip = page.getByRole("tooltip").filter({ hasText: scenario.label });
-          await tooltip.waitFor({ state: "visible" });
-          expect(sessionRequests).toBe(requestsBeforeHover);
+          expect(nameLookups).toEqual([]);
           await capture(page, "02-current-owner.png", ownerSuite);
           expect(pageErrors).toEqual([]);
         },
@@ -329,14 +342,12 @@ suite.define(() => {
     async (pointCount, context) => {
       let fixture: OpenClawTestState | undefined;
       let gateway: Promise<GatewayServer> | undefined;
-      let restoreClock: (() => void) | undefined;
       await suite.runScenario(context, {
         retainedState: () => fixture?.root,
         close: async () => {
           await (await gateway)?.close({ reason: "usage detail instance e2e cleanup" });
         },
         release: async () => {
-          restoreClock?.();
           await fixture?.cleanup();
           resetLogger();
         },
@@ -568,12 +579,7 @@ suite.define(() => {
               );
               expect(replacementId).not.toBe(originalId);
 
-              // Age the real cache without replacing its loader or advancing asynchronous timers.
-              const realNow = Date.now.bind(Date);
-              const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 31_000);
-              restoreClock = () => clock.mockRestore();
               const overviewParams = initialOverview.params;
-              // The first stale-while-refresh read may still return the retired instance.
               await expect
                 .poll(async () => {
                   const overview = await requestGateway<SessionsUsageResult>(
@@ -587,7 +593,6 @@ suite.define(() => {
                 .toEqual({ sessionId: replacementId, tokens: pointCount * 300 });
               const focusOverviewStart = observedOverviews.length;
 
-              // Age the focus TTL, then refresh inbound activity before focusing the page.
               const browserNow = await page.evaluate(() => Date.now());
               await page.clock.setFixedTime(new Date(browserNow + 310_000));
               await requestGateway(page, "health", {});

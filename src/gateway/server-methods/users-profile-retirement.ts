@@ -8,6 +8,10 @@ export function prepareProfileRetirement(context: GatewayRequestContext) {
     onProfilesRetired: (profileIds: string[]) => {
       for (const profileId of profileIds) {
         retired.add(profileId);
+      }
+    },
+    disconnectProfiles: (profileIds: string[]) => {
+      for (const profileId of profileIds) {
         invalidateOperatorRolePolicy(profileId);
         context.disconnectClientsForUserProfile?.(profileId);
       }

@@ -18,7 +18,6 @@ export function sendFeishuMessage(
   },
   errorPrefix: string,
 ) {
-  // Feishu deduplicates create/reply by UUID for one hour, including lost responses.
   const data = { content: params.content, msg_type: params.msgType, uuid: randomUUID() };
   return requestFeishuApi(
     () =>
@@ -33,7 +32,6 @@ export function sendFeishuMessage(
               data: {
                 ...data,
                 receive_id: target.receiveId,
-                // Feishu accepts root_id although the SDK omits it from create's type.
                 ...(params.rootId ? { root_id: params.rootId } : {}),
               },
             }),

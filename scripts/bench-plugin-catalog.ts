@@ -1,8 +1,3 @@
-// Run against two isolated, built Gateways with the same catalog credentials.
-// node --import ./scripts/tsx.mjs scripts/bench-plugin-catalog.ts
-//   --baseline-url ws://127.0.0.1:19080 --candidate-url ws://127.0.0.1:19081
-//   --samples 12 --output /absolute/catalog.json
-// This calls live ClawHub through the real Gateway; no responses are intercepted.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { loadavg } from "node:os";

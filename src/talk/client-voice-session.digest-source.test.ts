@@ -45,7 +45,6 @@ import {
 } from "./client-voice-session.js";
 import { clientVoiceSessionTesting } from "./client-voice-session.test-support.js";
 
-// Install digest mocks before the persistence graph loads.
 const { useClientVoiceDigestHarness } = await vi.hoisted(
   () => import("./client-voice-session.digest-harness.test-support.js"),
 );
@@ -411,7 +410,6 @@ it.for([false, true])(
     try {
       await closeVoice(voiceSessionId);
       await withinTest(sending.promise, signal);
-      // Context replacement while send is active must share its later committed delivery fact.
       await closeVoice(voiceSessionId);
       await displaceMetadata(savedPath, replacement);
       finishSend.resolve();
@@ -548,7 +546,6 @@ it("recovers current stale calls after shared storage retires a failed digest co
   const agentPath = resolveOpenClawAgentSqlitePath(target);
   const identity = readDatabasePathIdentitySync(agentPath);
 
-  // Retain the digest owner and agent file while replacing only shared-store admission.
   await closeOpenClawStateDatabaseAsync();
   openOpenClawStateDatabase();
   const stale = await createVoiceSession({ now: 1 });
@@ -597,7 +594,6 @@ it.each([
       expect(await recoverStale({ now: 6 * 60 * 60_000 + 2, warn })).toBe(0);
       expect(warn).toHaveBeenCalledOnce();
     } else {
-      // Transcript and voice confirmation commit together before publication.
       await expect(
         appendClientVoiceTranscript({
           ...target,

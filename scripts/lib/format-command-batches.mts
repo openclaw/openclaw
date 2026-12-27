@@ -1,4 +1,3 @@
-// Keep formatter arguments bounded even when pnpm joins them into one shell command.
 const FORMAT_MAX_COMMAND_LINE_BYTES = 24 * 1024;
 
 function commandLineBytes(args: string[]) {

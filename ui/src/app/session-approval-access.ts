@@ -3,7 +3,6 @@ import type { GatewayHelloOk } from "../api/gateway.ts";
 import { hasOperatorApprovalsAccess } from "./operator-access.ts";
 import { resolveSelfPresenceUser, type AuthenticatedUser } from "./user-profile.ts";
 
-/** Opt-in only: the Gateway selects exact creator, reviewer, and own-turn status recipients. */
 export function canSubscribeSessionApprovals(
   hello: GatewayHelloOk | null | undefined,
   instanceId?: string,
@@ -12,7 +11,6 @@ export function canSubscribeSessionApprovals(
   if (!hello) {
     return false;
   }
-  // The Gateway admits non-reviewers only with an authenticated profile, not a bare principal id.
   const profileUser = (user: AuthenticatedUser | null | undefined) =>
     user?.identity?.type === "profile";
   return (

@@ -10,7 +10,6 @@ import { gitRuntimeStagingPath } from "../infra/update-runtime-staging.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { inspectPluginSourceDependencies } from "./plugin-generation-source-inspection.js";
 
-// Artifact tests evaluate captured bytes independently; managed Node execution has binder suites.
 function createArtifactLoader(artifact: ReturnType<typeof capturePluginGenerationArtifact>) {
   return createJiti(artifact.rootDir, { fsCache: false, moduleCache: false, tryNative: false });
 }
@@ -182,7 +181,6 @@ it("keeps authored absolute references on the native source graph", async () => 
   const anchorUrl = pathToFileURL(anchor).href;
   const absoluteEsm = process.platform === "win32" ? pathToFileURL(esm).href : esm;
   fs.writeFileSync(anchor, "module.exports = {};");
-  // The anchor/dependency are separate inputs; local module ownership comes from literal imports.
   fs.writeFileSync(
     path.join(source, "common.cjs"),
     `
@@ -566,7 +564,6 @@ it("does not capture the discarded prefix of an absolute path.resolve asset", ()
   cleanups.push(() => fs.rmSync(source, { recursive: true, force: true }));
   const external = path.join(source, "external.txt");
   const pluginRoot = path.join(source, "plugin");
-  // A rooted path still discards the prefix without nesting a Windows drive in the decoy.
   const absoluteAsset = path.sep + path.relative(path.parse(external).root, external);
   const misleading = path.join(pluginRoot, "discarded", absoluteAsset);
   fs.mkdirSync(path.dirname(misleading), { recursive: true });
@@ -668,7 +665,6 @@ it("keeps unrelated module preparation independent of captured dependency count"
   };
   const empty = countPathComparisons(0);
   const populated = countPathComparisons(24);
-  // Compare work growth instead of wall time: native resolver hooks run this per import.
   expect(populated).toBeLessThanOrEqual(empty + 1);
   expect(fs.readFileSync(foreign, "utf8")).toBe("export const value = 1;");
 });
@@ -700,7 +696,6 @@ it("resolves captured package files without walking each source path", () => {
   };
   const empty = countSourceRealpaths(0);
   const populated = countSourceRealpaths(24);
-  // Compare work growth: Windows realpathSync lstats every component of each path.
   expect(populated).toBeLessThanOrEqual(empty + 1);
 });
 

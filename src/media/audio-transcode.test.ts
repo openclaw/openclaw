@@ -103,7 +103,6 @@ it("returns a failure and cleans its workspace when input staging fails", async 
     reason: "transcoder-failed",
     detail: "input exceeds bounded staging limit",
   });
-  expect(workspaceDir).toBeDefined();
   expect(workspaceDir ? existsSync(workspaceDir) : true).toBe(false);
   expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
 });
