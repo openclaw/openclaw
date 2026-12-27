@@ -110,8 +110,8 @@ export function resolveStdioTraceTarget(
       }
       if (path.isAbsolute(candidate.command)) {
         executable = candidate.command;
-      } else if (command.includes("/") || command.includes("\\")) {
-        executable = path.resolve(cwd, command);
+      } else if (candidate.command.includes("/") || candidate.command.includes("\\")) {
+        executable = path.resolve(cwd, candidate.command);
       }
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;

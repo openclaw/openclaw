@@ -94,6 +94,27 @@ describe("resolveMcpTransportConfig", () => {
     },
   );
 
+  it("binds a relative Windows PATH hit and rejects an unresolved bare name", () => {
+    const cwd = process.cwd();
+    const dir = dirs.make("mcp-relative-hit-");
+    const command = "server.exe";
+    const file = path.join(dir, command);
+    fs.writeFileSync(file, "", { mode: 0o755 });
+    const env = { Path: path.relative(cwd, dir) };
+    const probe = { cwd, command, env };
+    withMockedWindowsPlatform(() => {
+      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+      expect(path.resolve(cwd, candidate.command)).toBe(file);
+      const target = mcpStdioTraceTarget("probe", probe);
+      expect(target).toMatch(/^stdio:/);
+      const mcp = { servers: { probe }, traceContextTargets: { probe: target! } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)?.target).toBe("stdio");
+      fs.unlinkSync(file);
+      expect(resolveWindowsSpawnProgramCandidate({ command, env }).command).toBe(command);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)).toBeUndefined();
+    });
+  });
+
   it("binds bare Windows commands to the launcher search rather than the server cwd", () => {
     const cwd = dirs.make("mcp-child-");
     const bin = dirs.make("mcp-launcher-");
