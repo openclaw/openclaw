@@ -1,4 +1,11 @@
-import { expressionBuilder, sql, type Compilable, type InferResult } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Compilable,
+  type Expression,
+  type InferResult,
+  type SqlBool,
+} from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
 import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
@@ -611,7 +618,7 @@ function* readSessionTranscriptSearch(
     } else {
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const windowedCandidates = candidates.$if(scanWindowed, (builder) => {
-        const newestIds = (terms: typeof indexedMatch, count: number) =>
+        const newestIds = (terms: Expression<SqlBool>[], count: number) =>
           executeSqliteQuerySync(
             database.db,
             eligibleRows(expression.and(terms), terms.length > 0)
@@ -619,10 +626,12 @@ function* readSessionTranscriptSearch(
               .orderBy(terms.length ? fullText.identity(textIndex) : "mapped.id", "desc")
               .limit(count),
           ).rows.map((row) => row.id);
-        const scannedIds = newestIds(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1);
-        scanTruncated = scannedIds.length > SESSION_SEARCH_SCAN_WINDOW;
-        const windowIds = scannedIds.slice(0, SESSION_SEARCH_SCAN_WINDOW);
-        if (scanTruncated && substringTerms.length > 1) {
+        const windowIds = newestIds(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1);
+        const firstOlderId =
+          windowIds.length > SESSION_SEARCH_SCAN_WINDOW ? windowIds.pop() : undefined;
+        scanTruncated = firstOlderId !== undefined;
+        if (firstOlderId !== undefined && substringTerms.length > 1) {
+          const older = expression(fullText.identity(textIndex), "<=", firstOlderId);
           const clauses = [...substringClauses.values()];
           const lookups = Math.min(clauses.length, MAX_CJK_INDEX_LOOKUPS);
           if (clauses.length > lookups) {
@@ -634,7 +643,7 @@ function* readSessionTranscriptSearch(
               textIndex,
               i === lookups - 1 ? { kind: "any", clauses: clauses.slice(i) } : clauses[i]!,
             );
-            windowIds.push(...newestIds([...indexedMatch, indexed], perLookup));
+            windowIds.push(...newestIds([...indexedMatch, indexed, older], perLookup));
           }
         }
         return builder.where("mapped.id", "in", sqliteNumberSet([...new Set(windowIds)]));

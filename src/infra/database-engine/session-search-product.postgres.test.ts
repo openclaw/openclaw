@@ -351,7 +351,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
         },
         ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) => ({
           eventId: `travel-${index}`,
-          message: { role: "user" as const, content: `routine status update ${index}` },
+          message: { role: "user" as const, content: `京都駅 ${index}` },
         })),
       ],
     });
