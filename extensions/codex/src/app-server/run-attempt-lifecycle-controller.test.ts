@@ -868,4 +868,75 @@ describe("Codex authored model response boundary", () => {
     expect(h.sourceReplies).toEqual([]);
     expect(h.cancel).not.toHaveBeenCalled();
   });
+
+  describe("a final send inside a Code Mode script", () => {
+    const sent = () =>
+      dynamicToolResult("exec-send", {
+        success: true,
+        terminate: true,
+        finalSourceReplyDelivered: true,
+      });
+    const startScript = async (h: ReturnType<typeof createTerminalReleaseHarness>) => {
+      await h.notifyRawItem({
+        type: "custom_tool_call",
+        call_id: "script",
+        name: "exec",
+        input: "",
+      });
+      await h.finishResponse();
+      h.controller.recordDynamicToolResult(sent());
+      await yieldImmediate();
+    };
+    const scriptOutput = {
+      type: "custom_tool_call_output",
+      call_id: "script",
+      output: "message-id-42",
+    };
+
+    it("ends the turn once the script's output is stored", async () => {
+      await using h = createTerminalReleaseHarness();
+      await startScript(h);
+      expect(h.state.completed).toBe(false);
+      expect(h.request).not.toHaveBeenCalled();
+      await h.notifyRawItem(scriptOutput);
+      await yieldImmediate();
+      expect(h.state.completed).toBe(true);
+      expect(h.request).toHaveBeenCalledWith(
+        "turn/interrupt",
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it("ends the turn when the next model response starts in the same batch", async () => {
+      await using h = createTerminalReleaseHarness();
+      await startScript(h);
+      h.receive({
+        method: "rawResponseItem/completed",
+        params: { ...scope, item: scriptOutput },
+      });
+      h.receive({
+        method: "rawResponseItem/completed",
+        params: { ...scope, item: rawCall("later") },
+      });
+      await yieldImmediate();
+      expect(h.state.completed).toBe(true);
+    });
+
+    it("ends the turn after a second when the script doesn't return", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await using h = createTerminalReleaseHarness();
+        await startScript(h);
+        vi.advanceTimersByTime(999);
+        await yieldImmediate();
+        expect(h.state.completed).toBe(false);
+        vi.advanceTimersByTime(1);
+        await yieldImmediate();
+        expect(h.state.completed).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

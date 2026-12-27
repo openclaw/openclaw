@@ -28,6 +28,8 @@ import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
 
+const SCRIPT_RESULT_WAIT_MS = 1_000;
+
 function readWaitTargets(args: unknown): ReadonlySet<string> | undefined {
   if (typeof args !== "string") {
     return undefined;
@@ -76,9 +78,16 @@ export function createCodexAttemptLifecycleController(
     closed: boolean;
     calls: Map<
       string,
-      { direct: boolean; result?: TerminalToolRelease; wait?: NativeWaitDecision; yieldCall?: true }
+      {
+        direct: boolean;
+        result?: TerminalToolRelease;
+        script?: "running" | "returned";
+        wait?: NativeWaitDecision;
+        yieldCall?: true;
+      }
     >;
     group: NativeWaitGroup;
+    scriptWait?: "waiting" | "expired";
     rewritten?: boolean;
   };
   let modelResponse: ModelResponse | undefined;
@@ -251,6 +260,25 @@ export function createCodexAttemptLifecycleController(
         : results[0];
     return value && payloads.length > 0 ? { value, payloads } : undefined;
   };
+  const waitForScriptResult = (release: TerminalToolRelease) => {
+    const response = modelResponse;
+    if (
+      !response ||
+      response.scriptWait === "expired" ||
+      response.calls.has(release.call.callId) ||
+      ![...response.calls.values()].some((call) => call.script === "running")
+    ) {
+      return false;
+    }
+    if (!response.scriptWait) {
+      response.scriptWait = "waiting";
+      setTimeout(() => {
+        response.scriptWait = "expired";
+        scheduleTerminalDynamicToolReleaseCheck();
+      }, SCRIPT_RESULT_WAIT_MS).unref?.();
+    }
+    return true;
+  };
   const scheduleTerminalDynamicToolReleaseCheck = () => {
     if (
       state.terminalDynamicToolReleaseCheckScheduled ||
@@ -319,6 +347,9 @@ export function createCodexAttemptLifecycleController(
         runAbortController.signal.aborted ||
         (!value.response.success && !deliveredFinal)
       ) {
+        return;
+      }
+      if (!authored && !acceptedYield && waitForScriptResult(value)) {
         return;
       }
       const steeringDrain = turnRuntime.steeringQueueRef.current?.drainBeforeCancel();
@@ -599,11 +630,22 @@ export function createCodexAttemptLifecycleController(
       }
       return;
     }
+    if (item.type === "custom_tool_call_output" && typeof item.call_id === "string") {
+      const call = modelResponse?.calls.get(item.call_id);
+      if (call?.script) {
+        call.script = "returned";
+        scheduleTerminalDynamicToolReleaseCheck();
+      }
+      return;
+    }
     const startsModelResponse =
       callId !== undefined ||
       item.type === "reasoning" ||
       (item.type === "message" && item.role === "assistant");
-    if (!startsModelResponse) {
+    if (
+      !startsModelResponse ||
+      (modelResponse?.scriptWait && state.pendingTerminalDynamicToolRelease)
+    ) {
       return;
     }
     if (!modelResponse || modelResponse.closed) {
@@ -637,6 +679,7 @@ export function createCodexAttemptLifecycleController(
       }
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+        script: item.type === "custom_tool_call" && item.name === "exec" ? "running" : undefined,
         yieldCall: yieldCall || undefined,
         wait,
       });
