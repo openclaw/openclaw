@@ -60,7 +60,9 @@ export class MatrixMessageWireDispatchGuards {
     if (!entry) {
       return fallback;
     }
-    const assertCurrent = entry.assertCurrent;
+    // The scheduler restores the event's own scope, which can include a live
+    // room check acquired after this transaction was registered.
+    const assertCurrent = fallback ?? entry.assertCurrent;
     return assertCurrent
       ? () => {
           try {

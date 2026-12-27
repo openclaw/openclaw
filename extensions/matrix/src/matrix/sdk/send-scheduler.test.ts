@@ -3,6 +3,7 @@ import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
 import { expect, it, vi } from "vitest";
 import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
+import { captureMatrixSendCurrentness, withMatrixSendCurrentness } from "./send-currentness.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
 
 function createScheduler() {
@@ -66,53 +67,82 @@ it("keeps a reaction in order across rooms when preparing the first message fail
   expect(scheduler.queueEvent(topic)).toBeNull();
 });
 
-it("sends the next room's message when sharing encryption keys fails", async () => {
-  const userId = "@bot:example.org";
-  const sent: string[] = [];
-  const client = createClient({
-    baseUrl: "https://matrix.example.org",
-    userId,
-    deviceId: "DEVICE",
-    accessToken: "test-token",
-    scheduler: createScheduler(),
-    fetchFn: async (url) => {
-      const href = url instanceof Request ? url.url : url;
-      const path = decodeURIComponent(new URL(href).pathname);
-      if (path.includes("/send/")) {
-        sent.push(path);
+it.each(["key sharing", "dispatch", "guarded dispatch"])(
+  "sends the next room's message when %s fails for an encrypted event",
+  async (reason) => {
+    const userId = "@bot:example.org";
+    const sent: string[] = [];
+    const owner = {};
+    const guards = new MatrixMessageWireDispatchGuards();
+    let current = true;
+    const assertRoom = () => {
+      if (!current) {
+        throw new Error("live room changed");
       }
-      return Response.json({ event_id: "$second" });
-    },
-  });
+    };
+    const client = createClient({
+      baseUrl: "https://matrix.example.org",
+      userId,
+      deviceId: "DEVICE",
+      accessToken: "test-token",
+      scheduler: new MatrixSendScheduler(owner, guards),
+      fetchFn: async (url, init) => {
+        const href = url instanceof Request ? url.url : url;
+        const path = decodeURIComponent(new URL(href).pathname);
+        if (path.includes("/send/")) {
+          guards.captureCurrentness(url, init, captureMatrixSendCurrentness(owner))?.();
+          sent.push(path);
+        }
+        return Response.json({ event_id: "$second" });
+      },
+    });
 
-  try {
-    await client.initRustCrypto({ useIndexedDB: false });
-    const crypto = client.getCrypto();
-    expect.assert(crypto instanceof RustCrypto);
-    const room = new Room("!first:example.org", client, userId);
-    room.currentState.setStateEvents([
-      new MatrixEvent({
-        room_id: room.roomId,
-        type: "m.room.encryption",
-        state_key: "",
-        content: { algorithm: "m.megolm.v1.aes-sha2" },
-      }),
-    ]);
-    client.store.storeRoom(room);
-    const failure = new ConnectionError("key sharing failed");
-    vi.spyOn(crypto, "encryptEvent").mockRejectedValue(failure);
+    try {
+      await client.initRustCrypto({ useIndexedDB: false });
+      const crypto = client.getCrypto();
+      expect.assert(crypto instanceof RustCrypto);
+      const room = new Room("!first:example.org", client, userId);
+      room.currentState.setStateEvents([
+        new MatrixEvent({
+          room_id: room.roomId,
+          type: "m.room.encryption",
+          state_key: "",
+          content: { algorithm: "m.megolm.v1.aes-sha2" },
+        }),
+      ]);
+      client.store.storeRoom(room);
+      const failure = new ConnectionError("key sharing failed");
+      vi.spyOn(crypto, "encryptEvent").mockImplementation(async (event) => {
+        if (reason === "key sharing") {
+          throw failure;
+        }
+        event.makeEncrypted("m.room.encrypted", { ciphertext: "fixture" }, "fixture", "fixture");
+        current = false;
+      });
 
-    const results = await Promise.allSettled([
-      client.sendTextMessage(room.roomId, "first"),
-      client.sendTextMessage("!second:example.org", "second"),
-    ]);
-    expect(results).toEqual([
-      { status: "rejected", reason: failure },
-      { status: "fulfilled", value: { event_id: "$second" } },
-    ]);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
-  } finally {
-    client.stopClient();
-  }
-});
+      const first = guards.run({
+        transactionId: "first",
+        guard: reason === "guarded dispatch" ? async () => {} : undefined,
+        run: () =>
+          withMatrixSendCurrentness(owner, assertRoom, () =>
+            client.sendTextMessage(room.roomId, "first", "first"),
+          ),
+      });
+      const results = await Promise.allSettled([
+        first,
+        client.sendTextMessage("!second:example.org", "second"),
+      ]);
+      expect(results).toEqual([
+        {
+          status: "rejected",
+          reason: reason === "key sharing" ? failure : expect.any(ConnectionError),
+        },
+        { status: "fulfilled", value: { event_id: "$second" } },
+      ]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
+    } finally {
+      client.stopClient();
+    }
+  },
+);
