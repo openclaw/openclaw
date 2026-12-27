@@ -74,7 +74,6 @@ internal fun SidebarGatewayControl(
   viewModel: MainViewModel,
   connection: GatewayConnectionDisplay,
   palette: SidebarPalette,
-  onPickerOpenChange: (Boolean) -> Unit,
   openSettings: () -> Unit,
 ) {
   val entries by viewModel.pairedGateways.collectAsState()
@@ -137,10 +136,6 @@ internal fun SidebarGatewayControl(
   }
   opening?.let { geometry ->
     key(geometry) {
-      DisposableEffect(onPickerOpenChange) {
-        onPickerOpenChange(true)
-        onDispose { onPickerOpenChange(false) }
-      }
       GatewayPickerSheet(
         geometry = geometry,
         palette = palette,

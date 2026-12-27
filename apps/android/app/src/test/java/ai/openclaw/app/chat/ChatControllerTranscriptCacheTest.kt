@@ -184,46 +184,38 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
-  fun savedChatKeepsAnEarlierReminderUntilItIsOpenedAgain() =
+  fun earlierReminderIsClearedInAChatPickedBeforeItsSavedRowLoads() =
     runTest {
-      val reminder = ""","markedUnreadAt":100"""
-      for ((openedFirst, mark, cleared) in listOf(Triple(false, "", 1), Triple(false, reminder, 0), Triple(true, reminder, 1))) {
-        val cache = FakeTranscriptCache()
-        cache.sessions = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
-        val list = CompletableDeferred<Unit>()
-        val patches = mutableListOf<String?>()
-        val controller =
-          createCachedController(cache) { method, paramsJson ->
-            when (method) {
-              "sessions.list" -> {
-                list.await()
-                """{"sessions":[{"key":"main","unread":true$mark}]}"""
-              }
+      val cache = FakeTranscriptCache()
+      cache.sessions = listOf(ChatSessionEntry(key = "main", updatedAtMs = 5, displayName = "Main"))
+      val list = CompletableDeferred<Unit>()
+      val patches = mutableListOf<String?>()
+      val controller =
+        createCachedController(cache) { method, paramsJson ->
+          when (method) {
+            "sessions.list" -> {
+              list.await()
+              """{"sessions":[{"key":"main","unread":true,"markedUnreadAt":100}]}"""
+            }
 
-              "sessions.patch" -> {
-                patches += paramsJson
-                "{}"
-              }
+            "sessions.patch" -> {
+              patches += paramsJson
+              "{}"
+            }
 
-              else -> {
-                emptyChatGatewayResponse(method)
-              }
+            else -> {
+              emptyChatGatewayResponse(method)
             }
           }
-        controller.load("main")
-        if (openedFirst) controller.switchSession("main")
-        runCurrent()
-        assertEquals(listOf("main"), controller.sessions.value.map { it.key })
-        if (!openedFirst) controller.switchSession("main")
-        controller.setChatVisible(true)
-        list.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(cleared, patches.size)
-
-        controller.switchSession("main")
-        advanceUntilIdle()
-        assertEquals(listOf<String?>("""{"key":"main","agentId":"main","unread":false}"""), patches)
-      }
+        }
+      controller.load("main")
+      controller.switchSession("main")
+      runCurrent()
+      assertEquals(listOf("main"), controller.sessions.value.map { it.key })
+      controller.setChatVisible(true)
+      list.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(listOf<String?>("""{"key":"main","agentId":"main","unread":false}"""), patches)
     }
 
   @Test

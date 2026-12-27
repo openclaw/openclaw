@@ -24,7 +24,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -958,25 +957,6 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun choosingAnAgentClearsOnlyAnEarlierReminder() =
-    runTest {
-      val reminder = """{"key":"main","agentId":"main","unread":true,"markedUnreadAt":100}"""
-      for ((known, cleared) in listOf(reminder to 1, """{"key":"main"}""" to 0)) {
-        val (controller, requests) =
-          chatControllerTestSetup {
-            respond("sessions.list", """{"sessions":[$known]}""")
-          }
-        controller.refreshSessions()
-        advanceUntilIdle()
-        controller.prepareAndSelectMainSessionKey("main")
-        controller.setChatVisible(true)
-        controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","session":$reminder}""")
-        advanceUntilIdle()
-        assertEquals(cleared, requests.count { it.first == "sessions.patch" })
-      }
-    }
-
-  @Test
   fun reminderStaysWhenTheAppLeavesAChatPickedBeforeItsRowArrived() =
     runTest {
       val (controller, requests) =
@@ -993,54 +973,40 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun answerDuringASessionListReadStaysUnread() =
-    runTest {
-      val listSent = CompletableDeferred<Unit>()
-      var unread = false
-      val (controller, _) =
-        chatControllerTestSetup {
-          respond("sessions.list") {
-            val row = """{"key":"main","unread":$unread}"""
-            listSent.await()
-            """{"sessions":[$row]}"""
-          }
-        }
-      controller.refreshSessions()
-      runCurrent()
-      unread = true
-      controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true}}""",
-      )
-      listSent.complete(Unit)
-      advanceUntilIdle()
-      val row = controller.sessions.value.first { it.key == "main" }
-      assertEquals(true, row.unread)
-    }
+  fun answerThatOvertakesAChatListIsReadOnReturn() = verifyReadOnReturnAfterAnOlderReply("sessions.list") { row -> """{"sessions":[$row]}""" }
 
   @Test
-  fun openingAnUnreadChatDoesNotWaitForTheConnectionLock() =
-    runTest {
-      val connectionLock = Any()
-      val controller =
-        createChatController(
-          cacheScope = { ChatCacheScope("gateway-a", 1) },
-          captureRequestLease = { synchronized(connectionLock) { null } },
-        )
-      controller.setChatVisible(true)
-      controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"sessionKey":"agent:main:other","session":{"key":"agent:main:other","agentId":"main","unread":true}}""",
-      )
-      assertTrue(controller.sessions.value.any { it.key == "agent:main:other" })
-      val opening = thread(start = false, isDaemon = true) { controller.switchSession("agent:main:other", "main") }
-      synchronized(connectionLock) {
-        opening.start()
-        opening.join(5_000)
-        assertFalse(opening.isAlive)
+  fun answerThatOvertakesAChatHistoryIsReadOnReturn() = verifyReadOnReturnAfterAnOlderReply("chat.history") { row -> """{"sessionId":"session-main","messages":[],"sessionInfo":$row}""" }
+
+  private fun verifyReadOnReturnAfterAnOlderReply(
+    slowMethod: String,
+    reply: (row: String) -> String,
+  ) = runTest {
+    val replySent = CompletableDeferred<Unit>()
+    var row = """{"key":"agent:main:node-phone","agentId":"main","unread":false,"lastReadAt":100,"lastActivityAt":100}"""
+    val (controller, requests) =
+      chatControllerTestSetup {
+        respond("sessions.list") { error("no list") }
+        respond(slowMethod) {
+          val older = row
+          replySent.await()
+          reply(older)
+        }
       }
-      assertEquals("agent:main:other", controller.sessionKey.value)
-    }
+    controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"agent:main:node-phone","session":$row}""")
+    controller.applyMainSessionKey("agent:main:node-phone")
+    runCurrent()
+    assertEquals(1, requests.count { it.first == slowMethod })
+    row = """{"key":"agent:main:node-phone","agentId":"main","unread":true,"lastReadAt":100,"lastActivityAt":200,"markedUnreadAt":null}"""
+    controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"agent:main:node-phone","session":$row}""")
+    replySent.complete(Unit)
+    runCurrent()
+    val current = controller.sessions.value.single { it.key == "agent:main:node-phone" }
+    assertEquals(true, current.unread)
+    controller.setChatVisible(true)
+    runCurrent()
+    assertEquals(1, requests.count { it.first == "sessions.patch" })
+  }
 
   @Test
   fun startNewChatWithoutLoadedParentCreatesFirstSession() =

@@ -5962,8 +5962,8 @@ class NodeRuntime internal constructor(
       prepareMainSessionKey(normalizedAgentId, MainSessionUpdate.Select)
       selectedMainSessionKey = mainSessionKey.value
     }
-    launchChatOpening {
-      val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launchChatOpening
+    scope.launch {
+      val selection = chat.resolveSessionSelection(selectionOwner, selectedMainSessionKey) ?: return@launch
       // Validate and commit under the same owner lock as explicit selections.
       synchronized(gatewayDataScopeLock) {
         if (
@@ -5972,14 +5972,12 @@ class NodeRuntime internal constructor(
           chatAgentSessionSelectionOwner(normalizedAgentId) != selectionOwner ||
           mainSessionKey.value != selectedMainSessionKey
         ) {
-          return@launchChatOpening
+          return@launch
         }
         chat.restoreSessionSelection(selectionOwner, selection, selectedMainSessionKey)
       }
     }
   }
-
-  private fun launchChatOpening(open: suspend CoroutineScope.() -> Unit) = chat.trackChatOpening(scope.launch(block = open))
 
   private fun chatAgentSessionSelectionOwner(agentId: String): ChatAgentSessionSelectionOwner =
     ChatAgentSessionSelectionOwner(

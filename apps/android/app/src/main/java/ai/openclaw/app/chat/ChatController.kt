@@ -58,7 +58,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -970,15 +969,15 @@ class ChatController internal constructor(
     sessionRosterLoadFailedMutable.value = false
   }
 
-  private var chatVisible = false
-  private var chatOpening: Job? = null
-
   // One acknowledgement per unread episode: the pending flag clears when the
   // server-confirmed read (unread=false) arrives, so fresh activity on the open
   // session re-acknowledges without patch loops (lastReadAt is stamped server-side).
-  private var unreadActivationObserved = true
+  private var unreadPatchSessionKey: String? = null
+  private var unreadActivationObserved = false
   private var unreadActivationMarkedUnreadAt: Long? = null
   private var unreadPatchRequested = false
+
+  @Volatile private var chatVisible = false
 
   // Armed on disconnect so the next health event refetches history and re-adopts
   // any run the gateway still reports in flight (chat.history `inFlightRun`).
@@ -1233,7 +1232,10 @@ class ChatController internal constructor(
       sessionsListArchived = false
       sessionsListLimit = null
       clearSessionRosterPaging()
-      resetUnreadActivation()
+      unreadPatchSessionKey = null
+      unreadActivationObserved = false
+      unreadActivationMarkedUnreadAt = null
+      unreadPatchRequested = false
       clearChatMetadata()
       lastHealthPollAtMs = null
       // Outbox rows are gateway-scoped too; the next publish repopulates them for the new scope.
@@ -1346,7 +1348,7 @@ class ChatController internal constructor(
   internal fun prepareAndSelectMainSessionKey(mainSessionKey: String) {
     val selectedKey = mainSessionKey.trim()
     if (selectedKey.isEmpty()) return
-    val row = _sessions.value.firstOrNull { it.key == selectedKey }
+    prepareSessionSelection(selectedKey)
     bindMainSessionKey(mainSessionKey, loadHistory = false)
     val key = normalizeRequestedSessionKey(mainSessionKey)
     if (_sessionKey.value != key || _sessionOwnerAgentId.value != resolveAgentIdFromMainSessionKey(key)) {
@@ -1356,7 +1358,6 @@ class ChatController internal constructor(
         refreshHealth = false,
       )
     }
-    synchronized(gatewayScopeApplyLock) { observeUnreadActivation(row) }
   }
 
   /** Clears and reloads an unscoped chat when the gateway's routing owner changes. */
@@ -2512,7 +2513,7 @@ class ChatController internal constructor(
 
   /** Starts a fresh chat for the active gateway session key. */
   fun startNewChat(worktree: Boolean = false) {
-    scope.launch(start = CoroutineStart.UNDISPATCHED) { startNewChatAwait(worktree = worktree) }
+    scope.launch { startNewChatAwait(worktree = worktree) }
   }
 
   /** Starts a fresh chat and returns whether the gateway created the session. */
@@ -2542,7 +2543,6 @@ class ChatController internal constructor(
     if (!_isCreatingSession.compareAndSet(false, true)) {
       return false
     }
-    trackChatOpening(createContext.job)
     val lease = captureRequestLease(createGatewayScope)
 
     // History refreshes do not cancel New. Selection, known parent identity,
@@ -2588,7 +2588,7 @@ class ChatController internal constructor(
             createdKey,
             ownerAgentId = ownerAgentId,
             rememberSelection = true,
-          ).also { if (chatOpening === createContext.job) chatOpening = null }
+          )
         } ?: return false
       bootstrap(sessionKey = createdKey, generation = generation).await()
       true
@@ -2866,7 +2866,7 @@ class ChatController internal constructor(
         acknowledgedEntry = applyAcceptedSessionSettings(queued, change, resolution)
         dispatchObservation = null
       }
-      acknowledgedEntry?.let { acknowledgeUnreadIfNeeded(it) }
+      acknowledgedEntry?.let { acknowledgeUnreadIfNeeded(it.key, it, requireActive = true) }
       true
     } catch (err: CancellationException) {
       throw err
@@ -3206,21 +3206,14 @@ class ChatController internal constructor(
   ) {
     val key = normalizeRequestedSessionKey(sessionKey)
     val owner = normalizeSessionSelectionOwner(key, ownerAgentId)
+    prepareSessionSelection(key)
     val generation =
       synchronized(gatewayScopeApplyLock) {
-        if (rememberSelection) {
-          chatOpening = null
-          rememberSelectedChatSession(key, owner)
-        }
-        val row = _sessions.value.firstOrNull { it.key == key }
-        if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) {
-          null
-        } else {
-          beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
-        }.also { observeUnreadActivation(row) }
+        if (rememberSelection) rememberSelectedChatSession(key, owner)
+        if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) return
+        beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
       }
-    acknowledgeSelectedSession()
-    if (generation != null) bootstrap(sessionKey = key, generation = generation)
+    bootstrap(sessionKey = key, generation = generation)
   }
 
   private fun rememberSelectedChatSession(
@@ -3233,33 +3226,22 @@ class ChatController internal constructor(
   }
 
   internal fun setChatVisible(visible: Boolean) {
-    synchronized(gatewayScopeApplyLock) { chatVisible = visible }
-    acknowledgeSelectedSession()
+    chatVisible = visible
+    if (visible) _sessions.value.firstOrNull { it.key == _sessionKey.value && it.unread == true }?.let { acknowledgeUnreadIfNeeded(it.key, it) }
   }
 
-  internal fun trackChatOpening(opening: Job) {
-    synchronized(gatewayScopeApplyLock) { chatOpening = opening }
-    opening.invokeOnCompletion {
-      synchronized(gatewayScopeApplyLock) { if (chatOpening === opening) chatOpening = null }
-      acknowledgeSelectedSession()
-    }
-  }
-
-  private fun resetUnreadActivation() {
+  private fun trackUnread(key: String) {
+    if (key == unreadPatchSessionKey) return
+    unreadPatchSessionKey = key
     unreadActivationObserved = true
     unreadActivationMarkedUnreadAt = null
     unreadPatchRequested = false
   }
 
-  private fun observeUnreadActivation(entry: ChatSessionEntry?) {
-    unreadActivationObserved = entry != null
-    if (entry == null) return
-    if (entry.markedUnreadAt != unreadActivationMarkedUnreadAt) unreadPatchRequested = false
-    unreadActivationMarkedUnreadAt = entry.markedUnreadAt
-  }
-
-  private fun acknowledgeSelectedSession() {
-    _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::acknowledgeUnreadIfNeeded)
+  private fun prepareSessionSelection(key: String) {
+    trackUnread(key)
+    unreadActivationObserved = false
+    acknowledgeUnreadIfNeeded(key, _sessions.value.firstOrNull { it.key == key })
   }
 
   private fun beginHistoryLoad(
@@ -3283,7 +3265,7 @@ class ChatController internal constructor(
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
         _sessionKey.value = key
         _sessionOwnerAgentId.value = owner
-        if (changed) resetUnreadActivation()
+        trackUnread(key)
         if (previousAgent != resolveAgentIdForSessionKey(key)) clearSessionWindowWake()
         pendingHealthRefresh = if (refreshHealth) HealthRefresh(generation, force = true, refreshSessions = refreshSessions) else null
         retireSessionSettingsLanes { settingsKey, lane ->
@@ -5213,7 +5195,7 @@ class ChatController internal constructor(
         // Canonical history retires delivered rows before further RPCs can delay that proof.
         // Resuming their queued successors still waits for branch reconciliation and health.
         val outboxChanged = outboxChangedDuringPublication ?: reconcileAndPublishOutbox(history)
-        appliedHistoryEntry?.let { acknowledgeUnreadIfNeeded(it) }
+        appliedHistoryEntry?.let { acknowledgeUnreadIfNeeded(it.key, it, requireActive = true) }
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
         }
@@ -5536,7 +5518,13 @@ class ChatController internal constructor(
           }
         if (settingsChanged) continue
         if (appliedSessions == null) return false
-        result.firstOrNull { it.key == _sessionKey.value }?.let(::acknowledgeUnreadIfNeeded)
+        unreadPatchSessionKey?.let { trackedKey ->
+          acknowledgeUnreadIfNeeded(
+            key = trackedKey,
+            entry = result.firstOrNull { it.key == trackedKey },
+            requireActive = true,
+          )
+        }
         if (!archived) {
           persistSessions(requestCacheScope, requestAgentId, appliedSessions, retainedSessionKey)
         }
@@ -7473,7 +7461,7 @@ class ChatController internal constructor(
           publishRunState = !settlesSelectedRun,
         )
       }
-    acknowledgeUnreadIfNeeded(applied)
+    acknowledgeUnreadIfNeeded(applied.key, applied, requireActive = true)
     if (!settlesSelectedRun) return
     val settledRunId = terminalRunId
     if (!entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
@@ -9205,8 +9193,10 @@ class ChatController internal constructor(
       history.sessionInfo.takeIf { includeSessionInfo }?.copy(hasSessionUsageMetadata = true)
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
+    val current = _sessions.value.firstOrNull { it.key == info.key }
+    val predatesAnswer = current?.unread == true && (info.lastActivityAt ?: 0L) < (current.lastActivityAt ?: 0L)
     return upsertSessionEntry(
-      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel),
+      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel, unread = info.unread.takeUnless { predatesAnswer }),
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = includeSessionInfo && history.sessionInfo != null,
       publishRunState = publishRunState,
@@ -9271,20 +9261,31 @@ class ChatController internal constructor(
    * finishing while the session stays open re-acknowledges without patch loops (the gateway
    * stamps lastReadAt server-side, which makes the exchange convergent).
    */
-  private fun acknowledgeUnreadIfNeeded(entry: ChatSessionEntry) {
-    synchronized(gatewayScopeApplyLock) {
-      if (entry.key != _sessionKey.value || entry.unread == null) return
-      if (!unreadActivationObserved) observeUnreadActivation(entry)
-      if (entry.unread == false) {
-        unreadActivationMarkedUnreadAt = null
-        unreadPatchRequested = false
-        return
-      }
-      val markedUnreadAt = entry.markedUnreadAt
-      if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) return
-      if (entry.unread != true || unreadPatchRequested || !chatVisible || chatOpening != null) return
-      unreadPatchRequested = true
+  private fun acknowledgeUnreadIfNeeded(
+    key: String,
+    entry: ChatSessionEntry?,
+    requireActive: Boolean = false,
+  ) {
+    if (key.isEmpty() || key != unreadPatchSessionKey) return
+    if (entry == null) return
+    if (!unreadActivationObserved) {
+      unreadActivationObserved = true
+      unreadActivationMarkedUnreadAt = entry.markedUnreadAt
     }
+    if (entry.unread == false) {
+      unreadActivationMarkedUnreadAt = null
+      unreadPatchRequested = false
+      return
+    }
+    val markedUnreadAt = entry.markedUnreadAt
+    if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
+      return
+    }
+    if (entry.unread != true || unreadPatchRequested || !chatVisible) return
+    // switchSession acknowledges before _sessionKey updates; background upserts only
+    // re-acknowledge the session that is currently open.
+    if (requireActive && key != _sessionKey.value) return
+    unreadPatchRequested = true
     // Native app and Gateway releases can skew. Only current Gateways accept
     // the closed-schema conditional acknowledgement field.
     val unreadExpectation =
@@ -9294,18 +9295,22 @@ class ChatController internal constructor(
         null
       }
     scope.launch {
+      if (captureRequestLease(currentCacheScope()) == null) {
+        if (unreadPatchSessionKey == key) unreadPatchRequested = false
+        return@launch
+      }
       // A failed read patch must unlatch the episode so later snapshots retry.
-      val patched =
-        captureRequestLease(currentCacheScope()) != null &&
-          patchSession(
-            ChatSessionPatch(
-              key = entry.key,
-              ownerAgentId = entry.ownerAgentId,
-              unread = false,
-              unreadExpectation = unreadExpectation,
-            ),
-          )
-      if (!patched && entry.key == _sessionKey.value) {
+      if (
+        !patchSession(
+          ChatSessionPatch(
+            key = key,
+            ownerAgentId = entry.ownerAgentId,
+            unread = false,
+            unreadExpectation = unreadExpectation,
+          ),
+        ) &&
+        unreadPatchSessionKey == key
+      ) {
         unreadPatchRequested = false
       }
     }

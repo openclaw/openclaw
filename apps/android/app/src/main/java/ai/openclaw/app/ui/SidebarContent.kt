@@ -579,7 +579,6 @@ internal fun OpenClawSidebar(
   onSelectCatalogSession: (SessionCatalogEntry) -> Unit,
   onCreateCatalogSession: (String) -> Unit,
   onSelectDestination: (SidebarDestination) -> Unit,
-  onGatewayPickerOpenChange: (Boolean) -> Unit = {},
 ) {
   val palette = sidebarPalette(ClawTheme.colors)
   var sessionNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1173,7 +1172,7 @@ internal fun OpenClawSidebar(
     HorizontalDivider(color = palette.hairline)
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
-        SidebarGatewayControl(viewModel, connection, palette, onGatewayPickerOpenChange) {
+        SidebarGatewayControl(viewModel, connection, palette) {
           viewModel.openGatewaySettings()
           onClose()
         }
