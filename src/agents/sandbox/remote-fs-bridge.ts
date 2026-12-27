@@ -63,6 +63,44 @@ export type RemoteShellSandboxHandle = {
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
 
+const ADMITTED_DIRECTORY_PYTHON = [
+  "import json, os, stat, sys",
+  "root = sys.argv[1]",
+  "relative = sys.argv[2]",
+  "o_path = getattr(os, 'O_PATH', os.O_RDONLY)",
+  "dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
+  "path_flags = o_path | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
+  "segments = [segment for segment in relative.split('/') if segment and segment != '.']",
+  "parent = None",
+  "try:",
+  "    if segments:",
+  "        parent = os.open(root, path_flags)",
+  "        for segment in segments[:-1]:",
+  "            next_fd = os.open(segment, path_flags, dir_fd=parent)",
+  "            os.close(parent)",
+  "            parent = next_fd",
+  "        fd = os.open(segments[-1], dir_flags, dir_fd=parent)",
+  "        os.close(parent)",
+  "        parent = None",
+  "    else:",
+  "        fd = os.open(root, dir_flags)",
+  "    try:",
+  "        entries = []",
+  "        for name in os.listdir(fd):",
+  "            entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)",
+  "            entries.append({",
+  "                'name': name,",
+  "                'isDirectory': stat.S_ISDIR(entry_stat.st_mode),",
+  "                'isFile': stat.S_ISREG(entry_stat.st_mode),",
+  "            })",
+  "        print(json.dumps(entries))",
+  "    finally:",
+  "        os.close(fd)",
+  "finally:",
+  "    if parent is not None:",
+  "        os.close(parent)",
+].join("\n");
+
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
   runtime: RemoteShellSandboxHandle;
@@ -274,8 +312,24 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         }
       }
       if (params.requireComplete === true) {
-        const entries = await this.listDirectoryWithFind(canonical.canonicalPath, params.signal);
-        const visibleEntries = omitOpenClawIdKeys(canonical.logicalPath, entries);
+        const listingPin = await this.resolvePinnedTarget(
+          target,
+          "list directories",
+          params.signal,
+          {
+            directory: true,
+            pinnedPath: canonical.canonicalPath,
+          },
+        );
+        const entries = await this.listAdmittedDirectoryWithDescriptor(
+          listingPin.mountRootPath,
+          listingPin.relativeParentPath,
+          params.signal,
+        );
+        const visibleEntries = omitOpenClawIdKeys(
+          path.posix.join(listingPin.mountRootPath, listingPin.relativeParentPath),
+          entries,
+        );
         if (visibleEntries.length !== entries.length) {
           throw new Error(
             `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
@@ -314,14 +368,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return visibleEntries;
   }
 
-  private async listDirectoryWithFind(
-    containerPath: string,
+  private async listAdmittedDirectoryWithDescriptor(
+    mountRootPath: string,
+    relativeParentPath: string,
     signal?: AbortSignal,
-  ): Promise<DirectoryEntry[]> {
+  ): Promise<AdmittedDirectoryEntry[]> {
+    const pythonScript = ADMITTED_DIRECTORY_PYTHON.replaceAll("'", "'\\''");
     const result = await this.runtime.runRemoteShellScript({
-      script:
-        'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\0" "$kind" "$name"; done\' sh {} +',
-      args: [containerPath],
+      script: `exec python3 -c '${pythonScript}' "$1" "$2"`,
+      args: [mountRootPath, relativeParentPath],
       signal,
       allowFailure: true,
     });
@@ -329,15 +384,13 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       const stderr = result.stderr.toString("utf8").trim();
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
-    return result.stdout
-      .toString("utf8")
-      .split("\0")
-      .filter(Boolean)
-      .map((raw) => ({
-        name: raw.slice(1),
-        isDirectory: raw[0] === "d",
-        isFile: raw[0] === "f",
-      }));
+    return parseDirectoryEntries(result.stdout.toString("utf8"), {
+      includeFileKind: true,
+    }).map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile === true,
+    }));
   }
 
   private async readAdmittedDirectoryEntries(params: {
