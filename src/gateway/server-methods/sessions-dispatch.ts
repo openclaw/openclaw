@@ -732,7 +732,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           {
             ...session,
             ...(params.recoverToGateway ? { recoverToGateway: params.recoverToGateway } : {}),
-            discardUnsaved: true,
+            ...(params.discardUnsaved === true ? { discardUnsaved: true } : {}),
           },
           sessionMutationAuthorization?.assertCurrent,
         );

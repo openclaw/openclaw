@@ -135,6 +135,18 @@ it("stops a chat whose device files cannot be saved and discards them", async ()
   expectFilesDiscarded(device);
 });
 
+it("leaves the files alone when a cleanup stops a chat without the person confirming", async () => {
+  const device = await pairedDevice();
+
+  await expect(device.harness.service.reclaim(REQUEST)).rejects.toThrow();
+
+  expect(device.harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalledWith(
+    expect.objectContaining({ unsaved: expect.anything() }),
+  );
+  expect(device.placements.get(REQUEST.sessionId)?.state).not.toBe("reclaimed");
+  expectFilesStay(device);
+});
+
 it("keeps the device files when the device is offline during Stop", async () => {
   const device = await pairedDevice({ offline: true });
 

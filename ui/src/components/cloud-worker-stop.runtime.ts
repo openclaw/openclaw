@@ -19,7 +19,11 @@ export async function requestCloudWorkerStop(
   startup.pause(session.key, t("sessionsView.initialTurnPausedByWorkerStop"), recoveryAccess);
   await client.request(
     "sessions.reclaim",
-    { key: session.key, ...(session.agentId ? { agentId: session.agentId } : {}) },
+    {
+      key: session.key,
+      ...(session.agentId ? { agentId: session.agentId } : {}),
+      discardUnsaved: true,
+    },
     { timeoutMs: null },
   );
 }

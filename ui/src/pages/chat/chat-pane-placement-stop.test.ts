@@ -216,7 +216,7 @@ describe("chat pane worker stop", () => {
     await reclaim;
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.reclaim",
-      { key: session.key, agentId: "main" },
+      { key: session.key, agentId: "main", discardUnsaved: true },
       { timeoutMs: null },
     );
     expect(pane.context.placementStartup.pause).toHaveBeenCalledBefore(request);
@@ -271,7 +271,7 @@ describe("chat pane worker stop", () => {
       expect(pausesBeforeConfirmation).toBe(0);
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",
-        { key: session.key, agentId: "main" },
+        { key: session.key, agentId: "main", discardUnsaved: true },
         { timeoutMs: null },
       );
       expect(pane.context.placementStartup.pause).toHaveBeenCalledExactlyOnceWith(

@@ -289,6 +289,7 @@ export const SessionsReclaimParamsSchema = closedObject({
       expectedGeneration: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     }),
   ),
+  discardUnsaved: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsReclaimResultPlacementSchema = Type.Union([
