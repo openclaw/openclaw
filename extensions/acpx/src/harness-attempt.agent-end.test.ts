@@ -3830,6 +3830,22 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  it.each([" quota", "quota"])("holds the quoted code until its message %j", async (suffix) => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(
+        /Request contains an invalid argument\.$/,
+        "Example: RESOURCE_EXHAUSTED (code 429): quota".slice(0, -suffix.length),
+      ),
+      suffix,
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400 },
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
   it("validates a quoted code across multiple usage updates", async () => {
     const { result, onPartialReply } = await streamNotice([
       invalid.replace(/Request contains an invalid argument\.$/, "Example:"),
@@ -3971,6 +3987,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it.each([
     ["<fin", "al>NO_REPLY</final>"],
+    ["<antml:thou", 'ght role="trace"/><final>NO_REPLY</final>'],
+    ['<antml:thought role="tr', 'ace"/><final>NO_REPLY</final>'],
     ["<mm:rea", "soning>Checking.</mm:reasoning><final>NO_REPLY</final>"],
     ["<think>Checking.", "</think><final>NO_REPLY</final>"],
     ["<think>Checking.</thi", "nk><final>NO_REPLY</final>"],

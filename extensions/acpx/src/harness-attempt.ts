@@ -149,8 +149,13 @@ function mayBecomeTaggedSilence(text: string) {
       .replace(/^<\s*\/?\s*/u, "")
       .toLowerCase();
     return (
-      SILENT_ENVELOPE_TAGS.some((name) => name.startsWith(prefix)) &&
-      mayBecomeAcpSilentText(visible.slice(0, start))
+      SILENT_ENVELOPE_TAGS.some(
+        (name) =>
+          name.startsWith(prefix) ||
+          (prefix.startsWith(name) &&
+            /[\s/]/u.test(prefix.charAt(name.length)) &&
+            !prefix.includes(">")),
+      ) && mayBecomeAcpSilentText(visible.slice(0, start))
     );
   }
   return mayBecomeAcpSilentText(visible);
@@ -217,10 +222,7 @@ function parseAgyBackendError(body: string) {
     const outer = repeated?.[1] ?? diagnostic.slice(0, delimiter.index);
     const detail = repeated?.[4] ?? diagnostic.slice(delimiter.index + delimiter[0].length);
     const colon = detail.lastIndexOf(":");
-    const partialQuote =
-      colon >= 0 &&
-      !/\(code \d{3}\):$/u.test(detail) &&
-      mayBecomeQuotedCode(detail.slice(colon + 1));
+    const partialQuote = colon >= 0 && mayBecomeQuotedCode(detail.slice(colon + 1));
     return {
       code,
       status: Number(status),
@@ -228,7 +230,7 @@ function parseAgyBackendError(body: string) {
       complete:
         outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
       openWord: !partialQuote && !outer.startsWith(detail),
-      quotedCode: partialQuote && !outer.startsWith(detail),
+      quotedCode: partialQuote && !outer.startsWith(detail) && !/\(code \d{3}\):$/u.test(detail),
       remaining:
         detail && outer.startsWith(detail) ? outer.slice(detail.length).trimStart() : undefined,
     };
@@ -690,9 +692,11 @@ export async function runAcpHarnessAttempt(params: {
       return;
     }
     const start = segmentText.lastIndexOf("<", boundary - 1);
-    const tag =
-      start >= 0 ? /^<\s*\/?\s*([a-z:]+)\s*\/?>/iu.exec(segmentText.slice(start))?.[1] : undefined;
-    if (tag && SILENT_ENVELOPE_TAGS.includes(tag.toLowerCase())) {
+    const visible = stripReasoningTagsFromText(segmentText.slice(start), {
+      recoverUnclosed: false,
+      trim: "none",
+    });
+    if (!visible.startsWith(segmentText.slice(start, boundary)) || isSilentSegment()) {
       pendingBreaks.length = 0;
     } else if (final || !segmentMayBeSilent) {
       for (const index of pendingBreaks.toReversed()) {
