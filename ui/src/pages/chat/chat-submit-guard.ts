@@ -25,7 +25,10 @@ type PendingAdmission = {
 const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
 
 export type ChatSubmitGuard = {
-  reservation?: ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>;
+  reservation?: Exclude<
+    ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>,
+    false
+  >;
   releaseAdmission(): void;
   preserveComposerAttachments(target: ChatHost): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
@@ -134,7 +137,6 @@ export async function withChatSubmitGuard<T>(
   ) {
     return undefined;
   }
-  guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
   const admission: PendingAdmission = {
     key,
@@ -145,15 +147,24 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
+  const reservation =
+    options.kind && options.runId
+      ? chatOutboxOwner(host).admissions.reserve(
+          scope,
+          options.runId,
+          options.kind,
+          options.kind === "payload" && admission.signatures.size ? host : undefined,
+        )
+      : undefined;
+  if (reservation === false) {
+    return undefined;
+  }
+  guards.add(guardKey);
   if (admission.signatures.size) {
     pending ??= new Set();
     pending.add(admission);
     pendingAdmissions.set(host, pending);
   }
-  const reservation =
-    options.kind && options.runId
-      ? chatOutboxOwner(host).admissions.reserve(scope, options.runId, options.kind)
-      : undefined;
   const releaseAdmission = () => {
     reservation?.release();
     if (!pending?.delete(admission)) {

@@ -226,6 +226,7 @@ export class ChatComposerPersistence {
       );
     };
     return {
+      recalled,
       current,
       matchesRestored: (pane?: ChatComposerPersistence) => pane && current() && matches(pane),
       clearStored: async (

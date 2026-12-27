@@ -23,6 +23,7 @@ type Reservation = {
   cancelled?: "discarded" | "interrupted";
   isParked?: () => boolean | undefined;
   displaced?: () => boolean;
+  ownsRestoredDraft?: (composer: Composer) => boolean;
   row?: ChatQueueItem;
   discard?: () => void;
   resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
@@ -85,10 +86,19 @@ export class ChatOutboxAdmissions {
     return undefined;
   }
 
-  reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
-    const earlier = [...this.reservations].filter(
-      (entry) => !entry.cancelled && sameScope(entry.scope, scope) && !entry.isParked?.(),
-    );
+  reserve(scope: RequestScope, runId: string, kind: "text" | "payload", composer?: Composer) {
+    const earlier: Reservation[] = [];
+    for (const entry of this.reservations) {
+      if (entry.cancelled || !sameScope(entry.scope, scope)) {
+        continue;
+      }
+      if (composer && entry.ownsRestoredDraft?.(composer)) {
+        return false;
+      }
+      if (!entry.isParked?.()) {
+        earlier.push(entry);
+      }
+    }
     if (!earlier.length && kind === "text") {
       return undefined;
     }

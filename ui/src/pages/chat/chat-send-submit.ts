@@ -782,6 +782,12 @@ async function submitChat(
         : undefined;
     };
     if (reservation) {
+      if (original) {
+        reservation.ownsRestoredDraft = (pane) =>
+          pane !== host &&
+          savedDraft?.current() !== false &&
+          matchingOwner(!savedDraft?.recalled) === pane;
+      }
       reservation.row = queued;
       reservation.isParked = isParked;
       reservation.parkable ||= directRun;
@@ -851,8 +857,8 @@ async function submitChat(
           { ...queued, sendState: "failed", sendError: error },
           true,
           {
-            draftText: rawMessage,
-            attachments: attachmentsToSend,
+            draftText: draft.text,
+            attachments: draft.attachments,
             mentions: draftMentions,
             replyTarget,
           },
@@ -943,7 +949,6 @@ async function submitChat(
     );
     const admittedDurably = admissionResult === "admitted";
     if (admittedDurably) {
-      let clearingStored: Promise<void> | undefined;
       if (settleAfterAdmission && savedDraft?.current() !== false) {
         const target = matchingOwner();
         if (target) {
@@ -951,15 +956,12 @@ async function submitChat(
             ...clearComposer(keepsReference ? "references" : "none", Boolean(replyTarget), target),
             previousGoalDraftMode,
           };
-        } else if (original && !original.resolveOwner() && accountIsCurrent()) {
-          clearingStored = savedDraft?.clearStored(
+        } else if (savedDraft && !original?.resolveOwner() && accountIsCurrent()) {
+          await savedDraft.clearStored(
             { replyTarget: Boolean(replyTarget), keepReferences: keepsReference },
             () => restoredOwner()?.getComposerPersistence?.(),
           );
         }
-      }
-      if (clearingStored) {
-        await clearingStored;
       }
       releaseAdmittedInput();
     }

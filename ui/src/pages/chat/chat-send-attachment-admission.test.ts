@@ -61,6 +61,7 @@ import { handleSendChat } from "./chat-send-submit.ts";
 import * as pageState from "./chat-state-page.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { createPasteEvent } from "./chat-view.test-helpers.ts";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { emitTranscriptResize } from "./components/chat-transcript-fixture.test-support.tsx";
 import {
@@ -1717,6 +1718,45 @@ function typeComposerDraft(editor: HTMLTextAreaElement, value: string) {
   editor.dispatchEvent(new InputEvent("input", input));
 }
 
+type MountedAdmissionPane = Awaited<
+  ReturnType<ReturnType<typeof mountedAdmissionFixture>["visit"]>
+>;
+async function replaceRestoredPdf({ pane, state }: MountedAdmissionPane) {
+  within(pane).getByRole("button", { name: "Remove brief.pdf" }).click();
+  const picker = await vi.waitFor(() => {
+    expect(pane.presented && pane.active).toBe(true);
+    expect(state.chatAttachments).toHaveLength(0);
+    expect(pane.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
+    const input = expectDefined(
+      pane.querySelector<HTMLInputElement>("input.agent-chat__file-input"),
+      "file picker",
+    );
+    expect(input.disabled).toBe(false);
+    return input;
+  });
+  const replacement = new File(["%PDF-2.0\n"], "brief.pdf", { type: "application/pdf" });
+  const readable = new PickerBlob([await replacement.arrayBuffer()], {
+    type: replacement.type,
+  });
+  const readerBlob = vi.fn((selected: Blob) => (selected === replacement ? readable : selected));
+  vi.stubGlobal(
+    "FileReader",
+    class extends FileReader {
+      override readAsDataURL(selected: Blob) {
+        super.readAsDataURL(readerBlob(selected));
+      }
+    },
+  );
+  picker.click();
+  selectFile(picker, replacement);
+  expect(readerBlob).toHaveBeenCalledWith(replacement);
+  await vi.waitFor(() => {
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      "data:application/pdf;base64,JVBERi0yLjAK",
+    ]);
+  });
+}
+
 it.each([
   "matching",
   "evicted matching",
@@ -1917,41 +1957,7 @@ it.each([
           expect(early.state.chatMessage).toBe(next);
         }
       } else if (outcome === "returned before admission with replacement file") {
-        within(early.pane).getByRole("button", { name: "Remove brief.pdf" }).click();
-        const picker = await vi.waitFor(() => {
-          expect(early.pane.presented && early.pane.active).toBe(true);
-          expect(early.state.chatAttachments).toHaveLength(0);
-          expect(early.pane.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-          const input = expectDefined(
-            early.pane.querySelector<HTMLInputElement>("input.agent-chat__file-input"),
-            "file picker",
-          );
-          expect(input.disabled).toBe(false);
-          return input;
-        });
-        const replacement = new File(["%PDF-2.0\n"], "brief.pdf", { type: file.mimeType });
-        const readable = new PickerBlob([await replacement.arrayBuffer()], {
-          type: replacement.type,
-        });
-        const readerBlob = vi.fn((selected: Blob) =>
-          selected === replacement ? readable : selected,
-        );
-        vi.stubGlobal(
-          "FileReader",
-          class extends FileReader {
-            override readAsDataURL(selected: Blob) {
-              super.readAsDataURL(readerBlob(selected));
-            }
-          },
-        );
-        picker.click();
-        selectFile(picker, replacement);
-        expect(readerBlob).toHaveBeenCalledWith(replacement);
-        await vi.waitFor(() => {
-          expect(early.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
-            "data:application/pdf;base64,JVBERi0yLjAK",
-          ]);
-        });
+        await replaceRestoredPdf(early);
       }
     }
     const admitted = !rejected && !failedWrite && outcome !== "account changed";
@@ -2093,6 +2099,167 @@ it.each([
       expect(reloaded.state.chatQueue).toEqual([]);
       expect(send).toHaveBeenCalledTimes(1);
     }
+  },
+);
+
+it.for([
+  "staged repeat",
+  "cold repeat",
+  "changed caption",
+  "retyped caption",
+  "replacement PDF",
+  "recall backing draft",
+] as const)(
+  "guards only the original pending PDF when Send is clicked after remount: %s",
+  async (scenario, { signal }) => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const routes = ["agent:main:third", "agent:main:fourth"];
+    const { original, elsewhere, send, mountPage, visit } = mountedAdmissionFixture(routes, true);
+    const page = mountPage(original);
+    const source = await visit(page, original);
+    const caption = "Send this report";
+    const edited = "Send the revised report";
+    const file = createStagedAttachment("pending-report");
+    const firstBytes = "JVBERi0xLjQK";
+    const backing = scenario === "recall backing draft";
+    const originalText = backing ? "@Alex keep this draft" : caption;
+    const mentions = backing
+      ? [{ profileId: "alex", start: 0, end: 5, access: "read" as const }]
+      : undefined;
+    const changed = !scenario.endsWith("repeat");
+    const editedText = scenario === "changed caption" ? edited : originalText;
+    const editedBytes = scenario === "replacement PDF" ? "JVBERi0yLjAK" : firstBytes;
+    const clickSend = async ({ state, pane }: MountedAdmissionPane) => {
+      const button = await vi.waitFor(() => {
+        const primary = findPrimaryButton(pane);
+        expect(primary.getAttribute("aria-label")).toMatch(/^(Send|Queue) message$/);
+        expect(primary.disabled).toBe(false);
+        return primary;
+      });
+      const submit = vi.spyOn(state, "handleSendChat");
+      const index = submit.mock.calls.length;
+      button.click();
+      const call = await vi.waitFor(() => expectDefined(submit.mock.results[index], "Send click"));
+      if (call.type === "throw") {
+        throw call.value;
+      }
+      return { completion: expectDefined(call.value, "submission") };
+    };
+
+    source.state.chatRunId = "active-run";
+    source.state.settings = { ...source.state.settings, chatFollowUpMode: "queue" };
+    source.state.chatAttachments = [file];
+    source.state.handleChatDraftChange(originalText, mentions);
+    source.state.composerDraftChanged?.();
+    const scope = expectDefined(resolveChatComposerDurableScope(source.state), "original draft");
+    await vi.waitFor(async () => {
+      const saved = await readDurableComposerDraft(scope);
+      expect(saved.status === "found" && saved.draft.text).toBe(originalText);
+      expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
+    });
+    if (backing) {
+      source.state.chatMessages = [{ role: "user", content: caption }];
+      const input = expectDefined(source.pane.composerElement, "original composer");
+      input.setSelectionRange(0, 0);
+      expect(
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowUp",
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      ).toBe(false);
+      await vi.waitFor(() => expect(input.value).toBe(caption));
+    }
+    const gate = holdPayloadWrite();
+    const { completion } = await clickSend(source);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await completion;
+    });
+    await enteredBeforeSettling(gate.entered.promise, completion);
+    await source.state.handleAbortChat({ scope: "session", preserveDraft: true });
+    source.state.chatRunId = null;
+    const parked = [...(parkedChatQueueRows(source.state) ?? [])];
+    expect(parked).toHaveLength(1);
+    for (const route of [elsewhere, ...routes]) {
+      await visit(page, route);
+    }
+    await vi.waitFor(() => expect(source.pane.isConnected).toBe(false));
+    if (scenario !== "staged repeat") {
+      const { UI_COMMAND_EVENT } = await import("../../components/panel-toggle-contract.ts");
+      expect(
+        window.dispatchEvent(
+          new CustomEvent(UI_COMMAND_EVENT, {
+            cancelable: true,
+            detail: { command: { kind: "split", direction: "right", sessionKey: original } },
+          }),
+        ),
+      ).toBe(false);
+    }
+    const returned = await visit(page, original);
+    expect(returned.state).not.toBe(source.state);
+    const editor = expectDefined(returned.pane.composerElement, "restored composer");
+    await vi.waitFor(() => {
+      expect(editor.value).toBe(originalText);
+      expect(returned.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        "data:application/pdf;base64," + firstBytes,
+      ]);
+      if (scenario !== "staged repeat") {
+        expect(returned.state.chatAttachments[0]?.id).not.toBe(file.id);
+      }
+    });
+    if (scenario === "replacement PDF") {
+      await replaceRestoredPdf(returned);
+    } else if (changed && !backing) {
+      typeComposerDraft(editor, edited);
+      if (scenario === "retyped caption") {
+        typeComposerDraft(editor, caption);
+      }
+    }
+    const second = await clickSend(returned);
+    const accepted = await withinTest(second.completion, signal);
+    const wire = () => send.mock.calls.map(([, params]) => requireRecord(params, "send"));
+    const expectedRequest = (message: string, content: string) => ({
+      sessionKey: original,
+      message,
+      attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content }],
+    });
+    const fresh = changed ? [expectedRequest(editedText, editedBytes)] : [];
+    await vi.waitFor(() => expect(wire()).toMatchObject(fresh));
+    expect(accepted).toBe(changed);
+    expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(changed ? 2 : 1);
+    if (backing) {
+      expect(wire()[0]?.mentions).toEqual(mentions);
+    }
+    expect([...(parkedChatQueueRows(returned.state) ?? [])]).toEqual(parked);
+    expect(
+      listStoredChatOutboxes(returned.state)
+        .flatMap(({ queue }) => queue)
+        .map(({ id }) => id),
+    ).not.toContain(parked[0]);
+    gate.release.resolve();
+    expect(await completion).toBe(true);
+    const rows = listStoredChatOutboxes(returned.state).flatMap(({ queue }) => queue);
+    expect(rows.map(({ id }) => id)).toEqual(parked);
+    const resume = await vi.waitFor(() =>
+      expectDefined(
+        returned.pane.querySelector<HTMLButtonElement>("button.chat-queue__resume:not(:disabled)"),
+        "Resume",
+      ),
+    );
+    resume.click();
+    const expected = [
+      ...fresh,
+      { ...expectedRequest(caption, firstBytes), idempotencyKey: rows[0]!.sendRunId },
+    ];
+    await vi.waitFor(() => expect(wire()).toMatchObject(expected));
+    await resumeStoredChatOutboxes(returned.state, chatOutboxDrainDependencies);
+    expect(wire()).toHaveLength(expected.length);
+    expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(expected.length);
+    expect(listStoredChatOutboxes(returned.state)).toEqual([]);
+    expect(parkedChatQueueRows(returned.state)).toBeUndefined();
   },
 );
 
@@ -2494,15 +2661,19 @@ it.for(["confirm", "reject", "clear", "remove"] as const)(
   },
 );
 
-async function failedWaitingSubmissionsFixture() {
+function prepareFailedTranscript() {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
-  const sizeTranscript = async (pane: HTMLElement) => {
+  return async (pane: HTMLElement) => {
     const thread = await vi.waitFor(() =>
       expectDefined(pane.querySelector(".chat-thread"), "transcript viewport"),
     );
     emitTranscriptResize(thread, 800, 600);
   };
+}
+
+async function failedWaitingSubmissionsFixture() {
+  const sizeTranscript = prepareFailedTranscript();
   const fixture = await switchWithWaitingDrafts(true);
   const { target, gate, submissions, send } = fixture;
   const failures = new Map<string, { id: unknown; sendRunId: unknown }>();
@@ -2701,6 +2872,96 @@ it("edits failed waiting submissions from the transcript without replacing a new
     ...expectedFollowUp({ ...draft, text: corrected }),
   });
   expectNewerDraft();
+});
+
+it("edits the folded paste in a failed follow-up without resending the paste card", async () => {
+  const sizeTranscript = prepareFailedTranscript();
+  const { original, send, mountPage, visit } = mountedAdmissionFixture([], true);
+  const { pane, state } = await visit(mountPage(original), original);
+  const gate = holdPayloadWrite();
+  state.chatAttachments = [createStagedAttachment("pending-pdf")];
+  state.handleChatDraftChange("First file");
+  const submissions = [handleSendChat(state)];
+  onTestFinished(async () => {
+    gate.release.resolve();
+    await Promise.all(submissions);
+  });
+  await enteredBeforeSettling(gate.entered.promise, submissions[0]!);
+
+  const pasted = "  Original line\n" + "Remove this line\n".repeat(70) + "End of the note  ";
+  const pdf = createStagedAttachment("follow-up-pdf");
+  const { text, mentions, reply } = waitingDrafts[1]!;
+  state.chatAttachments = [pdf];
+  state.handleChatDraftChange(text, mentions);
+  state.chatReplyTarget = reply;
+  const input = await vi.waitFor(() => {
+    const field = expectDefined(pane.composerElement, "follow-up composer");
+    expect(field.value).toBe(text);
+    return field;
+  });
+  input.setSelectionRange(text.length, text.length);
+  expect(input.dispatchEvent(createPasteEvent(pasted))).toBe(false);
+  const card = expectDefined(
+    state.chatAttachments.find((item) => item.origin === "paste"),
+    "paste card",
+  );
+  onTestFinished(() => releaseChatAttachmentPayloads([card]));
+  const folded = text.trimEnd() + "\n\n" + pasted;
+  submissions.push(handleSendChat(state));
+  await vi.waitFor(() => expect(state.chatMessage).toBe(""));
+  expect(getChatAttachmentDataUrl(card)).toBeNull();
+  state.handleChatDraftChange("A newer draft");
+  const target = storageTargetForComposer(state);
+  const write = sessionStorage.setItem.bind(sessionStorage);
+  const fault = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+    if (key === target.key && value.includes('"text":' + JSON.stringify(folded.trim()))) {
+      throw new DOMException("Metadata unavailable", "QuotaExceededError");
+    }
+    write(key, value);
+  });
+  gate.release.resolve();
+  expect(await Promise.all(submissions)).toEqual([true, false]);
+  fault.mockRestore();
+  expect(send.mock.calls.map(([, params]) => requireRecord(params, "send").message)).toEqual([
+    "First file",
+  ]);
+
+  await sizeTranscript(pane);
+  const controls = within(pane);
+  (await vi.waitFor(() => controls.getByRole("button", { name: "Edit unsent message" }))).click();
+  const editor = await vi.waitFor(() =>
+    expectDefined(
+      pane.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input"),
+      "failed follow-up editor",
+    ),
+  );
+  expect(editor.value).toBe(folded);
+  expect(state.chatQueuedEdit).toMatchObject({ mentions, replyTarget: reply });
+  expect(state.chatQueuedEdit?.attachments.map((item) => item.id)).toEqual([pdf.id]);
+  expect(pane.composerElement?.value).toBe("A newer draft");
+  editor.value = "  Tell @Sam today\n\n  Revised line  ";
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+  const row = expectDefined(editor.closest<HTMLElement>("[data-chat-queue-item]"), "editing row");
+  within(row).getByRole("button", { name: "Send message" }).click();
+  await vi.waitFor(() => {
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(state.chatQueue).toEqual([]);
+  });
+  await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+  const wire = send.mock.calls.map(([, params]) => requireRecord(params, "send"));
+  expect(wire.map(({ message }) => message)).toEqual([
+    "First file",
+    "Tell @Sam today\n\n  Revised line",
+  ]);
+  expect(wire[1]).toMatchObject({
+    sessionKey: original,
+    mentions: [{ profileId: "sam", access: "read", start: 5, end: 9 }],
+    replyToId: "entry-c",
+    attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" }],
+  });
+  expect(state.chatQueuedEdit).toBeNull();
+  expect(listStoredChatOutboxes(state)).toEqual([]);
+  expect(pane.composerElement?.value).toBe("A newer draft");
 });
 
 it("distinguishes Retry controls for two account-switched messages and retries each original input", async () => {
