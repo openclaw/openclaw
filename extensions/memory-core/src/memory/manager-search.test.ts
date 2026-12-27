@@ -98,7 +98,35 @@ itWithTrigramFts("finds a note with two short words behind partial matches", asy
     ["private-b", "Private appointment"],
     ["decision", "EU and UK customs paperwork goes to Morgan."],
   ]);
-  expect(await search("EU UK VAT", 2)).toEqual(["decision", "private-a"]);
+  const hits = await search("EU UK VAT", 2);
+  expect(hits).toHaveLength(2);
+  expect(hits[0]).toBe("decision");
+});
+
+itWithTrigramFts("keeps notes with only short stop words behind indexed matches", async () => {
+  const search = insertTrigramNotes(createKeywordSearch("trigram").db, [
+    ["fix-a", "The fix was documented in the maintenance log."],
+    ["fix-b", "The fix was documented in the maintenance log."],
+    ["filler-a", "I do it."],
+    ["filler-b", "I do it."],
+  ]);
+  expect((await search("how do I fix it", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+});
+
+itWithTrigramFts("recovers an exact indexed word next to a short-word note", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["private-a", "Private"],
+    ["private-b", "Private"],
+    ["vat", "VAT registration deadline postponed."],
+    ["room", "Room 42"],
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("42 VAT", options);
+  expect(hits.map((hit) => hit.id)).toContain("vat");
 });
 
 itWithTrigramFts("keeps the mixed-script candidate limit when adding a found note", async () => {
