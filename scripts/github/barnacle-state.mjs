@@ -507,12 +507,14 @@ function singleSkip(run) {
   return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
 }
 
+function required(run) {
+  return run.status === "action_required" || run.conclusion === "action_required";
+}
+
 export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false, unexecuted }) {
   if (!pr.head) {
     return {};
   }
-  const required = (run) =>
-    run.status === "action_required" || run.conclusion === "action_required";
   const restored = timeline.findLast(
     (event) => event.event === "head_ref_force_pushed" && event.commit_id === pr.head.sha,
   );
@@ -538,39 +540,47 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   const sameRepository = pr.base?.repo?.id && pr.base.repo.id === pr.head.repo?.id;
   const ordered = candidates
     .filter((run) => sourceMatches(pr, run))
-    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id);
   const approvalCapable = (run) =>
     required(run) || (run.actor?.id === GITHUB_ACTIONS_BOT && !singleSkip(run));
-  if (sameRepository && !uniqueSource && ordered.some((run) => !run.pull_requests?.length)) {
-    if (!ordered.some(approvalCapable)) {
-      return {};
-    }
-    const confirmed = ciHandoff({
-      pr,
-      workflowRuns: ordered.filter((run) => run.pull_requests?.length),
-      uniqueSource: true,
-      unexecuted,
-    });
-    const boundary = confirmed.forkRun
-      ? time(confirmed.forkRun.created_at)
-      : (confirmed.released ?? 0);
-    if (
-      !confirmed.task &&
-      ordered.some(
-        (run) =>
-          !run.pull_requests?.length && approvalCapable(run) && time(run.created_at) >= boundary,
-      )
-    ) {
-      return { ...unknown, needsSourceCheck: true };
-    }
-    return { ...confirmed, needsSourceCheck: true };
+  const shared =
+    sameRepository && !uniqueSource && ordered.some((run) => !run.pull_requests?.length);
+  if (shared && !ordered.some(approvalCapable)) {
+    return {};
   }
-  const matching = sameRepository
-    ? ordered.filter(
-        (run, index) =>
-          approvalCapable(run) || (index + 1 < ordered.length && required(ordered[index + 1])),
-      )
-    : ordered;
+  let afterApproval = false;
+  const matching = [];
+  for (const run of ordered) {
+    if (shared && !run.pull_requests?.length) {
+      afterApproval ||= required(run);
+      continue;
+    }
+    if (!sameRepository || approvalCapable(run) || afterApproval) {
+      matching.push(run);
+    }
+    afterApproval = required(run);
+  }
+  const confirmed = matchingCiHandoff(pr, matching.toReversed(), uniqueSource, unexecuted);
+  if (!shared) {
+    return confirmed;
+  }
+  const boundary = confirmed.forkRun
+    ? time(confirmed.forkRun.created_at)
+    : (confirmed.released ?? 0);
+  if (
+    !confirmed.task &&
+    ordered.some(
+      (run) =>
+        !run.pull_requests?.length && approvalCapable(run) && time(run.created_at) >= boundary,
+    )
+  ) {
+    return { ...unknown, needsSourceCheck: true };
+  }
+  return { ...confirmed, needsSourceCheck: true };
+}
+
+function matchingCiHandoff(pr, matching, uniqueSource, unexecuted) {
+  const unknown = { protection: "unknown-ci-authorization" };
   const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
   if (index < 0) {
     return {};

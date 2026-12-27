@@ -2244,11 +2244,18 @@ describe("Barnacle maintainer handoffs", () => {
       data: [h.state.pr, { ...h.state.pr, number: 12, state: "closed" }],
     });
     assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    h.run.actor = human;
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    const jobs = h.options.github.rest.actions.listJobsForWorkflowRunAttempt;
+    h.options.github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({
+      data: { jobs: [], total_count: 0 },
+    });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.options.github.rest.actions.listJobsForWorkflowRunAttempt = jobs;
     prior.created_at = new Date(NOW).toISOString();
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     h.state.workflowRuns.pop();
     pulls.list = listPulls;
-    h.run.actor = human;
     assert.equal((await scan()).action, "close");
     h.state.workflowRuns.unshift({
       ...h.run,
