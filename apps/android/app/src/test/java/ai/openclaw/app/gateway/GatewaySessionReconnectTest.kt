@@ -20,7 +20,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
@@ -66,6 +68,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 
@@ -314,27 +317,47 @@ class GatewaySessionReconnectTest {
       for (networkCheckRunning in listOf(false, true)) {
         val dispatcher = ReconnectTestDispatcher()
         val ready = Channel<Unit>(Channel.UNLIMITED)
+        val health = CompletableDeferred<Unit>()
+        val unsentBytes = AtomicLong(1_000L)
         val server =
           startGatewayServer(json = Json) { socket, id, method ->
-            if (method == "connect") socket.send(connectResponseFrame(id))
+            when (method) {
+              "connect" -> socket.send(connectResponseFrame(id))
+              "health" -> health.complete(Unit)
+            }
           }
-        val harness = createReconnectHarness(lifecycleDispatcher = dispatcher, onConnected = { ready.trySend(Unit) })
+        val harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { ready.trySend(Unit) },
+            webSocketFactory = { client, request, listener ->
+              object : WebSocket by client.newWebSocket(request, listener) {
+                override fun queueSize(): Long = unsentBytes.get()
+              }
+            },
+          )
         try {
           connectSession(harness.session, server.port)
           withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { ready.receive() }
           val connection = readField<Any>(harness.session, "currentConnection")
-          val socketField = connection.javaClass.getDeclaredField("socket").apply { isAccessible = true }
-          val socket = socketField.get(connection) as WebSocket
-          var unsentBytes = 1_000_000L
-          socketField.set(
-            connection,
-            object : WebSocket by socket {
-              override fun queueSize(): Long = unsentBytes
-            },
-          )
-          harness.session.checkConnectionOnForeground()
-          assertNull("An unfinished upload must not be timed out", readField<Any?>(connection, "networkRestoreProbe"))
-          unsentBytes = 1_000
+          val writeLock = readField<Mutex>(harness.session, "writeLock")
+          for (queuedAtEntry in listOf(1_000_000L, 1_000L)) {
+            val check =
+              writeLock.withLock {
+                unsentBytes.set(queuedAtEntry)
+                harness.session.checkConnectionOnForeground()
+                unsentBytes.set(1_000_000L)
+                readField<Job?>(connection, "networkRestoreProbe")
+              } ?: continue
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+              select<Unit> {
+                health.onAwait { error("Foreground check was queued behind an unfinished upload") }
+                check.onJoin {}
+              }
+            }
+            assertTrue(harness.session.isReady())
+          }
+          unsentBytes.set(1_000L)
 
           if (!networkCheckRunning) {
             harness.session.checkConnectionOnForeground()

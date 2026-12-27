@@ -291,6 +291,7 @@ internal class GatewayRequestRejected(
 internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
 
 private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
 internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
@@ -617,7 +618,7 @@ class GatewaySession(
   }
 
   internal fun checkConnectionOnForeground() {
-    currentConnection?.probeOnForeground()
+    currentConnection?.probeReadyConnection(onForeground = true)
   }
 
   private fun signalReconnect(resumeAuthPaused: Boolean) {
@@ -629,7 +630,7 @@ class GatewaySession(
       } else {
         if (target.reconnectPausedForAuthFailure) return
         if (currentConnection?.hasOpenTransport() == true) {
-          currentConnection?.probeAfterNetworkRestore()
+          currentConnection?.probeReadyConnection(onForeground = false)
           return
         }
       }
@@ -1596,18 +1597,20 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeOnForeground() {
-      if ((socket?.queueSize() ?: 0) <= 64 * 1024) probeAfterNetworkRestore(onForeground = true)
-    }
-
-    fun probeAfterNetworkRestore(onForeground: Boolean = false) {
+    fun probeReadyConnection(onForeground: Boolean) {
       synchronized(lifecycleLock) {
-        if (!isReady() || (networkRestoreProbe?.isActive == true && (onForeground || !networkRestoreProbeOnForeground))) return
-        networkRestoreProbe?.cancel()
+        if (!isReady()) return
+        if (networkRestoreProbe?.isActive == true) {
+          if (onForeground || !networkRestoreProbeOnForeground) return
+          networkRestoreProbe?.cancel()
+        }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                enqueue()
+              }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
