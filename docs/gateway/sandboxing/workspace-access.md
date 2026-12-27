@@ -50,8 +50,10 @@ If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxe
 wait for recovery. An administrator can open **Files** to see the runtime name and recovery
 instructions. If you switch engines, retire any unregistered shared sandboxes on the old
 engine first. Stop the Gateway before restoring old containers or changing the selected
-engine connection. Use separate, nonoverlapping directories for managed sandboxes and agent
-workspaces. Files inside an agent workspace are visible to sandboxes with `ro` or `rw` access
+engine connection. If a registered Podman sandbox is missing, restore the original Podman
+account and storage configuration before running the recovery command. Use separate,
+nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
+agent workspace are visible to sandboxes with `ro` or `rw` access
 to that workspace, including any sandbox directories you put there. A generated workspace
 directory must be a real directory.
 

@@ -389,9 +389,15 @@ export async function retireLegacySharedSandboxes(
       if (
         state.exists ||
         (!owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) &&
-          (owner.kind === "browser" || !owner.entry.backendTarget))
+          (owner.kind === "browser" ||
+            selected.engine.id === "podman" ||
+            !owner.entry.backendTarget))
       ) {
-        throw recovery(owner, new Error("The original shared runtime cannot be verified."));
+        const detail =
+          selected.engine.id === "podman"
+            ? "Check the original Podman account and storage configuration."
+            : "The original shared runtime cannot be verified.";
+        throw recovery(owner, new Error(detail));
       }
     }
   }

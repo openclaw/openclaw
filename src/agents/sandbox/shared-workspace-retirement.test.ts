@@ -256,6 +256,19 @@ it("admits work when a previous Podman target has only private runtimes", async 
   ).toBe(true);
 });
 
+it("requires recovery when the original registered shared Podman runtime is missing", async () => {
+  listed = false;
+  await updateRegistry({
+    ...legacy(),
+    backendId: "podman",
+    backendTarget: { key: "local", globalArgs: [] },
+  });
+  await expect(prepare()).rejects.toThrow(
+    /old-shared needs recovery.*original engine.*Podman account and storage configuration/u,
+  );
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
 it.each([false, true])(
   "checks a previous Podman target without changing its runtime (running=%s)",
   async (isRunning) => {
