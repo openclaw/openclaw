@@ -6,6 +6,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   buildSlackProgressStreamChunks,
+  buildSlackStoppedProgressChunks,
   EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
   reconcileSlackNativeTaskChunks,
 } from "./progress-blocks.js";
@@ -327,6 +328,32 @@ describe("native Slack progress stream chunks", () => {
       ]);
     },
   );
+
+  it("keeps a completed note after it leaves the draft and the user presses Stop", () => {
+    const first = reconcileSlackNativeTaskChunks({
+      previous: EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
+      chunks: [
+        { type: "plan_update", title: "Working" },
+        {
+          type: "task_update",
+          id: "openclaw_summary",
+          title: "Checking the build.",
+          status: "in_progress",
+        },
+      ],
+    });
+    const later = reconcileSlackNativeTaskChunks({
+      previous: { ...first.snapshot, summaryIsCommentary: true },
+      chunks: [{ type: "task_update", id: "next", title: "Running tests.", status: "in_progress" }],
+    });
+    expect(later.chunks).toContainEqual(
+      taskUpdate("openclaw_summary", "Checking the build.", "complete"),
+    );
+    expect(buildSlackStoppedProgressChunks(later.snapshot)).toEqual([
+      planUpdate("Stopped"),
+      taskUpdate("next", "Running tests.", "complete"),
+    ]);
+  });
 
   it("terminalizes orphaned rows when a plan snapshot shrinks", () => {
     const first = reconcileSlackNativeTaskChunks({

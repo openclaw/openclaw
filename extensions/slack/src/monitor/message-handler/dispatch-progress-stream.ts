@@ -474,6 +474,16 @@ export function createSlackNativeProgressStream(params: {
         commitText();
         if (chunks?.length) {
           snapshot = reconciled.snapshot;
+          if (
+            summaryAliasTaskId &&
+            draft.lines.some(
+              (line) =>
+                typeof line === "object" &&
+                resolveSlackNativeLineTaskId(line) === summaryAliasTaskId,
+            )
+          ) {
+            snapshot.summaryIsCommentary = true;
+          }
         }
         sent = true;
         if (!params.rollover || countOwedRows() === 0) {

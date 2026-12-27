@@ -324,7 +324,7 @@ export function createSlackProgressRuntime(runtimeParams: {
   const buildNativeProgressCompletionChunks = nativeStream.buildCompletionChunks;
   const terminalChunks = (outcome?: AgentRunTerminalOutcome, delivered = false) => {
     if (delivery.streamSession?.stoppedBySlack) {
-      return buildSlackStoppedProgressChunks(nativeStream.snapshot);
+      return buildSlackStoppedProgressChunks(nativeStream.snapshot, explicitProgressTitle);
     }
     if (nativeStream.completionSent) {
       return undefined;

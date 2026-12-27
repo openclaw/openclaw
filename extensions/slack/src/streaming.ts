@@ -200,7 +200,7 @@ export async function stopSlackStream(
 
   session.stopped = true;
   if (applySlackStreamStop(session)) {
-    if (chunks?.length) {
+    if (chunks) {
       discardSlackStreamPendingText(session);
       await session.streamer.stop({ chunks });
     }

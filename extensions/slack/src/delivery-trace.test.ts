@@ -1172,55 +1172,90 @@ describe("slack delivery trace goldens", () => {
     },
   );
 
-  it("does not add a rejected task to the card when Stop arrives during append", async () => {
-    const events = await runSlackTrace("progress-native-unified", {
-      steps: turnSteps(
-        { kind: "tool-progress", name: "write", phase: "start" },
-        { kind: "advance", ms: 2000 },
-        { kind: "tool-progress", name: "read", phase: "start" },
-        { kind: "advance", ms: 2000 },
-        { kind: "cancel" },
-      ),
-      beforeStep: (step) => {
-        if (step.kind === "tool-progress" && step.name === "read") {
-          traceState.rejectStreamCode = "internal_error";
-        }
-      },
-      record: (call) => {
-        if (call.method === "chat.appendStream" && traceState.rejectStreamCode) {
-          traceState.rejectStreamCode = undefined;
-          markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
-            call.target!,
-          ]);
-        }
-      },
-    });
-    expect(wirePayloads(events, "chat.appendStream")).toMatchObject([
-      { chunks: expect.arrayContaining([expect.objectContaining({ title: "Read" })]) },
-    ]);
-    expect(wirePayloads(events, "chat.stopStream")).toMatchObject([
-      {
-        chunks: [
-          { type: "plan_update", title: "Stopped" },
-          { type: "task_update", title: "Write", status: "complete" },
-        ],
-      },
-    ]);
-  });
+  it.each([false, true])(
+    "does not publish a rejected update on Stop (tool rows: %s)",
+    async (toolProgress) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        configure: (prepared) => {
+          prepared.account.config.streaming = {
+            mode: "progress",
+            progress: { style: "card", nativeTaskCards: true, toolProgress },
+          };
+        },
+        steps: turnSteps(
+          { kind: "tool-progress", name: "write", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          toolProgress
+            ? { kind: "tool-progress", name: "read", phase: "start" }
+            : { kind: "partial", text: "Checking the build." },
+          { kind: "advance", ms: 2000 },
+          { kind: "cancel" },
+        ),
+        beforeStep: (step) => {
+          if (step.kind === "partial" || (step.kind === "tool-progress" && step.name === "read")) {
+            traceState.rejectStreamCode = "internal_error";
+          }
+        },
+        record: (call) => {
+          if (call.method === "chat.appendStream" && traceState.rejectStreamCode) {
+            traceState.rejectStreamCode = undefined;
+            markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
+              call.target!,
+            ]);
+          }
+        },
+      });
+      expect(wirePayloads(events, "chat.appendStream")).toMatchObject([
+        {
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: toolProgress ? "Read" : "Checking the build." }),
+          ]),
+        },
+      ]);
+      expect(wirePayloads(events, "chat.stopStream")).toMatchObject([
+        {
+          chunks: [
+            { type: "plan_update", title: "Stopped" },
+            { type: "task_update", title: toolProgress ? "Write" : "Stopped", status: "complete" },
+          ],
+        },
+      ]);
+    },
+  );
 
-  it.each([false, true])("ends the card on Slack Stop (tool rows: %s)", async (toolProgress) => {
+  it.each([
+    { row: "summary", label: undefined },
+    { row: "running", label: undefined },
+    { row: "commentary", label: undefined },
+    { row: "commentary", label: "Build checks" },
+    { row: "settled", label: "Build checks" },
+    { row: "settled", label: "Stopped" },
+  ])("ends the card on Slack Stop (row: $row, label: $label)", async ({ row, label }) => {
     let streamTs: string | undefined;
+    const commentary = row === "commentary";
+    const settled = row === "settled";
+    const toolProgress = settled || row === "running";
+    const extra: DeliveryTraceStep[] = [];
+    if (commentary) {
+      extra.push({ kind: "partial", text: "Checking the build." }, { kind: "advance", ms: 2000 });
+    } else if (settled) {
+      extra.push(
+        { kind: "tool-progress", name: "write", phase: "result" },
+        { kind: "advance", ms: 2000 },
+      );
+    }
     const events = await runSlackTrace("progress-native-unified", {
       name: "slack-stopped-native-stream",
       configure: (prepared) => {
         prepared.account.config.streaming = {
           mode: "progress",
-          progress: { style: "card", nativeTaskCards: true, toolProgress },
+          progress: { style: "card", nativeTaskCards: true, toolProgress, label },
         };
       },
       steps: turnSteps(
         { kind: "tool-progress", name: "write", phase: "start" },
         { kind: "advance", ms: 2000 },
+        ...extra,
         { kind: "cancel" },
         { kind: "final", text: "Late answer that must not be posted" },
       ),
@@ -1240,22 +1275,42 @@ describe("slack delivery trace goldens", () => {
     });
     const outMethods = events.filter((event) => event.dir === "out").map((event) => event.kind);
     expect(wirePayloads(events, "chat.startStream")).toHaveLength(1);
+    if (label) {
+      expect(wirePayloads(events, "chat.startStream")[0]).toMatchObject({
+        chunks: expect.arrayContaining([{ type: "plan_update", title: label }]),
+      });
+    }
+    if (commentary || settled) {
+      expect(wirePayloads(events, "chat.appendStream").at(-1)).toMatchObject({
+        chunks: expect.arrayContaining([
+          expect.objectContaining(
+            commentary
+              ? { id: "openclaw_summary", title: "Checking the build." }
+              : { title: "Write", status: "complete" },
+          ),
+        ]),
+      });
+    }
     expect(wirePayloads(events, "chat.stopStream")).toEqual([
       {
         channel: CHANNEL_ID,
         ts: streamTs,
-        chunks: [
-          { type: "plan_update", title: "Stopped" },
-          {
-            type: "task_update",
-            id: toolProgress ? expect.stringMatching(/^tool_write_/) : "openclaw_summary",
-            title: toolProgress ? "Write" : "Stopped",
-            status: "complete",
-          },
-        ],
+        chunks: settled
+          ? []
+          : [
+              ...(label ? [] : [{ type: "plan_update", title: "Stopped" }]),
+              {
+                type: "task_update",
+                id: toolProgress ? expect.stringMatching(/^tool_write_/) : "openclaw_summary",
+                title: commentary ? "Checking the build." : toolProgress ? "Write" : "Stopped",
+                status: "complete",
+              },
+            ],
       },
     ]);
-    expect(outMethods).not.toContain("chat.appendStream");
+    if (!commentary && !settled) {
+      expect(outMethods).not.toContain("chat.appendStream");
+    }
     expect(outMethods).not.toContain("chat.postMessage");
     expect(collectSlackWireTexts(events).join("\n")).not.toContain("Late answer");
     expect(traceRuntimeError).not.toHaveBeenCalled();
