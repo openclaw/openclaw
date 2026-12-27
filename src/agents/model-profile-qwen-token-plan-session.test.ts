@@ -330,6 +330,9 @@ it.each([
   async (providerId, id, level) => {
     const thinking = { type: "enabled", clear_thinking: true };
     const { send } = captureConfiguredClear(providerId, id, level, thinking);
+    const original = await send();
+    assert(original && typeof original === "object");
+    expect(original).toMatchObject({ reasoning_effort: null, thinking });
     for (const clone of [false, true]) {
       const retained: { result?: Record<string, unknown> } = {};
       const first = await send(async (body) => {
@@ -337,12 +340,15 @@ it.each([
         retained.result = clone ? structuredClone({ ...body }) : { ...body };
         return retained.result;
       });
-      expect(first).toMatchObject({ reasoning_effort: null, thinking });
+      // DeepSeek replaces the mode object. Xiaomi and Z.AI accept the configured one.
+      expect(first).toEqual(
+        providerId === "deepseek" ? { ...original, thinking: { type: "enabled" } } : original,
+      );
       const control = retained.result?.thinking;
       assert(control && typeof control === "object" && "type" in control);
       control.type = "disabled";
       expect(thinking.type).toBe("enabled");
-      expect(await send()).toEqual(first);
+      expect(await send()).toEqual(original);
     }
   },
 );
@@ -811,8 +817,10 @@ it.each([
 it.each([
   ["off", "extraBody", explicitThinking, "disabled"],
   ["high", "extra_body", disabledSwitch.thinking, "enabled"],
+  ["off", "extra_body", { type: "disabled", budget_tokens: 4096 }, "disabled"],
+  ["high", "extraBody", { type: "enabled", budget_tokens: 4096 }, "enabled"],
 ] as const)(
-  "keeps DeepSeek %s replay and its switch together on a copied clear",
+  "keeps DeepSeek %s replay and its switch together on a copied %s clear",
   async (level, key, thinking, type) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "deepseek-v4-pro",
@@ -850,7 +858,8 @@ it.each([
         assert(input && typeof input === "object");
         return deep ? Promise.resolve(structuredClone(input)) : { ...input };
       });
-      expect(sent).toMatchObject({ ...clearEffort, thinking: { type } });
+      expect(sent).toMatchObject(clearEffort);
+      expect(sent).toHaveProperty("thinking", { type });
       expect(sent).toHaveProperty("messages.1.tool_calls.0.id", "call_1");
       if (level === "off") {
         expect(sent).not.toHaveProperty("messages.1.reasoning_content");

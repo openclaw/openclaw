@@ -76,9 +76,6 @@ function prepareCopiedClear(
   const keepSwitch =
     Object.hasOwn(body, "enable_thinking") &&
     isDeepStrictEqual(payload.enable_thinking, body.enable_thinking);
-  const keptThinking = isDeepStrictEqual(returnedThinking, body.thinking)
-    ? returnedThinking
-    : undefined;
   const restore = (checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
     // A template-only provider removes the top-level switch. Restoring
@@ -86,12 +83,9 @@ function prepareCopiedClear(
     if (keepSwitch && Object.hasOwn(checked, "enable_thinking")) {
       checked.enable_thinking = payload.enable_thinking;
     }
-    // A provider can strip or backfill replay while setting the mode. Never
-    // override that mode or recreate a switch the provider removed.
+    // The provider owns the whole thinking object. Even when the mode is
+    // unchanged, it may have removed a budget while normalizing replay.
     const mode = asOptionalRecord(checked.thinking);
-    if (keptThinking && mode && mode.type === keptThinking.type && !thinking?.has(mode)) {
-      checked.thinking = { ...keptThinking, ...mode };
-    }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     // A removed disable can agree with a disabled native mode. Never add
     // it alongside a provider's top-level or template switch.
