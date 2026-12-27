@@ -300,13 +300,12 @@ export async function readPluginSkill(
     throw new Error("Installed plugin root not found.");
   }
   const { readPluginSkillBundle } = await import("./plugin-skill-bundle.js");
-  const { isStandaloneSkill } = await import("../runtime/resource-root.js");
   const result = await readPluginSkillBundle({
     pluginRoot,
     rootPath: path.relative(pluginRoot, matches[0]!.skill.baseDir).split(path.sep).join("/") || ".",
     name,
     entryPath: path.basename(matches[0]!.skill.filePath),
-    instructionOnly: isStandaloneSkill(matches[0]!.skill),
+    instructionOnly: matches[0]!.skill.resourceScope === "file",
     rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
     path: selection?.path,
   });
