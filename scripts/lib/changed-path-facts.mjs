@@ -82,6 +82,26 @@ export function isTestSupportFileTarget(arg) {
   return /(?:^|[._-])(?:suite|test-(?:helpers|support))(?:[._-]|$)/u.test(basename);
 }
 
+/** @param {string} file */
+export function isConfigurableTimeoutSource(file) {
+  return (
+    (/^(?:src|packages|extensions|ui\/src|scripts|skills|apps|crates)\/.+\.(?:[cm]?[jt]s|[jt]sx|swift|kt|rs|py|sh|ps1)$/u.test(
+      file,
+    ) ||
+      /^(?:openclaw|node-host-launcher|node-runtime-[a-z-]+|gateway-shutdown-budget|cli-parent-lifetime)\.mjs$/u.test(
+        file,
+      ) ||
+      file === "Dockerfile") &&
+    !/(?:Tests?\/|(?:Test|Tests)\.(?:swift|kt)$|\/test_[^/]+\.py$|\/(?:androidTest|testFixtures)\/)/u.test(
+      file,
+    ) &&
+    !isTestOnlyPath(file) &&
+    !/(?:^|\/)(?:__tests__|tests?|fixtures|test-utils|e2e)\/|\.(?:generated|fixture|e2e|d)\./u.test(
+      file,
+    )
+  );
+}
+
 /** @param {string} changedPath */
 export function isTestOnlyPath(changedPath) {
   return (

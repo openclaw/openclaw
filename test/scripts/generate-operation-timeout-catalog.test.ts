@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
 
 describe("operation timeout catalog", () => {
+  it("does not promote a nested runtime config to a top-level setting", () => {
+    const rows = buildTimeoutCatalog(
+      [
+        {
+          file: "src/sandbox.ts",
+          text: "use(options.cfg.browser.autoStartTimeoutMs, cfg.gateway.callTimeoutMs ?? 3000);",
+        },
+      ],
+      { properties: { gateway: { properties: { callTimeoutMs: {} } } } },
+    );
+    expect(rows.map((row) => row.key)).not.toContain("browser.autoStartTimeoutMs");
+    expect(rows).toContainEqual(
+      expect.objectContaining({ key: "gateway.callTimeoutMs", fallback: 3000 }),
+    );
+  });
+
   it("follows resolver bindings, local key maps and forwarding helpers without conflating equal durations", () => {
     const text = [
       'import {resolveTimeoutMs as budget, resolveTimeoutSeconds} from "../config/timeout-defaults.js";',

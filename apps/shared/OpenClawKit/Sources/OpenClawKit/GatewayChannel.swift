@@ -1350,8 +1350,9 @@ extension GatewayChannelActor {
     }
 
     private func watchTicks(connectionGeneration: UInt64) async {
-        let tolerance = NativeTimeouts.overrideMilliseconds("gateway.tickWatchdog").map(Double.init)
-            ?? self.tickIntervalMs * 2
+        let tolerance = max(
+            self.tickIntervalMs * 2,
+            Double(NativeTimeouts.overrideMilliseconds("gateway.tickWatchdog") ?? 0))
         while self.isConnected(connectionGeneration: connectionGeneration) {
             guard await self.sleepUnlessCancelled(nanoseconds: UInt64(tolerance * 1_000_000)) else { return }
             guard self.isConnected(connectionGeneration: connectionGeneration) else { return }

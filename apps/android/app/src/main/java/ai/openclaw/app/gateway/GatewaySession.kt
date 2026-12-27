@@ -985,12 +985,14 @@ class GatewaySession(
         } == true
     // Audio transcription precedes durable admission. Disconnect and caller
     // cancellation still settle the request while it waits for that ACK.
-    val requestTimeoutMs = timeoutMs ?: if (hasAudio) 0L else OperationTimeout.GatewayRequest.millis
     val enqueue = guardRequestEnqueue(conn, withEnqueue)
-    if (method != "talk.catalog") return conn.request(method, params, requestTimeoutMs, enqueue)
+    if (method != "talk.catalog") {
+      val requestTimeoutMs = timeoutMs ?: if (hasAudio) 0L else OperationTimeout.GatewayRequest.millis
+      return conn.request(method, params, requestTimeoutMs, enqueue)
+    }
     // A disabled RPC deadline must not disable the catalog's bounded warm-up budget.
     val warmupMs = OperationTimeout.TalkCatalogWarmup.millis
-    var remainingMs = if (requestTimeoutMs == 0L) warmupMs else minOf(requestTimeoutMs, warmupMs)
+    var remainingMs = if (timeoutMs == null || timeoutMs == 0L) warmupMs else minOf(timeoutMs, warmupMs)
     val deadline = SystemClock.elapsedRealtime() + remainingMs
     while (true) {
       val result = conn.request(method, params, remainingMs, enqueue)

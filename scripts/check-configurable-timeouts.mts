@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript/ast";
-import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
+import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
@@ -25,25 +25,6 @@ function nativeTimeouts(text: string) {
     }
   }
   return hits;
-}
-
-function isRuntimeSource(file: string) {
-  return (
-    (/^(?:src|packages|extensions|ui\/src|scripts|skills|apps|crates)\/.+\.(?:[cm]?[jt]s|[jt]sx|swift|kt|rs|py|sh|ps1)$/u.test(
-      file,
-    ) ||
-      /^(?:openclaw|node-host-launcher|node-runtime-[a-z-]+|gateway-shutdown-budget|cli-parent-lifetime)\.mjs$/u.test(
-        file,
-      ) ||
-      file === "Dockerfile") &&
-    !/(?:Tests?\/|(?:Test|Tests)\.(?:swift|kt)$|\/test_[^/]+\.py$|\/(?:androidTest|testFixtures)\/)/u.test(
-      file,
-    ) &&
-    !isTestOnlyPath(file) &&
-    !/(?:^|\/)(?:__tests__|tests?|fixtures|test-utils|e2e)\/|\.(?:generated|fixture|e2e|d)\./u.test(
-      file,
-    )
-  );
 }
 
 function cancelsWork(callback: ts.Expression | undefined): boolean {
@@ -210,12 +191,13 @@ function fixedTimeouts(source: ts.SourceFile) {
       } else if (first && method === (entries ? "entries" : "fromEntries")) {
         collectOptions(first, keys, seen, properties, include, !entries);
       } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
-        const keep = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
+        const filtersEntries = node.expression.name.text === "filter";
+        const keep = filtersEntries ? entryFilter(first) : undefined;
         collectOptions(
           node.expression.expression,
           keep ? keys : new Set(keys),
           new Set(seen),
-          properties,
+          filtersEntries ? properties : otherProperties,
           keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
           true,
         );
@@ -397,13 +379,16 @@ export function findNewFixedTimeouts(
     const status = diff[i++]!;
     const previous = diff[i++]!;
     const file = status.startsWith("R") ? diff[i++]! : previous;
-    if (isRuntimeSource(file)) {
-      files.set(file, status === "A" || !isRuntimeSource(previous) ? undefined : previous);
+    if (isConfigurableTimeoutSource(file)) {
+      files.set(
+        file,
+        status === "A" || !isConfigurableTimeoutSource(previous) ? undefined : previous,
+      );
     }
   }
   if (!options.staged) {
     for (const file of git("ls-files", "-z", "--others", "--exclude-standard").filter(
-      isRuntimeSource,
+      isConfigurableTimeoutSource,
     )) {
       files.set(file, undefined);
     }

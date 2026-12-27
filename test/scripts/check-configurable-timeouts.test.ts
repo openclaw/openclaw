@@ -91,6 +91,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write("src/entries.ts", "request(Object.fromEntries(Object.entries({ timeoutMs: 2400 })));");
   write(
+    "src/remapped.ts",
+    "request(Object.fromEntries(Object.entries({ timeoutMs: 2450 }).map(([key]) => [key, configured])));",
+  );
+  write(
     "src/filtered.ts",
     "const entries = Object.entries({ timeoutMs: 2600, headers }).filter(([, value]) => value !== undefined); request(Object.fromEntries(entries));",
   );
@@ -170,7 +174,12 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts",
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+  const warnings: string[] = [];
+  const findings = findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
+    warnings.push(warning),
+  );
+  expect(warnings).toContain("src/remapped.ts:1 fixed timeoutMs: 2450");
+  expect(findings).toEqual([
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",

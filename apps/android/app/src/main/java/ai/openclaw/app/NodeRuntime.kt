@@ -6486,7 +6486,7 @@ class NodeRuntime internal constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
+    timeoutMs: Long? = null,
   ): String {
     val response =
       (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
@@ -6499,7 +6499,7 @@ class NodeRuntime internal constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
+    timeoutMs: Long? = null,
   ): JsonObject? = json.parseToJsonElement(requestGatewayData(gatewayScope, method, paramsJson, timeoutMs)).asObjectOrNull()
 
   private suspend fun requestGatewayApprovalData(
