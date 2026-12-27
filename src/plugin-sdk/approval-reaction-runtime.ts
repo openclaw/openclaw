@@ -50,7 +50,7 @@ type PersistedApprovalReactionTarget<TTarget> = {
 };
 
 type InMemoryApprovalReactionTarget<TTarget> = {
-  target: TTarget | null;
+  target: TTarget;
   expiresAtMs: number;
 };
 
@@ -582,6 +582,7 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
 }): ApprovalReactionTargetStore<TTarget> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const memory = new Map<string, InMemoryApprovalReactionTarget<TTarget>>();
+  const failedDeletes = new Map<string, number>();
   let failureReported = false;
 
   const withPersistentStore = async <T>(
@@ -625,6 +626,7 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
         return;
       }
       const ttlMs = Math.max(1, opts?.ttlMs ?? params.defaultTtlMs);
+      failedDeletes.delete(normalizedKey);
       memory.set(normalizedKey, {
         target,
         expiresAtMs: nowMs() + ttlMs,
@@ -644,6 +646,10 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
       if (entry) {
         return entry.target;
       }
+      const deletedUntil = failedDeletes.get(normalizedKey);
+      if (deletedUntil !== undefined && deletedUntil > nowMs()) {
+        return null;
+      }
       return withPersistentStore(async (store) => {
         const persisted = await store.lookup(normalizedKey);
         if (persisted?.version !== 1) {
@@ -659,19 +665,20 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
       if (!normalizedKey) {
         return;
       }
-      const expiresAtMs = memory.get(normalizedKey)?.expiresAtMs;
+      const expiresAtMs =
+        memory.get(normalizedKey)?.expiresAtMs ?? failedDeletes.get(normalizedKey);
       memory.delete(normalizedKey);
       const deleted = await withPersistentStore((store) => store.delete(normalizedKey));
-      if (deleted === null && params.openStore && !memory.has(normalizedKey)) {
-        memory.set(normalizedKey, {
-          target: null,
-          expiresAtMs: expiresAtMs ?? nowMs() + params.defaultTtlMs,
-        });
-        pruneMemory();
+      if (deleted !== null) {
+        failedDeletes.delete(normalizedKey);
+      } else if (params.openStore && !memory.has(normalizedKey)) {
+        failedDeletes.set(normalizedKey, expiresAtMs ?? nowMs() + params.defaultTtlMs);
+        pruneMapToMaxSize(failedDeletes, params.maxEntries);
       }
     },
     clearForTest(): void {
       memory.clear();
+      failedDeletes.clear();
       failureReported = false;
     },
   };

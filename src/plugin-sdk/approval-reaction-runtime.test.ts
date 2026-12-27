@@ -429,38 +429,33 @@ function createPersistence() {
   };
 }
 
-it.each(["register", "delete"] as const)(
-  "keeps memory usable and warns once per outage after %s fails",
-  async (operation) => {
-    const failure = new Error("storage unavailable");
-    const persistence = createPersistence();
-    const report = vi.fn();
-    const store = reaction.createApprovalReactionTargetStore<{ approvalId: string }>({
-      ...storeOptions,
-      namespace: "test.failure",
-      openStore: () => persistence,
-      logPersistentError: report,
-    });
-    const target = { approvalId: "approval-1" };
-    if (operation === "delete") {
-      await store.register("message-1", target);
-    }
-    persistence[operation].mockRejectedValue(failure);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (operation === "register") {
-        await store.register("message-1", target);
-      } else {
-        await store.delete("message-1");
-      }
-    }
-    expect(report).toHaveBeenCalledExactlyOnceWith(failure);
-    expect(await store.lookup("message-1")).toEqual(operation === "register" ? target : null);
-    expect(await store.lookup("missing")).toBeNull();
-    persistence.lookup.mockRejectedValueOnce(failure);
-    expect(await store.lookup("later")).toBeNull();
-    expect(report).toHaveBeenCalledTimes(2);
-  },
-);
+it("keeps a pending approval when cleanup fails during the same outage", async () => {
+  const persistence = createPersistence();
+  const report = vi.fn();
+  const store = reaction.createApprovalReactionTargetStore<{ approvalId: string }>({
+    ...storeOptions,
+    maxEntries: 1,
+    namespace: "test.failure",
+    openStore: () => persistence,
+    logPersistentError: report,
+  });
+  await store.register("old", { approvalId: "approval-1" });
+  const failure = new Error("storage unavailable");
+  persistence.register.mockRejectedValueOnce(failure);
+  persistence.delete.mockRejectedValueOnce(failure);
+  await store.register("pending", { approvalId: "approval-2" });
+  await store.delete("old");
+  expect(report).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(await store.lookup("pending")).toEqual({ approvalId: "approval-2" });
+  expect(await store.lookup("old")).toBeNull();
+
+  expect(await store.lookup("missing")).toBeNull();
+  persistence.lookup.mockRejectedValueOnce(failure);
+  expect(await store.lookup("later")).toBeNull();
+  expect(report).toHaveBeenCalledTimes(2);
+  await store.delete("old");
+  expect(await persistence.lookup("old")).toBeUndefined();
+});
 
 it("persists the first approval after a plugin reload through the replacement store", async () => {
   let current = createPersistence();
