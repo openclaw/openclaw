@@ -103,7 +103,7 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
 }
 
 export function normalizeWikiAlias(value: string): string {
-  return normalizeWikiFilename(value.split("#")[0] ?? "").replace(/\.md$/i, "");
+  return normalizeWikiFilename(value).replace(/\.md$/i, "");
 }
 
 export function wikiLiteralAliases(page: WikiPageSummary) {
@@ -146,14 +146,11 @@ export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
   const hasQuery = target.includes("?");
   const qualified = (hasQuery ? pathPart : filename).includes("/");
   const extension = /\.md$/i.test(filename);
-  const alias =
-    qualified || (extension && (hasQuery || pathPart.includes("/")))
-      ? ""
-      : normalizeWikiFilename(target);
+  const alias = filename.includes("/") ? "" : normalizeWikiFilename(target);
   return {
     path: qualified || extension || !hasQuery ? filename : "",
     alias,
-    slug: alias && !extension ? slugifyWikiSegment(alias) : "",
+    slug: alias && !extension && !qualified ? slugifyWikiSegment(alias) : "",
   };
 }
 

@@ -164,6 +164,7 @@ describe("lintMemoryWikiVault", () => {
   it.each([
     ["[[Plan]]", "Plan!"],
     ["[[./Plan?rev=1]]", "Plan!"],
+    ["[[./Plan?rev=1]]", "Plan?rev=1"],
     ["[[/Plan?rev=1]]", "Plan!"],
     ["[[Plan.md #Intro]]", "Plan MD"],
   ])("prefers the exact file over a title alias for %s", async (link, title) => {
@@ -303,7 +304,10 @@ describe("lintMemoryWikiVault", () => {
     ["/alpha", "alpha/", true],
     ["Quarterly Plan", "./Quarterly Plan", true],
     ["Unsafe Local Import: alpha.md", "Unsafe Local Import: alpha.md", true],
-    ["Release #1", "release-1", false],
+    ["Unsafe Local Import: alpha.md", "./Unsafe Local Import: alpha.md", true],
+    ["Roadmap? v2", "./Roadmap? v2", true],
+    ["Release #1", "release-1", true],
+    ["Planning Notes#Archive", "planning-notes#Review", false],
     ["Alpha Database", "Alpha-Database.md", false],
   ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {
     const { config, page, read } = await createLintVault();
