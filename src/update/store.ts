@@ -16,6 +16,7 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { renameStagedNpmPackageRoot, type RenameWait } from "../infra/package-update-filesystem.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
@@ -70,7 +71,7 @@ export async function allocateStaging(
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
 }
 
-export async function publishStaging(staging: Staging): Promise<string> {
+export async function publishStaging(staging: Staging, wait?: RenameWait): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
   const found: string[] = [];
   await visitDirectoryTreeStrict(
@@ -93,7 +94,7 @@ export async function publishStaging(staging: Staging): Promise<string> {
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
-  await fs.rename(staging.path, destination);
+  await renameStagedNpmPackageRoot(staging.path, destination, process.platform, wait);
   const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
   for (const link of links) {
     await fs.unlink(moved(link.path));
