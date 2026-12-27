@@ -458,6 +458,42 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it("rejects invalid admitted child names before creating the destination", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const mkdirp = vi.fn(async () => undefined);
+    const readAdmittedDirectory = vi.fn(async () => [
+      { name: "reports/note.txt", isDirectory: false, isFile: true },
+    ]);
+    const socket = await connect({
+      copyFile,
+      mkdirp,
+      copySourceAdmission: {
+        resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+          [filePath] as [string, ...string[]],
+        readDirectory: readAdmittedDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      rpc(socket, "fs/copy", {
+        sourcePath: uri("public/dir"),
+        destinationPath: uri("public/backup"),
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Invalid sandbox directory entry name");
+    expect(mkdirp).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
   it("refuses recursive copy before creating the destination if the admitted directory changed", async () => {
     const mkdirp = vi.fn(async () => undefined);
     const readAdmittedDirectory = vi.fn(async () => {

@@ -693,14 +693,18 @@ export class CodexSandboxExecSession {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
         }
       }
+      const childPaths = entries.map((entry) => ({
+        sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
+        destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+      }));
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
         pinnedPath: canonicalDestination?.pinnedPath,
       });
-      for (const entry of entries) {
+      for (const child of childPaths) {
         await this.copySandboxPath({
-          sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
-          destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+          sourcePath: child.sourcePath,
+          destinationPath: child.destinationPath,
           recursive: true,
           fsSandboxPolicy: params.fsSandboxPolicy,
         });

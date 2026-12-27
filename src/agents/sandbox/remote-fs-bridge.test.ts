@@ -530,6 +530,81 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "skips confirmed-absent alternate remote mount roots",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(path.join(agentHost, ".agents", "skills", "demo"), { recursive: true });
+      await fs.writeFile(path.join(agentHost, ".agents", "skills", "demo", "SKILL.md"), "skill");
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "applies effective mount precedence to the complete remote copy path",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const unrelated = path.join(fixture.root, "unrelated");
+      await fs.mkdir(unrelated);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const shadowContainerPath = path.join(agentRoot, "reports", "note.txt");
+      const originalRuntime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
+      const unrelatedStat = await fs.stat(unrelated, { bigint: true });
+      const unrelatedIdentity = `${unrelatedStat.dev}:${unrelatedStat.ino}`;
+      const runtime = {
+        ...originalRuntime,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const result = await originalRun(command);
+          if (command.script.includes('for path in "$@"; do')) {
+            const shadowIndex = (command.args ?? []).indexOf(shadowContainerPath);
+            if (shadowIndex >= 0) {
+              const lines = result.stdout.toString("utf8").split("\n");
+              lines[shadowIndex] = `ok ${unrelatedIdentity}`;
+              return { ...result, stdout: Buffer.from(lines.join("\n")) };
+            }
+          }
+          return result;
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+          readOnlyResourceMounts: [{ hostPath: unrelated, containerPath: shadowContainerPath }],
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "fails closed when a remote mount identity probe fails",
     async () => {
       const fixture = await createFixture();

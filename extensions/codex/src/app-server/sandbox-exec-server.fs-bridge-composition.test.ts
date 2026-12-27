@@ -38,6 +38,10 @@ printf "%s|%s|%s\n" "$kind" "$size" "$mtime"`,
       String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
 links=$(LC_ALL=C stat -f "%l" -- "$1")
 stats="$kind|$links"`,
+    )
+    .replace(
+      'LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1',
+      'LC_ALL=C stat -Lf "%d:%i" -- "$path" 2>&1',
     );
 }
 

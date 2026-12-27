@@ -246,6 +246,13 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       candidateCanonicalPath: string;
     }> = [];
     for (const mount of mounts) {
+      const mountIdentity = mountIdentities.get(mount.containerRoot);
+      if (mountIdentity?.kind === "error") {
+        throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+      }
+      if (mountIdentity?.kind === "missing") {
+        continue;
+      }
       const canonicalRoot = await this.resolveCanonicalPath({
         containerPath: mount.containerRoot,
         mountRootPath: mount.containerRoot,
@@ -262,10 +269,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           ? mount.containerRoot
           : path.posix.join(mount.containerRoot, relative);
       if (!basePolicyPath) {
-        const mountIdentity = mountIdentities.get(mount.containerRoot);
-        if (mountIdentity?.kind === "error") {
-          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
-        }
         const matchedPrefix =
           mountIdentity?.kind === "identity"
             ? prefixIdentities.get(mountIdentity.value)
@@ -314,6 +317,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         candidateIdentityByPath.set(candidatePath, identityResults[index + 1]!);
       }
     }
+    const policyCandidates: Array<{
+      policyPath: string;
+      accepted: boolean;
+      shadowCheck?: { sourcePrefixPath: string; effectiveMountRootPath: string };
+    }> = [];
     for (const candidate of candidates) {
       if (candidate.candidateCanonicalPath !== anchorCanonicalDirectoryPath) {
         const candidateIdentity = candidateIdentityByPath.get(candidate.basePolicyPath)!;
@@ -330,8 +338,78 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         policySegments.length > 0
           ? path.posix.join(basePolicyPath, ...policySegments)
           : basePolicyPath;
-      if (!paths.includes(policyPath)) {
-        paths.push(policyPath);
+      const effectiveMount = resolveRemoteMountByContainerPath(mounts, policyPath);
+      if (!effectiveMount) {
+        continue;
+      }
+      if (isPathInsideContainerRoot(effectiveMount.containerRoot, basePolicyPath)) {
+        policyCandidates.push({ policyPath, accepted: true });
+        continue;
+      }
+      if (!isPathInsideContainerRoot(basePolicyPath, effectiveMount.containerRoot)) {
+        continue;
+      }
+      const consumedRelative = path.posix.relative(basePolicyPath, effectiveMount.containerRoot);
+      if (relativePathEscapesContainerRoot(consumedRelative)) {
+        continue;
+      }
+      const consumedSegments = consumedRelative.split("/").filter(Boolean);
+      if (consumedSegments.length > policySegments.length) {
+        continue;
+      }
+      if (consumedSegments.some((segment, index) => segment !== policySegments[index])) {
+        continue;
+      }
+      const remainingSegments = policySegments.slice(consumedSegments.length);
+      const effectiveRelative = path.posix.relative(effectiveMount.containerRoot, policyPath);
+      const normalizedEffectiveRelative = effectiveRelative === "." ? "" : effectiveRelative;
+      if (normalizedEffectiveRelative !== remainingSegments.join("/")) {
+        continue;
+      }
+      const sourcePrefixPath =
+        consumedSegments.length > 0
+          ? path.posix.join(anchorPolicyDirectory, ...consumedSegments)
+          : anchorPolicyDirectory;
+      policyCandidates.push({
+        policyPath,
+        accepted: false,
+        shadowCheck: {
+          sourcePrefixPath,
+          effectiveMountRootPath: effectiveMount.containerRoot,
+        },
+      });
+    }
+    const shadowIndices = policyCandidates.flatMap((candidate, index) =>
+      candidate.shadowCheck ? [index] : [],
+    );
+    if (shadowIndices.length > 0) {
+      const shadowCheckPaths = shadowIndices.flatMap((index) => {
+        const check = policyCandidates[index]!.shadowCheck!;
+        return [check.sourcePrefixPath, check.effectiveMountRootPath];
+      });
+      const shadowResults = await this.resolveRemotePathIdentities(
+        shadowCheckPaths,
+        copySourcePath,
+        signal,
+      );
+      for (const [pairIndex, candidateIndex] of shadowIndices.entries()) {
+        const sourceResult = shadowResults[pairIndex * 2]!;
+        const mountResult = shadowResults[pairIndex * 2 + 1]!;
+        if (sourceResult.kind === "error" || mountResult.kind === "error") {
+          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+        }
+        if (
+          sourceResult.kind === "identity" &&
+          mountResult.kind === "identity" &&
+          sourceResult.value === mountResult.value
+        ) {
+          policyCandidates[candidateIndex]!.accepted = true;
+        }
+      }
+    }
+    for (const candidate of policyCandidates) {
+      if (candidate.accepted && !paths.includes(candidate.policyPath)) {
+        paths.push(candidate.policyPath);
       }
     }
     return paths;
