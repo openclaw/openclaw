@@ -1,5 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -289,8 +289,12 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           const provider = normalizeProviderId(providerId);
           const match = connected().get(provider);
           if (match) {
-            setManageRequest({ id: match, provider });
+            const request = { id: match, provider };
+            setManageRequest(request);
             props.onManageProvider(provider);
+            onSettled(() => {
+              setManageRequest((current) => (current === request ? undefined : current));
+            });
           }
         }}
         onConnect={props.onCatalogConnect}

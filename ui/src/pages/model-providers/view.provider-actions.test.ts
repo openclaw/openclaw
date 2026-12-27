@@ -342,6 +342,20 @@ it.each(["ok", "expired"] as const)(
     );
     expect(regional).not.toBeNull();
     expect(document.activeElement).toBe(regional);
+    const summary = container.querySelector<HTMLButtonElement>(
+      '[data-provider-id="minimax"] .provider-row__summary',
+    )!;
+    summary.focus();
+    summary.click();
+    flush();
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    summary.click();
+    flush();
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(summary);
+    action("minimax-cn").click();
+    flush();
+    expect(document.activeElement?.getAttribute("data-profile-id")).toBe("minimax-cn:regional");
   },
 );
 
