@@ -67,9 +67,9 @@ extension OpenClawChatViewModel {
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
-    /// Runs Stop can cancel by ID: this client's own sends, plus runs the Gateway advertises for
-    /// this chat (a Talk consult starts its run outside the composer, so only the advertisement
-    /// names it). Own runs come first; order is stable within each group.
+    /// Runs Stop can reach: this client's own sends, plus runs the Gateway advertises for this chat
+    /// (a Talk consult starts its run outside the composer, so only the advertisement names it).
+    /// Both include messages still waiting for their turn.
     var abortableRunIDs: [String] {
         var seen = Set<String>()
         return (pendingRuns.sorted() + self.liveAdvertisedRunIDs).filter { seen.insert($0).inserted }

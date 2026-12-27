@@ -387,6 +387,10 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         await self.store.abortRun(sessionKey: sessionKey, runId: runId)
     }
 
+    func stopReply(sessionKey: String) async throws {
+        await self.store.stopReply(sessionKey: sessionKey)
+    }
+
     func listSessions(
         limit _: Int?,
         search: String?,
@@ -977,6 +981,11 @@ actor LocalFixtureChatStore {
             state: "aborted",
             message: nil,
             errorMessage: nil)))
+    }
+
+    func stopReply(sessionKey: String) {
+        guard let runID = self.activeRunID else { return }
+        self.abortRun(sessionKey: sessionKey, runId: runID)
     }
 
     private var selectedModelProvider: String {

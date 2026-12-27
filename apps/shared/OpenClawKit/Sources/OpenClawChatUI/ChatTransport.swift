@@ -982,6 +982,7 @@ public protocol OpenClawChatTransport: Sendable {
     var outboxRequiresSessionRoutingContract: Bool { get }
 
     func abortRun(sessionKey: String, runId: String) async throws
+    func stopReply(sessionKey: String) async throws
     func listSessions(
         limit: Int?,
         search: String?,
@@ -1375,6 +1376,10 @@ extension OpenClawChatTransport {
 
     public func abortRun(sessionKey _: String, runId _: String) async throws {
         throw Self.unsupportedOperation("chat.abort not supported by this transport")
+    }
+
+    public func stopReply(sessionKey _: String) async throws {
+        throw Self.unsupportedOperation("sessions.abort not supported by this transport")
     }
 
     public func listSessions(

@@ -59,6 +59,14 @@ extension OpenClawChatGatewayTransport {
         _ = try await self.requestChatGateway(request)
     }
 
+    public func stopReply(sessionKey: String) async throws {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
+        let request = OpenClawChatGatewayRequests.stopReply(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID)
+        _ = try await self.requestChatGateway(request)
+    }
+
     public func deleteSession(key: String) async throws {
         let target = self.sessionTarget(for: key, overrideAgentID: nil)
         let request = OpenClawChatGatewayRequests.deleteSession(

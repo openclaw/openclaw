@@ -906,8 +906,10 @@ public final class OpenClawChatViewModel {
         let transport = self.transport
         Task {
             defer { self.abortingSessions.remove(abortKey) }
-            for runID in runIDs {
-                try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
+            if runIDs.count == 1 {
+                try? await transport.abortRun(sessionKey: sessionKey, runId: runIDs[0])
+            } else {
+                try? await transport.stopReply(sessionKey: sessionKey)
             }
         }
     }
