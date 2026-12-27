@@ -34,8 +34,15 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
             self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requests.withLock { $0.append(url) }
-        print("TALK_ENDPOINT_REQUEST \(url.absoluteString)")
+        let body = Self.body(of: self.request)
+        if let body, let payload = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let model = payload["model_id"] as? String
+        {
+            local.queryItems = (local.queryItems ?? []) + [URLQueryItem(name: "model_id", value: model)]
+        }
+        let recorded = local.url ?? url
+        Self.requests.withLock { $0.append(recorded) }
+        print("TALK_ENDPOINT_REQUEST \(recorded.absoluteString)")
         local.scheme = endpoint.scheme
         local.host = endpoint.host
         local.port = endpoint.port
@@ -45,6 +52,7 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
         }
         var request = self.request
         request.url = localURL
+        request.httpBody = body
         let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             if let error {
@@ -61,6 +69,21 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
         }
         self.loadTask.withLock { $0 = task }
         task.resume()
+    }
+
+    private static func body(of request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            body.append(buffer, count: count)
+        }
+        return body
     }
 
     override func stopLoading() {
@@ -575,7 +598,7 @@ struct TalkModeRuntimeReplyTests {
             let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
                 let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
                 received.withLock { $0.append(target) }
-                if target.contains("/deletedVoice/") {
+                if target.contains("/deletedVoice/") || target.contains("model_id=rejectedModel") {
                     let rejection = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     return .init(data: Data(rejection.utf8))
                 }
@@ -603,6 +626,9 @@ struct TalkModeRuntimeReplyTests {
                             "Continue.",
                             #"{"voice":"emptyVoice"}"# + "\nTry again.",
                             "Continue.",
+                            #"{"model":"acceptedModel"}"# + "\nModel.",
+                            #"{"model":"rejectedModel"}"# + "\nTry model.",
+                            "Continue.",
                         ] {
                             try await wire.setReplyText(reply)
                             await runtime._test_enableForReply()
@@ -627,13 +653,19 @@ struct TalkModeRuntimeReplyTests {
             #expect(targets.contains("/proxy/v1/voices") == !configuredVoice)
             #expect(targets.contains { $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
             if configuredVoice {
-                let voices = requests.filter { $0.query?.contains("output_format=pcm_") == true }
-                    .map { $0.deletingLastPathComponent().lastPathComponent }
+                let speech = requests.filter { $0.query?.contains("output_format=pcm_") == true }
+                let voices = speech.map { $0.deletingLastPathComponent().lastPathComponent }
                 #expect(voices == [
                     "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
                     "acceptedVoice", "deletedVoice", "acceptedVoice",
                     "emptyVoice", "acceptedVoice",
+                    "acceptedVoice", "acceptedVoice", "acceptedVoice",
                 ])
+                let models = speech.suffix(3).map {
+                    URLComponents(url: $0, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first { $0.name == "model_id" }?.value
+                }
+                #expect(models == ["acceptedModel", "rejectedModel", "acceptedModel"])
             } else {
                 #expect(targets.contains("/changed/v1/voices"))
                 #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
