@@ -352,8 +352,17 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
-        let source_reply_with_error = |mut recovered: Vec<Value>, receipt: Option<&Value>| {
+        let source_reply_with_outcome = |mut recovered: Vec<Value>, receipt: Option<&Value>| {
             if let Some(receipt) = receipt.filter(|receipt| receipt["status"] == "error") {
+                if ConfirmedTerminalReply::from_receipt(receipt)
+                    == Some(ConfirmedTerminalReply::Stopped)
+                {
+                    if let Some(last) = recovered.last_mut() {
+                        last["openclawAbort"] =
+                            serde_json::json!({"aborted": true, "runId": run_id});
+                    }
+                    return recovered;
+                }
                 recovered.push(serde_json::json!({
                     "role": "assistant",
                     "content": [],
@@ -444,7 +453,7 @@ impl QuickChatState {
                             .last()
                             .is_some_and(|message| is_source_reply_history_message(message, run_id))
                         {
-                            source_reply_with_error(recovered, run_receipt.as_ref())
+                            source_reply_with_outcome(recovered, run_receipt.as_ref())
                         } else {
                             recovered
                         },
@@ -476,7 +485,7 @@ impl QuickChatState {
                     {
                         break;
                     }
-                    return Ok(source_reply_with_error(recovered, Some(&receipt)));
+                    return Ok(source_reply_with_outcome(recovered, Some(&receipt)));
                 }
                 Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
@@ -2288,6 +2297,10 @@ mod tests {
                 "source-error",
                 json!({"status":"error","error":"The task failed."}),
             ),
+            (
+                "source-stopped",
+                json!({"status":"error","stopReason":"rpc"}),
+            ),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
             ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
@@ -2338,7 +2351,7 @@ mod tests {
                 receipt["runId"] = json!(run);
             }
             let serve = async {
-                let delivered = expected == "source-error";
+                let delivered = matches!(expected, "source-error" | "source-stopped");
                 fixture
                     .request("agent.wait")
                     .await
@@ -2377,6 +2390,16 @@ mod tests {
             let (messages, ()) = tokio::join!(recover, serve);
             match expected {
                 "silent" => assert!(messages.unwrap().is_empty()),
+                "source-stopped" => {
+                    let messages = messages.unwrap();
+                    assert_eq!(messages.len(), 1);
+                    assert_eq!(messages[0]["content"], "Saved source answer");
+                    assert_eq!(
+                        messages[0]["openclawAbort"],
+                        json!({"aborted": true, "runId": run})
+                    );
+                    assert!(messages[0].get("openclawRunError").is_none());
+                }
                 "source-error" => {
                     let messages = messages.unwrap();
                     assert_eq!(messages.len(), 2);

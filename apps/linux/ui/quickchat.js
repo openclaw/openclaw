@@ -904,6 +904,8 @@ function applyRecoveredReply(result, messages) {
   const last = messages[messages.length - 1];
   const failure = last.openclawRunError;
   const stopped = last.openclawAbort?.aborted === true;
+  const stoppedSnapshot =
+    stopped && !(last.provider === "openclaw" && last.model === "delivery-mirror");
   const content = [];
   for (const message of messages) {
     if (failure && message === last) {
@@ -911,7 +913,7 @@ function applyRecoveredReply(result, messages) {
     }
     const text = chatMessageText(message);
     // The saved stop is a snapshot of the stream, including its earlier commentary.
-    if (text && (!stopped || message === last)) content.push({ type: "text", text });
+    if (text && (!stoppedSnapshot || message === last)) content.push({ type: "text", text });
     if (Array.isArray(message.content)) {
       content.push(...message.content.filter((block) => block?.type === "canvas"));
     }
