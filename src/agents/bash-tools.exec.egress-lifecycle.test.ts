@@ -42,6 +42,7 @@ import {
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createExecSchema } from "./bash-tools.schemas.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import * as sessionSlug from "./session-slug.js";
 import {
@@ -282,6 +283,7 @@ afterEach(async () => {
   drainSystemEvents(sessionKey);
   await Promise.all(completions.splice(0).map((receipt) => receipt.settled));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
   if (proxy) {
     clearSecretEgressProxy(proxy);
@@ -401,6 +403,33 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
       body: "Secret egress proxy refused the request.\n",
     });
   }, 60_000);
+
+  it("runs without the proxy only when it does not limit traffic", async () => {
+    const owner = await createInvocation("egress-opt-out");
+    const args = {
+      command: 'printf "proxy=%s ca=%s" "${HTTPS_PROXY:-none}" "${NODE_EXTRA_CA_CERTS:-none}"',
+      secretProxy: false,
+      yieldMs: 30_000,
+    };
+    await expect(owner.exec(args)).rejects.toThrow("secrets.egressProxy.allowedHosts");
+    expect(createExecSchema({ host: "gateway" }).properties).not.toHaveProperty("secretProxy");
+
+    clearSecretEgressProxy(proxy);
+    await proxy.stop();
+    proxy = await startSecretEgressProxyServer({
+      caDir: state.path("open-proxy-ca"),
+      onAudit: () => {},
+    });
+    publishSecretEgressProxy(proxy);
+    expect(createExecSchema({ host: "gateway" }).properties).toHaveProperty("secretProxy");
+    vi.stubEnv("HTTPS_PROXY", undefined);
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
+    const text = collectTextContentBlocks((await owner.exec(args)).content).join("\n");
+    expect(text).toContain("proxy=none ca=none");
+    expect(text).toContain("Secret proxy off for this command");
+    const proxied = await owner.exec({ ...args, secretProxy: undefined });
+    expect(collectTextContentBlocks(proxied.content).join("\n")).toContain("@127.0.0.1:");
+  });
 
   it("revokes a timed-out command before publishing its terminal result", async () => {
     const owner = await createInvocation("egress-timeout");

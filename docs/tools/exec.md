@@ -113,6 +113,11 @@ Device name or ID. For a [saved SSH machine](/nodes/node-exec#ssh-machines), use
 Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the session.
 </ParamField>
 
+<ParamField path="secretProxy" type="boolean" default="true">
+Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy). Offered only
+on the Gateway host while the proxy is on and `secrets.egressProxy.allowedHosts` is not set.
+</ParamField>
+
 ## Behavior
 
 ### Host selection

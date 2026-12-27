@@ -1,5 +1,9 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
+import {
+  isSecretEgressProxyActive,
+  secretEgressProxyRestrictsTraffic,
+} from "../secrets/egress-proxy/registry.js";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
@@ -84,9 +88,20 @@ export function createExecCompletionSchema(
   return execSchemas(defaults).completion;
 }
 
+const secretProxySchema = Type.Optional(
+  Type.Boolean({
+    description:
+      "Gateway host only. false: connect directly, without the secret proxy or protected stored secrets. Use for a daemon that detaches itself, or a background service that must survive a Gateway restart, when it needs no stored secret.",
+  }),
+);
+
+function offersSecretProxyOptOut(): boolean {
+  return isSecretEgressProxyActive() && !secretEgressProxyRestrictsTraffic();
+}
+
 const execSchemas = createCachedToolSchema({
   key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}:${offersSecretProxyOptOut()}`,
   build: buildExecSchemas,
 });
 
@@ -109,6 +124,9 @@ function buildExecSchemas(
   );
   const standard = Type.Object({
     ...execSchema.properties,
+    ...(offersSecretProxyOptOut() && hosts.includes("gateway")
+      ? { secretProxy: secretProxySchema }
+      : {}),
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
