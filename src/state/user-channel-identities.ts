@@ -16,6 +16,7 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import { chunkItems } from "../utils/chunk-items.js";
 import { updateConfigMachineStateInDatabase } from "./config-machine-state-write.js";
 import { readConfigMachineStateRowInDatabase } from "./config-machine-state.js";
 import { isStateSchemaVersionAtLeast } from "./openclaw-state-db-admission.js";
@@ -32,8 +33,10 @@ import {
   publishUserProfileAuthorityChange,
 } from "./user-profile-events.js";
 import { selectStoredGitHubIdentities } from "./user-profile-github-identity.js";
+import { selectUserProfileDisplaysInDatabase } from "./user-profile-identity.read.js";
 import { publishUserProfilesChange } from "./user-profile-list.js";
 import {
+  projectUserProfileDisplay,
   requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileMetadataById,
   selectUserProfileEmails,
@@ -49,6 +52,7 @@ import type {
   UserChannelIdentityLink,
   UserChannelIdentityAuthorityFacts,
   UserChannelIdentitySelector,
+  UserProfileDisplay,
 } from "./user-profiles.types.js";
 
 // The dot keeps administrator-attested channel links outside Tailscale login namespaces.
@@ -349,6 +353,56 @@ export function listUserChannelIdentitiesInDatabase(
       return identity ? [{ profileId: profile.id, identity }] : [];
     });
   });
+}
+
+/** History workers need exact display associations, never login grants or email bindings. */
+export function readUserChannelDisplayFactsNative(
+  candidates: readonly UserChannelIdentityLink[],
+  options: OpenClawStateDatabaseOptions = {},
+) {
+  const links = new Map<string, string>();
+  const profiles = new Map<string, UserProfileDisplay>();
+  withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
+    if (!hasIdentityTables(db)) {
+      return;
+    }
+    runSqliteReadSnapshotSync(db, () => {
+      const subjects = new Set(
+        candidates.map(({ identity }) => userChannelIdentitySubject(identity)),
+      );
+      const query = userProfilesDb(db)
+        .selectFrom("user_profile_identities")
+        .select(["subject", "profile_id"])
+        .where("provider", "=", CHANNEL_IDENTITY_PROVIDER);
+      for (const batch of chunkItems([...subjects], 400)) {
+        for (const row of executeSqliteQuerySync(db, query.where("subject", "in", batch)).rows) {
+          links.set(row.subject, row.profile_id);
+        }
+      }
+      if (!links.size) {
+        return;
+      }
+      // Resolve both sides through the same merge heads. The display selector binds each ID twice.
+      const ids = new Set(links.values());
+      for (const { profileId } of candidates) {
+        ids.add(profileId);
+      }
+      for (const batch of chunkItems([...ids], 400)) {
+        for (const [id, row] of selectUserProfileDisplaysInDatabase(db, batch)) {
+          if (row) {
+            profiles.set(id, projectUserProfileDisplay(row));
+          }
+        }
+      }
+    });
+  }, options);
+  return {
+    profiles,
+    readLink: (identity: UserChannelIdentity) => {
+      const id = links.get(userChannelIdentitySubject(identity));
+      return id ? profiles.get(id)?.id : undefined;
+    },
+  };
 }
 
 /** Reads the current person and login grant subjects; channel links never become login aliases. */

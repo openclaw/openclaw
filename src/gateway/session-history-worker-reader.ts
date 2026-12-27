@@ -17,7 +17,11 @@ import {
   projectForwardedMessages,
   readForwardedCronJobIds,
 } from "./chat-display-projection.history.js";
-import { prepareLinkedChannelSenderDisplay } from "./chat-display-projection.linked-sender-preparation.js";
+import { prepareLinkedChannelSenderDisplaySnapshot } from "./chat-display-projection.linked-sender-preparation.js";
+import {
+  createPreparedLinkedChannelSenderDisplayResolver,
+  readLinkedChannelSenderCandidates,
+} from "./chat-display-projection.linked-senders.js";
 import { projectChatHistoryWithReplies } from "./chat-history-reply-messages.js";
 import type { prepareCliSessionHistoryReader } from "./cli-session-history.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
@@ -41,20 +45,22 @@ export async function readSessionHistoryRequest(
     readOnly: true,
     deferProfileDisplay: true,
     resolveCronJobName: () => undefined,
-    prepareLinkedChannelDisplay: (messages: readonly unknown[]) => {
+    prepareLinkedChannelDisplay: async (messages: readonly unknown[]) => {
+      const candidates = readLinkedChannelSenderCandidates(messages);
+      if (!candidates.length) {
+        return () => undefined;
+      }
       const state = readTarget.stateDatabase;
       const source = state ? { path: state.path, env: state.environment } : undefined;
-      return prepareLinkedChannelSenderDisplay(messages, {
-        resolveDisplay: (id) =>
-          resolveCurrentUserProfileDisplay(id, (profileId) =>
-            getUserProfileDisplaysNative([profileId], source).get(profileId),
-          ),
-        readLink: async (identity) =>
-          (await import("../state/user-channel-identities.js")).resolveUserChannelIdentity(
-            identity,
-            source,
-          )?.profileId,
-      });
+      const { readUserChannelDisplayFactsNative } =
+        await import("../state/user-channel-identities.js");
+      const { profiles, readLink } = readUserChannelDisplayFactsNative(candidates, source);
+      return createPreparedLinkedChannelSenderDisplayResolver(
+        await prepareLinkedChannelSenderDisplaySnapshot(candidates, {
+          resolveDisplay: (id) => resolveCurrentUserProfileDisplay(id, (key) => profiles.get(key)),
+          readLink,
+        }),
+      );
     },
   };
   if (request.kind === "recent-usage") {

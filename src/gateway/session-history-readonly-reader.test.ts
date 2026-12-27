@@ -42,9 +42,18 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import { setDisplayName } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
+import {
+  expectMessageIds,
+  historyParams,
+  messageEvent,
+  observeHistorySql,
+} from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import { readChatHistoryAnchorPage } from "./session-history-tail.js";
@@ -102,6 +111,74 @@ async function withHistory(
     });
   });
 }
+
+it("batches exact linked senders on a cold history page without reading login grants", async () => {
+  await withHistory(async ({ target, database }) => {
+    const state = { path: database.path + ".profiles" };
+    const { environment } = captureOpenClawStateReadWorkerContext(state);
+    const person = (name: string) => {
+      const { id } = ensureProfileForEmail(name + "@example.test", state);
+      setDisplayName(id, name, state);
+      linkUserChannelIdentity(
+        id,
+        { channelId: "telegram", accountId: name, senderId: "42" },
+        state,
+      );
+      return id;
+    };
+    const alex = person("alex");
+    const sam = person("sam");
+    const { transcript } = target;
+    const row = (accountId: string, operatorProfileId: string) => ({
+      role: "user",
+      content: accountId,
+      __openclaw: {
+        senderIdentity: {
+          type: "observation",
+          senderKind: "human",
+          pluginId: "telegram",
+          accountId,
+          id: "42",
+        },
+        requesterOrigin: { sessionKey: transcript.sessionKey, operatorProfileId },
+      },
+    });
+    await replaceTranscriptEvents(transcript, [
+      { type: "session", version: 3, id: transcript.sessionId },
+      messageEvent("one", row("alex", alex)),
+      messageEvent("two", row("sam", sam), "one"),
+      messageEvent("reassigned", row("sam", alex), "two"),
+      messageEvent("unlinked", row("other", alex), "reassigned"),
+      messageEvent("again", row("alex", alex), "unlinked"),
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    const reads = observeHistorySql(database.db, (sql) => sql.includes('from "user_profile'));
+    const owner = new OpenClawAgentDatabaseReadOnlyScope();
+    try {
+      const result = await owner.run(target.database, () =>
+        readSessionHistoryRequest(
+          { kind: "rpc", params: historyParams({ ...transcript, storePath: database.path }) },
+          { ...target, stateDatabase: { ...state, environment } },
+        ),
+      );
+      if (result.kind !== "rpc") {
+        throw new Error("Expected RPC page");
+      }
+      const messages = result.page.messages;
+      expect(messages).toHaveLength(5);
+      expect(messages[0]).toHaveProperty("__openclaw.senderDisplayProfileId", alex);
+      expect(messages[1]).toHaveProperty("__openclaw.senderDisplayName", "sam");
+      expect(messages[2]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      expect(messages[3]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      expect(messages[4]).toHaveProperty("__openclaw.senderDisplayProfileId", alex);
+      expect(reads.queries).toHaveLength(2);
+      expect(reads.queries.join(" ")).not.toMatch(/user_profile_emails|canonical_login/);
+    } finally {
+      reads.restore();
+      owner.close();
+    }
+  });
+});
 
 it("pages retained cold branches and resets without changing cursor identity or restoring payloads", async () => {
   await withHistory(async ({ target, database, reader }) => {
