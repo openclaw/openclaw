@@ -19,6 +19,9 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -107,6 +110,34 @@ it.each([false, true])(
         flush.release();
         await waitForSessionMaintenance(scope.sessionKey);
       }
+    }),
+);
+
+it.each(["during its turn", "after maintenance took the session"])(
+  "settles a wait for the finished run while maintenance continues (wait starts %s)",
+  (start) =>
+    withOpenClawTestState({ label: "maintenance-run-wait" }, async ({ env }) => {
+      const { scope, schedule } = await setup(env, "maintenance-run-wait");
+      const runId = "finished-run";
+      const waitForRun = () => waitForSessionRunEnd(scope.sessionId, 1_000, runId);
+      const controllerInput = reserveSessionControllerSource(scope.sessionKey, {
+        protocolRunId: runId,
+        policy: { mode: "followup" },
+      });
+      const flush = blockFlush();
+      try {
+        const early = await withSessionTurn({ ...scope, controllerInput }, async () => {
+          schedule();
+          return { settled: start === "during its turn" ? waitForRun() : undefined };
+        });
+        await flush.started;
+        await expect(early.settled ?? waitForRun()).resolves.toBe(true);
+        expect(isSessionRunActive(scope.sessionId)).toBe(true);
+      } finally {
+        flush.release();
+        await waitForSessionMaintenance(scope.sessionKey);
+      }
+      expectEffects(1);
     }),
 );
 

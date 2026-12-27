@@ -647,6 +647,7 @@ export type SessionControllerSourceAdapter = {
   readonly preparation?: Readonly<{ agentId?: string }>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;
+  readonly optionalMaintenance?: true;
   readonly turnKind?: "main" | "btw";
   cancel?(reason?: unknown): void;
   cancellationAcknowledgment?(): Promise<void>;
