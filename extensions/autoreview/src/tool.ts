@@ -440,7 +440,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           try {
             result = JSON.parse(completed.stdout);
           } catch {
-            throw new Error(failureMessage);
+            throw new Error(
+              diagnostic ||
+                "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
+            );
           }
           if (
             !isRecord(result) ||
