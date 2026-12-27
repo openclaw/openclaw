@@ -274,7 +274,7 @@ Under **Your devices**:
 - [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
 - Removing a device also removes the devices it approved and, for an owner device, its linked tool node. Separately invited nodes stay. Remove owner devices from another owner device.
-- [Expiry](/gateway/config-gateway#gatewayopenclawid) removes only the idle device and its linked tool node. If you no longer trust an expired device, check the devices it approved.
+- [Expiry](/gateway/config-gateway#openclaw-id-protocol) removes only the idle device and its linked tool node. If you no longer trust an expired device, check the devices it approved.
 
 Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that used your old access doesn't resume automatically. If you're invited again while a member, approval adds the new device and applies the new role.
 
