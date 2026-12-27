@@ -1,5 +1,7 @@
+import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { allowsSshMachine } from "../../shared/ssh-nodes.js";
+import { resolveNodeIdFromCandidates } from "../../shared/node-match.js";
+import { allowsSshMachine, sshNodeId } from "../../shared/ssh-nodes.js";
 import { readAgentConfigEntry, tryResolveSoleAgentId } from "../agent-scope-config.js";
 
 export function resolveAgentSshNodes(config?: OpenClawConfig, agentId?: string) {
@@ -13,6 +15,24 @@ export function resolveAgentSshNodes(config?: OpenClawConfig, agentId?: string) 
   return Object.fromEntries(
     Object.entries(nodes).filter(([name]) => allowsSshMachine(allowed, name)),
   );
+}
+
+export function isDeniedSshMachine(
+  saved: GatewayNodesConfig["ssh"],
+  allowed: GatewayNodesConfig["ssh"],
+  query?: string,
+): boolean {
+  return Object.keys(saved ?? {}).some((name) => {
+    if (!query?.trim() || Object.hasOwn(allowed ?? {}, name)) {
+      return false;
+    }
+    try {
+      resolveNodeIdFromCandidates([{ nodeId: sshNodeId(name), displayName: name }], query);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function describeMissingSshAccess(

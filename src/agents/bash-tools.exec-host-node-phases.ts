@@ -153,13 +153,15 @@ export async function resolveNodeExecutionTarget(
     try {
       resolvedBoundNodeId = resolveNodeIdFromList(nodes, params.boundNode);
     } catch (err) {
-      if (!params.missingSshAccess) {
+      if (!params.boundSshDenied) {
         throw err;
       }
     }
     if (!resolvedBoundNodeId) {
       throw new Error(
-        withSshAccess("The default node set for exec is not available to this agent."),
+        withSshAccess(
+          "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
+        ),
       );
     }
   }

@@ -463,6 +463,60 @@ it.each([
   },
 );
 
+it.each([
+  { allowMachines: ["lab"], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "ssh:Office", hidden: true },
+  { allowMachines: [], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Twin", hidden: false },
+])(
+  "explains default node $boundNode when an agent is allowed $allowMachines",
+  async ({ allowMachines, boundNode, hidden }) => {
+    const host = { host: "private.example", user: "operator", port: 22 };
+    const paired = (nodeId: string, displayName: string) => ({
+      nodeId,
+      displayName,
+      connected: true,
+      commands: ["system.run"],
+    });
+    const tool = createExecTool({
+      host: "node",
+      node: boundNode,
+      config: {
+        gateway: { nodes: { ssh: { lab: host, Office: host } } },
+        agents: { entries: { research: { tools: { exec: { allowMachines } } } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    rpc.mockResolvedValueOnce({
+      nodes: [
+        paired("paired-1", "Twin"),
+        paired("paired-2", "Twin"),
+        ...["lab", "Office"].map((name) => ({
+          nodeId: `ssh:${name}`,
+          displayName: name,
+          commands: ["system.run"],
+        })),
+      ],
+    });
+    const error: unknown = await tool
+      .execute("default", { command: request.command })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const { message } = error as Error;
+    expect(message).not.toContain("Office");
+    if (hidden) {
+      expect(message).toContain("is an SSH machine this agent is not allowed to use");
+    } else {
+      expect(message).toContain(boundNode);
+      expect(message).not.toContain("SSH machine");
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+  },
+);
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
