@@ -943,7 +943,10 @@ async function submitChat(
             previousGoalDraftMode,
           };
         } else if (original && !original.resolveOwner() && accountIsCurrent()) {
-          clearingStored = savedDraft?.clearStored();
+          clearingStored = savedDraft?.clearStored({
+            replyTarget: Boolean(replyTarget),
+            keepReferences: keepsReference,
+          });
         }
       }
       if (clearingStored) {

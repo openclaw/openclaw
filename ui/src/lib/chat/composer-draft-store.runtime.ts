@@ -756,23 +756,34 @@ export type DurableChatComposerSnapshot = Omit<
 export async function retireSubmittedComposerDraft(
   durable: DurableChatComposerSnapshot,
   expectedDraftRevision: number,
+  recall?: { replyTarget: boolean; keepReferences: boolean },
 ) {
   const draftRevision = nextDraftRevision(expectedDraftRevision);
-  const result = await writeDurableComposerDraft(
-    durable.scope,
-    { text: "", attachments: [], revision: draftRevision },
-    {
-      writeId: `admitted:${durable.writeId}`,
-      expectedRevision: durable.revision,
-      expectedWriteId: durable.writeId,
-    },
-  );
+  const writeId = `admitted:${durable.writeId}`;
+  const retained = recall?.keepReferences
+    ? durable.storedAttachments?.filter((attachment) => attachment.workContext)
+    : undefined;
+  const remaining: Parameters<typeof writeDurableComposerDraft>[1] = recall
+    ? durableComposerWriteArgs({
+        ...durable,
+        revision: draftRevision,
+        attachmentVersion: retained?.length ? writeId : undefined,
+        storedAttachments: retained ?? [],
+        replyTarget: recall.replyTarget ? undefined : durable.replyTarget,
+      })[1]
+    : { revision: draftRevision, text: "", attachments: [] };
+  const result = await writeDurableComposerDraft(durable.scope, remaining, {
+    writeId,
+    expectedRevision: durable.revision,
+    expectedWriteId: durable.writeId,
+  });
   return result.status === "persisted"
     ? {
-        draft: "",
-        mentions: [],
-        goalMode: null,
-        replyTarget: null,
+        draft: remaining.text,
+        mentions: remaining.mentions,
+        goalMode: remaining.goalMode,
+        replyTarget: remaining.replyTarget,
+        attachmentVersion: remaining.attachmentVersion,
         draftRevision,
         expectedDraftRevision,
       }

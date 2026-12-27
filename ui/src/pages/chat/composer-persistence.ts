@@ -56,7 +56,11 @@ import {
   durableComposerScopeIdentity,
   writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
-import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
+import {
+  chatDraftForPersistence,
+  resetChatInputHistoryNavigation,
+  submittedChatInputRecall,
+} from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -175,6 +179,7 @@ export class ChatComposerPersistence {
     if (!this.#ready || !state || !captured || !this.#isUnchanged(state, captured)) {
       return undefined;
     }
+    const recalled = Boolean(submittedChatInputRecall(state));
     const current = captureDraftRevisionFence(
       getSafeSessionStorage() ?? state,
       storageTargetForComposer(state).key,
@@ -183,7 +188,7 @@ export class ChatComposerPersistence {
     );
     return {
       current,
-      clearStored: async () => {
+      clearStored: async (sent: { replyTarget: boolean; keepReferences: boolean }) => {
         const durable = captured.durable;
         if (!durable || captured.incognito) {
           return;
@@ -200,7 +205,11 @@ export class ChatComposerPersistence {
         ) {
           return;
         }
-        const cleared = await store.retireSubmittedComposerDraft(durable, captured.draftRevision);
+        const cleared = await store.retireSubmittedComposerDraft(
+          durable,
+          captured.draftRevision,
+          recalled ? sent : undefined,
+        );
         if (cleared && owned()) {
           persistCapturedChatComposerStateResult(state, captured, cleared);
         }

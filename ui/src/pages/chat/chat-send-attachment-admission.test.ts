@@ -1540,6 +1540,8 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = []) {
 it.each([
   "matching",
   "evicted matching",
+  "mounted keyboard recall",
+  "evicted keyboard recall",
   "evicted newer",
   "new caption",
   "retyped caption",
@@ -1550,7 +1552,8 @@ it.each([
 ] as const)(
   "settles only the captured composer after a parked upload finishes offscreen: %s",
   async (outcome) => {
-    const evicted = outcome === "evicted matching" || outcome === "evicted newer";
+    const recalled = outcome === "mounted keyboard recall" || outcome === "evicted keyboard recall";
+    const evicted = outcome.startsWith("evicted ");
     const extraSessions = evicted ? ["agent:main:third", "agent:main:fourth"] : [];
     const { original, elsewhere, context, mountPage, visit, send } =
       mountedAdmissionFixture(extraSessions);
@@ -1561,29 +1564,52 @@ it.each([
       "original composer custody",
     );
     const caption = "Send this report";
+    const originalDraft = recalled ? "@Alex keep these notes" : caption;
+    const mentions = recalled
+      ? [{ profileId: "alex", start: 0, end: 5, access: "read" as const }]
+      : undefined;
     const file = createStagedAttachment("submitted-report");
     const bytes = getChatAttachmentDataUrl(file)!;
     state.chatRunId = "active-run";
     state.chatAttachments = [file];
-    state.handleChatDraftChange(caption);
+    state.handleChatDraftChange(originalDraft, mentions);
     state.composerDraftChanged?.();
     const scope = expectDefined(resolveChatComposerDurableScope(state), "original draft scope");
     await vi.waitFor(async () => {
       const draft = await readDurableComposerDraft(scope);
-      expect(draft.status === "found" && draft.draft.text).toBe(caption);
+      expect(draft.status === "found" && draft.draft.text).toBe(originalDraft);
+      if (recalled) {
+        expect(draft.status === "found" && draft.draft.mentions).toEqual(mentions);
+      }
       expect(draft.status === "found" && draft.draft.attachments.length).toBe(1);
-      expect(pane.composerElement?.value).toBe(caption);
+      expect(pane.composerElement?.value).toBe(originalDraft);
       expect(
         pane.querySelectorAll(".chat-attachments-preview .chat-attachment-thumb"),
       ).toHaveLength(1);
     });
     const gate = holdPayloadWrite(outcome === "failed write");
-    const sending = handleSendChat(
-      state,
-      undefined,
-      { followUpMode: "queue" },
-      new MouseEvent("click"),
-    );
+    let sending: ReturnType<typeof state.handleSendChat>;
+    if (recalled) {
+      state.chatMessages = [{ role: "user", content: caption }];
+      const textarea = expectDefined(pane.composerElement, "composer textarea");
+      const press = (key: string) =>
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+      textarea.setSelectionRange(0, 0);
+      expect(press("ArrowUp")).toBe(false);
+      await vi.waitFor(() => expect(textarea.value).toBe(caption));
+      const submit = vi.spyOn(state, "handleSendChat");
+      expect(press("Enter")).toBe(false);
+      sending = expectDefined(submit.mock.results[0]?.value, "keyboard submission");
+    } else {
+      sending = handleSendChat(
+        state,
+        undefined,
+        { followUpMode: "queue" },
+        new MouseEvent("click"),
+      );
+    }
     onTestFinished(async () => {
       gate.release.resolve();
       await sending;
@@ -1613,6 +1639,9 @@ it.each([
     let other = await visit(page, elsewhere);
     for (const route of extraSessions) {
       other = await visit(page, route);
+    }
+    if (outcome === "mounted keyboard recall") {
+      expect(origin.resolveOwner()).toBe(state);
     }
     if (evicted) {
       await vi.waitFor(() => {
@@ -1659,24 +1688,33 @@ it.each([
       switched?.mockRestore();
     }
     const cleared = outcome === "matching" || outcome === "evicted matching";
+    const consumedFile = cleared || recalled;
     const expectedText = cleared
       ? ""
       : outcome === "new caption" || outcome === "evicted newer"
         ? revised
-        : caption;
+        : originalDraft;
     if (evicted) {
       const bucket = storageTargetForComposer(other.state);
       const session = Object.values(readStoredOutboxStore(sessionStorage, bucket).sessions).find(
         (entry) => entry.queue?.some((item) => item.id === parked[0]),
       );
       expect(session?.draft ?? "").toBe(expectedText);
+      if (recalled) {
+        expect(session?.draftMentions).toEqual(mentions);
+      }
       await vi.waitFor(async () => {
         const saved = await readDurableComposerDraft(scope);
         if (cleared) {
           expect(saved.status).toBe("not-found");
         } else {
-          expect(saved.status === "found" && saved.draft.text).toBe(revised);
-          expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
+          expect(saved.status === "found" && saved.draft.text).toBe(expectedText);
+          expect(saved.status === "found" && saved.draft.attachments.length).toBe(
+            consumedFile ? 0 : 1,
+          );
+          if (recalled) {
+            expect(saved.status === "found" && saved.draft.mentions).toEqual(mentions);
+          }
         }
       });
     }
@@ -1685,11 +1723,14 @@ it.each([
       expect(returned.pane.composerElement?.value).toBe(expectedText);
       expect(
         returned.pane.querySelectorAll(".chat-attachments-preview .chat-attachment-thumb"),
-      ).toHaveLength(cleared ? 0 : 1);
+      ).toHaveLength(consumedFile ? 0 : 1);
     });
     expect(returned.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
-      cleared ? [] : [outcome === "new file" ? newBytes : bytes],
+      consumedFile ? [] : [outcome === "new file" ? newBytes : bytes],
     );
+    if (recalled) {
+      expect(returned.state.chatMentions).toEqual(mentions);
+    }
     const rows = listStoredChatOutboxes(returned.state).flatMap(({ queue }) => queue);
     expect(rows.map(({ id }) => id)).toEqual(admitted ? parked : []);
     if (!admitted) {
@@ -1727,16 +1768,30 @@ it.each([
         },
       ],
     ]);
+    if (recalled) {
+      expect(send.mock.calls[0]?.[1]).not.toHaveProperty("mentions");
+    }
     expect(listStoredChatOutboxes(returned.state)).toEqual([]);
     expect(returned.pane.composerElement?.value).toBe(expectedText);
-    if (cleared) {
-      await vi.waitFor(async () =>
-        expect((await readDurableComposerDraft(scope)).status).toBe("not-found"),
-      );
+    if (consumedFile) {
+      await vi.waitFor(async () => {
+        const saved = await readDurableComposerDraft(scope);
+        if (recalled) {
+          expect(saved).toMatchObject({
+            status: "found",
+            draft: { text: originalDraft, mentions, attachments: [] },
+          });
+        } else {
+          expect(saved.status).toBe("not-found");
+        }
+      });
       page.remove();
       reloadChatDocumentStorage([file]);
       const reloaded = await visit(mountPage(original), original);
-      await vi.waitFor(() => expect(reloaded.pane.composerElement?.value).toBe(""));
+      await vi.waitFor(() => expect(reloaded.pane.composerElement?.value).toBe(expectedText));
+      if (recalled) {
+        expect(reloaded.state.chatMentions).toEqual(mentions);
+      }
       expect(reloaded.state.chatAttachments).toEqual([]);
       expect(reloaded.state.chatQueue).toEqual([]);
       expect(send).toHaveBeenCalledTimes(1);

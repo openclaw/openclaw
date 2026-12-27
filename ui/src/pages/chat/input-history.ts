@@ -106,9 +106,13 @@ export function cancelChatInputRecall(state: ChatInputHistoryState) {
   resetChatInputHistoryNavigation(state);
 }
 
-export function clearSubmittedChatInput(state: ChatDraftWithRecall) {
+export function submittedChatInputRecall(state: ChatDraftWithRecall) {
   const recall = activeChatInputRecall(state);
-  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
+  return recall && recall.index >= 0 ? recall : undefined;
+}
+
+export function clearSubmittedChatInput(state: ChatDraftWithRecall) {
+  const previousRecall = submittedChatInputRecall(state);
   Object.assign(state, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
   resetChatInputHistoryNavigation(state);
   return previousRecall;

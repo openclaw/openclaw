@@ -36,7 +36,10 @@ export type ChatHost = ToolStreamHost &
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
     captureSubmittedDraft?: () =>
-      | { current: () => boolean; clearStored: () => Promise<void> }
+      | {
+          current: () => boolean;
+          clearStored: (sent: { replyTarget: boolean; keepReferences: boolean }) => Promise<void>;
+        }
       | undefined;
     isSubmitPanePresented?: () => boolean;
     autoRetryRunId?: string;
