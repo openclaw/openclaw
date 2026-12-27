@@ -260,6 +260,7 @@ export function resolveAssembledRetryTurn(
   messages: AgentMessage[],
   admission: UserTurnTranscriptAdmissionReceipt | undefined,
   activeTurn: AgentMessage[] | undefined,
+  rebuild = true,
 ) {
   if (!admission?.idempotencyKey) {
     return { start: messages.length };
@@ -271,7 +272,7 @@ export function resolveAssembledRetryTurn(
         (admission.entryId && transcriptEntryId(message) === admission.entryId)),
   );
   const keyed = anchor < 0 ? messages.length : anchor;
-  if (!activeTurn) {
+  if (!activeTurn || (!rebuild && anchor >= 0)) {
     return { start: keyed };
   }
   let end = messages.length - 1;
@@ -332,6 +333,9 @@ export function resolveAssembledRetryTurn(
         reversed.push(resume ? call : messages[i]!);
       }
     } else if (message.role === "user") {
+      if (!rebuild && transcriptEntryId(message)) {
+        break;
+      }
       while (index >= 0) {
         const entryId = index === 0 ? admission.entryId : undefined;
         if (matchesRetryInput(activeTurn[index]!, message, entryId)) {
@@ -340,6 +344,9 @@ export function resolveAssembledRetryTurn(
         index--;
       }
       if (index < 0) {
+        if (!rebuild) {
+          break;
+        }
         reversed.push(message);
         continue;
       }
@@ -353,6 +360,9 @@ export function resolveAssembledRetryTurn(
     cursor = index;
     start = i;
     retained = reversed.length;
+  }
+  if (!rebuild) {
+    return { start };
   }
   reversed.length = retained;
   restoreInputs(0);

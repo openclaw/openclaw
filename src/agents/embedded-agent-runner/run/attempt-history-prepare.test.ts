@@ -1302,6 +1302,27 @@ it.each([true, false])(
   },
 );
 
+it("reserves space for a fitting turn when an engine replays reads without user keys", async () => {
+  const { input, agent, messages, assertActive } = retryFixture("compacted");
+  const user = { role: "user" as const, content: "Check the log.", timestamp: 1 };
+  const task = { ...user, idempotencyKey: "turn" };
+  const summary = { ...user, content: "First log checked." };
+  const read = completedRead("read", "log ".repeat(2_000));
+  const last = completedRead("verify");
+  messages.splice(0, messages.length, task, ...read, ...last);
+  input.activeContextEngine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+    assemble: async ({ tokenBudget = 0 }) => {
+      const full = [user, ...read, ...last];
+      const view =
+        estimateVariableRequestTokens(full, "") <= tokenBudget ? full : [summary, ...last];
+      return { messages: view, estimatedTokens: estimateVariableRequestTokens(view, "") };
+    },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages).toMatchObject([summary, task, ...read, ...last]);
+});
+
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const earlier = {
