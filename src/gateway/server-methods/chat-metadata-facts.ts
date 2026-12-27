@@ -67,12 +67,16 @@ function directoryIdentity(raw: string | undefined) {
   return directory ? normalizeWorkspaceIdentityPath(`${directory}/.`) : undefined;
 }
 
-function prepareModelListScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
+function prepareModelListScope(
+  config: OpenClawConfig,
+  agentId: string,
+  inherited: boolean,
+  defaultWorkspace: string,
+) {
   const agentDir = resolveEffectiveAgentDir({}, agentId);
   const inheritedDir = inherited
     ? resolveEffectiveAgentDir({}, resolveLegacyInheritedAuthAgentId(config))
     : undefined;
-  const defaultWorkspace = resolveDefaultAgentWorkspaceDir();
   const ownWorkspace = `${resolveStateDir()}/workspace-${agentId}`;
   return (current: OpenClawConfig) => {
     const agent = readAgentConfigEntry(current, agentId);
@@ -84,14 +88,18 @@ function prepareModelListScope(config: OpenClawConfig, agentId: string, inherite
     return JSON.stringify([
       Boolean(agent),
       directoryIdentity(agent?.agentDir?.trim() || agentDir),
-      directoryIdentity(workspace || (useDefault ? defaultWorkspace : ownWorkspace)),
+      directoryIdentity(
+        workspace ||
+          (useDefault
+            ? process.env.OPENCLAW_WORKSPACE_DIR?.trim() || defaultWorkspace
+            : ownWorkspace),
+      ),
       inheritedId,
       inheritedId &&
         directoryIdentity(
           readAgentConfigEntry(current, inheritedId)?.agentDir?.trim() || inheritedDir,
         ),
       ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
-      !workspace && useDefault ? directoryIdentity(process.env.OPENCLAW_WORKSPACE_DIR) : undefined,
       directoryIdentity(process.env.OPENCLAW_AGENT_DIR),
       directoryIdentity(process.env.OPENCLAW_OAUTH_DIR),
       process.env.OPENCLAW_SUPERVISOR_MODE,
@@ -121,6 +129,9 @@ export function authStoresCurrent(facts: PreparedGenerationFacts) {
 }
 
 export function captureGenerationFacts(config: OpenClawConfig): CapturedGenerationFacts {
+  const defaultWorkspace = resolveDefaultAgentWorkspaceDir(
+    Object.fromEntries(stateDirectoryEnvironmentKeys.map((key) => [key, process.env[key]])),
+  );
   const agents = withPreparedModelRuntimeReadBatch(() =>
     withAgentRosterFactsBatch(config, () =>
       listAgentIds(config)
@@ -132,7 +143,12 @@ export function captureGenerationFacts(config: OpenClawConfig): CapturedGenerati
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
-          const scope = prepareModelListScope(config, agentId, Boolean(owner.inheritedAuthDir));
+          const scope = prepareModelListScope(
+            config,
+            agentId,
+            Boolean(owner.inheritedAuthDir),
+            defaultWorkspace,
+          );
           const authScope = scope(config);
           const readAuthStore = prepareRuntimeAuthProfileStoreSnapshotReader(
             owner.agentDir,

@@ -129,6 +129,8 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
 
 it("retains unchanged providers during discovery and immediately applies auth and config removals", async () => {
   let activeConfig = structuredClone(config);
+  const workspace = state.path("effective-workspace");
+  vi.stubEnv("OPENCLAW_WORKSPACE_DIR", workspace);
   await publishOwner(activeConfig);
   const { context, lifecycle } = await attach(() => activeConfig);
   const request = {
@@ -187,10 +189,15 @@ it("retains unchanged providers during discovery and immediately applies auth an
     main.agentDir = state.path("replacement-agent");
     await expectWithdrawal();
     delete main.agentDir;
+    main.workspace = workspace;
+    expect.soft((await read()) ?? []).toContain("openai/gpt-5.4");
     main.workspace = state.path("replacement-workspace");
     await expectWithdrawal();
     await retry();
     delete main.workspace;
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", state.path("moved-workspace"));
+    await expectWithdrawal();
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", workspace);
     const defaults = expectDefined(activeConfig.agents?.defaults, "agent defaults");
     defaults.authInheritance = { agentId: "other" };
     await expectWithdrawal();
