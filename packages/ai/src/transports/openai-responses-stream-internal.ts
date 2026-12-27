@@ -388,11 +388,11 @@ export async function processResponsesStream<TApi extends Api>(
               : event.type === "response.refusal.done"
                 ? event.refusal
                 : event.text;
-          outputs.observeTextSnapshot(
-            slot.item,
-            event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
+          outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], snapshotText, {
+            index: event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
             text,
-          );
+            completed: true,
+          });
         }
       }
       if (event.type === "response.created") {
@@ -402,7 +402,7 @@ export async function processResponsesStream<TApi extends Api>(
         const item = event.item;
         if (item.type === "message" && Array.isArray(item.content)) {
           if (item.content.length) {
-            outputs.observeTextSnapshot(item, 0, item.content.map(snapshotText));
+            outputs.observeTextSnapshot(item, item.content, snapshotText);
           }
         } else if (
           (item.type === "reasoning" &&
@@ -482,11 +482,11 @@ export async function processResponsesStream<TApi extends Api>(
         }
         slot.item.content = slot.item.content || [];
         if (isMessagePart(event.part)) {
-          outputs.observeTextSnapshot(
-            slot.item,
-            event.content_index ?? slot.item.content.length,
-            snapshotText(event.part),
-          );
+          outputs.observeTextSnapshot(slot.item, slot.item.content, snapshotText, {
+            index: event.content_index ?? slot.item.content.length,
+            text: snapshotText(event.part),
+            completed: false,
+          });
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {

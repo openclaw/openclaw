@@ -27,7 +27,8 @@ Request spans keep the requested and returned model names in `gen_ai.request.mod
 `gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
 `gen_ai.usage.output_tokens`. Set `diagnostics.otel.captureModelServerAddress: true` to
 include the configured hostname or IP in `server.address` on request spans only.
-Native transports that ignore the configured URL omit this attribute.
+The attribute is omitted when a native transport ignores the configured URL
+or Bedrock delegates endpoint selection to the AWS SDK or a proxy.
 This is off by default. See [privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture).
 
 For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from

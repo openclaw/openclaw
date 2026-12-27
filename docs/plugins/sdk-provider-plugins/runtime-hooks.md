@@ -177,7 +177,7 @@ On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` whe
 
 Set `buffered: true` on `toolcall_start` if the opening event already contains populated tool arguments. Leave an empty start unmarked. This records an upper bound without executing the tool or changing when the adapter validates its arguments.
 
-Bundled providers use `createAssistantMessageEventStream()` to timestamp events before queueing and `copyAssistantEventTimes(original, copy)` when a wrapper needs a copy. These are internal helpers, not typed imports for external plugins.
+Bundled providers use `createAssistantMessageEventStream()` from `openclaw/plugin-sdk/llm` to timestamp events before queueing. A bundled wrapper that copies an event uses `copyAssistantEventTimes(original, copy)` from `openclaw/plugin-sdk/provider-stream-shared` before yielding the copy. The package ships these runtime modules for bundled plugins but excludes their TypeScript declarations. External plugins should forward the original event or rely on delivery time.
 
 | Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

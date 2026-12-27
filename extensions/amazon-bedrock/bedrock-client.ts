@@ -7,6 +7,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { HttpRequest } from "@smithy/types";
 import { createHttpProxyAgentsForTarget, type Model } from "openclaw/plugin-sdk/llm";
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
+import { markModelBaseUrlUnused } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveBedrockRuntimeAuth } from "./aws-credential-refresh.js";
 import type { BedrockOptions } from "./bedrock-options.js";
@@ -18,6 +19,7 @@ export async function createBedrockStreamClient(
 ): Promise<BedrockRuntimeClient> {
   let config: BedrockRuntimeClientConfig;
   if (transport) {
+    markModelBaseUrlUnused();
     const proxy = await transport(model, options);
     options.signal?.throwIfAborted();
     if (!proxy.apiKey.trim()) {
@@ -60,6 +62,8 @@ export async function createBedrockStreamClient(
 
     if (useExplicitEndpoint) {
       config.endpoint = model.baseUrl;
+    } else {
+      markModelBaseUrlUnused();
     }
 
     if (requestRegion) {

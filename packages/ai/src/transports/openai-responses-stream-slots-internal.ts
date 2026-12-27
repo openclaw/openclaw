@@ -78,7 +78,7 @@ export function createResponsesOutputTracker(
   let visibleTextEmitted = false;
   let observedOutput = false;
   let snapshotAt: number | undefined;
-  let hiddenParts: WeakMap<object, Map<number, string>> | undefined;
+  let completionParts: WeakMap<object, Map<number, string>> | undefined;
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
     if ((item.type === "reasoning" || item.type === "message") && item.id) {
@@ -131,32 +131,45 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
-    observeTextSnapshot(item: object, index: number, content: string | string[]) {
-      if (snapshotAt !== undefined) {
-        return;
-      }
-      const text = Array.isArray(content) ? content.join("") : content;
-      if (typeof text !== "string" || !text) {
+    observeTextSnapshot(
+      item: object,
+      content: readonly unknown[],
+      partText: (part: unknown) => string,
+      update?: { index: number; text: string; completed: boolean },
+    ) {
+      if (
+        snapshotAt !== undefined ||
+        (update && (typeof update.text !== "string" || !update.text))
+      ) {
         return;
       }
       if (options?.projectSnapshotText) {
-        const parts = hiddenParts?.get(item);
-        parts?.set(index, text);
-        const prefix = parts
-          ? [...parts]
-              .toSorted(([a], [b]) => a - b)
-              .map(([, value]) => value)
-              .join("")
-          : text;
-        if (options.projectSnapshotText(prefix) === "") {
-          if (!parts) {
-            const indexed = Array.isArray(content)
-              ? new Map(content.entries())
-              : new Map([[index, text]]);
-            (hiddenParts ??= new WeakMap()).set(item, indexed);
+        const completed = completionParts?.get(item);
+        const parts = content.map(partText);
+        let prefix: string;
+        if (completed || (update && update.index !== parts.length)) {
+          const indexed = new Map(parts.entries());
+          completed?.forEach((text, index) => indexed.set(index, text));
+          if (update) {
+            indexed.set(update.index, update.text);
+          }
+          prefix = [...indexed]
+            .toSorted(([a], [b]) => a - b)
+            .map(([, value]) => value)
+            .join("");
+        } else {
+          prefix = parts.join("") + (update?.text ?? "");
+        }
+        if (!prefix || options.projectSnapshotText(prefix) === "") {
+          if (update?.completed && parts[update.index] !== update.text) {
+            const overlays = completed ?? new Map<number, string>();
+            overlays.set(update.index, update.text);
+            (completionParts ??= new WeakMap()).set(item, overlays);
           }
           return;
         }
+      } else if (!update && !content.some(partText)) {
+        return;
       }
       this.observeSnapshot();
     },
@@ -164,7 +177,7 @@ export function createResponsesOutputTracker(
       if (snapshotAt !== undefined) {
         return;
       }
-      hiddenParts = undefined;
+      completionParts = undefined;
       snapshotAt = Date.now();
       appendAssistantMessageDiagnostic(message, {
         type: observedOutput ? "provider_output_snapshot" : "provider_response_buffered",

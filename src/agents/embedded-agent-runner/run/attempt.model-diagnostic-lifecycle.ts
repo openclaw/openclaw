@@ -509,6 +509,7 @@ export function createModelLifecycle(params: {
       otel?.enabled === true &&
       otel.traces !== false &&
       otel.captureModelServerAddress === true &&
+      !transportContext.ignoresModelBaseUrl &&
       getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true;
     emitCoreModelRequestEndedDiagnosticEvent(
       {

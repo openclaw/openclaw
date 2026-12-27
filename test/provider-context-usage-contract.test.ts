@@ -32,7 +32,15 @@ import {
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
+import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../src/infra/diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
 
 const upstream = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
@@ -172,6 +180,47 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
   },
 );
 
+it.each([
+  ["https://bedrock-runtime.us-east-1.amazonaws.com", undefined],
+  ["https://custom.example.test/bedrock", "custom.example.test"],
+] as const)("reports a Bedrock address only when the client uses %s", async (baseUrl, expected) => {
+  const target = bedrockModel({ baseUrl });
+  const send = mockStream();
+  const addresses: Array<string | undefined> = [];
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
+    if (event.type === "model.call.completed" && event.runId === "bedrock-endpoint") {
+      addresses.push(data.modelServerAddress);
+    }
+  });
+  try {
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      (_model, _context, request) =>
+        streamBedrockForTest(target, context, { ...request, region: "us-west-2" }),
+      {
+        runId: "bedrock-endpoint",
+        provider: target.provider,
+        model: target.id,
+        api: target.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "endpoint-call",
+        config: {
+          diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress: true } },
+        },
+      },
+    );
+    const stream = await call(target, context);
+    await stream.result();
+    await waitForDiagnosticEventsDrained();
+    expect(send).toHaveBeenCalledOnce();
+    expect(addresses).toEqual([expected]);
+  } finally {
+    unsubscribe();
+    setDiagnosticsEnabledForProcess(enabled);
+  }
+});
+
 function completionsResponse(withUsage: boolean) {
   return sseResponse({
     id: "chatcmpl-contract",
@@ -183,7 +232,7 @@ function completionsResponse(withUsage: boolean) {
   });
 }
 
-function responsesResponse(withUsage: boolean, seeds = [""], initial = false) {
+function responsesResponse(withUsage: boolean, seeds = [""], initial = false, livePrefix = false) {
   const completed = completedResponse("resp_contract");
   const parts = seeds.map((text) => ({ type: "output_text", text, annotations: [] }));
   const output = {
@@ -204,12 +253,26 @@ function responsesResponse(withUsage: boolean, seeds = [""], initial = false) {
     },
     ...(initial
       ? []
-      : parts.map((part, content_index) => ({
-          type: "response.content_part.added",
-          output_index: 0,
-          content_index,
-          part,
-        }))),
+      : parts.flatMap((part, content_index) => {
+          const live = livePrefix && content_index === 0;
+          const added = {
+            type: "response.content_part.added",
+            output_index: 0,
+            content_index,
+            part: live ? { ...part, text: "" } : part,
+          };
+          return live
+            ? [
+                added,
+                {
+                  type: "response.output_text.delta",
+                  output_index: 0,
+                  content_index,
+                  delta: part.text,
+                },
+              ]
+            : [added];
+        })),
     {
       type: "response.output_text.delta",
       output_index: 0,
@@ -243,8 +306,9 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       recreate?: "chain" | "outer",
       seeds = ["First."],
       initial = false,
+      livePrefix = false,
     ) => {
-      respond(responsesResponse(true, seeds, initial));
+      respond(responsesResponse(true, seeds, initial, livePrefix));
       const invoke = wrapStreamFnTextTransforms({
         streamFn: (_model, _context, request) =>
           provider.streamSimple(target, context, {
@@ -260,9 +324,10 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
           : invoke;
       return wrapped(target, context);
     };
-    for (const { from, to, prefix, recreate, seeds, initial } of [
+    for (const { from, to, prefix, recreate, seeds, initial, livePrefix } of [
       { from: "First.", to: "", prefix: "" },
       { from: "First.", to: "", prefix: "First.", seeds: ["First.", "First."] },
+      { from: "First.", to: "", prefix: "First.", seeds: ["First.", "First."], livePrefix: true },
       { from: "First.", to: "", prefix: "", seeds: ["Fir", "st."], initial: true },
       { from: "First.", to: "", prefix: "First.", seeds: ["First.", "First."], initial: true },
       { from: "First.", to: "Kept.", prefix: "Kept." },
@@ -271,19 +336,26 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       { from: "First.", to: "", prefix: "Kept.", recreate: "chain" as const },
       { from: "First.", to: "", prefix: "Kept.", recreate: "outer" as const },
     ]) {
-      const stream = await transform(from, to, recreate, seeds, initial);
+      const stream = await transform(from, to, recreate, seeds, initial, livePrefix);
       const deltas = [];
       for await (const event of stream) {
-        if (event.type === "text_delta") {
+        if (event.type === "text_delta" && event.delta) {
           deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt !== undefined]);
         }
       }
       expect(deltas).toEqual([[recreate ? "Kept.hello" : "hello", Boolean(prefix)]]);
       const result = await stream.result();
       expect(result.content).toMatchObject([{ type: "text", text: prefix + "hello" }]);
+      if (livePrefix) {
+        expect(result.diagnostics).toContainEqual({
+          type: "provider_output_snapshot",
+          timestamp: expect.any(Number),
+          details: { outputObserved: true },
+        });
+      }
       expect(
         result.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-      ).toBe(Boolean(prefix));
+      ).toBe(Boolean(prefix) && !livePrefix);
     }
     const sticky = await transform(/First[.]|he/y, "");
     const text = [];
