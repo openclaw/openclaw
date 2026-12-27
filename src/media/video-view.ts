@@ -7,6 +7,18 @@ import { z } from "zod";
 import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
 
 const run = promisify(execFile);
+
+// FFmpeg writes a WAV header even when the selected interval is past the audio track.
+function hasSamples(wav: Buffer): boolean {
+  for (let pos = 12; pos + 8 <= wav.length;) {
+    const size = wav.readUInt32LE(pos + 4);
+    if (wav.toString("ascii", pos, pos + 4) === "data") {
+      return size >= 2 && pos + 10 <= wav.length;
+    }
+    pos += 8 + size + (size & 1);
+  }
+  return false;
+}
 const request = z.strictObject({
   source_ref: z.string().min(1),
   start: z.number().nonnegative().default(0),
@@ -89,7 +101,16 @@ export async function readVideoPage(
     if (start >= stop) {
       throw new Error("Requested range is outside the video");
     }
-    const end = Math.min(stop, start + 10, start + 8 / args.fps);
+    // Bound even high-entropy PNG pages, not only typical compressed frames.
+    const short = Math.min(video.width, video.height);
+    const long = Math.max(video.width, video.height);
+    const side = Math.min(args.resolution, Math.floor((960 * short) / long));
+    if (side < 1) {
+      throw new Error("Unsupported video aspect ratio");
+    }
+    const frameBytes = (Math.ceil((side * long) / short) + 2) * side * 4 + 4096;
+    const frameLimit = Math.min(8, Math.floor((4 * 1024 * 1024) / frameBytes));
+    const end = Math.min(stop, start + 10, start + frameLimit / args.fps);
     const decode = async (output: string[]) => {
       signal.throwIfAborted();
       const { stdout } = await run(
@@ -113,12 +134,6 @@ export async function readVideoPage(
       return stdout;
     };
     if (modes.includes("frames")) {
-      const side = Math.min(
-        args.resolution,
-        Math.round(
-          (960 * Math.min(video.width, video.height)) / Math.max(video.width, video.height),
-        ),
-      );
       const scale = video.width >= video.height ? `-2:${side}` : `${side}:-2`;
       const data = await decode([
         "-map",
@@ -126,7 +141,9 @@ export async function readVideoPage(
         "-vf",
         `fps=${args.fps}:round=up,scale=${scale}`,
         "-frames:v",
-        "8",
+        String(frameLimit),
+        "-pix_fmt",
+        "rgb24",
         "-f",
         "image2pipe",
         "-c:v",
@@ -170,7 +187,7 @@ export async function readVideoPage(
     return {
       metadata: { ...metadata, start, end, cursor: end < stop ? end : undefined },
       frames,
-      audio,
+      audio: audio && hasSamples(audio) ? audio : undefined,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -821,11 +821,19 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
-          const ref = resolveMediaFactLocalRef(fact);
+          const source = resolveMediaFactLocalRef(fact);
+          const ref =
+            source?.type === "path" &&
+            path.dirname(source.resolved) === path.join(getMediaDir(), "inbound")
+              ? resolveMediaFactLocalRef({
+                  url: `media://inbound/${encodeURIComponent(path.basename(source.resolved))}`,
+                })
+              : source;
           if (
             options.videoView &&
             ref?.type === "media-uri" &&
             !fact.source &&
+            !fact.hydrationSuppressed &&
             !fact.unresolvedThisTurn
           ) {
             projected.push(

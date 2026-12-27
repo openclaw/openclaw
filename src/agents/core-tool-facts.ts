@@ -164,6 +164,7 @@ export const CORE_TOOL_DEFINITIONS = [
   ]),
   ...coreTools("media", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     ["view_image", { replay: "both" }],
+    ["video_view", { replay: "both" }],
     ["image_generate"],
     ["music_generate"],
     ["video_generate"],

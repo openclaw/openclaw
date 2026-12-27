@@ -29,17 +29,19 @@ it.skipIf(!ffmpeg || !ffprobe)(
         "-f",
         "lavfi",
         "-i",
-        "color=red:s=96x64:d=3",
+        "color=red:s=96x64:d=5",
         "-f",
         "lavfi",
         "-i",
         "anullsrc=r=16000:cl=mono:d=3",
         "-c:v",
-        "ffv1",
+        "mpeg4",
         "-c:a",
-        "pcm_s16le",
+        "aac",
+        "-movflags",
+        "frag_keyframe+empty_moov",
         "-f",
-        "matroska",
+        "mp4",
         "pipe:1",
       ],
       { encoding: "buffer", timeout: 10000 },
@@ -50,13 +52,16 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(info.metadata).toMatchObject({ width: 96, height: 64, hasAudio: true });
     expect(info.frames).toEqual([]);
     expect(info.audio).toBeUndefined();
-    const first = await read({ fps: 4, modalities: ["frames"] });
+    const first = await read({ fps: 4, resolution: 128, modalities: ["frames"] });
     expect(first.frames).toHaveLength(8);
     expect(first.metadata).toMatchObject({ cursor: 2 });
     expect(first.audio).toBeUndefined();
     const next = await read({ cursor: 2, end: 3 });
     expect(next.frames.map((frame) => frame.time)).toEqual([2]);
     expect(next.audio?.toString("ascii", 0, 4)).toBe("RIFF");
+    const tail = await read({ start: 4, end: 5 });
+    expect(tail.frames).toHaveLength(1);
+    expect(tail.audio).toBeUndefined();
   },
   20000,
 );

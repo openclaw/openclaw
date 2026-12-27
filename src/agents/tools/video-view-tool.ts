@@ -35,6 +35,7 @@ export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
 export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
   return {
     name: "video_view",
+    catalogMode: "direct-only",
     label: "View video",
     description:
       "Inspect an attached video by source_ref. Times are seconds. Use modalities: [] for metadata. Request a time range for timestamped frames and sound when supported. Pass the returned cursor to continue.",
@@ -76,9 +77,17 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
       }
       if (page.audio) {
         if (turn.audio.size >= 16) {
-          throw new Error("Video audio limit reached for this turn");
+          content.push({
+            type: "text",
+            text: "Audio omitted: video audio limit reached for this turn.",
+          });
+        } else {
+          turn.audio.set(callId, page.audio.toString("base64"));
+          content.push({
+            type: "text",
+            text: "Sound is available in the current turn only. Read again for later audio questions.",
+          });
         }
-        turn.audio.set(callId, page.audio.toString("base64"));
       }
       return { content, details: page.metadata };
     },

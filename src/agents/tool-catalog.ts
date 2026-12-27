@@ -115,6 +115,7 @@ const CORE_TOOL_DESCRIPTIONS = {
   skills_search: "Search installed eligible skills",
   skills_read: "Read complete installed skill instructions",
   view_image: "Image understanding",
+  video_view: "Inspect an attached video by time range",
   image_generate: "Image generation",
   music_generate: "Music generation",
   video_generate: "Video generation",

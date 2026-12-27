@@ -1,14 +1,19 @@
+import path from "node:path";
 import { expect, it } from "vitest";
+import { getMediaDir } from "../../../media/store.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
 
-it("offers a scoped video_view reference instead of claiming native video delivery", async () => {
+it.each([
+  { url: "media://inbound/demo.mp4" },
+  { path: path.join(getMediaDir(), "inbound", "demo.mp4") },
+])("offers a scoped video_view reference for %o", async (source) => {
   const message = {
     role: "user" as const,
     content: "inspect",
     timestamp: 1,
     __openclaw: {
-      media: [{ kind: "video", url: "media://inbound/demo.mp4", contentType: "video/mp4" }],
+      media: [{ kind: "video", ...source, contentType: "video/mp4" }],
     },
   };
   const result = await materializeProviderContext({
@@ -43,4 +48,26 @@ it("rejects paths, foreign and expired references without reading any bytes", as
   prepareVideoView(owner.signal, false);
   await expect(tool.execute("three", { source_ref })).rejects.toThrow("Unknown video");
   expect(reads).toBe(0);
+});
+
+it("does not offer arbitrary paths or remote URLs", async () => {
+  const owner = new AbortController().signal;
+  const message = {
+    role: "user" as const,
+    content: "inspect",
+    timestamp: 1,
+    __openclaw: {
+      media: [
+        { kind: "video", path: "/tmp/private.mp4" },
+        { kind: "video", url: "https://example.invalid/movie.mp4" },
+      ],
+    },
+  };
+  const result = await materializeProviderContext({
+    context: { messages: [message], tools: [createVideoViewTool(owner)] },
+    workspaceDir: process.cwd(),
+    supportsNativeVideo: false,
+    videoViewOwner: owner,
+  });
+  expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
 });

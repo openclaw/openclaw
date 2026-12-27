@@ -8,7 +8,7 @@ it.each([true, false])(
       videoViewOwner: new AbortController().signal,
       modelHasVision: true,
       modelApi: "openai-responses",
-      config: { tools: { deny: denied ? ["video_view"] : [] } },
+      config: { tools: { profile: "coding", deny: denied ? ["video_view"] : [] } },
     });
     expect(tools.some((tool) => tool.name === "video_view")).toBe(!denied);
   },
