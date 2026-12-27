@@ -283,6 +283,92 @@ describe("renderChatComposer controls", () => {
     expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
   });
 
+  function clickWith(target: HTMLButtonElement, detail: number) {
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  }
+
+  async function sendThenShowStop(sendDetail: number) {
+    const onAbort = vi.fn();
+    const view = renderComposer({ draft: "Which folder is the biggest?" });
+    const send = primaryButton(view.container);
+    expect(send.classList.contains("chat-send-btn--send")).toBe(true);
+    clickWith(send, sendDetail);
+    expect(view.onSend).toHaveBeenCalledOnce();
+
+    Object.assign(view.props, activeRun({ onAbort }), { draft: "" });
+    renderComposerInto(view.container, view.props);
+    const stop = await vi.waitFor(() => {
+      const found = query(view.container, ".chat-send-btn--stop");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    return { onAbort, stop };
+  }
+
+  it("does not cancel the message when Send is double-clicked with the pointer", async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const { onAbort, stop } = await sendThenShowStop(1);
+      now += 300;
+      clickWith(stop, 2);
+      expect(onAbort).not.toHaveBeenCalled();
+
+      now += 450;
+      clickWith(stop, 1);
+      expect(onAbort).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("still stops right away when Stop is activated from the keyboard after a pointer Send", async () => {
+    const { onAbort, stop } = await sendThenShowStop(1);
+    clickWith(stop, 0);
+    expect(onAbort).toHaveBeenCalledOnce();
+  });
+
+  it("still stops right away when Send was activated from the keyboard", async () => {
+    const { onAbort, stop } = await sendThenShowStop(0);
+    clickWith(stop, 1);
+    expect(onAbort).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "sends new text while the previous message is still being delivered (replying=%s)",
+    (canAbort) => {
+      const view = renderComposer({ sending: true, canAbort, draft: "Next message" });
+      primaryButton(view.container).click();
+      expect(view.onSend).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps Stop available while an older prompt is being recalled", async () => {
+    const recall = createDeferred<boolean>();
+    const { container } = renderComposer(
+      activeRun({
+        sending: true,
+        draft: "Next message",
+        onHistoryKeydown: () => recall.promise,
+      }),
+    );
+    expect(query(container, ".chat-send-btn--stop")).toBeNull();
+    textarea(container).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+    );
+    await waitForSolid(() =>
+      expect(query(container, ".chat-send-btn--stop")?.disabled).toBe(false),
+    );
+    recall.resolve(false);
+    await waitForSolid(() => expect(query(container, ".chat-send-btn--stop")).toBeNull());
+  });
+
+  it("keeps a suggestion from being submitted twice", () => {
+    const view = renderComposer({ sending: true, suggestionComposer: true, draft: "Suggestion" });
+    primaryButton(view.container).click();
+    expect(view.onSend).not.toHaveBeenCalled();
+  });
+
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
     const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),
@@ -358,7 +444,10 @@ describe("renderChatComposer controls", () => {
     expect(onQueueSteer).not.toHaveBeenCalled();
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(container.querySelector(".chat-queue__item")).not.toBeNull());
-    expect(container.querySelector(".chat-queue__action")).toBeNull();
+    const steer = container.querySelector<HTMLButtonElement>(".chat-queue__steer");
+    expect(steer?.getAttribute("aria-disabled")).toBe("true");
+    steer?.click();
+    expect(onQueueSteer).not.toHaveBeenCalled();
   });
 
   it.each([

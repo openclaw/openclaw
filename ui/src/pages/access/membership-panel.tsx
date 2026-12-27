@@ -505,41 +505,45 @@ export function MembershipPanel(props: {
                           />
                         </Show>
                         <Show when={owner() && member().recoveryKit}>
-                          <div class="ocid-access__actions">
-                            <Show
-                              when={clearing() === `${version()}:${member().accountId}`}
-                              fallback={
+                          <div class="ocid-access__confirmation">
+                            <div class="ocid-access__actions">
+                              <Show
+                                when={clearing() === `${version()}:${member().accountId}`}
+                                fallback={
+                                  <button
+                                    type="button"
+                                    class="btn btn--sm"
+                                    disabled={disabled()}
+                                    onClick={() =>
+                                      setClearing(`${version()}:${member().accountId}`)
+                                    }
+                                  >
+                                    {roleText("kitClear")}
+                                  </button>
+                                }
+                              >
                                 <button
                                   type="button"
                                   class="btn btn--sm"
-                                  disabled={disabled()}
-                                  onClick={() => setClearing(`${version()}:${member().accountId}`)}
+                                  onClick={() => setClearing("")}
                                 >
-                                  {roleText("kitClear")}
+                                  {roleText("cancel")}
                                 </button>
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="btn btn--sm"
-                                onClick={() => setClearing("")}
-                              >
-                                {roleText("cancel")}
-                              </button>
-                              <button
-                                type="button"
-                                class="btn btn--sm danger"
-                                disabled={disabled()}
-                                onClick={() =>
-                                  void apply({
-                                    action: "clearMemberKit",
-                                    accountId: member().accountId,
-                                  })
-                                }
-                              >
-                                {roleText("kitClearConfirm")}
-                              </button>
-                            </Show>
+                                <button
+                                  type="button"
+                                  class="btn btn--sm danger"
+                                  disabled={disabled()}
+                                  onClick={() =>
+                                    void apply({
+                                      action: "clearMemberKit",
+                                      accountId: member().accountId,
+                                    })
+                                  }
+                                >
+                                  {roleText("kitClearConfirm")}
+                                </button>
+                              </Show>
+                            </div>
                           </div>
                         </Show>
                       </>

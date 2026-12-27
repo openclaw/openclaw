@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -369,7 +370,7 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }

@@ -7,6 +7,7 @@ import { buildOutboundSessionContext } from "../infra/outbound/session-context.j
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import type { MessagePresentation } from "../interactive/payload.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import { isPluginInlineViewVersion } from "../shared/plugin-inline-view.js";
 import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
@@ -94,6 +95,7 @@ export async function postSessionNotice(
     config: OpenClawConfig;
     pluginId: string;
     pluginOwner?: { assertCurrent?: () => void };
+    onlyTo?: { channel?: string; to?: string; accountId?: string; threadId?: string | number };
   },
 ): Promise<PostSessionNoticeResult> {
   const { config, generation, notice, idempotencyKey } = params;
@@ -140,7 +142,12 @@ export async function postSessionNotice(
     channel &&
     target?.to &&
     isDeliverableMessageChannel(channel) &&
-    !params.deliver?.skipChannels?.includes(channel)
+    !params.deliver?.skipChannels?.includes(channel) &&
+    (!params.onlyTo ||
+      (normalizeMessageChannel(params.onlyTo.channel) === channel &&
+        params.onlyTo.to === target.to &&
+        normalizeAccountId(params.onlyTo.accountId) === normalizeAccountId(target.accountId) &&
+        String(params.onlyTo.threadId ?? "") === String(route?.threadId ?? target.threadId ?? "")))
       ? {
           channel,
           to: target.to,

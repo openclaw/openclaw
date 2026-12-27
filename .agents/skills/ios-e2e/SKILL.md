@@ -28,6 +28,8 @@ Two values recur:
 
 ## Drive the UI
 
+If `TMPDIR` makes the daemon socket path too long, `pnpm ios:sim:pair` and `pnpm ios:behavior` use the macOS user temporary directory for MobileBuildMCP only. To reach the same daemon from the same checkout, prefix standalone commands with `TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"`, for example `TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" mobilebuildmcp daemon status`.
+
 1. `mobilebuildmcp ui-automation snapshot-ui --style minimal` lists tappable targets as `ref|action|role|label|value|id`. Text that is not a control (chat bubbles, row titles) appears only with `--output json`.
 2. Act on a ref with `tap`, `type-text`, `long-press` (`--duration` is in milliseconds), `swipe` or `gesture`. Wait with `wait-for-ui`: `--predicate exists --label '…' --role button` for an element, `--predicate textContains --text '…'` for text. A wait selector that matches several elements fails; add `--role` or `--identifier`. Keep `--timeout-ms` under 30000: the daemon ends any request after 30 s with `DAEMON_TRANSPORT_FAILED`; repeat the wait for longer.
 3. Refs belong to one snapshot; take a fresh one after every screen change.

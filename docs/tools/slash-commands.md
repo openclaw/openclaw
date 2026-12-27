@@ -12,7 +12,8 @@ OpenClaw recognizes a command only when your message starts with `/`. Text such 
 `Send /model to choose another model.` is not a command.
 
 `! <cmd>` (or `/bash <cmd>`) runs a shell command on the Gateway host, or in the session's sandbox when the
-session requires one. It needs command authorization and elevated access.
+session requires one. It needs command authorization and elevated access. A single `!` requests help.
+Punctuation such as `!?? Really?` or `!!!` and Markdown images such as `![diagram](image.png)` stay in chat.
 
 In a conversation bound to an ACP session, normal text goes to the ACP harness, but `/acp ...`, `/status`, and
 `/session` still go to OpenClaw.
@@ -149,13 +150,12 @@ owner checkbox for pairing.
 Some channel plugins allow commands from owners only, whatever your allowlists say.
 
 <ParamField path="commands.allowFrom" type="object">
-  Who can use commands and directives, per provider. When set, it is the **only**
-  authorization source, except for Gateway clients with `operator.admin`. Use
-  `"*"` for a default. Provider keys override it. Discord entries accept bare
-  user IDs, `user:<id>`, or `discord:<id>`.
+  Who can use commands and directives, per provider. A provider entry overrides
+  `"*"`. When either supplies a list for the current provider, that list controls
+  command authorization, except for Gateway clients with `operator.admin`. If
+  neither supplies a list, the channel's allowlists and pairing apply. Discord
+  entries accept bare user IDs, `user:<id>`, or `discord:<id>`.
 </ParamField>
-
-Without `commands.allowFrom`, the channel's allowlists and pairing decide who can use commands.
 
 Gateway clients are matched like this:
 
@@ -198,6 +198,7 @@ The commands you see depend on your config, channel, plugins, and skills.
       In the [Control UI](/web/control-ui/chat), `/new` normally opens a separate
       chat, even from the main session. If you see **Reset conversation?**,
       confirming resets the current conversation and keeps your dashboard.
+      In both cases, text after `/new` becomes the first message and doesn't choose a model.
     </Note>
 
   </Accordion>

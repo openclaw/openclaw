@@ -116,6 +116,7 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const attempts = new Map<string, Map<string, number>>();
   const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
@@ -362,6 +363,7 @@ export function createKnowledgeService(
           return Promise.reject(chatOnly());
         }
         const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
         const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
         if (batch !== undefined) {
           if (!Check(ConversationInventory, batch)) {
@@ -369,18 +371,41 @@ export function createKnowledgeService(
           }
           return use(context, "read", async (runtime, access) => {
             const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            const order = adaptive ? (attempts.get(scope) ?? new Map<string, number>()) : undefined;
             let queue = queues.get(batch.sources);
             if (queue?.scope !== scope) {
               if (batch.offset) {
                 throw new Error("The conversation plan changed. Start a new run before refilling.");
               }
               const plan = await runtime.client.call("planConversations", access, batch);
+              if (order) {
+                const pending = new Set(plan.pending);
+                for (const key of order.keys()) {
+                  if (!pending.has(key)) {
+                    order.delete(key);
+                  }
+                }
+                plan.pending = plan.pending.toSorted(
+                  (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+                );
+                if (pending.size) {
+                  attempts.set(scope, order);
+                } else {
+                  attempts.delete(scope);
+                }
+              }
               queue = { scope, plan };
               queues.set(batch.sources, queue);
             }
             const { plan } = queue;
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            if (order) {
+              const offeredAt = Date.now();
+              for (const key of pending) {
+                order.set(key, offeredAt);
+              }
+            }
             return {
               pending: [...(batch.outstanding ?? []), ...pending],
               covered: [],

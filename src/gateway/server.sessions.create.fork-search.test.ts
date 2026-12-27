@@ -29,7 +29,7 @@ import {
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
 
-test("only an explicit side chat fork carries its origin into the session store", async () => {
+test("only an explicit side chat fork carries its origin and skips compacted history", async () => {
   const { storePath } = await createSessionStoreDir();
   const sessionId = "side-parent";
   const parentSessionKey = "agent:main:dashboard:side-parent";
@@ -40,6 +40,22 @@ test("only an explicit side chat fork carries its origin into the session store"
     sessionKey: parentSessionKey,
     messages: [{ role: "user", content: "Plan a launch" }],
   });
+  const parent = await SessionManager.openAsync({
+    agentId: "main",
+    storePath,
+    sessionId,
+    sessionKey: parentSessionKey,
+  });
+  const kept = await parent.appendMessageAsync({
+    role: "user",
+    content: "Pick a venue",
+    timestamp: 2,
+  });
+  await parent.appendCompactionAsync(
+    "Launch planned",
+    requireNonEmptyString(kept, "kept message"),
+    100,
+  );
   const { ws } = await openClient();
   onTestFinished(() => closeGatewayTestWebSocket(ws));
   const params = { agentId: "main", parentSessionKey, surface: "side-chat" };
@@ -54,18 +70,34 @@ test("only an explicit side chat fork carries its origin into the session store"
     createdSurface: "side-chat",
     forkSource: { sessionKey: parentSessionKey, sessionId },
   });
-  const normal = await rpcReq<{ key: string }>(ws, "sessions.create", {
-    agentId: "main",
-    parentSessionKey: key,
-    fork: true,
-  });
-  expect(normal.ok, JSON.stringify(normal.error)).toBe(true);
-  expect(
-    loadSessionEntry({
-      storePath,
-      sessionKey: requireNonEmptyString(normal.payload?.key, "regular fork"),
-    })?.createdSurface,
-  ).toBeUndefined();
+  const forkNormally = async (sourceKey: string) => {
+    const normal = await rpcReq<{ key: string }>(ws, "sessions.create", {
+      agentId: "main",
+      parentSessionKey: sourceKey,
+      fork: true,
+    });
+    expect(normal.ok, JSON.stringify(normal.error)).toBe(true);
+    const normalKey = requireNonEmptyString(normal.payload?.key, "regular fork");
+    expect(loadSessionEntry({ storePath, sessionKey: normalKey })?.createdSurface).toBeUndefined();
+    return normalKey;
+  };
+  await forkNormally(key);
+  const readHistory = async (sessionKey: string) =>
+    JSON.stringify(
+      await loadTranscriptEvents({
+        storePath,
+        sessionKey,
+        sessionId: requireNonEmptyString(
+          loadSessionEntry({ storePath, sessionKey })?.sessionId,
+          "fork session",
+        ),
+      }),
+    );
+  const sideHistory = await readHistory(key);
+  expect(sideHistory).toContain("Launch planned");
+  expect(sideHistory).toContain("Pick a venue");
+  expect(sideHistory).not.toContain("Plan a launch");
+  expect(await readHistory(await forkNormally(parentSessionKey))).toContain("Plan a launch");
 });
 
 test("an explicit API chat fork preserves searchable history larger than its model window", async () => {

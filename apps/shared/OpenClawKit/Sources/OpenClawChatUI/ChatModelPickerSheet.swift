@@ -27,7 +27,11 @@ struct ChatModelPickerSheet: View {
         let requiresLarge = self.typeSize.isAccessibilitySize || self.verticalSizeClass == .compact || !self.path
             .isEmpty
         NavigationStack(path: self.$path) {
-            ChatModelBrowser(viewModel: self.viewModel, catalog: catalog, path: self.$path)
+            ChatModelBrowser(
+                viewModel: self.viewModel,
+                catalog: catalog,
+                path: self.$path,
+                expanded: self.$expanded)
                 .navigationTitle(Text("Model"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar)
@@ -149,6 +153,7 @@ private struct ChatModelBrowser: View {
     let viewModel: OpenClawChatViewModel
     let catalog: ChatModelPickerCatalog
     @Binding var path: [ChatModelPickerRoute]
+    @Binding var expanded: Bool
     @State private var selection: ChatModelScope?
     @State private var searching = false
     @State private var query = ""
@@ -327,7 +332,12 @@ private struct ChatModelBrowser: View {
     }
 
     private func moreScope(_ scope: ChatModelScope, @ViewBuilder label: () -> some View) -> some View {
-        Toggle(isOn: Binding(get: { self.scope == scope }, set: { _ in self.selection = scope }), label: label)
+        Toggle(isOn: Binding(get: { self.scope == scope }, set: { _ in self.select(scope) }), label: label)
+    }
+
+    private func select(_ scope: ChatModelScope) {
+        self.selection = scope
+        if scope == .all { self.expanded = true }
     }
 
     private func closeSearch() {
@@ -369,7 +379,7 @@ private struct ChatModelBrowser: View {
                             .accessibilityIdentifier("chat-model-picker-no-results")
                         Button("Show all models") {
                             self.closeSearch()
-                            self.selection = .all
+                            self.select(.all)
                         }
                         .font(OpenClawChatTypography.settingsBody)
                         .frame(minHeight: 44)

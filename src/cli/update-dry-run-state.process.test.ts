@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -29,7 +31,7 @@ const tempDirs = useStateDatabaseTempDirs();
 const blockedStep = { outcome: "deferred", refusal: { code: "blocked-by-prior-refusal" } };
 const clearedChildEnv = Object.fromEntries(
   (
-    "ALL_PROXY HTTP_PROXY HTTPS_PROXY NODE_ENV NODE_OPTIONS " +
+    "ALL_PROXY FORCE_COLOR HTTP_PROXY HTTPS_PROXY NODE_ENV NODE_OPTIONS " +
     "OPENCLAW_DEBUG_PROXY_ENABLED OPENCLAW_DEBUG_PROXY_REQUIRE OPENCLAW_SUPERVISOR_MODE " +
     "VITEST VITEST_POOL_ID VITEST_WORKER_ID all_proxy http_proxy https_proxy"
   )
@@ -194,21 +196,21 @@ describe("update process state", () => {
 
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
-    const preload = path.join(root, "registry.mjs");
-    await fs.writeFile(
-      preload,
-      `globalThis.fetch = async (_input, { signal }) => {
-  return new Promise((_resolve, reject) => {
-    signal.throwIfAborted();
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-};
-`,
-    );
-    const args = ["update", "status", "--timeout", "1", "--json"];
+    let requests = 0;
+    await using registry = http.createServer(() => {
+      requests += 1;
+    });
+    registry.listen(0, "127.0.0.1");
+    await once(registry, "listening");
+    const { port } = registry.address() as AddressInfo;
+    const args = ["update", "status", "--timeout", "8", "--json"];
     const before = await snapshotTree(root, true);
-    const status = await runUpdateProcess(root, args, {}, preload);
+    const status = await runUpdateProcess(root, args, {
+      npm_config_registry: `http://127.0.0.1:${port}/`,
+    });
+    registry.closeAllConnections();
     expect(status.code, status.stderr).toBe(0);
+    expect(requests).toBe(1);
     const { activeRun, lastRun, update } = JSON.parse(status.stdout);
     expect([activeRun, lastRun]).toEqual([undefined, undefined]);
     expect(update.registry.error).toContain("TimeoutError: request timed out");
@@ -407,7 +409,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
     async ({ initialized, json, channel }) => {
-      const { root, stateDir } = await createStateFixture(
+      const { root, configPath, stateDir } = await createStateFixture(
         "openclaw-update-malformed-",
         "{ definitely-not-json\n",
       );
@@ -443,19 +445,22 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         preload,
       );
       expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Would refuse update:");
+      let refusal = result.stdout;
       if (json) {
         const preview = JSON.parse(result.stdout);
         expect(preview).toMatchObject({
           dryRun: true,
           runId: expect.any(String),
           actions: expect.arrayContaining([expect.any(String)]),
-          notes: expect.arrayContaining([expect.stringContaining("Would refuse update:")]),
+          failures: expect.arrayContaining([expect.objectContaining({ reason: "invalid-config" })]),
         });
         expect(preview.run).toBeUndefined();
+        refusal = preview.notes.find((note: string) => note.startsWith("Would refuse update:"));
       } else {
         expect(result.stdout).toContain("Update dry-run");
       }
+      expect(refusal).toContain(`Would refuse update: configuration is invalid at ${configPath}.`);
+      expect(refusal).toContain(`Fix the syntax error in ${configPath},`);
       expect(result.stderr).not.toContain("DATABASE_INSPECTION");
       for (const artifact of ["update-reports", "logs/support"]) {
         expect(await fs.stat(path.join(stateDir, artifact)).catch(() => undefined)).toBeUndefined();

@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import {
   enableNodeSqliteKyselyStatementCache,
   executeSqliteQuerySync,
@@ -55,6 +56,7 @@ export class CliSessionHistoryIndex {
   private readonly insertCoverageSegment;
   private readonly readOrderFloor;
   private readonly advanceOrderFloor;
+  private readonly importedTextChecksums = new Set<number>();
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
   private readonly nativeTurns = new ChatTurnVisibility();
@@ -195,6 +197,7 @@ export class CliSessionHistoryIndex {
 
   close(): void {
     this.coverage.release();
+    this.importedTextChecksums.clear();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
     this.database.close();
@@ -220,6 +223,12 @@ export class CliSessionHistoryIndex {
               this.stoppedTexts.set(id, stoppedText);
             }
             (aggregateIds ??= []).push(id);
+          } else if (
+            row.text !== null &&
+            this.nextImport > 0 &&
+            !this.importedTextChecksums.has(crc32(row.text))
+          ) {
+            row.text = null;
           }
           return row;
         });
@@ -240,6 +249,11 @@ export class CliSessionHistoryIndex {
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
+    for (const text of [row.text, row.drift_text]) {
+      if (text !== null) {
+        this.importedTextChecksums.add(crc32(text));
+      }
+    }
     this.nativeToolResultImports[row.id] = isNativeToolResultMessage(message);
     if (this.pendingImportBytes + row.bytes > INDEX_INSERT_BATCH_BYTES) {
       this.flushImports();
@@ -281,6 +295,7 @@ export class CliSessionHistoryIndex {
 
   finish(covered?: ReadonlyMap<number, number>): void {
     this.flushImports();
+    this.importedTextChecksums.clear();
     executeSqliteQuerySync(
       this.database,
       this.db

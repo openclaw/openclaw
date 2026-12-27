@@ -448,7 +448,7 @@ function AllowedHostsDialog(props: SecretsStoreViewProps) {
     <Show when={props.state.dialogMode === "hosts"}>
       <SecretDialog view={props} hosts initialFocus={() => hostsInput}>
         <p>
-          <code>{props.state.hostsEdit?.name}</code>
+          <code class="secrets-store__name">{props.state.hostsEdit?.name}</code>
           {" · "}
           {t("secretsStore.protectedSecret")}
         </p>
