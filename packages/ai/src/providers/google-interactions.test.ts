@@ -536,6 +536,23 @@ describe("google-interactions provider", () => {
       [{ error: { details: [{ nested: retry }, quota] } }, 2_000],
       [{ request: { details: [retry, quota] } }, 2_000],
       [{ error: { attempts: [{ details: [retry] }], quota } }, 2_000],
+      [
+        {
+          error: {
+            message: "Retry in 75 seconds.",
+            attempts: [{ status: 429, details: { message: "Retry in 6 seconds." } }],
+            details: [quota],
+          },
+        },
+        2_000,
+      ],
+      [
+        {
+          attempts: [{ status: 429 }],
+          error: { message: "Retry in 75 seconds.", details: [quota] },
+        },
+        2_000,
+      ],
     ] as const) {
       const cancel = vi.fn();
       const body = new ReadableStream<Uint8Array>({

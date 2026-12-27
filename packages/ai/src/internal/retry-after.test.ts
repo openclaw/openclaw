@@ -365,6 +365,13 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       75,
     ],
     ["leading quota label", { "retry-after": "1" }, "[requests] Retry in 75 seconds.", 75],
+    [
+      "leading count",
+      { "retry-after": "1" },
+      "200 requests per minute allowed. Retry in 75 seconds.",
+      75,
+    ],
+    ["embedded success", { "retry-after": "1" }, "HTTP 200 OK Retry in 75 seconds.", 1],
     ["explicit delay before reset", exhausted.headers, retryInfo("6s"), 6],
     ["explicit prose before reset", exhausted.headers, "Retry in 6s.", 6],
     ["reset alone", exhausted.headers, "Quota exhausted.", 300],

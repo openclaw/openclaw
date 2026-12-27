@@ -272,6 +272,11 @@ function readClippedStatus(text: string, envelope: boolean): ErrorPayload {
       break;
     }
     rest = rest.slice(key[0].length);
+    // A clipped proxy history cannot establish which attempt is current.
+    // Its headline must not become a mandatory delay on the SDK error.
+    if (name === "attempts" && rest.startsWith("[")) {
+      return {};
+    }
     const raw = /^[{[]/.test(rest)
       ? extractBalancedJsonPrefix(rest)?.json
       : /^(?:"(?:[^"\\]|\\.)*"|[^"{}[\],\s]+)/.exec(rest)?.[0];
@@ -286,6 +291,9 @@ function readClippedStatus(text: string, envelope: boolean): ErrorPayload {
     const value = safeParseJson(raw);
     if (value === undefined) {
       break;
+    }
+    if (name === "error" && Array.isArray(ownDataValue(value, "attempts"))) {
+      return {};
     }
     if (name === "message" || name === "details" || (envelope && name === "error")) {
       result[name] = value;
@@ -303,7 +311,17 @@ export function readHttpRetryBody(text: string, status?: number, truncated?: boo
   const input = text.trim();
   const prefix = extractErrorHttpStatus(input, "rejection");
   if (prefix && !isErrorStatus(prefix.code)) {
-    return undefined;
+    // Under a real HTTP error a bare number can be a quota count. Only
+    // an unambiguous success envelope should suppress that response.
+    if (
+      !isErrorStatus(status) ||
+      !/^\d{3}\s/u.test(input) ||
+      ATTEMPT_STATUS_LINE_RE.test(input) ||
+      /^ok\b/i.test(prefix.rest) ||
+      ERROR_EVENT_PREFIX.test(prefix.rest)
+    ) {
+      return undefined;
+    }
   }
   const body = diagnosticBody(prefix?.rest ?? input, prefix?.code ?? status);
   // A leading [requests] label can introduce retry prose. Quoted
