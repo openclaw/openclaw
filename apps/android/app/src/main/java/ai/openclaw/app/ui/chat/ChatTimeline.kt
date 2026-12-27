@@ -109,6 +109,7 @@ internal data class ChatTimeline(
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val latestContentVersion: String,
+  val toolHistory: List<ChatTimelineItem.ToolActivity>,
 )
 
 internal data class PreparedChatHistory(
@@ -121,7 +122,9 @@ internal data class PreparedChatHistory(
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
   val liveDisclosureKeys: Map<String, String>,
-)
+) {
+  val toolGroups = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
+}
 
 internal fun prepareChatHistory(
   messages: List<ChatMessage>,
@@ -229,6 +232,7 @@ internal fun PreparedChatHistory.buildTimeline(
 
   return ChatTimeline(
     items = items,
+    toolHistory = toolGroups,
     historyMessageCount = historyMessageCount,
     readAnchorIndex = readAnchorIndex,
     latestContentIndex = latestContentIndex,
@@ -467,13 +471,13 @@ private fun PreparedChatHistory.resolveExpandedWorkKeys(expanded: Set<String>): 
 internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
   version: String,
   canonical: Boolean,
-): Boolean =
-  sources.any { source ->
-    if (canonical) {
-      source.entryId != null && "tools:${stableMessageVersion(source)}" == version
-    } else {
-      "tools:${source.readingVersion()}" == version
-    }
+): Boolean = sources.any { it.toolSourceVersion(canonical) == version }
+
+internal fun ChatMessage.toolSourceVersion(canonical: Boolean): String? =
+  when {
+    !canonical -> "tools:${readingVersion()}"
+    entryId != null -> "tools:${stableMessageVersion(this)}"
+    else -> null
   }
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }

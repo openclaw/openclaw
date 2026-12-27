@@ -57,11 +57,10 @@ internal fun PreparedChatHistory.projectToolActivity(
         )
       }
   }
-  val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
     val matches =
-      durable.filter { it.toolScope == scope }.flatMap { group ->
+      toolGroups.filter { it.toolScope == scope }.flatMap { group ->
         group.tools.mapNotNull { entry ->
           val tool = entry.activity
           entry.identity.takeIf {
@@ -76,7 +75,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val folded = matches.size == 1 && visible == null
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
     if (folded && !alert) return@forEach
-    val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    val hiddenOwner = if (folded) toolGroups.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->

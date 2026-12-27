@@ -1,8 +1,8 @@
 package ai.openclaw.app.ui.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
@@ -14,25 +14,39 @@ import androidx.compose.ui.layout.onSizeChanged
 
 internal val LocalExpandedTools = staticCompositionLocalOf<ChatToolDisclosures> { error("Missing chat reader") }
 
-internal class ChatToolDisclosure(
-  val version: String?,
-  val canonical: String?,
-  shown: Int,
+internal fun ChatTimelineItem.ToolActivity.restoredToolLimit(
+  limit: Int,
+  boundary: String?,
+): Int {
+  if (limit == Int.MAX_VALUE || boundary == null) return limit
+  val index = tools.indexOfFirst { it.key == boundary }
+  return if (index >= 0) index + 1 else limit
+}
+
+internal class ChatToolDetails(
   results: Set<String> = emptySet(),
 ) {
-  var limit by mutableIntStateOf(shown)
   var openResults by mutableStateOf(results)
-    private set
-  private val extents = mutableMapOf<String, Int>()
+  val extents = mutableMapOf<String, Int>()
+}
+
+internal data class ChatToolDisclosure(
+  val version: String?,
+  val canonical: String?,
+  val limit: Int,
+  val boundary: String?,
+  private val details: ChatToolDetails = ChatToolDetails(),
+) {
+  val openResults get() = details.openResults
 
   fun toggle(key: String) {
-    openResults = if (key in openResults) openResults - key else openResults + key
+    details.openResults = if (key in openResults) openResults - key else openResults + key
   }
 
   fun measure(
     key: String,
     spacing: Int,
-  ): Modifier = Modifier.onSizeChanged { extents[key] = it.height + spacing }
+  ): Modifier = Modifier.onSizeChanged { details.extents[key] = it.height + spacing }
 
   fun heightAfter(
     group: ChatTimelineItem.ToolActivity,
@@ -42,73 +56,117 @@ internal class ChatToolDisclosure(
     val index = group.tools.indexOfLast { it.key == boundary }
     if (index < 0) return 0
     var height = 0
-    for (i in index + 1 until group.tools.size) height += extents[group.tools[i].key] ?: return 0
+    for (i in index + 1 until group.tools.size) height += details.extents[group.tools[i].key] ?: return 0
     return height
   }
-
-  fun matches(group: ChatTimelineItem.ToolActivity): Boolean =
-    if (canonical != null && group.sources.any { it.entryId != null }) {
-      group.containsSourceVersion(canonical, canonical = true)
-    } else {
-      version != null && group.containsSourceVersion(version, canonical = false)
-    }
 }
 
-internal class ChatToolDisclosures {
+internal class ChatToolDisclosures(
+  private val timeline: () -> ChatTimeline,
+) {
   private val groups = mutableStateMapOf<String, ChatToolDisclosure>()
+  private val aliases by derivedStateOf {
+    if (groups.isEmpty()) return@derivedStateOf emptyMap<String, String?>()
+    val current = timeline()
+    val keys = current.toolHistory.mapTo(mutableSetOf()) { it.disclosureKey }
+    current.items.forEach { if (it is ChatTimelineItem.ToolActivity) keys.add(it.disclosureKey) }
+    if (groups.keys.all { it in keys }) return@derivedStateOf emptyMap<String, String?>()
+    val destinations = mutableMapOf<String, String?>()
+    val canonicalDestinations = mutableMapOf<String, String?>()
+    val canonicalKeys = mutableSetOf<String>()
+    for (row in current.toolHistory) {
+      val key = row.disclosureKey
+      for (source in row.sources) {
+        destinations.recordUnique(checkNotNull(source.toolSourceVersion(canonical = false)), key)
+        source.toolSourceVersion(canonical = true)?.let {
+          canonicalKeys.add(key)
+          canonicalDestinations.recordUnique(it, key)
+        }
+      }
+    }
+    val matches = mutableMapOf<String, String?>()
+    for ((key, saved) in groups) {
+      if (key in keys) continue
+      val target =
+        saved.canonical?.let(canonicalDestinations::get)
+          ?: saved.version?.let(destinations::get)?.takeIf { saved.canonical == null || it !in canonicalKeys }
+      if (target != null) matches.recordUnique(target, key)
+    }
+    matches
+  }
 
-  operator fun get(group: ChatTimelineItem.ToolActivity): ChatToolDisclosure? = groups[group.disclosureKey] ?: groups.values.singleOrNull { it.matches(group) }
+  private fun MutableMap<String, String?>.recordUnique(
+    version: String,
+    key: String,
+  ) {
+    this[version] = if (version in this && this[version] != key) null else key
+  }
+
+  private fun savedKey(group: ChatTimelineItem.ToolActivity): String {
+    val key = group.disclosureKey
+    return if (key in groups) key else aliases[key] ?: key
+  }
+
+  operator fun get(group: ChatTimelineItem.ToolActivity): ChatToolDisclosure? {
+    val saved = groups[savedKey(group)] ?: return null
+    val limit = group.restoredToolLimit(saved.limit, saved.boundary)
+    return if (limit == saved.limit) saved else saved.copy(limit = limit)
+  }
 
   operator fun set(
     group: ChatTimelineItem.ToolActivity,
     limit: Int,
   ) {
-    val current = get(group)
-    if (current == null) {
-      groups[group.disclosureKey] = ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit)
-    } else {
-      current.limit = limit
-    }
+    val key = savedKey(group)
+    val boundary = if (limit in 1 until group.tools.size) group.tools[limit - 1].key else null
+    groups[key] =
+      groups[key]?.copy(limit = limit, boundary = boundary)
+        ?: ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit, boundary)
   }
 
   fun close(group: ChatTimelineItem.ToolActivity) {
-    val open = get(group) ?: return
-    val key = groups.entries.firstOrNull { it.value === open }?.key ?: return
-    groups.remove(key)
+    groups.remove(savedKey(group))
   }
 
   companion object {
-    fun saver(owner: String) =
-      listSaver<ChatToolDisclosures, Any>(
-        save = { state ->
-          buildList {
-            add(owner)
-            state.groups.forEach { (key, group) ->
-              add(key)
-              add(group.limit)
-              add(group.version.orEmpty())
-              add(group.canonical.orEmpty())
-              add(ArrayList(group.openResults))
+    fun saver(
+      owner: String,
+      timeline: () -> ChatTimeline,
+    ) = listSaver<ChatToolDisclosures, Any>(
+      save = { state ->
+        buildList {
+          add(owner)
+          state.groups.forEach { (key, group) ->
+            add(key)
+            add(group.limit)
+            add(group.version.orEmpty())
+            add(group.canonical.orEmpty())
+            add(ArrayList(group.openResults))
+            add(group.boundary.orEmpty())
+          }
+        }
+      },
+      restore = { saved ->
+        ChatToolDisclosures(timeline).apply {
+          if (saved.firstOrNull() == owner) {
+            for (i in 1..saved.size - 6 step 6) {
+              val key = saved[i] as? String ?: continue
+              val limit = saved[i + 1] as? Int ?: continue
+              val version = (saved[i + 2] as? String)?.takeIf(String::isNotEmpty)
+              val canonical = (saved[i + 3] as? String)?.takeIf(String::isNotEmpty)
+              val results = (saved[i + 4] as? List<*>)?.filterIsInstance<String>().orEmpty()
+              val boundary = (saved[i + 5] as? String)?.takeIf(String::isNotEmpty)
+              if (limit > 0) groups[key] = ChatToolDisclosure(version, canonical, limit, boundary, ChatToolDetails(results.toSet()))
             }
           }
-        },
-        restore = { saved ->
-          ChatToolDisclosures().apply {
-            if (saved.firstOrNull() == owner) {
-              for (i in 1..saved.size - 5 step 5) {
-                val key = saved[i] as? String ?: continue
-                val limit = saved[i + 1] as? Int ?: continue
-                val version = (saved[i + 2] as? String)?.takeIf(String::isNotEmpty)
-                val canonical = (saved[i + 3] as? String)?.takeIf(String::isNotEmpty)
-                val results = (saved[i + 4] as? List<*>)?.filterIsInstance<String>().orEmpty()
-                if (limit > 0) groups[key] = ChatToolDisclosure(version, canonical, limit, results.toSet())
-              }
-            }
-          }
-        },
-      )
+        }
+      },
+    )
   }
 }
 
 @Composable
-internal fun rememberExpandedTools(sessionKey: String): ChatToolDisclosures = rememberSaveable(sessionKey, saver = ChatToolDisclosures.saver(sessionKey)) { ChatToolDisclosures() }
+internal fun rememberExpandedTools(
+  sessionKey: String,
+  timeline: () -> ChatTimeline,
+): ChatToolDisclosures = rememberSaveable(sessionKey, saver = ChatToolDisclosures.saver(sessionKey, timeline)) { ChatToolDisclosures(timeline) }

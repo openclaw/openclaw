@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -125,6 +126,12 @@ class ChatHistoryReaderLayoutTest {
 
   @Test
   fun restoreLoadsTheOlderPagesContainingTheSavedMessage() = checkOlderPageRestore(firstAvailable = 26, newest = 33, expectedLoads = 2, expectedRow = 20)
+
+  @Test
+  fun restoreContinuesPastThePageThatClampsTheSavedRowAtItsOldestEdge() {
+    val original = (1..30).map { row(it) }
+    checkCollapsedHistoryRestore(original, listOf(original.takeLast(10), original.takeLast(11), original))
+  }
 
   @Test
   fun newerRowsCanPushTheSavedEntryPastAFullPage() = checkOlderPageRestore(firstAvailable = 26, newest = 55, expectedLoads = 2, expectedRow = 20)
@@ -267,6 +274,60 @@ class ChatHistoryReaderLayoutTest {
     composeRule.runOnIdle { assertEquals(0, reader.listState.firstVisibleItemIndex) }
   }
 
+  @Composable
+  private fun MediaRows(
+    history: ChatTimeline,
+    imageHeight: Int,
+  ) {
+    LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+      items(history.items, key = ::chatTimelineItemKey) { item ->
+        check(item is ChatTimelineItem.Message)
+        val content = item.message.content
+        androidx.compose.foundation.layout.Column {
+          Text(checkNotNull(content.first().text), modifier = Modifier.height(60.dp))
+          if (imageHeight > 0 && content.any { it.type == "image" }) Text("Inline image", modifier = Modifier.height(imageHeight.dp))
+        }
+      }
+    }
+  }
+
+  @Test
+  fun liveReplyKeepsItsTextVisibleWhenTheOfflineCopyOmitsATallImage() {
+    val messages = (1..30).map { row(it) }
+    val live = messages.map { if (it.id == "row-25") it.copy(content = it.content + ChatMessageContent(type = "image", base64 = "YQ==")) else it }
+    val cached = messages.map { it.copy(id = "cache-" + it.id, entryId = null) }
+    var restarted = false
+    var reconnected by mutableStateOf(false)
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val offline = restarted && !reconnected
+      val history = timeline(if (offline) cached else live)
+      reader = rememberChatReaderScrollController("gateway|agent|session", history, historyLoading = false, historyFromCache = offline)
+      readerScope = rememberCoroutineScope()
+      MediaRows(history, 390)
+    }
+    val offset = with(composeRule.density) { 390.dp.roundToPx() + 19 }
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(5, offset) } }
+    composeRule.waitForIdle()
+
+    fun textTop() =
+      composeRule
+        .onNodeWithText("Message 25")
+        .assertIsDisplayed()
+        .getUnclippedBoundsInRoot()
+        .top.value
+    val before = textTop()
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    assertEquals(before, textTop(), 1f)
+    assertEquals(19, reader.listState.firstVisibleItemScrollOffset)
+    composeRule.runOnIdle { reconnected = true }
+    composeRule.waitForIdle()
+    assertEquals(before, textTop(), 1f)
+    assertEquals(offset, reader.listState.firstVisibleItemScrollOffset)
+  }
+
   @Test
   fun manuallyChosenCachedImageMessageKeepsItsPlaceWhenLiveRowsAndNewRepliesArrive() = checkManualMediaRestore(0, false)
 
@@ -309,16 +370,7 @@ class ChatHistoryReaderLayoutTest {
           onRestoreOlderHistory = if (live && needsOlderPage && loads == 0) ({ loads++ }) else null,
         )
       readerScope = rememberCoroutineScope()
-      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
-        items(history.items, key = ::chatTimelineItemKey) { item ->
-          check(item is ChatTimelineItem.Message)
-          val content = item.message.content
-          androidx.compose.foundation.layout.Column {
-            Text(checkNotNull(content.first().text), modifier = Modifier.height(60.dp))
-            if (imageHeight > 0 && content.any { it.type == "image" }) Text("Inline image", modifier = Modifier.height(imageHeight.dp))
-          }
-        }
-      }
+      MediaRows(history, imageHeight)
     }
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(10) } }
     composeRule.waitForIdle()
@@ -418,10 +470,42 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun openToolRowsAboveTheReadingAnchorSurviveOnlyForTheSameOwner() {
-    val source = row(2).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", "report", "done", false))))
-    val rows = listOf(row(1, "user"), source, row(3))
-    val cached = rows.map { it.copy(id = "cache-" + it.id, entryId = null) }
+  fun identicalCachedToolGroupsDoNotShareOpenResultsAcrossTurns() {
+    val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", "report", "done", false))
+    val messages = listOf(1, 3).flatMap { listOf(row(it, "user").copy(entryId = null), row(it + 1).copy(content = listOf(call), timestampMs = null, entryId = null)) }
+    var history by mutableStateOf(timeline(messages))
+    composeRule.setContent {
+      reader = rememberChatReaderScrollController("thread", history, historyLoading = false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { Text(chatTimelineItemKey(it)) }
+      }
+    }
+    val (second, first) = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+    composeRule.runOnIdle {
+      reader.expandedTools[first] = 20
+      checkNotNull(reader.expandedTools[first]).toggle("read")
+      assertEquals(null, reader.expandedTools[second])
+      reader.expandedTools[second] = 20
+      assertTrue(checkNotNull(reader.expandedTools[second]).openResults.isEmpty())
+      reader.expandedTools.close(second)
+      assertTrue("read" in checkNotNull(reader.expandedTools[first]).openResults)
+      history = timeline(messages.map { it.copy(id = "reload-" + it.id) })
+    }
+    composeRule.runOnIdle {
+      history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().forEach { assertEquals(null, reader.expandedTools[it]) }
+    }
+  }
+
+  @Test
+  fun openToolRowsAboveTheReadingAnchorSurviveOnlyForTheSameOwner() = checkOpenToolRows(Int.MAX_VALUE)
+
+  @Test
+  fun partialToolPreviewAboveTheReadingAnchorKeepsItsLastOpenResult() = checkOpenToolRows(20)
+
+  private fun checkOpenToolRows(limit: Int) {
+    fun tool(index: Int) = row(index).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$index", "read", "report-$index", "done", false))))
+    val rows = listOf(row(1, "user")) + (2..24).map(::tool) + row(25)
+    val cached = rows.filterNot { it.id == "row-2" }.map { it.copy(id = "cache-" + it.id, entryId = null) }
     var live = false
     val group = prepareChatHistory(cached, "thread", "main").rows.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     var owner = "gateway|agent|thread"
@@ -431,7 +515,15 @@ class ChatHistoryReaderLayoutTest {
       reader = rememberChatReaderScrollController(owner, history, historyLoading = false)
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
         items(history.items, key = ::chatTimelineItemKey) { item ->
-          if (item is ChatTimelineItem.ToolActivity && reader.expandedTools[item]?.limit == Int.MAX_VALUE && "read" in checkNotNull(reader.expandedTools[item]).openResults) {
+          val disclosure = (item as? ChatTimelineItem.ToolActivity)?.let { reader.expandedTools[it] }
+          val expectedLast = if (limit == Int.MAX_VALUE) "read-24" else "read-22"
+          if (
+            item is ChatTimelineItem.ToolActivity && disclosure != null && "read-22" in disclosure.openResults &&
+            item.tools
+              .take(disclosure.limit)
+              .last()
+              .activity.toolCallId == expectedLast
+          ) {
             Text("Open report", modifier = Modifier.height(60.dp))
           } else {
             Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
@@ -440,8 +532,8 @@ class ChatHistoryReaderLayoutTest {
       }
     }
     composeRule.runOnIdle {
-      reader.expandedTools[group] = Int.MAX_VALUE
-      checkNotNull(reader.expandedTools[group]).toggle("read")
+      reader.expandedTools[group] = limit
+      checkNotNull(reader.expandedTools[group]).toggle("read-22")
     }
     composeRule.onNodeWithText("Open report").assertIsDisplayed()
     restoration.emulateSavedInstanceStateRestore()
@@ -451,7 +543,7 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithText("Open report").assertIsDisplayed()
     composeRule.runOnIdle {
       assertEquals(
-        "message:row-3",
+        "message:row-25",
         reader.listState.layoutInfo.visibleItemsInfo
           .first()
           .key,

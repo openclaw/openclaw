@@ -2836,7 +2836,7 @@ private fun ToolActivityDisclosure(
           Surface(
             onClick = {
               reader.pause()
-              disclosure.limit = Int.MAX_VALUE
+              expandedTools[item] = Int.MAX_VALUE
             },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
             shape = RoundedCornerShape(4.dp),
