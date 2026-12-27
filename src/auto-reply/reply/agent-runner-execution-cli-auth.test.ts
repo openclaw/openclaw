@@ -6,6 +6,8 @@ import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-su
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import * as modelSelectionConfig from "../../agents/model-selection-config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import { closeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db.js";
 import {
@@ -28,11 +30,13 @@ const managedProfile = "claude-cli:managed";
 const canonicalProfile = "anthropic:managed";
 const primaryProfile = "openai:primary";
 const googleProfile = "google:managed";
+const backupProfile = "anthropic:backup";
 const nativeProfile = "anthropic:claude-cli";
 const customProfile = "custom-cli:managed";
 const credentials = {
   [managedProfile]: { type: "token", provider: "claude-cli", token: "synthetic-managed-token" },
   [canonicalProfile]: { type: "token", provider: "anthropic", token: "synthetic-canonical-token" },
+  [backupProfile]: { type: "token", provider: "anthropic", token: "synthetic-backup-token" },
   [primaryProfile]: { type: "api_key", provider: "openai", key: "synthetic-primary-key" },
   [googleProfile]: { type: "api_key", provider: "google", key: "synthetic-google-key" },
   [nativeProfile]: { type: "token", provider: "claude-cli", token: "synthetic-native-token" },
@@ -80,6 +84,79 @@ describe("executeAgentTurn: CLI credential selection", () => {
       provider: "claude-cli",
       backend: "claude-cli",
       profiles: [canonicalProfile, managedProfile],
+      expected: canonicalProfile,
+    },
+    {
+      name: "fallback beats configured account",
+      selected: canonicalProfile,
+      source: "user",
+      configured: canonicalProfile,
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
+      expected: backupProfile,
+    },
+    {
+      name: "fallback beats automatic account",
+      selected: canonicalProfile,
+      source: "auto",
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
+      expected: backupProfile,
+    },
+    {
+      name: "keeps a session pin",
+      selected: canonicalProfile,
+      source: "user",
+      configured: canonicalProfile,
+      pinned: true,
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
+      expected: canonicalProfile,
+    },
+    {
+      name: "keeps a chosen account",
+      selected: canonicalProfile,
+      source: "user",
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
+      expected: canonicalProfile,
+    },
+    {
+      name: "leaves automations unchanged",
+      selected: canonicalProfile,
+      source: "user",
+      configured: canonicalProfile,
+      scheduled: true,
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
+      expected: canonicalProfile,
+    },
+    {
+      name: "leaves first attempt alone",
+      selected: canonicalProfile,
+      source: "user",
+      configured: canonicalProfile,
+      firstAttempt: true,
+      fallbackProfile: backupProfile,
+      primary: "anthropic",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [canonicalProfile, backupProfile],
       expected: canonicalProfile,
     },
     {
@@ -133,6 +210,9 @@ describe("executeAgentTurn: CLI credential selection", () => {
       agents: {
         defaults: {
           models: { [`${testCase.provider}/${model}`]: { agentRuntime: { id: testCase.backend } } },
+          ...("configured" in testCase
+            ? { model: { primary: `anthropic/${model}@${testCase.configured}` } }
+            : {}),
         },
       },
     };
@@ -164,14 +244,22 @@ describe("executeAgentTurn: CLI credential selection", () => {
       resolvePluginSetupCliBackend: () => undefined,
     });
     state.isCliProviderMock.mockImplementation((provider) => provider === testCase.backend);
-    state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
-      runFallbackCandidate(
-        params,
-        testCase.provider,
-        model,
-        fallbackAttemptOptions(params, "rate_limit"),
-      ),
-    );
+    state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) => {
+      if ("scheduled" in testCase) {
+        followupRun.run.scheduledAutomation = {
+          ...TEST_SCHEDULED_TURN,
+          job: makeCronJob({ payload: { kind: "agentTurn", message: "report" } }),
+        };
+      }
+      return runFallbackCandidate(params, testCase.provider, model, {
+        ...("firstAttempt" in testCase
+          ? initialFallbackAttemptOptions(params)
+          : fallbackAttemptOptions(params, "rate_limit")),
+        ...("fallbackProfile" in testCase
+          ? { configuredFallbackProfileId: testCase.fallbackProfile }
+          : {}),
+      });
+    });
     state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     const entry: SessionEntry = {
@@ -179,6 +267,13 @@ describe("executeAgentTurn: CLI credential selection", () => {
       updatedAt: 1,
       ...("pinned" in testCase
         ? { authProfileOverride: testCase.selected, authProfileOverrideSource: "user" }
+        : {}),
+      ...("fallbackProfile" in testCase
+        ? {
+            cliSessionBindings: {
+              [testCase.backend]: { sessionId: "native", authProfileId: testCase.selected },
+            },
+          }
         : {}),
     };
     const result = executeAgentTurn({

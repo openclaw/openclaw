@@ -3,6 +3,7 @@ import {
   readRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-execution-identity.js";
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
@@ -28,6 +29,7 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
 import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -249,17 +251,32 @@ export async function runCliFallbackCandidate(
         const sessionPinned =
           params.candidateRun.authProfileId?.trim() === sessionEntry?.authProfileOverride?.trim() &&
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
+        const runAccount = resolveRunAuthProfile(params.candidateRun, params.provider, {
+          config: params.runtimeConfig,
+        });
+        const configuredAccount = splitTrailingAuthProfile(
+          resolveNativeModelPrimary(params.runtimeConfig, turn.followupRun.run.agentId) ?? "",
+        ).profile;
+        const keepsRunAccount =
+          turn.followupRun.run.scheduledAutomation !== undefined ||
+          resolveCollapsedSessionAuthPinSource(sessionEntry) === "user" ||
+          (runAccount.authProfileId !== undefined &&
+            runAccount.authProfileIdSource !== "auto" &&
+            runAccount.authProfileId !== configuredAccount);
+        const fallbackAccount =
+          params.modelRoutingProvenance.stage === "fallback" &&
+          params.authProfileId &&
+          !keepsRunAccount &&
+          cliSessionBinding?.forceReuse !== true
+            ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
+            : undefined;
         const authProfileId = allowCliAuthProfileForwarding
           ? await resolveCliExecutionAuthProfileId({
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
               agentDir: params.candidateRun.agentDir,
-              selected: sessionPinned
-                ? params.candidateRun
-                : resolveRunAuthProfile(params.candidateRun, params.provider, {
-                    config: params.runtimeConfig,
-                  }),
+              selected: fallbackAccount ?? (sessionPinned ? params.candidateRun : runAccount),
               sessionBinding: cliSessionBinding,
             })
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
