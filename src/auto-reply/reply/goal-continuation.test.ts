@@ -11,10 +11,13 @@ import {
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environments/placement-record.js";
 import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
+import { SessionAccessRefusedError } from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { waitForGatewayRootWorkIdle } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
@@ -959,6 +962,97 @@ describe("Goal parked behind a command turn", () => {
     expect(readGoalStarter({ sessionKey: f.params.sessionKey, goalId: identity.goalId })).toBe(
       undefined,
     );
+  });
+
+  async function claimWaitingInput(refresh: boolean) {
+    const f = fixture();
+    const starter = f.reserveInput();
+    f.params.base.controllerInput = starter;
+    const queued = f.reserveInput();
+    queued.custody.rpcAccepted = true;
+    if (refresh) {
+      queued.progressCardRefresh = true;
+    }
+    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+      false,
+    );
+    f.operation.complete();
+    retireSessionControllerInput(starter);
+    await starter.settlement.promise;
+    await f.operation.ownerSettlement;
+    const claim = await claimSessionControllerTask(queued, () => {}, "queued_followup");
+    return { claim, sessionKey: f.params.sessionKey };
+  }
+
+  it.each([
+    { kind: "status without a cleanup error", refresh: true, failure: undefined, wakes: 1 },
+    {
+      kind: "operator refusal",
+      refresh: true,
+      failure: new OperatorRefusalError("access-ended"),
+      wakes: 1,
+    },
+    { kind: "session refusal", refresh: true, failure: new SessionAccessRefusedError(), wakes: 1 },
+    { kind: "independent cleanup error", refresh: true, failure: new Error("cleanup"), wakes: 0 },
+    {
+      kind: "ordinary request",
+      refresh: false,
+      failure: new OperatorRefusalError("access-ended"),
+      wakes: 0,
+    },
+    { kind: "ordinary refusal before execution", refresh: false, failure: undefined, wakes: 0 },
+  ])("settles a child result after a pre-execution $kind", async ({ refresh, failure, wakes }) => {
+    const { claim, sessionKey } = await claimWaitingInput(refresh);
+    const [input] = claim.inputs;
+    if (!input) {
+      throw new Error("Missing claimed input");
+    }
+    claim.failedBeforeExecution = true;
+    input.custody.failure = failure;
+    releaseSessionControllerClaim(claim);
+    if (failure) {
+      await expect(input.settlement.promise).rejects.toBe(failure);
+      await expect(claim.settlement.promise).rejects.toThrow("Source cleanup failed");
+    } else {
+      await claim.settlement.promise;
+    }
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await settleCommand(sessionKey);
+    await resumeParkedGoal(sessionKey, "settle-run");
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(wakes);
+  });
+
+  it("keeps Gateway drain waiting during the queued refresh Goal recheck", async () => {
+    const { claim, sessionKey } = await claimWaitingInput(true);
+    const refresh = createReplyOperation({
+      sessionKey,
+      sessionId: identity.sessionId,
+      turnKind: "queued_followup",
+      resetTriggered: false,
+      mailboxClaim: claim,
+    });
+    refresh.setPhase("running");
+    const reading = createDeferred();
+    const release = createDeferred();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      return entry();
+    });
+    refresh.complete();
+    releaseSessionControllerClaim(claim);
+    await claim.settlement.promise;
+    await reading.promise;
+    const waiting = vi.fn();
+    const drained = waitForGatewayRootWorkIdle({ onWaiting: waiting });
+    try {
+      expect(waiting).toHaveBeenCalledOnce();
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await drained;
+    }
+    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
   });
 
   it("preserves a waiting goal across a standalone progress refresh", async () => {

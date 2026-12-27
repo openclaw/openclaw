@@ -6,9 +6,10 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { notifyListeners } from "../shared/listeners.js";
-import type {
-  ReplyOperation,
-  SessionControllerMailboxClaim,
+import {
+  isStandaloneProgressCardRefresh,
+  type ReplyOperation,
+  type SessionControllerMailboxClaim,
 } from "./session-controller.contracts.js";
 import {
   retireSessionControllerInput,
@@ -148,6 +149,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           if (
             mailbox.replyTakeovers?.size &&
             !claim.operation &&
+            !isStandaloneProgressCardRefresh(claim) &&
             input.taskTurnKind !== "direct" &&
             (claim.failedBeforeExecution || input.custody.failure !== undefined)
           ) {

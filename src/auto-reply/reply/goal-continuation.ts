@@ -10,8 +10,11 @@ import { matchesSessionGeneration } from "../../config/sessions/session-delivery
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
+import { SessionAccessRefusedError } from "../../infra/operator-authority-error.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import {
   GOAL_CONTINUATION_SOURCE_TOOL,
@@ -19,9 +22,10 @@ import {
 } from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
-import type {
-  ReplyTakeover,
-  SessionControllerInput,
+import {
+  isStandaloneProgressCardRefresh,
+  type ReplyTakeover,
+  type SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
 import {
   runAfterReplyOperationClear,
@@ -458,15 +462,31 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
     if (!listeners.has(parked.onTakeover)) {
       parked.holds.defer(registerListener(listeners, parked.onTakeover));
     }
-    void input.settlement.promise.then(() => {
-      if (
-        input.progressCardRefresh &&
-        !input.abortSignal.aborted &&
-        input.claim?.operation?.result?.kind === "completed"
-      ) {
-        void recheckParkedGoal(parked).catch(drop);
-      }
-    }, drop);
+    void input.settlement.promise.then(
+      () => {
+        if (
+          input.progressCardRefresh &&
+          !input.abortSignal.aborted &&
+          input.claim?.operation?.result?.kind === "completed"
+        ) {
+          void runWithGatewayIndependentRootWorkAdmission(
+            () => recheckParkedGoal(parked),
+            "goal:refresh-settled",
+            parked.turn.operation.abortSignal,
+          ).catch(drop);
+        }
+      },
+      (error: unknown) => {
+        if (
+          input.claim?.failedBeforeExecution &&
+          isStandaloneProgressCardRefresh(input.claim) &&
+          (error instanceof OperatorRefusalError || error instanceof SessionAccessRefusedError)
+        ) {
+          return;
+        }
+        drop();
+      },
+    );
   }
 }
 
