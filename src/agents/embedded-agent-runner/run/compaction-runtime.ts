@@ -330,6 +330,9 @@ async function executeRecoveryCompaction(
     (!target?.sessionKey || target.sessionKey === activeSession.target?.sessionKey) &&
     (!target?.storePath ||
       sameSessionTranscriptStorePath(target.storePath, activeSession.target?.storePath));
+  if (!sameTarget) {
+    delete runtimeContext.requestFromEntryId;
+  }
   const reportedTokens = result.result?.tokensAfter;
   const tokensAfter =
     typeof reportedTokens === "number" && Number.isFinite(reportedTokens) && reportedTokens >= 0

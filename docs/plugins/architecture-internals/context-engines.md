@@ -129,8 +129,9 @@ admission receipt or additional storage paths are exposed by this hint.
 Before using the ID as a request boundary, check that it identifies a visible
 user message in the transcript snapshot your plugin is compacting. The hint is
 optional: it can be absent when there is no matching admission, including after a
-session rotation. Handle absence and a failed snapshot check explicitly; neither
-provides a verified request boundary.
+session rotation. When compaction switches transcript targets, the hint is removed
+before follow-up maintenance. Handle absence and a failed snapshot check
+explicitly; neither provides a verified request boundary.
 
 ### Compaction progress
 

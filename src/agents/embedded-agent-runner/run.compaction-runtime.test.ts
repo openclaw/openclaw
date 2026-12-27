@@ -121,6 +121,16 @@ describe("embedded compaction recovery authority", () => {
         "Compaction must install a successor session target",
       );
       expect(successorTarget.sessionId).toBe(successorId);
+      expect(fixture.maintain).toHaveBeenCalledOnce();
+      const maintenance = expectDefined(
+        fixture.maintain.mock.calls[0]?.[0],
+        "Compaction must maintain the successor session",
+      );
+      expect(maintenance.sessionId).toBe(successorId);
+      expect(maintenance.runtimeContext).not.toHaveProperty("requestFromEntryId");
+      expect(readRecoveryAccountingRecorder(maintenance.runtimeContext)?.requestFromEntryId).toBe(
+        admission.entryId,
+      );
 
       const observation: PersistedUserTurnMessage = {
         role: "user",
