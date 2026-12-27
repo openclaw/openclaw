@@ -305,9 +305,9 @@ it.each(["included", "mixed", "root"] as const)(
   },
 );
 
-it.each([true, false])(
-  "keeps the grant-map include when removing the last root override (fallback: %s)",
-  async (fallback) => {
+it.each(["fallback", "empty", "nested"] as const)(
+  "keeps the grant-map include when removing the last root override (%s)",
+  async (layout) => {
     const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
     const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
     const local = { command: process.execPath, args: ["initial.mjs"] };
@@ -315,16 +315,28 @@ it.each([true, false])(
     await writeMcpServers({ local });
     const grant: string = await readJson("show", "local", "--trace-target");
     const file = path.join(path.dirname(configPath), "targets.json");
-    const included = fallback ? { local: grant } : {};
+    const included = layout === "empty" ? {} : { local: grant };
+    const outer = path.join(path.dirname(configPath), "outer.json");
+    const outerContents = JSON.stringify({ logging: { level: "info" } });
+    if (layout === "nested") {
+      await fs.writeFile(outer, outerContents);
+    }
     await writeFixtureJson(file, included);
     const before = await fs.readFile(file, "utf8");
     const directive = { $include: "./targets.json" };
     await writeFixtureJson(configPath, {
+      ...(layout === "nested" ? { $include: "./outer.json" } : {}),
       mcp: { servers: { local }, traceContextTargets: { ...directive, local: grant } },
     });
     await setServer(replacement, "local");
     expect(await fs.readFile(file, "utf8")).toBe(before);
-    expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp).toEqual({
+    const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+    if (layout === "nested") {
+      expect(await fs.readFile(outer, "utf8")).toBe(outerContents);
+      expect(root.$include).toBe("./outer.json");
+      expect(root.logging).toBeUndefined();
+    }
+    expect(root.mcp).toEqual({
       servers: { local: replacement },
       traceContextTargets: directive,
     });

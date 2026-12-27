@@ -259,6 +259,18 @@ const writeCases: Record<string, WriteCase> = {
     next: { gateway: { mode: "local", auth: { mode: "none", token: "new", strategy: "strict" } } },
     expected: gatewayInclude({ token: "new", mode: "none", strategy: "strict" }),
   },
+  "removes only a root override beside a nested include": {
+    current: { gateway: { mode: "local", port: 18789 } },
+    authored: { $include: "./defaults.json", gateway: { $include: "./gateway.json", port: 18789 } },
+    next: { gateway: { mode: "local" } },
+    expected: { $include: "./defaults.json", gateway: { $include: "./gateway.json" } },
+  },
+  "rejects a change to a nested included value alongside a root override removal": {
+    current: { gateway: { mode: "local", port: 18789 } },
+    authored: { $include: "./defaults.json", gateway: { $include: "./gateway.json", port: 18789 } },
+    next: { gateway: { mode: "remote" } },
+    error: "Config write would flatten $include-owned config",
+  },
   "rejects included-value edits beside root-authored sibling edits": {
     current: { gateway: { mode: "local", legacyKey: "old" } },
     authored: { gateway: { $include: "./config/gateway.json", legacyKey: "old" } },

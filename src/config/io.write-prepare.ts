@@ -485,11 +485,12 @@ function projectRootAuthoredIncludeSibling(params: {
       ? { ok: false }
       : { ok: true, present: false };
   }
+  const nestedInclude = hasOwnValidIncludeDirective(params.authored);
+  if (nestedInclude && (!isRecord(params.baseline) || !isRecord(params.next))) {
+    return { ok: false };
+  }
   if (!params.baselinePresent) {
     return { ok: true, present: true, value: params.next };
-  }
-  if (hasOwnValidIncludeDirective(params.authored)) {
-    return { ok: false };
   }
   if (Array.isArray(params.authored)) {
     return (
@@ -525,6 +526,15 @@ function projectRootAuthoredIncludeSibling(params: {
     const authoredPresent = Object.hasOwn(params.authored, key);
     const baselinePresent = Object.hasOwn(params.baseline, key);
     const nextPresent = Object.hasOwn(params.next, key);
+    if (nestedInclude && (key === "$include" || !authoredPresent)) {
+      if (
+        baselinePresent !== nextPresent ||
+        !isDeepStrictEqual(params.baseline[key], params.next[key])
+      ) {
+        return { ok: false };
+      }
+      continue;
+    }
     if (!authoredPresent) {
       if (
         baselinePresent &&
