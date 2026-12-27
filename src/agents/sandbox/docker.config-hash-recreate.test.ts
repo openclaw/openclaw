@@ -412,6 +412,43 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     });
   });
 
+  it.each(["docker", "podman"] as const)(
+    "reuses the registered %s runtime for an isolated session under shared configuration",
+    async (backendId) => {
+      cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
+      cfg.backend = backendId;
+      const scopeKey = `agent:main:required-session:${"a".repeat(32)}:workspace:${"b".repeat(32)}`;
+      const previousName = backendId === "docker" ? "oc-test-shared" : "oc-test-podman-shared";
+      const genericHash = await computeTestSandboxHash({
+        ...hashInput(cfg, workspaceDir),
+        scopeKey,
+        dockerEnvPolicyEpoch: harness.resolveDockerEnvPolicyEpoch(cfg.docker.env),
+      });
+      spawnState.labelHash =
+        backendId === "docker"
+          ? genericHash
+          : `${genericHash}:podman-runtime-v9:keep-id:${cfg.dockerTmpfsSource}`;
+      const entry = {
+        containerName: previousName,
+        sessionKey: scopeKey,
+        backendId,
+        ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
+        workspaceDir,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: cfg.docker.image,
+        configHash: spawnState.labelHash,
+      };
+      registryMocks.readRegistryEntry.mockImplementation(async (name) =>
+        name === previousName ? entry : null,
+      );
+      await expect(
+        ensure({ ...(backendId === "podman" ? podmanParams() : {}), scopeKey }),
+      ).resolves.toMatchObject(allocatedContainer(previousName));
+      expectNoMutation();
+    },
+  );
+
   it("recreates shared container when previously filtered explicit env becomes allowed", async () => {
     cfg = createSandboxConfig(["1.1.1.1"], undefined, "rw", {
       LANG: "C.UTF-8",
