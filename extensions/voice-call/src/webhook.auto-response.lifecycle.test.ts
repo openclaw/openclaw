@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import type { RealtimeTranscriptionSessionCreateRequest } from "openclaw/plugin-sdk/realtime-transcription";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { normalizeVoiceCallConfig } from "./config.js";
 import { CallManager } from "./manager.js";
@@ -140,11 +142,20 @@ async function startCall(streaming = false) {
     if (!callbacks) {
       throw new Error("Expected connected transcription session");
     }
-    return { ws, callbacks };
+    const audio = async (byte: number, frames: number) => {
+      const payload = Buffer.alloc(160, byte).toString("base64");
+      for (let index = 0; index < frames; index += 1) {
+        ws.send(JSON.stringify({ event: "media", streamSid: streamId, media: { payload } }));
+      }
+      const pong = once(ws, "pong");
+      ws.ping();
+      await pong;
+    };
+    return { ws, callbacks, audio };
   };
   const expectPlayback = (...texts: string[]) =>
     expect(provider.playTtsCalls.map((entry) => entry.text)).toEqual(texts);
-  return { manager, provider, callId: started.callId, speech, openStream, expectPlayback };
+  return { manager, provider, server, callId: started.callId, speech, openStream, expectPlayback };
 }
 
 async function responseAt(index: number) {
@@ -314,14 +325,156 @@ describe("automatic phone reply ownership", () => {
         }
         persistence.release();
         await speech;
-        expect(await delivery).toBe(false);
         call.expectPlayback();
-        await first.finish(streaming ? "obsolete final reply" : "");
         await question("replacement question");
+        expect(await delivery).toBe(false);
+        await first.finish(streaming ? "obsolete final reply" : "");
         const second = await responseAt(1);
         await second.finish("current reply");
         call.expectPlayback("current reply");
       });
+    },
+  );
+
+  it.each([false, true])(
+    "recovers the same answer after quiet input (generation pending=%s)",
+    async (generationPending) => {
+      const call = await startCall(true);
+      const { callbacks, audio } = await call.openStream("stream-quiet-recovery");
+      callbacks.onTranscript?.("first question");
+      const first = await responseAt(0);
+      callbacks.onPartial?.("uh");
+      const completion = generationPending ? undefined : first.finish("Here is your answer.");
+      await audio(0x80, 200);
+      await audio(0xff, 99);
+      await audio(0x80, 1);
+      await audio(0xff, 99);
+      callbacks.onPartial?.("uh");
+      await audio(0xff, 99);
+      call.expectPlayback();
+      await audio(0xff, 1);
+      await (completion ?? first.finish("Here is your answer."));
+      call.expectPlayback("Here is your answer.");
+      await audio(0xff, 100);
+      call.expectPlayback("Here is your answer.");
+      expect(mocks.generate).toHaveBeenCalledOnce();
+      expect(
+        call.manager
+          .getCall(call.callId)
+          ?.transcript.filter((entry) => entry.speaker === "bot")
+          .map((entry) => entry.text),
+      ).toEqual(["Here is your answer."]);
+    },
+  );
+
+  it("holds playback interrupted during persistence until quiet input", async () => {
+    const call = await startCall(true);
+    const { callbacks, audio } = await call.openStream("stream-persist-recovery");
+    callbacks.onTranscript?.("first question");
+    const first = await responseAt(0);
+    await withPausedPersistence(call.manager, async (persistence) => {
+      const delivery = first.early("Held answer.");
+      await persistence.entered;
+      callbacks.onPartial?.("uh");
+      persistence.release();
+      await audio(0x80, 100);
+      call.expectPlayback();
+      await audio(0xff, 100);
+      expect(await delivery).toBe(true);
+      await first.finish("");
+      call.expectPlayback("Held answer.");
+    });
+  });
+
+  it("restarts interrupted stream playback without recording it twice", async () => {
+    const call = await startCall(true);
+    const streamId = "stream-playback-recovery";
+    const { callbacks, audio, ws } = await call.openStream(streamId);
+    const handler = call.server.getMediaStreamHandler();
+    if (!handler) {
+      throw new Error("Expected media stream handler");
+    }
+    const firstMark = createDeferred<void>();
+    const interrupted = createDeferred<void>();
+    const spoken: string[] = [];
+    let mediaFrames = 0;
+    ws.on("message", (data) => {
+      const message = JSON.parse(rawDataToString(data)) as {
+        event: string;
+        mark?: { name: string };
+      };
+      if (message.event === "media") {
+        mediaFrames += 1;
+      }
+      if (message.event === "mark") {
+        if (message.mark?.name === "reply-1") {
+          firstMark.resolve();
+        } else {
+          ws.send(JSON.stringify({ event: "mark", streamSid: streamId, mark: message.mark }));
+        }
+      }
+    });
+    call.provider.clearTtsQueue.mockImplementation(() => handler.clearTtsQueue(streamId));
+    vi.spyOn(call.provider, "playTts").mockImplementation(async ({ text }) => {
+      spoken.push(text);
+      const attempt = spoken.length;
+      await handler.queueTts(streamId, async (signal) => {
+        handler.sendAudio(streamId, Buffer.alloc(160, 0x80));
+        await handler.sendMarkAndWait(streamId, `reply-${attempt}`, 20, signal);
+      });
+      if (attempt === 1) {
+        interrupted.resolve();
+      }
+    });
+    callbacks.onTranscript?.("first question");
+    const completion = (await responseAt(0)).finish("Complete answer.");
+    await firstMark.promise;
+    callbacks.onPartial?.("uh");
+    await interrupted.promise;
+    await audio(0x80, 100);
+    expect(spoken).toEqual(["Complete answer."]);
+    expect(
+      call.manager.getCall(call.callId)?.transcript.filter((entry) => entry.speaker === "bot"),
+    ).toEqual([]);
+    await audio(0xff, 100);
+    await completion;
+    expect(spoken).toEqual(["Complete answer.", "Complete answer."]);
+    expect(mediaFrames).toBe(2);
+    expect(
+      call.manager
+        .getCall(call.callId)
+        ?.transcript.filter((entry) => entry.speaker === "bot")
+        .map((entry) => entry.text),
+    ).toEqual(["Complete answer."]);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+  });
+
+  it.each(["end", "stop", "speech", "disconnect"] as const)(
+    "settles a held answer on %s",
+    async (action) => {
+      const call = await startCall(true);
+      const { callbacks, audio, ws } = await call.openStream("stream-held-shutdown");
+      callbacks.onTranscript?.("first question");
+      const first = await responseAt(0);
+      callbacks.onPartial?.("uh");
+      const completion = first.finish("Canceled answer.");
+      if (action === "end") {
+        expect((await call.manager.endCall(call.callId)).success).toBe(true);
+      } else if (action === "stop") {
+        await call.manager.stop();
+        managers.splice(managers.indexOf(call.manager), 1);
+      } else if (action === "speech") {
+        callbacks.onSpeechStart?.();
+      } else {
+        const closed = waitForClose(ws);
+        ws.close();
+        await closed;
+      }
+      await completion;
+      if (action !== "disconnect") {
+        await audio(0xff, 100);
+      }
+      call.expectPlayback();
     },
   );
 
@@ -436,6 +589,7 @@ describe("automatic phone reply ownership", () => {
     const old = await call.openStream("stream-old");
     old.callbacks.onTranscript?.("old question");
     const first = await responseAt(0);
+    old.callbacks.onPartial?.("uh");
     const replacement = await call.openStream("stream-new");
     replacement.callbacks.onTranscript?.("new question");
     const second = await responseAt(1);

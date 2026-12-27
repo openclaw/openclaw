@@ -91,7 +91,13 @@ function fixture(
     getActiveCalls: () => calls,
     endCall,
     processEvent,
-    createAutoResponseGuard: () => ({ isCurrent: () => true, release: () => {} }),
+    createAutoResponseGuard: () => ({
+      isCurrent: () => true,
+      waitForPlayback: async () => () => true,
+      release: () => {},
+    }),
+    pauseAutoResponse: () => {},
+    resumeAutoResponse: () => {},
     invalidateAutoResponse: () => {},
     ...overrides,
   } as unknown as CallManager;

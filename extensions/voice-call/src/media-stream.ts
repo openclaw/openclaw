@@ -14,6 +14,7 @@ import {
   type TalkEventInput,
   type TalkSessionController,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { calculateMulawRms } from "openclaw/plugin-sdk/realtime-voice-playback";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, WebSocketServer, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
@@ -35,6 +36,7 @@ export interface MediaStreamConfig {
   onConnect?: (callId: string, streamSid: string) => void;
   onTranscriptionReady?: (callId: string, streamSid: string) => void;
   onSpeechStart?: (callId: string, streamSid: string) => void;
+  onUnconfirmedSpeechEnd?: (callId: string, streamSid: string) => void;
   onDisconnect?: (callId: string, streamSid: string) => void;
 }
 
@@ -44,6 +46,7 @@ interface StreamSession {
   ws: WebSocket;
   sttSession: RealtimeTranscriptionSession;
   talk: TalkSessionController;
+  unconfirmedSpeechQuietBytes?: number;
 }
 
 type TtsPlaybackQueue = {
@@ -229,6 +232,16 @@ export class MediaStreamHandler {
                 payload: { bytes: audioBuffer.byteLength },
               });
               session.sttSession.sendAudio(audioBuffer);
+              if (session.unconfirmedSpeechQuietBytes !== undefined) {
+                session.unconfirmedSpeechQuietBytes =
+                  calculateMulawRms(audioBuffer) < 0.01
+                    ? session.unconfirmedSpeechQuietBytes + audioBuffer.length
+                    : 0;
+                if (session.unconfirmedSpeechQuietBytes >= 16_000) {
+                  session.unconfirmedSpeechQuietBytes = undefined;
+                  this.config.onUnconfirmedSpeechEnd?.(session.callId, session.streamSid);
+                }
+              }
             }
             break;
 
@@ -304,6 +317,7 @@ export class MediaStreamHandler {
     const onTranscript = (text: string, isFinal: boolean) => {
       const session = this.sessions.get(streamSid);
       if (session) {
+        session.unconfirmedSpeechQuietBytes = isFinal ? undefined : 0;
         const turnId = this.ensureActiveTurn(session);
         if (isFinal) {
           this.emitTalkEvent(session, {
@@ -334,6 +348,7 @@ export class MediaStreamHandler {
       onSpeechStart: () => {
         const session = this.sessions.get(streamSid);
         if (session) {
+          session.unconfirmedSpeechQuietBytes = undefined;
           this.ensureActiveTurn(session);
         }
         this.config.onSpeechStart?.(callSid, streamSid);

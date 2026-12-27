@@ -234,14 +234,22 @@ export class VoiceCallWebhookServer {
       : undefined;
   }
 
-  private interruptStreamReply(providerCallId: string, streamSid: string): symbol | undefined {
+  private interruptStreamReply(
+    providerCallId: string,
+    streamSid: string,
+    provisional = false,
+  ): symbol | undefined {
     const current = this.getCurrentStream(providerCallId, streamSid);
     if (!current || this.shouldSuppressBargeInForInitialMessage(current.call)) {
       return undefined;
     }
     const generation = Symbol("stream speech");
     this.streamSpeechGenerations.set(current.call, generation);
-    this.manager.invalidateAutoResponse(current.call);
+    if (provisional) {
+      this.manager.pauseAutoResponse(current.call);
+    } else {
+      this.manager.invalidateAutoResponse(current.call);
+    }
     current.provider.clearTtsQueue(providerCallId);
     return generation;
   }
@@ -347,7 +355,13 @@ export class VoiceCallWebhookServer {
         this.interruptStreamReply(providerCallId, streamSid),
       onPartialTranscript: (callId, partial, streamSid) => {
         this.logger.info(`Partial transcript ${callId} chars=${partial.length}`);
-        this.interruptStreamReply(callId, streamSid);
+        this.interruptStreamReply(callId, streamSid, true);
+      },
+      onUnconfirmedSpeechEnd: (callId, streamSid) => {
+        const current = this.getCurrentStream(callId, streamSid);
+        if (current) {
+          this.manager.resumeAutoResponse(current.call);
+        }
       },
       onConnect: (callId, streamSid) => {
         this.logger.info(`Media stream connected: ${callId} -> ${streamSid}`);
@@ -850,12 +864,21 @@ export class VoiceCallWebhookServer {
     let delivered = false;
     const speakResponse = async (text: string): Promise<boolean> => {
       this.logger.info(`AI response queued ${callId} chars=${text.length}`);
-      const result = await this.manager.speak(callId, text, {
-        listenAfterPlayback: true,
-        isCurrent: response.isCurrent,
-      });
-      delivered ||= result.success;
-      return result.success;
+      while (response.isCurrent()) {
+        const isCurrent = await response.waitForPlayback();
+        if (!isCurrent) {
+          break;
+        }
+        const result = await this.manager.speak(callId, text, {
+          listenAfterPlayback: true,
+          isCurrent,
+        });
+        delivered ||= result.success;
+        if (result.success || isCurrent()) {
+          return result.success;
+        }
+      }
+      return false;
     };
     try {
       const { generateVoiceResponse } = await loadResponseGeneratorModule();

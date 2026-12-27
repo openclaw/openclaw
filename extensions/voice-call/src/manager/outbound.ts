@@ -334,7 +334,14 @@ export async function speak(
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
-    if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
+    if (
+      !(await updateCall(
+        ctx,
+        call,
+        (next) => addTranscriptEntry(next, "bot", text),
+        options?.isCurrent,
+      ))
+    ) {
       return { success: false, error: "Call has ended" };
     }
 
