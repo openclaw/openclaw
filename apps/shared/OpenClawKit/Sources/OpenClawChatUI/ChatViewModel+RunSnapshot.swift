@@ -145,7 +145,9 @@ extension OpenClawChatViewModel {
             for runID in ended {
                 self.clearPendingRun(runID)
             }
-            self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
+            for runID in held.runIDs {
+                self.pendingLocalUserEchoMessageIDsByRunID[runID] = nil
+            }
             if self.runStartup == held.startup { self.runStartup = nil }
             self.turnToolCallsById = self.turnToolCallsById.filter { held.toolCalls[$0.key] != $0.value }
             return
