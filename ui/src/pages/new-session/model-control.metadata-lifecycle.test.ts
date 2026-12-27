@@ -481,6 +481,39 @@ describe("model selection policy", () => {
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
   const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
 
+  it.each([{ pendingProviders: ["fixture"] }, { refreshFailed: true }])(
+    "retains saved model and effort across an incomplete catalog %j",
+    async (partial) => {
+      const saved = { model: "fixture/previous", thinkingLevel: "high" };
+      const previous = testModel("fixture", "previous", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+      });
+      let catalog: ModelCatalogResult = { models, ...partial };
+      const prefs = identityPreferences(true, async () => catalog);
+      const draft = prefs.make();
+      const control = draft.place.modelControl;
+      onTestFinished(() => {
+        control.reset();
+        disposeWorktreeDraft(draft);
+      });
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      const writes = vi.spyOn(draft.gateway, "persistModelPreference");
+      await loadModelCatalog(client, scope);
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      expect(writes).not.toHaveBeenCalled();
+      expect(prefs.stored()).toMatchObject(saved);
+      catalog = { models: [...models, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      draft.place.adoptAgentDefaults();
+      expect(control).toMatchObject({ selected: saved.model, thinkingLevel: "high" });
+    },
+  );
+
   it("requires a permitted choice when URL intent is forbidden and policy has no default", async () => {
     const { context, request, control, draw, blocked } = setupModel(models, agent);
     const wire = deferred<ModelCatalogResult>();
