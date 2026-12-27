@@ -49,7 +49,7 @@ export function resolveStdioTraceTarget(
   }
   const docker = parseMcpDockerCommand(launch.command, launch.args);
   if (docker.kind !== "other") {
-    return docker.kind === "docker" ? { reason: "docker" } : undefined;
+    return { reason: "docker" };
   }
   try {
     const directory = launch.cwd ?? ".";

@@ -996,17 +996,22 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("explains why Docker MCP launches have no automatic trace target", async () => {
-  await writeMcpServers({
-    local: { command: "docker", args: ["run", "--rm", "-i", "example/mcp"] },
-  });
-  const message =
-    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.";
-  await expectFailure(message, "show", "local", "--trace-target");
-  expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
-    error: { message },
-  });
-});
+it.each([
+  { command: "docker", args: ["run", "--rm", "-i", "example/mcp"] },
+  { command: "docker", args: ["--context", "default", "run", "--rm", "-i", "example/mcp"] },
+  { command: "sh", args: ["-c", "exec docker --context default run --rm -i example/mcp"] },
+])(
+  "explains why Docker MCP launches have no automatic trace target: $command $args",
+  async (local) => {
+    await writeMcpServers({ local });
+    const message =
+      "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.";
+    await expectFailure(message, "show", "local", "--trace-target");
+    expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
+      error: { message },
+    });
+  },
+);
 
 it.each(["probe.cmd", "probe.bat", "probe.js", "npm"])(
   "explains the Windows trace-sharing exclusion for %s",
