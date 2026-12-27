@@ -550,14 +550,21 @@ describe("formatAssistantErrorText", () => {
   );
 
   it.each([
-    ["HTTP 503 Service Unavailable", "overloaded"],
-    ["too many concurrent requests", "rate_limit"],
-  ])("preserves a real %s between two quoted phrases", (failure, reason) => {
+    [
+      'Upstream reported "invalid value" before returning HTTP 503 Service Unavailable for "chat".',
+      "overloaded",
+    ],
+    [
+      'Upstream reported "invalid value" before returning too many concurrent requests for "chat".',
+      "rate_limit",
+    ],
+    [
+      '400 Invalid value for "mode". Upstream returned too many concurrent requests for "chat".',
+      "rate_limit",
+    ],
+  ])("preserves a service error between quoted phrases in %s", (errorMessage, reason) => {
     const signal = buildAssistantFailoverSignal(
-      makeAssistantMessageFixture({
-        errorMessage: `Upstream reported "invalid value" before returning ${failure} for "chat".`,
-        stopReason: "error",
-      }),
+      makeAssistantMessageFixture({ errorMessage, stopReason: "error" }),
     );
     const classification = classifyFailoverSignal(signal, { providerPlugin: null });
     expect(classification).toMatchObject({ reason });

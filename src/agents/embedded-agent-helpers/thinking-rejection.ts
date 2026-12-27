@@ -206,12 +206,12 @@ function isFailureFragment(
 }
 
 const REJECTED_LABEL =
-  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?(?:\s*:)?\s*/iu;
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+(?<fieldQuote>["'`]?)[\w.[\]-]+\k<fieldQuote>)?(?:\s*:)?\s*/iu;
 const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
 const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
 const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");
-// Consume every complete quoted string. Otherwise a quoted label can
-// turn its closing quote into an opener and hide the service error after it.
+// Pair the quotes around field names and consume complete quoted strings.
+// A closing quote must never open an echo that hides a later service error.
 const QUOTED_INPUT = new RegExp(
   `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})?(${/"(?:[^"\\]|\\.)*"/u.source})`,
   "giu",
@@ -236,7 +236,13 @@ function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = f
 function cleanProse(prose: string, purpose: RejectionPurpose): string {
   return prose.replace(
     QUOTED_INPUT,
-    (match: string, prefix: string | undefined, quoted: string, start: number) =>
+    (
+      match: string,
+      prefix: string | undefined,
+      _fieldQuote: string | undefined,
+      quoted: string,
+      start: number,
+    ) =>
       prefix !== undefined &&
       isRejectedValue(prefix, prose.slice(start + match.length)) &&
       typeof safeParseJson(quoted) === "string"
