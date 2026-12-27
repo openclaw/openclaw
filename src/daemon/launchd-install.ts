@@ -14,6 +14,7 @@ import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
@@ -172,6 +173,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
+  await assertNotMacAppLoginItem(args.env);
   const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {
