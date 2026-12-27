@@ -626,6 +626,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
+    "update-execution.runtime": "src/cli/update-cli/update-execution.runtime.ts",
     // Keep recorded post-swap imports of this binding out of the shared updater graph.
     "cli/update-cli/node-runner": "src/cli/update-cli/node-runner.ts",
     // Preserve the staged finalization export imported by shipped updater chunks.
