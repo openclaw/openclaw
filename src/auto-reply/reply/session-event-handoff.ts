@@ -639,25 +639,32 @@ export function enqueueSessionEventForHost(
   const deliver = delivery.deliver;
   const sources = () => [...(options.readYieldedSourceReplies?.() ?? [])];
   let handedOff = false;
-  const answerSourcesOr = (fallback: QueuedFollowupReplyDelivery): QueuedFollowupReplyDelivery =>
-    Object.assign(
+  const answerSourcesOr = (
+    fallback: (batch: QueuedFollowupReplyBatch) => Promise<void>,
+  ): QueuedFollowupReplyDelivery => {
+    const settleBatch = async (batch: QueuedFollowupReplyBatch) => {
+      if (!handedOff || !sources().length) {
+        await fallback(batch);
+        return { visibleReplySent: true };
+      }
+      const results = await Promise.allSettled(
+        sources().map(async (reply) => reply.deliver(batch)),
+      );
+      const visibleReplySent = results.some(
+        (result) => result.status === "fulfilled" && result.value.visibleReplySent,
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed && !visibleReplySent) {
+        throw failed.reason;
+      }
+      return { visibleReplySent };
+    };
+    return Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
-        if (!handedOff || !sources().length) {
-          return fallback(batch);
-        }
-        const results = await Promise.allSettled(
-          sources().map(async (reply) => reply.deliver(batch)),
-        );
-        const visibleReplySent = results.some(
-          (result) => result.status === "fulfilled" && result.value.visibleReplySent,
-        );
-        const failed = results.find((result) => result.status === "rejected");
-        if (failed && !visibleReplySent) {
-          throw failed.reason;
-        }
-        return { visibleReplySent };
+        await settleBatch(batch);
       },
       {
+        deliverWithReceipt: settleBatch,
         ownsCompletion: (channel: string | undefined) =>
           sources().some((reply) => reply.deliver.ownsCompletion?.(channel)),
         onYielded: (runId: string) => {
@@ -666,6 +673,7 @@ export function enqueueSessionEventForHost(
         },
       },
     );
+  };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);

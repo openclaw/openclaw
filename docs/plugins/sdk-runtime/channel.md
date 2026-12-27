@@ -18,11 +18,12 @@ progress or completed, failed, and aborted execution. Settle the source task onl
 on a terminal batch, including a successful one with no payloads, and make
 settlement idempotent.
 
-After a turn yields for a background command, the callback can return
-`{ visibleReplySent: false }` when no source task took the answer, for example
-because it holds only media that the channel cannot carry. OpenClaw then does
-not record the answer as delivered. A callback that resolves without a return
-value has delivered it.
+The callback returns nothing, and a callback that resolves has delivered the
+reply. A channel that can receive a reply without taking it, for example one
+that holds only media, can also set `deliverWithReceipt(batch)` on the callback.
+After a turn yields for a background command, OpenClaw then calls it instead of
+the callback, and `{ visibleReplySent: false }` keeps the answer from being
+recorded as delivered.
 
 Set the callback's `ownsCompletion(channel)` predicate so matching replies go to
 this callback instead of a new outbound message. Leave it unset for ordinary

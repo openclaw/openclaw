@@ -13,7 +13,11 @@ import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyReceipt,
 } from "../get-reply-options.types.js";
-import type { ReplyPayload } from "../reply-payload.js";
+import {
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -115,8 +119,13 @@ export function prepareSourceReplyContinuation(
       const payloads = suppressReply
         ? []
         : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
+      const owned = { ...batch, payloads };
+      if (source.deliver.deliverWithReceipt) {
+        return source.deliver.deliverWithReceipt(owned);
+      }
       // A callback without a receipt has delivered the reply.
-      return (await source.deliver({ ...batch, payloads })) ?? { visibleReplySent: true };
+      await source.deliver(owned);
+      return { visibleReplySent: true };
     };
     const deliverAnswer = (answer: QueuedFollowupReplyBatch["completion"]) =>
       deliver({
@@ -128,8 +137,17 @@ export function prepareSourceReplyContinuation(
       });
     const reply: YieldedSourceReply = {
       finals: [],
+      // Media and host notices give a waiting request nothing to show.
+      hasAnswer: () =>
+        reply.finals.some(
+          (payload) =>
+            Boolean(payload.text?.trim()) &&
+            !isHostNoticePayload(payload) &&
+            isReplyPayloadTerminalContent(payload),
+        ),
       send: async () => {
-        if (handover.signal.aborted) {
+        // Another command can still bring the text, so this wake does not close the request.
+        if (handover.signal.aborted || (!reply.hasAnswer() && reply.awaitsOtherCommands?.())) {
           return false;
         }
         return (await deliverAnswer({ kind: "completed" })).visibleReplySent;

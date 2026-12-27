@@ -387,6 +387,9 @@ export function waitForExecYieldWake(
     : [];
   const waiting = own.length ? own : Array.from(sessions.keys());
   let pending = waiting.length;
+  if (sourceReply) {
+    sourceReply.awaitsOtherCommands = () => pending > 1;
+  }
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
@@ -398,9 +401,9 @@ export function waitForExecYieldWake(
     wake.resolve(adopted);
   };
   const settled = (adopted: boolean) => {
-    // A wake that read its result but left the waiting request without a reply does not
+    // A wake that read its result but left the waiting request without an answer does not
     // end the wait while other awaited commands can still answer it.
-    const answered = adopted && (sourceReply?.finals.length ?? 1) > 0;
+    const answered = adopted && (sourceReply?.hasAnswer() ?? true);
     if (--pending === 0 || answered) {
       finish(adopted);
     }

@@ -195,7 +195,12 @@ describe("followup queue collect routing", () => {
     const q = createQueueCase();
     for (const [prompt, deliver] of [
       ["first", vi.fn().mockRejectedValue(new Error("first source is gone"))],
-      ["last", vi.fn().mockResolvedValue({ visibleReplySent: true })],
+      [
+        "last",
+        Object.assign(vi.fn(), {
+          deliverWithReceipt: vi.fn().mockResolvedValue({ visibleReplySent: true }),
+        }),
+      ],
     ] as const) {
       q.add({
         ...createRun({ prompt, originatingChannel: "webchat" }),
@@ -208,7 +213,7 @@ describe("followup queue collect routing", () => {
       throw new Error("Collected execution lost its source delivery owner");
     }
     await expect(
-      owner.deliver({
+      owner.deliver.deliverWithReceipt!({
         kind: "queued-followup",
         runId: "batch-execution",
         originatingChannel: "webchat",

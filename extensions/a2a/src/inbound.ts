@@ -165,11 +165,9 @@ export async function dispatchA2aInbound(params: {
     }
     return answers;
   };
-  const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
-    batch,
-  ) => {
+  const settleBatch = async (batch: QueuedReplyBatch) => {
     if (batch.completion.kind === "progress") {
-      return undefined;
+      return { visibleReplySent: false };
     }
     run.finals.push(...batch.payloads);
     const answers = await finishRun(batch.completion, settle(batch.payloads, batch.completion));
@@ -179,6 +177,12 @@ export async function dispatchA2aInbound(params: {
     }
     return { visibleReplySent };
   };
+  const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
+    batch,
+  ) => {
+    await settleBatch(batch);
+  };
+  deliverQueuedReply.deliverWithReceipt = settleBatch;
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;

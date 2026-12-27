@@ -244,6 +244,7 @@ describe("session event target custody", () => {
       const waiting = new Set(
         outcomes.map((outcome) => ({
           finals: [],
+          hasAnswer: () => false,
           send: vi.fn(),
           deliver: Object.assign(
             vi.fn(async () => {
@@ -266,7 +267,7 @@ describe("session event target custody", () => {
       deliver.onYielded!("second-command");
       expect(deliver.ownsCompletion!("a2a")).toBe(true);
       const answer = (async () =>
-        deliver({
+        deliver.deliverWithReceipt!({
           kind: "queued-followup",
           runId: "second-command",
           originatingChannel: "a2a",

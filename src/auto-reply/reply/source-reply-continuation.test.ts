@@ -7,13 +7,17 @@ import {
   settleNotifyOnExit,
 } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
-import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+} from "../get-reply-options.types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import {
   resolveReplyDispatchDeliveryOutcome,
   shouldRetryReplyDispatch,
 } from "./reply-dispatch-outcome.js";
+import type { YieldedSourceReply } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createMockFollowupRun } from "./test-helpers.js";
@@ -31,6 +35,19 @@ const sessionKey = "agent:main:a2a:default:direct:peer:ctx";
 const yielded = {
   outcome: { kind: "settled", status: "ok", result: { meta: { yielded: true } } },
 } as unknown as AgentTurnExecutionResult;
+
+// The wake that passes a request on hands the next wait a callback like the one a channel sets.
+const asCallback = ({ deliver }: YieldedSourceReply): QueuedFollowupReplyDelivery =>
+  Object.assign(
+    async (batch: QueuedFollowupReplyBatch) => {
+      await deliver(batch);
+    },
+    {
+      deliverWithReceipt: deliver,
+      ownsCompletion: deliver.ownsCompletion,
+      onYielded: deliver.onYielded,
+    },
+  );
 
 it.each(["answers", "yields again", "is lost", "is shared"] as const)(
   "keeps the source request open until the command's wake %s",
@@ -66,7 +83,7 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
       await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
     }
     if (wake === "yields again") {
-      const next = await startCommand("second", [...command.yieldedSourceReplies!][0]!.deliver);
+      const next = await startCommand("second", asCallback([...command.yieldedSourceReplies!][0]!));
       finish(command);
       command = next;
     }
@@ -119,11 +136,55 @@ it("keeps the request open when the first wake answers nothing", async () => {
   await expect(waiting!.send()).resolves.toBe(false);
 });
 
+it.each(["then answers", "then answers nothing"] as const)(
+  "keeps the request open when the first wake has only a file and the second %s",
+  async (second) => {
+    const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
+    const start = async (id: string) => {
+      const command = createProcessSessionFixture({ id, backgrounded: true });
+      command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+      command.startedByRunId = `file-${second}`;
+      addSession(command);
+      await markProcessAwaitedByYield(command, `file-${second}`);
+      return command;
+    };
+    const commands = [await start(`a-${second}`), await start(`b-${second}`)];
+    const followupRun = createMockFollowupRun({
+      originatingChannel: "a2a",
+      queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver: source },
+    });
+    await prepareSourceReplyContinuation({ followupRun, sessionKey }, `file-${second}`)?.settle(
+      yielded,
+    );
+    const finish = (command: (typeof commands)[number]) => {
+      markExitNoticeAdopted(command);
+      settleNotifyOnExit(command);
+      deleteSession(command.id);
+    };
+    const [waiting] = commands[0]!.yieldedSourceReplies!;
+    const file = { mediaUrl: "file:///tmp/chart.png" };
+
+    waiting!.finals.push(file);
+    await expect(waiting!.send()).resolves.toBe(false);
+    finish(commands[0]!);
+    await new Promise(setImmediate);
+    expect(source).not.toHaveBeenCalled();
+
+    if (second === "then answers") {
+      waiting!.finals.push({ text: "answer" });
+      await expect(waiting!.send()).resolves.toBe(true);
+    }
+    finish(commands[1]!);
+    await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+    expect(source.mock.calls[0]![0]).toMatchObject({
+      payloads: second === "then answers" ? [file, { text: "answer" }] : [file],
+      completion: { kind: "completed" },
+    });
+  },
+);
+
 it("frees the other commands when a wake passes the request to a new command", async () => {
-  const source = Object.assign(
-    vi.fn(async () => ({ visibleReplySent: true })),
-    { ownsCompletion: () => true, onYielded: vi.fn() },
-  );
+  const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
   const start = async (id: string, runId: string) => {
     const command = createProcessSessionFixture({ id, backgrounded: true });
     command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
@@ -149,7 +210,7 @@ it("frees the other commands when a wake passes the request to a new command", a
   await wait("two-commands", source);
   const [passedOn] = sibling.yieldedSourceReplies!;
   const next = await start("next", "first-wake");
-  await wait("first-wake", passedOn!.deliver);
+  await wait("first-wake", asCallback(passedOn!));
 
   // The sibling's own reply takes its normal route, because no task waits for it now.
   expect([...sibling.yieldedSourceReplies!]).toEqual([]);
@@ -171,10 +232,12 @@ it.each([
   ["took nothing", { visibleReplySent: false }, false],
   ["reports nothing, as plugins do today,", undefined, true],
 ] as const)("tells the wake when the source %s", async (_label, receipt, sent) => {
-  const source = Object.assign(
-    vi.fn(async () => receipt),
-    { ownsCompletion: () => true, onYielded: vi.fn() },
-  );
+  // A callback that opts in is asked for its receipt; any other has delivered once it resolves.
+  const source = Object.assign(vi.fn(), {
+    ownsCompletion: () => true,
+    onYielded: vi.fn(),
+    ...(receipt && { deliverWithReceipt: vi.fn(async () => receipt) }),
+  });
   const command = createProcessSessionFixture({ id: "receipt", backgrounded: true });
   command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
   addSession(command);
@@ -237,7 +300,12 @@ it.each(["stores", "rejects"] as const)(
     const stored = Promise.withResolvers<boolean>();
     const onDelivered = vi.fn();
     const sources = new Set([
-      { finals: [] as { text: string }[], deliver: vi.fn(), send: () => stored.promise },
+      {
+        finals: [] as { text: string }[],
+        deliver: vi.fn(),
+        hasAnswer: () => true,
+        send: () => stored.promise,
+      },
     ]);
     const delivery = createSessionEventReplyDelivery({
       options: {
@@ -279,6 +347,7 @@ it.each(["stores", "rejects"] as const)(
 it("records the delivery of one task when another task's write is refused", async () => {
   const onDelivered = vi.fn();
   const source = (send: () => Promise<boolean>) => ({
+    hasAnswer: () => true,
     finals: [] as { text: string }[],
     deliver: vi.fn(),
     send,
@@ -319,7 +388,12 @@ it("records the delivery of one task when another task's write is refused", asyn
 it("settles the wake when the delivery record cannot be written", async () => {
   const onDelivered = vi.fn();
   const sources = new Set([
-    { finals: [] as { text: string }[], deliver: vi.fn(), send: async () => true },
+    {
+      finals: [] as { text: string }[],
+      deliver: vi.fn(),
+      hasAnswer: () => true,
+      send: async () => true,
+    },
   ]);
   const delivery = createSessionEventReplyDelivery({
     options: {
@@ -348,7 +422,12 @@ it("settles the wake when the delivery record cannot be written", async () => {
 
 it("leaves a reply sent before the final to be carried by the final", async () => {
   const onDelivered = vi.fn();
-  const source = { finals: [] as { text: string }[], deliver: vi.fn(), send: async () => true };
+  const source = {
+    finals: [] as { text: string }[],
+    deliver: vi.fn(),
+    hasAnswer: () => true,
+    send: async () => true,
+  };
   const delivery = createSessionEventReplyDelivery({
     options: {
       agentId: "main",

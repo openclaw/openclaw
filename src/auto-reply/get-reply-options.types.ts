@@ -121,7 +121,12 @@ export type QueuedFollowupReplyReceipt = { visibleReplySent: boolean };
 
 export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
-) => Promise<QueuedFollowupReplyReceipt | void> | QueuedFollowupReplyReceipt | void) & {
+) => Promise<void> | void) & {
+  /**
+   * Opt in to say whether the source took the reply. A caller that needs the answer calls
+   * this instead of the callback itself; without it, a resolved callback has delivered.
+   */
+  deliverWithReceipt?: (batch: QueuedFollowupReplyBatch) => Promise<QueuedFollowupReplyReceipt>;
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;

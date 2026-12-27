@@ -13,6 +13,7 @@ import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
+import type { QueuedFollowupReplyReceipt } from "../../get-reply-options.types.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
@@ -344,30 +345,44 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
+  const settleBatch = async (
+    batch: QueuedFollowupReplyBatch,
+  ): Promise<QueuedFollowupReplyReceipt> => {
+    // Only a callback that opts in says whether it took the reply.
+    const answerOwner = async (): Promise<QueuedFollowupReplyReceipt | undefined> => {
+      if (deliver?.deliverWithReceipt) {
+        return deliver.deliverWithReceipt(batch);
+      }
+      await deliver?.(batch);
+      return undefined;
+    };
+    if (batch.completion.kind === "progress") {
+      return (await answerOwner()) ?? { visibleReplySent: true };
+    }
+    const [answer, ...others] = await Promise.allSettled([
+      answerOwner(),
+      ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
+    ]);
+    const receipt = answer.status === "fulfilled" ? answer.value : undefined;
+    const failure = [answer, ...others].find((result) => result.status === "rejected");
+    if (failure && !receipt?.visibleReplySent) {
+      throw failure.reason;
+    }
+    if (failure) {
+      defaultRuntime.error?.(
+        `followup queue: one batched message was not settled: ${formatErrorMessage(failure.reason)}`,
+      );
+    }
+    return receipt ?? { visibleReplySent: true };
+  };
   return {
     kind: "deliver",
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
-        if (batch.completion.kind === "progress") {
-          return deliver?.(batch);
-        }
-        const [answer, ...others] = await Promise.allSettled([
-          Promise.resolve().then(() => deliver?.(batch)),
-          ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
-        ]);
-        const receipt = answer.status === "fulfilled" ? answer.value : undefined;
-        const failure = [answer, ...others].find((result) => result.status === "rejected");
-        if (failure && !receipt?.visibleReplySent) {
-          throw failure.reason;
-        }
-        if (failure) {
-          defaultRuntime.error?.(
-            `followup queue: one batched message was not settled: ${formatErrorMessage(failure.reason)}`,
-          );
-        }
-        return receipt;
+        await settleBatch(batch);
       },
       {
+        deliverWithReceipt: settleBatch,
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
           ? (runId: string) =>

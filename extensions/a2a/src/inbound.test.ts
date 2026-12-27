@@ -165,7 +165,7 @@ describe("A2A channel inbound dispatch", () => {
     });
     const [turn] = fixture.dispatch.mock.calls[0]!;
     await expect(
-      turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.deliverWithReceipt?.({
         kind: "queued-followup",
         runId: "successor",
         originatingChannel: "a2a",
@@ -180,7 +180,7 @@ describe("A2A channel inbound dispatch", () => {
     await fixture.run();
     const [turn] = fixture.dispatch.mock.calls[0]!;
     await expect(
-      turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.deliverWithReceipt?.({
         kind: "queued-followup",
         runId: "successor",
         originatingChannel: "a2a",
@@ -219,7 +219,7 @@ describe("A2A channel inbound dispatch", () => {
         return outcome === "store" ? complete(taskId, text) : fixture.store.fail(taskId, "refused");
       });
       const settled = (async () =>
-        turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+        turn.replyOptions?.onQueuedFollowupReplyBatch?.deliverWithReceipt?.({
           kind: "queued-followup",
           runId: "queued-run",
           originatingChannel: "a2a",
