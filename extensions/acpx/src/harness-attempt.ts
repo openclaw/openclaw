@@ -220,7 +220,10 @@ const dropSilenceAfterAgyError = (text: string, streaming = false) => {
       if (settled.slice(index).split("\n").length > 2) {
         break;
       }
-      if (isAgyError(matchAgyNotice(settled)?.[1] ?? "") && isSilence(text.slice(settled.length))) {
+      const body = matchAgyNotice(settled)?.[1] ?? "";
+      // Only a line break ends a bare error's message, so a tag on its line belongs to it.
+      const ended = cut[0].includes("\n") || !AGY_CODED_ERROR.test(body);
+      if (ended && isAgyError(body) && isSilence(text.slice(settled.length))) {
         return settled;
       }
     }
@@ -725,6 +728,11 @@ export async function runAcpHarnessAttempt(params: {
   // A usage update can arrive inside an error or before a new reply. Text after it stays in the
   // segment, with the place recorded here, until it completes the error or rules it out.
   let openJoins: number[] = [];
+  const classifySegment = () => {
+    segmentMayBeSilent = mayBecomeAcpSilentText(
+      antigravity ? dropUnfinishedTag(untaggedAgyText(segmentText)) : segmentText,
+    );
+  };
   const splitJoins = () => {
     const source = segmentText;
     const starts = [0, ...openJoins];
@@ -735,6 +743,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       segmentText = source.slice(start, starts[i + 1]);
     }
+    classifySegment();
   };
   const settleJoins = () => {
     if (openJoins.length) {
@@ -2016,9 +2025,7 @@ export async function runAcpHarnessAttempt(params: {
               }
             }
             if (segmentMayBeSilent) {
-              segmentMayBeSilent = mayBecomeAcpSilentText(
-                antigravity ? dropUnfinishedTag(untaggedAgyText(segmentText)) : segmentText,
-              );
+              classifySegment();
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
