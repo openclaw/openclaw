@@ -217,12 +217,17 @@ export function createResponsesOutputTracker(
         selectSnapshot(candidate);
       }
     },
-    completeTextSnapshot(item: object, text: string) {
+    completeTextSnapshot(
+      item: ResponsesOutputIdentityItem,
+      completed: ResponsesOutputIdentityItem,
+      text: string,
+    ) {
       const candidate = candidates?.get(item);
       if (!candidate || !candidates) {
         return;
       }
-      if (text && options?.projectSnapshotText?.(text) !== "") {
+      const sameMessage = !item.id || !completed.id || item.id === completed.id;
+      if (sameMessage && text && options?.projectSnapshotText?.(text) !== "") {
         candidate.confirmed = true;
         hasConfirmedSnapshot = true;
       } else {

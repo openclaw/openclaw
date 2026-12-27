@@ -617,7 +617,7 @@ export async function processResponsesStream<TApi extends Api>(
           const rendered = renderResponsesMessageText(
             item.content ?? outputSlot.item.content ?? [{ type: "text", text: streamedText }],
           );
-          outputs.completeTextSnapshot(outputSlot.item, rendered.text);
+          outputs.completeTextSnapshot(outputSlot.item, item, rendered.text);
           const phase = item.phase ?? undefined;
           const collapse =
             outputSlot.pendingText !== null

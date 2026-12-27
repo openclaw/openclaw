@@ -1193,6 +1193,62 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["item", "terminal"] as const)(
+    "attributes Responses snapshots to the retained message on %s completion",
+    async (completion) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const model = responsesModel();
+      for (const [original, final, bound] of [
+        ["original", "replacement", 100],
+        ["original", "original", 20],
+        ["original", undefined, 20],
+        [undefined, "original", 20],
+      ] as const) {
+        const events = await collect(async () => {
+          const source = createAssistantMessageEventStream();
+          let requestObservation: ProviderRequestObservation | undefined;
+          const stream = await wrap((_model, _context, options) => {
+            requestObservation = requireRequestObservation(options);
+            return source;
+          })(model, { messages: [] });
+          const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+          const item = (id: string | undefined) => ({
+            type: "message",
+            id,
+            role: "assistant",
+            content: [
+              { type: "output_text", text: id === "replacement" ? "new" : "seed", annotations: [] },
+            ],
+          });
+          async function* wire() {
+            now += 20;
+            yield { type: "response.output_item.added", output_index: 0, item: item(original) };
+            now += 80;
+            if (completion === "item") {
+              yield { type: "response.output_item.done", output_index: 0, item: item(final) };
+            }
+            yield {
+              type: "response.completed",
+              response: { id: "resp", status: "completed", output: [item(final)] },
+            };
+          }
+          await processResponsesStream(wire(), message, source, model, { requestObservation });
+          source.push({ type: "done", reason: "stop", message });
+          source.end(message);
+          await drain(stream);
+          expect((await stream.result()).content[0]).toMatchObject({
+            type: "text",
+            text: final === "replacement" ? "new" : "seed",
+          });
+        });
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+    },
+  );
+
   it.each(["text", "toolcall_delta", "done", "length"] as const)(
     "only accepts held argument timing after tool validation (read through %s)",
     async (through) => {
