@@ -38,6 +38,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
+import { SandboxScanUnavailableError } from "./sandbox/process-cleanup.js";
 import { sandboxSurvivors } from "./sandbox/process-survivors.js";
 import { bindShellProcess } from "./shell-call-receipt.js";
 import {
@@ -484,6 +485,8 @@ it.each(["stopped", "retry", "empty after failure"])(
 
 it.each([
   "empty",
+  "no scanner",
+  "empty during shutdown",
   "no process",
   "stop",
   "shutdown",
@@ -504,7 +507,7 @@ it.each([
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
   const terminate = vi.fn(async () => {});
 
-  if (retry) {
+  if (retry || mode === "empty during shutdown") {
     terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
   }
   if (mode === "request retry fails") {
@@ -516,10 +519,18 @@ it.each([
     const probe = vi.fn(async () => {
       if (mode === "cancel during probe") {
         stop.cancel();
-      } else if (requestRetry || mode === "shutdown during probe" || mode === "retry") {
+      } else if (
+        requestRetry ||
+        mode === "shutdown during probe" ||
+        mode === "empty during shutdown" ||
+        mode === "retry"
+      ) {
         await probeGate.wait();
       }
-      return mode !== "empty";
+      if (mode === "no scanner") {
+        throw new SandboxScanUnavailableError();
+      }
+      return mode !== "empty" && mode !== "empty during shutdown";
     });
     if (mode === "overlap") {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -585,7 +596,7 @@ it.each([
       expect(release).toHaveBeenCalledOnce();
       return;
     }
-    if (mode === "shutdown during probe" || mode === "retry") {
+    if (mode === "shutdown during probe" || mode === "empty during shutdown" || mode === "retry") {
       await probeGate.waitForEntry(run.promise, "launcher did not probe");
       const done = vi.fn();
       const shutdown = stopReleasedProcesses().then(done);
@@ -600,7 +611,21 @@ it.each([
       }
       await shutdown;
     }
-    await run.promise;
+    const result = await run.promise;
+    if (mode === "no scanner" || mode === "empty during shutdown") {
+      expect(result).toMatchObject({ status: "completed", exitCode: 0 });
+      expect(run.session.finalizationFailed).not.toBe(true);
+      expect(warnings.join(" ")).not.toContain("as session");
+      expect(terminate).toHaveBeenCalledTimes(mode === "no scanner" ? 0 : 1);
+      if (mode === "no scanner") {
+        expect(warnings.join(" ")).toContain("tracking unavailable");
+      }
+      expect(retainSurvivors).not.toHaveBeenCalled();
+      expect(
+        listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff"),
+      ).toHaveLength(0);
+      return;
+    }
     expect(probe).toHaveBeenCalledOnce();
     const groups = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
     if (mode === "retry") {

@@ -5,6 +5,15 @@ import { sandboxSurvivors, type SandboxSurvivors } from "./process-survivors.js"
 const SANDBOX_PROCESS_REAP_TIMEOUT_MS = 4_500;
 const SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE = 75;
 const SANDBOX_EXEC_MARKER = "CODEX_SANDBOX_EXEC_ID";
+const SCAN_UNAVAILABLE_EXIT_CODE = 69;
+const SCAN_UNAVAILABLE_MESSAGE = "Sandbox process scan requires tr and grep";
+
+export class SandboxScanUnavailableError extends Error {
+  constructor() {
+    super(SCAN_UNAVAILABLE_MESSAGE);
+    this.name = "SandboxScanUnavailableError";
+  }
+}
 
 export function prepareSandboxProcessCleanup(
   backend: SandboxBackendHandle,
@@ -39,6 +48,13 @@ export function createSandboxProcessCleanup(
         });
         if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
           return true;
+        }
+        // A backend exit code alone does not prove the image lacks scanner tools.
+        if (
+          result.code === SCAN_UNAVAILABLE_EXIT_CODE &&
+          result.stderr.toString("utf8").trim() === SCAN_UNAVAILABLE_MESSAGE
+        ) {
+          throw new SandboxScanUnavailableError();
         }
         if (result.code !== 0) {
           throw new Error("Could not check sandbox process completion");
@@ -83,6 +99,10 @@ export function createSandboxProcessCleanup(
 // Open each environment on the brace group: an unrelated UID may deny the
 // open even when test -r succeeds. Once open, a failed tr is a scanner error.
 const SANDBOX_REMOTE_SCAN = `
+if ! command -v tr >/dev/null || ! command -v grep >/dev/null; then
+  echo "${SCAN_UNAVAILABLE_MESSAGE}" >&2
+  exit ${SCAN_UNAVAILABLE_EXIT_CODE}
+fi
 find_owned_pids() {
   for pid_dir in /proc/[0-9]*; do
     [ "$pid_dir" != '/proc/[0-9]*' ] || return 1

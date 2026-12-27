@@ -98,6 +98,54 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   expect(probe).toHaveBeenCalledOnce();
 });
 
+it.each(["probe", "Stop"])(
+  "keeps an empty group unsettled until %s retries its workspace checkpoint",
+  async (retry) => {
+    const probe = vi.fn(async () => false);
+    const terminate = vi.fn(async () => {});
+    const release = vi.fn();
+    const checkpoint = vi
+      .fn(async () => {})
+      .mockRejectedValueOnce(new Error("checkpoint failed"))
+      .mockRejectedValueOnce(new Error("still pending"));
+    const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+      prepareProcessCleanup: (env) => ({
+        env,
+        [sandboxSurvivors]: { probe },
+        terminate,
+        interrupt: async () => false,
+      }),
+    });
+    bind({
+      retainCleanup: () => release,
+      probeCleanup: async (run) => await run(),
+      provision: async () => {
+        throw new Error("execution projection released");
+      },
+      terminate: async (run) => {
+        await run();
+        await checkpoint();
+      },
+    });
+    const cleanup = backend.prepareProcessCleanup!({});
+    const survivors = getSandboxSurvivors(cleanup)!;
+    const releaseCleanup = survivors.retain!();
+    await expect(cleanup.terminate()).rejects.toThrow("checkpoint failed");
+    await expect(survivors.probe()).rejects.toThrow("still pending");
+    expect(probe).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    if (retry === "Stop") {
+      await cleanup.terminate();
+    }
+    await expect(survivors.probe()).resolves.toBe(false);
+    await expect(survivors.probe()).resolves.toBe(false);
+    expect(checkpoint).toHaveBeenCalledTimes(3);
+    expect(terminate).toHaveBeenCalledOnce();
+    releaseCleanup();
+    expect(release).toHaveBeenCalledOnce();
+  },
+);
+
 const finalization = (status: "completed" | "failed", token: unknown) => ({
   status,
   exitCode: status === "completed" ? 0 : null,

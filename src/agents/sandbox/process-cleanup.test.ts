@@ -3,7 +3,7 @@ import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { createSandboxProcessCleanup, SandboxScanUnavailableError } from "./process-cleanup.js";
 import { sandboxSurvivors } from "./process-survivors.js";
 
 describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
@@ -63,6 +63,22 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup.interrupt(1_000)).resolves.toBe(false);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
     expect(signals).toEqual([]);
+  });
+
+  it.each([
+    ["tr", "grep() { return 0; }"],
+    ["grep", "tr() { return 0; }"],
+  ])("reports missing %s without confirming an empty group", async (_, available) => {
+    const { cleanup, signals } = fixture(`PATH=/nonexistent\n${available}`);
+    await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow(SandboxScanUnavailableError);
+    await expect(cleanup.interrupt(1_000)).rejects.toThrow("interrupt failed");
+    await expect(cleanup.terminate()).rejects.toThrow("requires tr and grep");
+    expect(signals).toEqual([]);
+  });
+
+  it("keeps unrelated backend failures retryable even with the unavailable exit code", async () => {
+    const { cleanup } = fixture("exit 69");
+    await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow("Could not check");
   });
 
   it.each([

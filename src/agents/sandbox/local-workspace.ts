@@ -316,20 +316,41 @@ export function bindLocalSandboxWorkspace(
       projection.assertCurrent();
       const cleanup = prepareCleanup(env);
       const probe = getSandboxSurvivors(cleanup)?.probe;
+      // The backend can finish before the projection checkpoints final writes.
+      // Retry under the same cleanup lease without signaling the group again.
+      let terminated = false;
+      let settlement: Promise<void> | undefined;
+      const terminate = () =>
+        (settlement ??= projection
+          .terminate(async () => {
+            if (!terminated) {
+              await cleanup.terminate();
+              terminated = true;
+            }
+          })
+          .catch((error: unknown) => {
+            settlement = undefined;
+            throw error;
+          }));
       return {
         env: cleanup.env,
         ...(probe
           ? {
               [sandboxSurvivors]: {
-                probe: () =>
-                  projection.probeCleanup
+                probe: async () => {
+                  const running = await (projection.probeCleanup
                     ? projection.probeCleanup(probe)
-                    : projection.provision(probe),
+                    : projection.provision(probe));
+                  if (terminated) {
+                    await terminate();
+                  }
+                  return running;
+                },
                 retain: projection.retainCleanup ?? projection.retain,
               },
             }
           : {}),
-        terminate: () => projection.terminate(() => cleanup.terminate()),
+        terminate,
         interrupt: (timeoutMs) => {
           const signal = AbortSignal.timeout(timeoutMs);
           const deadline = performance.now() + timeoutMs;
