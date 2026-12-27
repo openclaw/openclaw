@@ -272,16 +272,12 @@ describe("chat metadata ownership", () => {
   it("rejects invalid composer selectors before preparation and retries unavailable catalogs", () =>
     withMetadataFixture(async ({ context, request }) => {
       const sessionKey = "agent:main:composer";
-      const load = vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
+      const load = vi.fn(async () => ({ models: [] }));
       context.readPreparedModelsList = load;
       const invalid = expect.objectContaining({ code: "INVALID_REQUEST" });
       const read = (params: object = { sessionKey }) => request({ ...params, mode: "composer" });
-      for (const params of [
-        {},
-        { sessionKey, includeModels: false },
-        { sessionKey, ifRevision: "previous" },
-        { sessionKey, authProfileId: "example:other" },
-      ]) {
+      const conflicts = [{ includeModels: false }, { ifRevision: "old" }, { authProfileId: "a:b" }];
+      for (const params of [{}, ...conflicts.map((p) => Object.assign({ sessionKey }, p))]) {
         expect(await read(params)).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
       }
       expect(load).not.toHaveBeenCalled();
@@ -290,9 +286,7 @@ describe("chat metadata ownership", () => {
       expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);
       using recover = vi.spyOn(runtime, "ensureGatewayPreparedModelRuntimeReady");
       recover.mockRejectedValueOnce(new Error("Retry later"));
-      load.mockResolvedValue({ models: [] });
-      const empty = expect.objectContaining({ currentModel: null });
-      expect(await read()).toHaveBeenCalledWith(true, empty);
+      expect((await read()).mock.calls).toMatchObject([[true, { currentModel: null }]]);
       expect(load).toHaveBeenLastCalledWith(expect.anything(), { retainedOnly: true });
       expect(recover).toHaveBeenCalledWith({ agentId: "main" });
     }));

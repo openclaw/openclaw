@@ -611,10 +611,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     prepareRuntimeVariant(
       entry: ModelCatalogEntry,
       runtimeId: string,
-      rows: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
-      nativeOnly = false,
+      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
     ) {
-      const variants = nativeOnly ? rows.filter((row) => row.nativeRuntime === runtimeId) : rows;
       const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
         entry,
         routeVariants: variants,

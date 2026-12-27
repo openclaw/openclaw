@@ -511,11 +511,17 @@ it("shares native selection revisions with rows without borrowing host auth", as
     ] satisfies AgentHarnessSessionRuntimeOwnership[]) {
       ownership = next;
       const current = await read();
-      if (next.modelRef && next.modelRef.model === f.snapshot.entries[0]?.id) {
-        const input = { ...scope, sessionEntry: loadSessionEntry(scope) };
-        const render = await prepareChatComposerMetadata(f, input, () => {});
-        expect(render(f.config).currentModel?.agentRuntime?.id).toBe("catalog-native");
+      const row = f.snapshot.entries[0];
+      if (row && next.modelRef?.model === row.id) {
+        const chat = { ...scope, sessionEntry: loadSessionEntry(scope) };
+        const preview = async () => (await prepareChatComposerMetadata(f, chat, vi.fn()))(f.config);
+        const nativeRuntime = "catalog-native";
+        const first = (await preview()).currentModel;
+        expect(first?.agentRuntime?.id).toBe(nativeRuntime);
+        expect(first).not.toHaveProperty("input");
         expect(current.payload).toHaveProperty("models.0.agentRuntime.id", "codex");
+        f.snapshot.routeVariants.push({ ...row, nativeRuntime, input: ["text", "image"] });
+        expect((await preview()).currentModel?.input).toEqual(["text", "image"]);
       }
       expect(current.revision).not.toBe(revision);
       revision = current.revision;

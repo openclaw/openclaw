@@ -8,7 +8,7 @@ import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
 import { buildAllowedModelSet } from "../../agents/model-selection-shared.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
-import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
+import { getPendingPreparedModelRuntimeReplacement as pendingOwner } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { collectConfigRuntimeEnvVars } from "../../config/config-env-values.js";
@@ -142,11 +142,9 @@ export function retainPublishedModelsList(
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.plugins, cfg.models?.mode];
-      if (!recording || !isDeepStrictEqual(scope(config), scope(previous.config))) {
-        return pending;
-      }
-      const agentDir = resolveEffectiveAgentDir(config, agentId);
-      const replacement = getPendingPreparedModelRuntimeReplacement({ config, agentId, agentDir });
+      const shared = recording && isDeepStrictEqual(scope(config), scope(previous.config));
+      const agentDir = shared && resolveEffectiveAgentDir(config, agentId);
+      const replacement = agentDir && pendingOwner({ config, agentId, agentDir });
       if (!replacement) {
         return pending;
       }
@@ -156,23 +154,19 @@ export function retainPublishedModelsList(
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
       const env = collectConfigRuntimeEnvVars(config);
       const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
-      const { envCandidateMap: vars } = resolveProviderEnvAuthLookupMaps({
-        config,
-        metadataSnapshot: recording.projector.metadataSnapshot,
-        includeUntrustedWorkspacePlugins: false,
-      });
+      const { metadataSnapshot } = recording.projector;
+      const lookup = { config, metadataSnapshot, includeUntrustedWorkspacePlugins: false };
+      const { envCandidateMap: vars } = resolveProviderEnvAuthLookupMaps(lookup);
       const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
       const candidates = new Set(keys.concat(profiles, supplied).map(normalizeProviderId));
       const policy = { cfg: config, agentId, catalog: [], defaultProvider: DEFAULT_PROVIDER };
-      const manifestPlugins = recording.projector.metadataSnapshot;
-      const { allowAny, allowedKeys } = buildAllowedModelSet({ ...policy, manifestPlugins });
-      const providers = new Set([...allowedKeys].map((ref) => ref.split("/", 1)[0]));
+      const allowed = buildAllowedModelSet({ ...policy, manifestPlugins: metadataSnapshot });
+      const providers = new Set([...allowed.allowedKeys].map((ref) => ref.split("/", 1)[0]));
       const now = { ...previous, authStore, config: { ...config, agents: previous.config.agents } };
-      const rotating = [...candidates].filter(
-        (id) =>
-          (allowAny || providers.has(id)) &&
-          !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(now, id)),
-      );
+      const changed = (id: string) =>
+        !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(now, id));
+      const visible = (id: string) => allowed.allowAny || providers.has(id);
+      const rotating = [...candidates].filter((id) => visible(id) && changed(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };

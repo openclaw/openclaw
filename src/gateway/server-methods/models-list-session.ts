@@ -2,7 +2,7 @@ import type { ChatComposerMetadataResult } from "../../../packages/gateway-proto
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
-import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot as publishedOwner } from "../../agents/prepared-model-catalog.js";
 import { ensureGatewayPreparedModelRuntimeReady } from "../../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
@@ -67,7 +67,7 @@ export async function prepareSessionModelsList({
         })
       : undefined;
   return (currentConfig: OpenClawConfig) => {
-    const native = runtimeOwnership?.modelRef;
+    const { modelRef: turnModel, auth } = runtimeOwnership ?? {};
     const projected =
       params.view !== "provider-config"
         ? {
@@ -117,24 +117,17 @@ export async function prepareSessionModelsList({
           const models = projectSessionModelCatalog(target, [row], currentConfig, runtimeOwnership);
           return (policy ? policy.catalog({ models }).models : models)[0];
         },
-        nativeAuth: runtimeOwnership?.auth === "native",
+        nativeAuth: auth === "native",
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
-        scope: native && scope ? { ...scope, turnModel: native } : scope,
+        scope: scope && (auth === "native" || turnModel) ? { ...scope, turnModel } : scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
         operatorModelPolicy: presentation?.modelPolicy,
         result,
         catalog,
       });
-      const harness = scope?.sessionEntry?.agentHarnessId;
-      if (!selection.currentModel && native && harness && runtimeOwnership?.auth === "native") {
-        const { provider, model: id } = native;
-        const name = catalog.models.find((m) => m.provider === provider && m.id === id)?.name;
-        const agentRuntime = { id: harness, source: "model" as const };
-        selection.currentModel = name ? { provider, id, name, agentRuntime } : undefined;
-      }
       return { catalog: { ...catalog, recording }, restricted: Boolean(policy), ...selection };
     }
     return { catalog, restricted: Boolean(policy) };
@@ -162,8 +155,7 @@ export async function prepareChatComposerMetadata(
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
     const state: { catalog: ModelsListResult } & Partial<ChatComposerMetadataResult> = read(cfg);
     const { catalog, currentModel: row, pending } = state;
-    const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
-    void owner?.recheckNativeLogin?.();
+    void publishedOwner({ agentId, config: cfg })?.recheckNativeLogin?.();
     const locked = readScope.sessionEntry?.modelSelectionLocked;
     const active = row && projectModelFastModeCatalog({ models: [row] }, client);
     return {

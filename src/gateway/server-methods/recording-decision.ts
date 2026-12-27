@@ -6,7 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
-import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { createNativeModelOwnedRuntimeModel, DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { findModelInCatalog, findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -18,6 +18,7 @@ import {
   selectedRuntimeRejectsRecording,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
+  resolveAttemptProviderInput as attemptInput,
   supportsRecordingInput,
   supportsRecordingRuntime,
 } from "../../agents/model-input.js";
@@ -130,6 +131,31 @@ export function recordingDecision(input: {
     }
     requested = permitted;
   }
+  const worker = cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker";
+  if (nativeAuth) {
+    const runtime = resolveSessionCatalogRuntime(session);
+    const row = catalog.models.find((m) => m.id === turn?.model && m.provider === turn.provider);
+    if (!row || !runtime) {
+      return unavailable;
+    }
+    const { provider, id, name } = row;
+    const agentRuntime = { id: runtime, source: "model" as const };
+    const choice = facts?.project(row, runtime, true) ?? { provider, id, name, agentRuntime };
+    const currentModel = input.present(choice);
+    const audio = currentModel?.available !== false && currentModel?.input?.includes("audio");
+    if (!facts || !audio || worker || !supportsRecordingRuntime(runtime)) {
+      return { ...unavailable, currentModel };
+    }
+    const { snapshot, metadataSnapshot } = facts.projector;
+    const registry = metadataSnapshot.manifestRegistry;
+    const target = createNativeModelOwnedRuntimeModel({ provider, modelId: id });
+    const media = attemptInput(target, cfg, snapshot, registry, undefined, undefined, runtime);
+    if (media?.includes("audio")) {
+      const revision = recordingDestinationRevision({ ...target, agentId, model: id, runtime });
+      return { ...unavailable, currentModel, recording: { supported: true, revision } };
+    }
+    return { ...unavailable, currentModel };
+  }
   const pin = facts?.projector.userPinForProvider(requested.provider);
   const configured = scope?.turnModel;
   const runtimeFor = (provider: string, model: string) =>
@@ -149,19 +175,18 @@ export function recordingDecision(input: {
     const preferred = cli ? cli.runtime : runtimeFor(ref.provider, ref.model);
     const runtime = preferred && !isDefaultAgentRuntimeId(preferred) ? preferred : "auto";
     const named = owner !== facts?.projector;
-    const offered = named || nativeAuth ? undefined : row;
-    if (!row || (!named && runtime === "auto") || offered?.agentRuntime?.id === runtime) {
-      return offered;
+    if (!row || (!named && (runtime === "auto" || row.agentRuntime?.id === runtime))) {
+      return row;
     }
-    const match = offered?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+    const match = !named && row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
     if (match) {
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
       return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
-    const choice = (named || (session && !cli)) && facts?.project(row, runtime, nativeAuth, owner);
+    const choice = (named || (session && !cli)) && facts?.project(row, runtime, false, owner);
     return choice ? input.present(choice) : undefined;
   };
-  if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
+  if (worker) {
     return { ...unavailable, currentModel: select(requested) };
   }
   const attempt = previewModelFallbackAttempt({
@@ -220,7 +245,7 @@ export function recordingDecision(input: {
   }
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
   const { entry, evaluation, sourceEntry } =
-    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId, undefined, nativeAuth)()) ?? {};
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =

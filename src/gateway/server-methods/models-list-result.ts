@@ -804,19 +804,26 @@ export async function prepareModelsListResult({
             projector,
             params: projectorParams,
             project({ id, name, provider }, preferred, native, owner = projector) {
-              const rows = snapshotEntries.filter((m) => m.id === id && m.provider === provider);
-              const row = rows[0] ?? { id, name, provider };
-              const variants = preparedCatalog.variantsOf(row) ?? rows;
-              const present =
+              const matches = (v: ModelCatalogEntry) => v.id === id && v.provider === provider;
+              const row = snapshotEntries.find(matches) ?? { id, name, provider };
+              const variants = preparedCatalog.variantsOf(row) ?? snapshotEntries.filter(matches);
+              if (native) {
+                const entry = variants.find((v) => matches(v) && v.nativeRuntime === preferred);
+                if (!entry || entry.inference?.chat === false) {
+                  return undefined;
+                }
+                const auth = { availability: undefined, routeResolution: null };
+                const audio = entry.inference?.audioInput !== false;
+                const input = entry.input?.filter((kind) => audio || kind !== "audio");
+                return { ...projectPublic(entry, auth, preferred), input };
+              }
+              const asRow =
                 owner === projector ? projectPublic : createPublicProjector(owner, catalog);
-              const base = () => present(row, owner.evaluateEntry(row, variants)).agentRuntime?.id;
+              const base = () => asRow(row, owner.evaluateEntry(row, variants)).agentRuntime?.id;
               const runtime = preferred === "auto" ? (base() ?? "openclaw") : preferred;
-              const read = owner.prepareRuntimeVariant(row, runtime, variants, native);
-              const { entry, evaluation: auth, sourceEntry: route } = read();
-              const verified = !native || route.nativeRuntime === runtime;
-              const ids =
-                verified && owner.runtimeChoices(route, native ? [route] : variants, "compatible");
-              return ids && ids.includes(runtime) ? present(entry, auth, runtime) : undefined;
+              const alt = owner.prepareRuntimeVariant(row, runtime, variants)();
+              const ids = owner.runtimeChoices(alt.sourceEntry, variants, "compatible");
+              return ids?.includes(runtime) ? asRow(alt.entry, alt.evaluation, runtime) : undefined;
             },
           });
         }
