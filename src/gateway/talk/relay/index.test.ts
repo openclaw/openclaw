@@ -2052,10 +2052,9 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submit({ answer: "duplicate" })).toBe(submission);
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["native-1", { result: "checked" }, undefined],
-      ["native-2", DELIVERED_RESULT, undefined],
     ]);
     first.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(eventPayloads(fixture.events, "toolResult", fixture.callId)).toHaveLength(0);
     consultCall(fixture.bridgeRequest, "later-item", "native-3", "Can you check this?");
     second.resolve();
@@ -2071,7 +2070,8 @@ describe("talk realtime gateway relay", () => {
     fourth.resolve();
     await submission;
     expect(eventPayloads(fixture.events, "toolResult", fixture.callId)).toHaveLength(1);
-    expect(fixture.submitToolResult.mock.calls.slice(2)).toEqual([
+    expect(fixture.submitToolResult.mock.calls.slice(1)).toEqual([
+      ["native-2", DELIVERED_RESULT, undefined],
       ["native-3", DELIVERED_RESULT, undefined],
       ["native-4", DELIVERED_RESULT, undefined],
     ]);

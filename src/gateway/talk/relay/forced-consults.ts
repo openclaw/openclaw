@@ -453,11 +453,17 @@ export function submitForcedTalkRealtimeRelayToolResult(
     epoch: session.toolResultEpoch,
   };
   session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
+  let answer: void | Promise<void> = undefined;
   if (answerCallId) {
     forcedAnswerCallIds.set(forcedConsult, answerCallId);
-    void submitFinalProviderToolResult({ session, callId: answerCallId, result: params.result });
+    answer = submitFinalProviderToolResult({
+      session,
+      callId: answerCallId,
+      result: params.result,
+    });
   }
-  const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  const closeRest = () => drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  const submission = answer ? answer.then(closeRest) : closeRest();
   return completeForcedTerminalProviderResult(session, callId, terminal, submission, () => {
     if (session.toolResultEpoch !== terminal.epoch) {
       return;
