@@ -234,6 +234,7 @@ class ChatSessionLinkTapTest {
       listOf(
         "gone thread" to "/chat/main/~key/dashboard/missing",
         "ambiguous thread" to "/chat/main/dup-deadbeef",
+        "hyphen thread" to "/chat/main/-launch-12345678",
         "failed lookup" to "/chat/main/~key/dashboard/failing",
       )
     startConnectedChat { baseUrl -> linkMarkdown(baseUrl, links) }
@@ -247,7 +248,7 @@ class ChatSessionLinkTapTest {
       assertBrowserOpened(linkUrl(gateway.baseUrl, target))
       assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
     }
-    assertEquals(1, gateway.resolveRequests.size)
+    assertEquals(listOf("dup", "-launch"), gateway.resolveRequests.map { it["slugHint"]?.jsonPrimitive?.content })
     assertEquals(1, gateway.describeRequestsFor(MISSING_CHAT).size)
     assertEquals(1, gateway.describeRequestsFor(FAILING_CHAT).size)
     assertTrue("sessions.create" !in gateway.methods)
@@ -448,6 +449,17 @@ class ChatSessionLinkTapTest {
       ChatSessionLink("main", ChatSessionLink.Reference.Short("agent:main:launch-12345678", "12345678", "launch")),
       parse("$gatewayUrl/ui/chat/main/launch-12345678"),
     )
+    for ((slug, reference) in listOf(
+      "-launch-12345678" to ChatSessionLink.Reference.Short("agent:main:-launch-12345678", "12345678", "-launch"),
+      "--launch--12345678" to ChatSessionLink.Reference.Short("agent:main:--launch--12345678", "12345678", "--launch"),
+      "--12345678" to ChatSessionLink.Reference.Short("agent:main:--12345678", "12345678", null),
+      "Launch-ABCDEF12" to ChatSessionLink.Reference.Short("agent:main:Launch-ABCDEF12", "abcdef12", "Launch"),
+      "%C3%A9t%C3%A9-12345678" to ChatSessionLink.Reference.Short("agent:main:\u00e9t\u00e9-12345678", "12345678", "\u00e9t\u00e9"),
+      "launch%0Aplan-12345678" to ChatSessionLink.Reference.Slug("agent:main:launch\nplan-12345678", "launch\nplan-12345678"),
+      "launch-1234567" to ChatSessionLink.Reference.Slug("agent:main:launch-1234567", "launch-1234567"),
+    )) {
+      assertEquals(slug, ChatSessionLink("main", reference), parse("$gatewayUrl/ui/chat/MAIN/$slug/"))
+    }
     assertEquals(
       ChatSessionLink("main", ChatSessionLink.Reference.Key("agent:main:dashboard:launch-plan")),
       parse("$gatewayUrl/ui/chat/main/~key/dashboard/launch-plan?"),
@@ -494,6 +506,13 @@ class ChatSessionLinkTapTest {
       "$gatewayUrl/ui/chat/research/~key",
       "$gatewayUrl/ui/chat//review",
       "$gatewayUrl/ui/chat/research/%ZZ",
+      "$gatewayUrl/ui/chat/research/launch%FF-12345678",
+      "$gatewayUrl/ui/chat/research/planning//",
+      "$gatewayUrl/ui/chat/-research/planning",
+      "$gatewayUrl/ui/chat/research%20team/planning",
+      "$gatewayUrl/ui/chat/des%E2%84%AA/planning",
+      "$gatewayUrl/ui/chat/${"a".repeat(65)}/planning",
+      "$gatewayUrl/ui/chat?session=agent%3A-research%3Aplanning",
       "$gatewayUrl/ui/chat",
       "$gatewayUrl/ui/automations?job=review",
     )) {
@@ -697,32 +716,19 @@ private class SessionLinkGateway(
           resolveRequests += params
           when (params["shortId"]?.jsonPrimitive?.content) {
             "12345678" -> {
-              buildJsonObject {
-                put("ok", JsonPrimitive(true))
-                put("key", JsonPrimitive(SHORT_CHAT))
-                put("agentId", JsonPrimitive("main"))
+              if (params["slugHint"]?.jsonPrimitive?.content == "launch") {
+                buildJsonObject {
+                  put("ok", JsonPrimitive(true))
+                  put("key", JsonPrimitive(SHORT_CHAT))
+                  put("agentId", JsonPrimitive("main"))
+                }
+              } else {
+                ambiguousReply(SHORT_CHAT, "agent:main:review-12345678-90ab-cdef-1234-567890abcdee")
               }
             }
 
             "deadbeef" -> {
-              buildJsonObject {
-                put("ok", JsonPrimitive(false))
-                put(
-                  "candidates",
-                  JsonArray(
-                    listOf(
-                      buildJsonObject {
-                        put("key", JsonPrimitive("agent:main:dup-1"))
-                        put("agentId", JsonPrimitive("main"))
-                      },
-                      buildJsonObject {
-                        put("key", JsonPrimitive("agent:main:dup-2"))
-                        put("agentId", JsonPrimitive("main"))
-                      },
-                    ),
-                  ),
-                )
-              }
+              ambiguousReply("agent:main:dup-1", "agent:main:dup-2")
             }
 
             else -> {
@@ -798,6 +804,22 @@ private class SessionLinkGateway(
     )
     return {}
   }
+
+  private fun ambiguousReply(vararg keys: String): JsonObject =
+    buildJsonObject {
+      put("ok", JsonPrimitive(false))
+      put(
+        "candidates",
+        JsonArray(
+          keys.map { key ->
+            buildJsonObject {
+              put("key", JsonPrimitive(key))
+              put("agentId", JsonPrimitive("main"))
+            }
+          },
+        ),
+      )
+    }
 
   override fun close() = runBlocking { server.close() }
 }

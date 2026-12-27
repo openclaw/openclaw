@@ -5,6 +5,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLDecoder
 import java.util.Locale
 
+private val AGENT_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+private val SHORT_SESSION_REF = Regex("(?:[^\\n\\r\\u2028\\u2029]*-)?([0-9A-Fa-f]{8,32})")
+
 internal data class ChatSessionLink(
   val agentId: String,
   val reference: Reference,
@@ -70,8 +73,7 @@ internal fun parseChatSessionLink(
     val session = url.queryParameterValues("session").singleOrNull() ?: return null
     return parseChatSessionKeyLink(session)
   }
-  val agent = decodeSessionPathSegment(segments[1])?.lowercase(Locale.ROOT) ?: return null
-  if (':' in agent) return null
+  val agent = decodeSessionPathSegment(segments[1])?.takeIf(AGENT_ID::matches)?.lowercase(Locale.ROOT) ?: return null
   if (segments.size == 2) {
     return ChatSessionLink(agentId = agent, reference = ChatSessionLink.Reference.Key("agent:$agent:$mainKey"))
   }
@@ -85,15 +87,15 @@ internal fun parseChatSessionLink(
   if (literal || singleSlug == null || singleSlug.lowercase(Locale.ROOT) in reserved) {
     return ChatSessionLink(agentId = agent, reference = ChatSessionLink.Reference.Key(key))
   }
-  val id = singleSlug.substringAfterLast('-').lowercase(Locale.ROOT)
-  if (id.length in 8..32 && id.all { it in '0'..'9' || it in 'a'..'f' }) {
-    val hint = singleSlug.dropLast(id.length).trim('-')
+  val id = SHORT_SESSION_REF.matchEntire(singleSlug)?.groupValues?.get(1)
+  if (id != null) {
+    val hint = singleSlug.dropLast(id.length).trimEnd('-')
     return ChatSessionLink(
       agentId = agent,
       reference =
         ChatSessionLink.Reference.Short(
           key = key,
-          id = id,
+          id = id.lowercase(Locale.ROOT),
           slugHint = hint.ifEmpty { null },
         ),
     )
@@ -109,7 +111,7 @@ private fun parseChatSessionKeyLink(raw: String): ChatSessionLink? {
   if (
     parts.size != 3 ||
     !parts[0].equals("agent", ignoreCase = true) ||
-    parts[1].isEmpty() ||
+    !AGENT_ID.matches(parts[1]) ||
     parts[2].isEmpty() ||
     raw.any(Char::isWhitespace)
   ) {
@@ -127,6 +129,9 @@ private fun decodeSessionPathSegment(segment: String): String? {
   if (segment == "~dotdot") return ".."
   val unescaped = if (segment.startsWith("~~")) segment.drop(1) else segment
   return runCatching {
-    URLDecoder.decode(unescaped.replace("+", "%2B"), Charsets.UTF_8.name())
+    URLDecoder
+      .decode(unescaped.replace("+", "%2B"), Charsets.ISO_8859_1.name())
+      .toByteArray(Charsets.ISO_8859_1)
+      .decodeToString(throwOnInvalidSequence = true)
   }.getOrNull()?.takeIf(String::isNotEmpty)
 }
