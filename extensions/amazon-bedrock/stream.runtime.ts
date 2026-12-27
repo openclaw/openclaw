@@ -144,7 +144,7 @@ function streamBedrock(
     const blocks = output.content as Block[];
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
     const refusalBuffer = usesClaude5RequestContract(model)
-      ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
+      ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
       : undefined;
     const eventSink = refusalBuffer ?? stream;
     const toolArgumentPreviewSchedules: ToolArgumentPreviewSchedules = new WeakMap();

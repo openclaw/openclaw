@@ -22,7 +22,8 @@ function oversizedToolCallArgumentsError(): Error {
 
 type NormalizedOpenAICompletionsDelta = {
   delta: ChatCompletionChunk.Choice.Delta;
-  toolCalls: ChatCompletionToolCallDelta[];
+  toolCalls: (ChatCompletionToolCallDelta & { buffered?: true })[];
+  buffered?: true;
 };
 
 export function createOpenAIEncryptedToolCallReasoningTracker() {
@@ -141,7 +142,9 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
 
   const takePendingFollowingDeltas = (): NormalizedOpenAICompletionsDelta[] => {
     pendingFollowingDeltaBytes = 0;
-    return pendingFollowingDeltas.splice(0).map((delta) => ({ delta, toolCalls: [] }));
+    return pendingFollowingDeltas
+      .splice(0)
+      .map((delta) => ({ delta, toolCalls: [], buffered: true }));
   };
 
   const normalize: OpenAICompletionsToolCallDeltaNormalizer = (delta, finishReason) => {
@@ -169,6 +172,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
             ? rawToolCall
             : {
                 ...rawToolCall,
+                buffered: true as const,
                 function: {
                   ...rawToolCall.function,
                   arguments: JSON.stringify(parseTerminalToolCallArguments(rawArguments)),
@@ -273,7 +277,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
       pendingLegacyArgumentBytes = 0;
       return [
         ...leadingDeltas,
-        { delta: {}, toolCalls: [confirmedLegacyToolCall] },
+        { delta: {}, toolCalls: [confirmedLegacyToolCall], buffered: true },
         ...takePendingFollowingDeltas(),
       ];
     }

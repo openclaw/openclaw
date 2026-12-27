@@ -25,6 +25,42 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+const assistantEventTimes = new WeakMap<
+  object,
+  { first: number; last: number; firstTextLength?: number }
+>();
+
+export function getAssistantEventTimes(event: object) {
+  return assistantEventTimes.get(event);
+}
+
+export function updateAssistantTextPrefix(event: Record<string, unknown>, length: number) {
+  const times = assistantEventTimes.get(event);
+  if (times?.firstTextLength === undefined || times.firstTextLength === length) {
+    return;
+  }
+  if (length === 0) {
+    event.buffered = true;
+    assistantEventTimes.set(event, { first: times.last, last: times.last });
+  } else {
+    assistantEventTimes.set(event, { ...times, firstTextLength: length });
+  }
+}
+
+export function copyAssistantEventTimes(
+  source: object,
+  target: Record<string, unknown>,
+  replayed = false,
+): void {
+  const buffered = replayed && typeof target.delta === "string";
+  if (buffered) {
+    target.buffered = true;
+  }
+  const times = assistantEventTimes.get(source);
+  if (times) {
+    assistantEventTimes.set(target, buffered ? { first: times.last, last: times.last } : times);
+  }
+}
 
 export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
   return eventStreamCompletions.get(stream);
@@ -160,6 +196,10 @@ export class AssistantMessageEventStream
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
   override push(event: AssistantMessageEvent): void {
+    if (!this.done && !assistantEventTimes.has(event)) {
+      const now = Date.now();
+      assistantEventTimes.set(event, { first: now, last: now });
+    }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
       if (
@@ -167,7 +207,18 @@ export class AssistantMessageEventStream
         !previous.partial &&
         previous.contentIndex === event.contentIndex
       ) {
-        this.queue[this.queue.length - 1] = { ...event, delta: previous.delta + event.delta };
+        const first = previous.delta ? previous : event;
+        const combined = { ...first, delta: previous.delta + event.delta };
+        const start = assistantEventTimes.get(first);
+        const end = assistantEventTimes.get(event);
+        if (start && end) {
+          assistantEventTimes.set(combined, {
+            first: start.first,
+            last: end.last,
+            firstTextLength: start.firstTextLength ?? first.delta.length,
+          });
+        }
+        this.queue[this.queue.length - 1] = combined;
         return;
       }
     }

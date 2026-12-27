@@ -129,6 +129,18 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
   );
   const ordinaryProse = "analysis is ordinary prose";
   const proseEnd = [textEvent("analysis"), textEnd(ordinaryProse)];
+  it("marks reconstructed and replayed prose but not a live prefix", async () => {
+    const projectEventTiming = vi.fn();
+    const options = { ...streamOptions, projectEventTiming };
+    const reconstructed = await collect(proseEnd, options);
+    expect(reconstructed[0]).toMatchObject({ type: "text_delta", delta: ordinaryProse });
+    expect(projectEventTiming).toHaveBeenCalledWith(proseEnd[1], reconstructed[0], true);
+    const live = textEvent("Answer\n[tool:re");
+    const projected = await collect([live], options);
+    expect(projectEventTiming).toHaveBeenCalledWith(live, projected[0], false);
+    expect(projected[0]).toMatchObject({ type: "text_delta", delta: "Answer\n" });
+    expect(projected[0]).not.toHaveProperty("buffered");
+  });
   const endTypes = ["text_delta", "text_end"];
   const malformed = "<parameter=x!>Visible answer";
   const invalidParameter = streamDeltas(xmlParameter + "</parameter>", malformed);

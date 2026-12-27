@@ -242,18 +242,26 @@ suite.define(() => {
           await gateway.deferNext("sessions.list", ownerMatch);
           if (rootLast) {
             await gateway.deferNext("sessions.list", { ownerFirst: true });
+            await gateway.setMethodDelay("sessions.groups.list", 150);
           }
           await gateway.waitForRequest("connect");
           await pauseVirtualClock(page);
           const connectedAt = await page.evaluate(() => performance.now());
           await gateway.resolveDeferred("connect");
-          await page.clock.runFor(100);
-          const canonical = await gateway.waitForRequest("sessions.list", {
-            match: { ownerFirst: true },
-          });
-          const owned = await gateway.waitForRequest("sessions.list", {
-            match: ownerMatch,
-          });
+          const waitForList = async (match: Record<string, unknown>) => {
+            await expect
+              .poll(
+                async () => {
+                  await page.clock.runFor(20);
+                  return (await gateway.getRequests("sessions.list", match)).length;
+                },
+                { timeout: controlUiE2eWaitTimeoutMs },
+              )
+              .toBeGreaterThan(0);
+            return gateway.waitForRequest("sessions.list", { match });
+          };
+          const canonical = await waitForList({ ownerFirst: true });
+          const owned = await waitForList(ownerMatch);
           expect(await sidebar.getAttribute("data-snapshot-state")).toBe("cached");
           await writeFile(
             path.join(suite.artifactDir, `${face}-cached-geometry.json`),
@@ -267,16 +275,7 @@ suite.define(() => {
               match: ownerMatch,
             },
           );
-          await expect
-            .poll(
-              async () => {
-                await page.clock.runFor(20);
-                return (await gateway.getRequests("sessions.list", childMatch)).length;
-              },
-              { timeout: controlUiE2eWaitTimeoutMs },
-            )
-            .toBeGreaterThan(0);
-          const childRequest = await gateway.waitForRequest("sessions.list", { match: childMatch });
+          const childRequest = await waitForList(childMatch);
           const childResult = lists.list(asRecord(childRequest.params)!).result;
           await page.clock.runFor(3200);
           await capture("awaiting-live");

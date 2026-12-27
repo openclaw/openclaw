@@ -60,6 +60,7 @@ export function createPromotedPlainTextToolCallEvents(
         type: "toolcall_delta",
         contentIndex,
         delta: partialJson,
+        buffered: true,
         partial: {
           ...message,
           content: content.map((item, index) => (index === contentIndex ? streamingCall : item)),

@@ -323,6 +323,19 @@ const trailingFixtures: ParityFixture[] = [
     [textBlock("")],
   ),
   parityFixture(
+    "marks output recovered from a terminal snapshot after an empty start as buffered",
+    [
+      outputItem("added", startedMessage("msg_recovered"), 0),
+      completed("resp", [message("msg_recovered", "answer")]),
+    ],
+    [
+      blockEvent("text_start"),
+      { ...blockEvent("text_delta", 0, "answer"), buffered: true },
+      blockEvent("text_end", 0, "answer"),
+    ],
+    [textBlock("answer")],
+  ),
+  parityFixture(
     "terminal snapshot completes an unfinished streamed message once",
     [
       outputItem("added", startedMessage("msg_unfinished_terminal", "final_answer"), 0),
@@ -330,7 +343,12 @@ const trailingFixtures: ParityFixture[] = [
       outputTextDelta("msg_unfinished_terminal", "Partial"),
       completed("resp", [message("msg_unfinished_terminal", "Partial answer", "final_answer")]),
     ],
-    textEvents("Partial answer", 0, ["Partial", " answer"]),
+    [
+      blockEvent("text_start"),
+      blockEvent("text_delta", 0, "Partial"),
+      { ...blockEvent("text_delta", 0, " answer"), buffered: true },
+      blockEvent("text_end", 0, "Partial answer"),
+    ],
     [textBlock("Partial answer")],
   ),
   parityFixture(

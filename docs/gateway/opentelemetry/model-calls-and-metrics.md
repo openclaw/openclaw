@@ -21,6 +21,57 @@ Do not compare the latency of the two. Filter by this attribute, or by the opera
 
 For Codex, each provider response inside the turn also appears as an `openclaw.model.response.observed` event on the turn's span, with the token counts Codex reported. These events can be incomplete. Use `openclaw.tokens` for accounting.
 
+## Request timing
+
+Request spans keep the requested and returned model names in `gen_ai.request.model` and
+`gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
+`gen_ai.usage.output_tokens`. Set `diagnostics.otel.captureModelServerAddress: true` to
+include the configured hostname or IP in `server.address` on request spans only.
+This is off by default. See [privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture).
+
+For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from
+the start of the client call to its first nonempty text, reasoning or tool-argument
+delta. An empty delta or stream-start notification does not count. This is the
+arrival of the first output fragment, not an individual tokenizer token or a raw
+network chunk. The built-in stream timestamps output before it queues events for
+the reader. Custom iterators without those timestamps use delivery time, which
+can include time spent waiting for the reader. Reasoning separators do not count.
+
+Older provider plugins can emit a completed reply as unmarked deltas. OpenClaw
+treats these as live fragments for compatibility, so the first-output time can
+be too high and generation can look nearly instantaneous. The HTTP content type
+alone does not identify replay. See the [provider stream contract](/plugins/sdk-provider-plugins/runtime-hooks).
+
+`openclaw.model_call.generation_duration_ms` measures from that fragment to the
+last observed provider activity, excluding later result settlement. Both values
+are client-observed elapsed times. They include network and client overhead.
+TTFT includes any observed backoff, queueing and prefill; it cannot separate those
+without server timing.
+
+A non-streaming response does not expose its first-token time. Buffered JSON
+responses, result-only providers and first output replayed from a complete
+response (including tool arguments and recovered text) instead get
+`openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
+estimate. The same bound applies when a provider starts with a text or reasoning
+snapshot, or when an output rewrite removes the first of several queued fragments
+and the surviving text has no exact start time.
+
+When the provider reports processing time, including compatible local servers,
+`openclaw.model_call.provider_processing_ms` and
+`openclaw.model_call.provider_wait_estimate_ms` expose that report and the remaining
+client-call time. The remainder is not a pure server-queue measurement.
+
+Request spans retain up to 16 retry/backoff events. `openclaw.model.backoff` records
+an observed rate-limit wait with `openclaw.backoff.delay_ms`.
+`openclaw.model.retry` records a subsequent HTTP response after a failed response
+within the same call, with the preceding `http.response.status_code`. Its timestamp
+is when that subsequent response was observed, not when it was sent. Retries hidden
+inside a provider SDK without callbacks are not observable here. A new model call
+has its own span.
+
+These timing attributes do not change the existing time-to-first-byte metric,
+which measures the first stream event, or whole-turn CLI observations.
+
 ## Claude Code CLI model-call fidelity
 
 Claude Code hides its Anthropic requests, so OpenClaw measures the CLI turn instead. These spans have `openclaw.api = claude-code`. `openclaw.transport` is `stdio` (one-shot process), `stdio-live` (persistent session) or `paired-node-cli` (run on a paired node).

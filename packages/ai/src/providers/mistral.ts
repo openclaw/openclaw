@@ -520,6 +520,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             type: "toolcall_delta",
             contentIndex,
             delta: argsDelta,
+            ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true }),
             partial: output,
           });
         }

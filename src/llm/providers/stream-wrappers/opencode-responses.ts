@@ -1,6 +1,7 @@
 import type { StreamFn } from "../../../agents/runtime/index.js";
 import type { ProviderWrapStreamFnContext } from "../../../plugin-sdk/plugin-entry.js";
 import {
+  copyAssistantEventTimes,
   mapAssistantMessageStream,
   wrapProviderPayloadHook,
 } from "../../../plugin-sdk/provider-stream-shared.js";
@@ -215,6 +216,7 @@ export function createOpenCodeResponsesStreamWrapper(ctx: ProviderWrapStreamFnCo
       async *[Symbol.asyncIterator]() {
         for await (const event of stream) {
           const restored = { ...event };
+          copyAssistantEventTimes(event, restored);
           if ("partial" in restored && restored.partial) {
             restored.partial = restoreMessage(restored.partial, state);
           }

@@ -1135,6 +1135,7 @@ describe("google-interactions provider", () => {
     const cases: Array<{
       frames: string[];
       content: AssistantMessage["content"];
+      textDeltas?: [string, boolean][];
       toolUse?: boolean;
     }> = [
       {
@@ -1145,6 +1146,7 @@ describe("google-interactions provider", () => {
           'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_99","name":"search","arguments":{"q":"gemini"}}}\n\n',
         ],
         toolUse: true,
+        textDeltas: [["Reasoning about tool...", true]],
         content: [
           {
             type: "thinking",
@@ -1164,7 +1166,18 @@ describe("google-interactions provider", () => {
           'data: {"event_type":"step.start","step":{"type":"model_output","content":[{"type":"text","text":"Hello"}]}}\n\n',
           'data: {"event_type":"step.delta","delta":{"type":"text","text":" world"}}\n\n',
         ],
+        textDeltas: [
+          ["Hello", true],
+          [" world", false],
+        ],
         content: [{ type: "text", text: "Hello world" }],
+      },
+      {
+        frames: [
+          'data: {"event_type":"step.delta","delta":{"type":"thought_summary","text":"live"}}\n\n',
+        ],
+        textDeltas: [["live", false]],
+        content: [{ type: "thinking", thinking: "live" }],
       },
       {
         frames: [
@@ -1212,14 +1225,24 @@ describe("google-interactions provider", () => {
         ],
       },
     ];
-    for (const { frames, content, toolUse } of cases) {
+    for (const { frames, content, textDeltas, toolUse } of cases) {
       mockSse(
         frames.join("") +
           'data: {"event_type":"step.stop"}\n\n' +
           completedSse({ status: toolUse ? "requires_action" : "completed" }) +
           "data: [DONE]\n\n",
       );
-      const result = await interactionResult("test-key");
+      const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-key",
+      });
+      const deltas = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta" || event.type === "thinking_delta") {
+          deltas.push([event.delta, event.buffered === true]);
+        }
+      }
+      expect(deltas).toEqual(textDeltas ?? []);
+      const result = await stream.result();
       expect(result.content).toEqual(content);
       expect(result.stopReason).toBe(toolUse ? "toolUse" : "stop");
       const toolCall = result.content.find((block): block is ToolCall => block.type === "toolCall");

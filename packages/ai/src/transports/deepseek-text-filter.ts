@@ -102,8 +102,11 @@ export function createDeepSeekTextFilter() {
   let open: DsmlTag | undefined;
   let pending = false;
 
-  const consume = (final: boolean, settle = false): string[] => {
+  let bufferedPartCount = 0;
+  const consume = (final: boolean, settle = false, bufferedPrefixLength = buffer.length) => {
     const output: string[] = [];
+    let held = bufferedPrefixLength;
+    bufferedPartCount = 0;
     pending = false;
     const take = (length: number, visible: boolean) => {
       const text = buffer.slice(0, length);
@@ -111,7 +114,11 @@ export function createDeepSeekTextFilter() {
       source += text;
       if (visible && text) {
         output.push(text);
+        if (held > 0) {
+          bufferedPartCount++;
+        }
       }
+      held = Math.max(0, held - length);
     };
     const classify = (index: number) =>
       classifyCode(
@@ -174,12 +181,16 @@ export function createDeepSeekTextFilter() {
   };
 
   return {
-    push(chunk: string) {
+    get bufferedPartCount() {
+      return bufferedPartCount;
+    },
+    push(chunk: string, bufferedPrefixLength = 0) {
+      const held = buffer.length + bufferedPrefixLength;
       buffer += chunk;
       if (pending && !/[`\n]/.test(chunk) && buffer.length <= MAX_PENDING_CODE_DECISION) {
         return [];
       }
-      return consume(false);
+      return consume(false, false, held);
     },
     settle() {
       return consume(false, true);

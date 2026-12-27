@@ -62,6 +62,7 @@ Nothing is exported until `diagnostics.otel.enabled` is `true`.
 | `flushIntervalMs`                                   | number  | SDK default     | Metric export interval. Minimum `1000`.                                                                                                                         |
 | `metricNamePrefix`                                  | string  | `openclaw.`     | Replaces the prefix of OpenClaw metrics.                                                                                                                        |
 | `captureContent`                                    | boolean | `false`         | Exports prompt, reply and tool content. Read [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture) first. |
+| `captureModelServerAddress`                         | boolean | `false`         | Adds the configured hostname or IP to model request spans. This can disclose private network addresses to trace readers.                                        |
 | `controlUi`                                         | boolean | `false`         | [Traces the Control UI](#trace-the-control-ui) in the browser.                                                                                                  |
 | `postgresTraceComment`                              | boolean | `false`         | Adds the [trace parent](/gateway/opentelemetry/spans-and-events#gateway-spans) to sampled PostgreSQL store queries.                                             |
 

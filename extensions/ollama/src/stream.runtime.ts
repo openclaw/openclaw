@@ -551,7 +551,9 @@ function createRawOllamaStreamFn(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
-        const serializedBody = JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
+        const payload = applyOllamaThinkingFloor(requestBody, model);
+        const buffered = isRecord(payload) && payload.stream === false;
+        const serializedBody = JSON.stringify(payload);
 
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({
@@ -708,18 +710,15 @@ function createRawOllamaStreamFn(
             return buildCurrentContent().filter((part) => part.type !== "toolCall");
           };
 
-          const flushVisibleText = (
-            nextVisibleContent: string | undefined,
-            knownDelta?: string,
-          ) => {
+          const flushVisibleText = (nextVisibleContent: string | undefined, rawDelta?: string) => {
             if (nextVisibleContent === undefined) {
               return;
             }
             const previousVisibleContent = accumulatedVisibleContent;
             const delta =
-              knownDelta === undefined
+              visibleContentSanitizer || rawDelta === undefined
                 ? resolveStreamingTextDelta(previousVisibleContent, nextVisibleContent)
-                : knownDelta;
+                : rawDelta;
             if (!delta) {
               return;
             }
@@ -742,6 +741,9 @@ function createRawOllamaStreamFn(
               type: "text_delta",
               contentIndex: textContentIndex(),
               delta,
+              ...(buffered || rawDelta === undefined || delta.length > rawDelta.length
+                ? { buffered: true }
+                : {}),
             });
           };
 
@@ -771,6 +773,7 @@ function createRawOllamaStreamFn(
                 type: "thinking_delta",
                 contentIndex: 0,
                 delta: thinkingDelta,
+                ...(buffered ? { buffered: true } : {}),
                 partial: buildPartial(),
               });
             }
@@ -781,10 +784,7 @@ function createRawOllamaStreamFn(
             if (chunk.message?.content) {
               const rawDelta = chunk.message.content;
               accumulatedRawContent += rawDelta;
-              flushVisibleText(
-                resolveVisibleContent(false),
-                visibleContentSanitizer ? undefined : rawDelta,
-              );
+              flushVisibleText(resolveVisibleContent(false), rawDelta);
             }
             if (chunk.message?.tool_calls?.length) {
               flushVisibleText(resolveVisibleContent(true));
@@ -877,6 +877,7 @@ function createRawOllamaStreamFn(
                 type: "toolcall_delta",
                 contentIndex,
                 delta: partialJson,
+                buffered: true,
                 partial: buildPartial(),
               });
               streamedToolCalls[streamedToolCalls.length - 1] = completedToolCall;

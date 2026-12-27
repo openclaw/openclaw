@@ -213,6 +213,8 @@ it("projects text, thinking, tool calls, response id, and usage into one stream"
     ),
   );
   const toolDelta = events.find((event) => event.type === "toolcall_delta");
+  expect(toolDelta).toMatchObject({ buffered: true });
+  expect(events.find((event) => event.type === "text_delta")).not.toHaveProperty("buffered");
   expect(toolDelta?.partial?.content[toolDelta.contentIndex ?? -1]).toMatchObject({
     partialJson: '{"query":"cats"}',
   });

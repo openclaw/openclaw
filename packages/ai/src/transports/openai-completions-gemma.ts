@@ -77,6 +77,7 @@ export function createGemmaToolCallRecoverer() {
   let highSurrogate = false;
   let passthrough = false;
   return {
+    pendingLength: () => buffer.length,
     push(text: string): { kind: "text"; text: string }[] {
       if (passthrough) {
         return [{ kind: "text", text }];

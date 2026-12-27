@@ -1,4 +1,5 @@
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
+import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
@@ -33,8 +34,12 @@ type ModelCallObservationState = {
   responseStatus?: number;
   responseStreamBytes: number;
   lastProviderActivityAtMs?: number;
+  lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
+  bufferedResponse?: boolean;
+  timeToFirstTokenMs?: number;
+  timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
   responseModel?: string;
   reasoningSuppressed?: boolean;
@@ -201,6 +206,11 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       value.diagnostics.some(
         (entry: unknown) => isRecord(entry) && entry.type === "reasoning_suppressed",
       );
+    state.bufferedResponse ||=
+      Array.isArray(value.diagnostics) &&
+      value.diagnostics.some(
+        (entry: unknown) => isRecord(entry) && entry.type === "provider_response_buffered",
+      );
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
           (entry: unknown) => isRecord(entry) && entry.type === "provider_timing",
@@ -234,19 +244,40 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
   }
 }
 
-function observeOutputMessageContent(state: ModelCallObservationState, chunk: unknown): void {
+function observeOutputMessageContent(
+  state: ModelCallObservationState,
+  chunk: unknown,
+  elapsed: number,
+): void {
   if (!isRecord(chunk)) {
     return;
   }
   let message: unknown;
   try {
     const type = chunk.type;
+    if (
+      state.timeToFirstTokenMs === undefined &&
+      state.timeToFirstTokenUpperBoundMs === undefined &&
+      (((type === "thinking_end" || type === "text_end") &&
+        typeof chunk.content === "string" &&
+        chunk.content.trim().length > 0) ||
+        (type === "toolcall_end" && isNormalizedToolCall(chunk.toolCall)))
+    ) {
+      state.timeToFirstTokenUpperBoundMs = elapsed;
+    }
     message = type === "done" ? chunk.message : type === "error" ? chunk.error : undefined;
   } catch {
     return;
   }
   if (message !== undefined) {
     observeModelCallTerminalMessage(state, message);
+    if (
+      state.timeToFirstTokenMs === undefined &&
+      state.timeToFirstTokenUpperBoundMs === undefined &&
+      modelCallResultOutput(message)
+    ) {
+      state.timeToFirstTokenUpperBoundMs = elapsed;
+    }
     if (state.contentCapture?.outputMessages) {
       state.outputMessages = [cloneDiagnosticContentValue(message)];
     }
@@ -259,13 +290,19 @@ function observeModelResponse(
   value: unknown,
   kind: "chunk" | "result",
   captureByteStats: boolean,
-): void {
-  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
-    state.lastProviderActivityAtMs = Date.now();
+): number {
+  const now = Date.now();
+  const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
+  const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
+  if (kind === "chunk" && !state.terminalEventEmitted) {
+    state.lastStreamActivityAtMs = timing?.last ?? now;
   }
-  state.timeToFirstByteMs ??= Math.max(0, Date.now() - startedAt);
+  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
+    state.lastProviderActivityAtMs = now;
+  }
+  state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    observeOutputMessageContent(state, value);
+    observeOutputMessageContent(state, value, elapsed);
   } else {
     observeModelCallTerminalMessage(state, value);
     if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
@@ -278,6 +315,7 @@ function observeModelResponse(
       state.responseStreamBytes += bytes;
     }
   }
+  return elapsed;
 }
 
 function isNormalizedToolCall(value: unknown): boolean {
@@ -293,7 +331,7 @@ function isNormalizedToolCall(value: unknown): boolean {
   );
 }
 
-function isSemanticModelCallResult(result: unknown): boolean {
+function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | undefined {
   try {
     if (
       !isRecord(result) ||
@@ -302,11 +340,11 @@ function isSemanticModelCallResult(result: unknown): boolean {
       result.stopReason === "aborted" ||
       !Array.isArray(result.content)
     ) {
-      return false;
+      return undefined;
     }
     const hasExecutableToolCall =
       result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
-    return (
+    if (
       hasExecutableToolCall ||
       result.content.some(
         (item) =>
@@ -315,9 +353,20 @@ function isSemanticModelCallResult(result: unknown): boolean {
           typeof item.text === "string" &&
           item.text.trim().length > 0,
       )
-    );
+    ) {
+      return "semantic";
+    }
+    return result.content.some(
+      (item) =>
+        isRecord(item) &&
+        item.type === "thinking" &&
+        typeof item.thinking === "string" &&
+        item.thinking.trim().length > 0,
+    )
+      ? "reasoning"
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -350,12 +399,45 @@ export function createModelObserver(params: {
         state.requestPayloadBytes = bytes;
       }
     },
-    observeResponseChunk(startedAt: number, chunk: unknown) {
-      observeModelResponse(state, startedAt, chunk, "chunk", params.captureByteStats);
+    observeResponseChunk(startedAt: number, chunk: unknown, output: boolean) {
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        chunk,
+        "chunk",
+        params.captureByteStats,
+      );
+      if (
+        !output ||
+        (isRecord(chunk) &&
+          chunk.type === "thinking_delta" &&
+          typeof chunk.delta === "string" &&
+          !chunk.delta.trim()) ||
+        state.terminalEventEmitted ||
+        state.timeToFirstTokenMs !== undefined ||
+        state.timeToFirstTokenUpperBoundMs !== undefined
+      ) {
+        return;
+      }
+      if (state.bufferedResponse || (isRecord(chunk) && chunk.buffered === true)) {
+        state.timeToFirstTokenUpperBoundMs = elapsed;
+      } else {
+        state.timeToFirstTokenMs = elapsed;
+      }
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
-      observeModelResponse(state, startedAt, result, "result", params.captureByteStats);
-      if (!state.semanticProgressEmitted && isSemanticModelCallResult(result)) {
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        result,
+        "result",
+        params.captureByteStats,
+      );
+      const output = modelCallResultOutput(result);
+      if (output && state.timeToFirstTokenMs === undefined) {
+        state.timeToFirstTokenUpperBoundMs ??= elapsed;
+      }
+      if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
           {
@@ -389,8 +471,21 @@ export function createModelObserver(params: {
           }
         : undefined;
     },
-    terminalFields() {
+    terminalFields(startedAt: number) {
+      const upperBound =
+        state.timeToFirstTokenUpperBoundMs ??
+        (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
       return {
+        ...(state.timeToFirstTokenMs !== undefined && !state.bufferedResponse
+          ? {
+              timeToFirstTokenMs: state.timeToFirstTokenMs,
+              generationDurationMs: Math.max(
+                0,
+                (state.lastStreamActivityAtMs ?? startedAt) - startedAt - state.timeToFirstTokenMs,
+              ),
+            }
+          : {}),
+        ...(upperBound !== undefined ? { timeToFirstTokenUpperBoundMs: upperBound } : {}),
         ...(state.usage ? { usage: state.usage } : {}),
         ...(state.responseModel ? { responseModel: state.responseModel } : {}),
       };

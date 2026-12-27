@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../../packages/ai/src/transports/model-request-body.js";
+import { collect as collectStream } from "../../../../test/helpers/async-iterable.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   onInternalDiagnosticEvent,
@@ -23,6 +24,7 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import { registerDiagnosticTracePropagationBridge } from "../../../infra/diagnostic-trace-propagation.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { getModelTransportContext } from "../../../llm/model-transport-context.js";
+import { createOpenCodeResponsesStreamWrapper } from "../../../llm/providers/stream-wrappers/opencode-responses.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -36,9 +38,11 @@ import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtur
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -402,6 +406,526 @@ describe("model diagnostic lifecycle", () => {
         stopReason === "stop" ? "model.call.completed" : "model.call.error",
       ]);
       expect(events).toMatchObject([{ agentId: "agent-1" }, { agentId: "agent-1" }]);
+    },
+  );
+
+  it.each([
+    { type: "text_delta", terminal: true },
+    { type: "thinking_delta", terminal: true },
+    { type: "toolcall_delta", terminal: true },
+    { type: "text_delta", terminal: false },
+  ] as const)(
+    "times the first nonempty $type separately from metadata, backoff and settlement (terminal=$terminal)",
+    async ({ terminal, ...kind }) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const source: StreamFn = async (model, _context, options) => {
+        await options?.onResponse?.({ status: 429, headers: {} }, model);
+        const resume = getModelTransportContext()?.onRateLimitWait?.(now + 15);
+        now += 15;
+        resume?.();
+        await options?.onResponse?.(
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+          model,
+        );
+        return {
+          async *[Symbol.asyncIterator]() {
+            now += 5;
+            yield { type: "start", partial } as const;
+            yield { ...kind, contentIndex: 0, delta: "", partial };
+            now += 40;
+            yield { ...kind, contentIndex: 0, delta: "a", partial };
+            now += 30;
+            yield { ...kind, contentIndex: 0, delta: "b", partial, buffered: true };
+            if (terminal) {
+              now += 10;
+              yield { type: "done", reason: "stop", message: partial } as const;
+            }
+          },
+          async result() {
+            now += 50;
+            return partial;
+          },
+        };
+      };
+      const events = await collect(async () => {
+        const stream = await wrap(source)(responsesModel(), { messages: [] });
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({
+        type: "model.call.completed",
+        durationMs: terminal ? 150 : 140,
+        timeToFirstByteMs: 20,
+        timeToFirstTokenMs: 60,
+        generationDurationMs: terminal ? 40 : 30,
+        retryEvents: [
+          { kind: "backoff", timestamp: 1_800_000_000_000, delayMs: 15 },
+          { kind: "retry", timestamp: 1_800_000_000_015, status: 429 },
+        ],
+      });
+    },
+  );
+
+  it.each([
+    { buffered: true, transform: "none", expected: "firstlast", bound: 30 },
+    { buffered: false, transform: "none", expected: "firstlast" },
+    {
+      buffered: false,
+      transform: "replace",
+      rewrite: { from: "first", to: "changed" },
+      expected: "changedlast",
+    },
+    {
+      buffered: false,
+      transform: "remove",
+      rewrite: { from: "first", to: "" },
+      expected: "last",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "overlap",
+      rewrite: { from: "<tag>", to: "" },
+      first: "first<ta",
+      middle: "g>la",
+      expected: "firstlast",
+    },
+    {
+      buffered: false,
+      transform: "dollar",
+      rewrite: { from: "USD ", to: "$$" },
+      first: "Price: ",
+      middle: "USD ",
+      last: "5",
+      expected: "Price: $5",
+    },
+    {
+      buffered: false,
+      transform: "capture",
+      rewrite: { from: /(la)st/, to: "$1" },
+      expected: "firstla",
+    },
+    {
+      buffered: false,
+      transform: "leading dollar",
+      rewrite: { from: "USD ", to: "$$" },
+      first: "USD 5",
+      expected: "$5last",
+    },
+    {
+      buffered: false,
+      transform: "leading capture",
+      rewrite: { from: /^(fir)st/, to: "$1" },
+      expected: "firlast",
+    },
+    {
+      buffered: false,
+      transform: "repeated word",
+      rewrite: { from: /^(\s*)(\w+)\s+(?=\2\b)/, to: "$1" },
+      first: "the ",
+      middle: "the ",
+      last: "answer",
+      expected: "the answer",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "repeated global match",
+      rewrite: { from: /(x)?a(?=a)/g, to: "$1" },
+      first: "aa",
+      middle: "a",
+      last: "b",
+      expected: "ab",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "identical later capture",
+      rewrite: { from: /^\w+(?= (\w+))/, to: "$1" },
+      first: "go",
+      middle: " ",
+      last: "go",
+      expected: "go go",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "growing capture",
+      rewrite: { from: /^([^\n]*).*$/s, to: "$1" },
+      first: "go",
+      middle: " ",
+      last: "home",
+      expected: "go home",
+    },
+    { buffered: false, transform: "opencode", expected: "firstlast" },
+    {
+      buffered: false,
+      transform: "later capture before punctuation",
+      rewrite: { from: /^Answer: (.*)$/s, to: "$1." },
+      first: "Answer: ",
+      middle: "ye",
+      last: "s",
+      expected: "yes.",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "nested substitution with no named group",
+      rewrite: { from: /(a)/, to: "$<$1>" },
+      remove: "$<a>",
+      first: "a",
+      middle: "X",
+      last: "Y",
+      expected: "XY",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "growing named capture before punctuation",
+      rewrite: { from: /^Answer: (?<body>.*)$/s, to: "$<body>." },
+      first: "Answer: y",
+      middle: "e",
+      last: "s",
+      expected: "yes.",
+    },
+  ])(
+    "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
+    async ({
+      buffered,
+      transform,
+      rewrite,
+      remove,
+      first = "first",
+      middle = "la",
+      last = "st",
+      expected,
+      bound,
+    }) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const producer = createAssistantMessageEventStream();
+      const events = await collect(async () => {
+        let source: StreamFn = () => producer;
+        if (rewrite) {
+          source = wrapStreamFnTextTransforms({
+            streamFn: source,
+            output: remove ? [rewrite, { from: remove, to: "" }] : [rewrite],
+          });
+        } else if (transform === "opencode") {
+          source = createOpenCodeResponsesStreamWrapper({
+            provider: "opencode",
+            modelId: "synthetic",
+            streamFn: source,
+          });
+        }
+        const stream = await wrap(source)(responsesModel(), { messages: [] });
+        const reader = stream[Symbol.asyncIterator]();
+        now += 10;
+        producer.push({ type: "start", partial });
+        await reader.next();
+        now += 20;
+        producer.push({
+          type: "text_delta",
+          contentIndex: 0,
+          delta: first,
+          ...(buffered ? { buffered: true } : {}),
+        });
+        now += 10;
+        producer.push({ type: "text_delta", contentIndex: 0, delta: middle });
+        now += 20;
+        producer.push({
+          type: "text_delta",
+          contentIndex: 0,
+          delta: last,
+          ...(!buffered && transform !== "remove" ? { buffered: true } : {}),
+        });
+        now += 10;
+        producer.push({ type: "done", reason: "stop", message: partial });
+        now += 1000;
+        expect((await reader.next()).value).toMatchObject({ delta: expected });
+        now += 1000;
+        await reader.next();
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({ durationMs: 2070, timeToFirstByteMs: 10 });
+      if (bound !== undefined) {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      } else {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 30, generationDurationMs: 40 });
+      }
+    },
+  );
+
+  it.each(["text", "thinking"] as const)(
+    "bounds terminal-only %s before a delayed read",
+    async (type) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [type === "text" ? { type, text: "answer" } : { type, thinking: "analysis" }],
+      });
+      const events = await collect(async () => {
+        const producer = createAssistantMessageEventStream();
+        const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
+        now += 70;
+        producer.push({ type: "done", reason: "stop", message });
+        now += 1000;
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({ durationMs: 1070, timeToFirstTokenUpperBoundMs: 70 });
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it.each(["thinking_end", "text_end", "toolcall_end"] as const)(
+    "bounds a first %s snapshot before live text",
+    async (type) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        now += 30;
+        if (type === "toolcall_end") {
+          source.push({
+            type,
+            contentIndex: 0,
+            toolCall: { type: "toolCall", id: "call", name: "read", arguments: {} },
+            partial,
+          });
+        } else {
+          source.push({ type, contentIndex: 0, content: "summary", partial });
+        }
+        now += 40;
+        source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+        source.end(partial);
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it.each(["text_end", "text_delta"] as const)(
+    "bounds false tool prefixes replayed on %s",
+    async (type) => {
+      const source = createAssistantMessageEventStream();
+      const events = await collect(async () => {
+        const stream = await wrap(
+          wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+        )(responsesModel(), { messages: [] });
+        const partial = makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [{ type: "text", text: "analysis is ordinary prose" }],
+        });
+        source.push({ type: "text_delta", contentIndex: 0, delta: "analysis", partial });
+        if (type === "text_end") {
+          source.push({ type, contentIndex: 0, content: "analysis is ordinary prose", partial });
+        } else {
+          source.push({ type, contentIndex: 0, delta: " is ordinary prose", partial });
+        }
+        source.push({ type: "done", reason: "stop", message: partial });
+        const output = await collectStream(stream);
+        expect(output.find((event) => event.type === "text_delta")).toMatchObject({
+          buffered: true,
+        });
+        await stream.result();
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it("preserves live prefix timing through plaintext tool repair", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const producer = createAssistantMessageEventStream();
+    const events = await collect(async () => {
+      const stream = await wrap(
+        wrapStreamFnPromoteStandaloneTextToolCalls(() => producer, new Set(["read"])),
+      )(responsesModel(), { messages: [] });
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: "Answer\n[tool:re nope" }],
+      });
+      now += 15;
+      producer.push({ type: "text_delta", contentIndex: 0, delta: "Answer\n[tool:re" });
+      now += 25;
+      producer.push({ type: "done", reason: "stop", message });
+      now += 1000;
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 15, generationDurationMs: 25 });
+  });
+
+  it("does not time reasoning separators as output", async () => {
+    const events = await collect(async () => {
+      const stream = await wrap(() => {
+        const source = createAssistantMessageEventStream();
+        const partial = makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [{ type: "thinking", thinking: "\n\n" }],
+        });
+        source.push({ type: "thinking_delta", contentIndex: 0, delta: "\n\n", partial });
+        source.end(partial);
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]?.type).toBe("model.call.completed");
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+  });
+
+  it.each(["text_delta", "toolcall_delta"] as const)(
+    "reports only a bound for a synthetic first %s",
+    async (type) => {
+      const events = await collect(async () => {
+        const response = await wrap(() => {
+          const stream = createAssistantMessageEventStream();
+          const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+          stream.push({ type, contentIndex: 0, delta: "{}", partial, buffered: true });
+          stream.end(partial);
+          return stream;
+        })(responsesModel(), { messages: [] });
+        await drain(response);
+        await response.result();
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it.each([
+    ["https://example.test:8443/private?token=synthetic", true, "example.test"],
+    ["https://example.test", undefined, undefined],
+    ["http://192.168.1.2:8080", false, undefined],
+    ["not a URL", true, undefined],
+    ["file:///model", true, undefined],
+  ] as const)(
+    "shares only the endpoint hostname privately: %s (opt-in: %s)",
+    async (baseUrl, captureModelServerAddress, expected) => {
+      const addresses: Array<string | undefined> = [];
+      const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
+        if (event.type === "model.call.completed") {
+          addresses.push(privateData.modelServerAddress);
+        }
+      });
+      try {
+        const events = await collect(async () => {
+          const stream = await wrap(() => completedStream(), {
+            config: {
+              diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress } },
+            },
+          })({ ...responsesModel(), baseUrl }, { messages: [] });
+          await stream.result();
+        });
+        expect(addresses).toEqual([expected]);
+        expect(events[1]).not.toHaveProperty("modelServerAddress");
+        expect(JSON.stringify(events)).not.toContain(baseUrl);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
+  it("bounds retry observations and retains them on failure without inventing output timing", async () => {
+    const events = await collect(async () => {
+      const stream = await wrap(async (model, _context, options) => {
+        for (let count = 0; count < 20; count++) {
+          await options?.onResponse?.({ status: 503, headers: {} }, model);
+        }
+        const source = createAssistantMessageEventStream();
+        const error = makeAssistantMessageFixture();
+        source.push({ type: "error", reason: "error", error });
+        source.end(error);
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({
+      type: "model.call.error",
+      retryEvents: expect.arrayContaining([
+        { kind: "retry", status: 503, timestamp: expect.any(Number) },
+      ]),
+    });
+    expect(events.find((event) => event.type === "model.call.error")?.retryEvents).toHaveLength(16);
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("generationDurationMs");
+  });
+
+  it("uses decoded live output even if a streaming server sends a JSON header", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const events = await collect(async () => {
+      const stream = await wrap(async (model, _context, options) => {
+        await options?.onResponse?.(
+          { status: 200, headers: { "content-type": "application/json" } },
+          model,
+        );
+        const source = createAssistantMessageEventStream();
+        now += 40;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
+        now += 30;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
+        source.end(makeAssistantMessageFixture({ stopReason: "stop" }));
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 40, generationDurationMs: 30 });
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+  });
+
+  it.each([
+    "application/json; charset=utf-8",
+    "text/event-stream",
+    "application/vnd.api+json",
+    undefined,
+  ])(
+    "does not treat buffered output converted into deltas as a token stream (%s)",
+    async (contentType) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const events = await collect(async () => {
+        const observed = await wrap(async (model, _context, options) => {
+          await options?.onResponse?.(
+            { status: 200, headers: contentType ? { "content-type": contentType } : {} },
+            model,
+          );
+          const stream = createAssistantMessageEventStream();
+          now += 80;
+          stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+          stream.end(
+            makeAssistantMessageFixture({
+              stopReason: "stop",
+              content: [{ type: "text", text: "answer" }],
+              diagnostics: [{ type: "provider_response_buffered", timestamp: now }],
+            }),
+          );
+          return stream;
+        })(responsesModel(), { messages: [] });
+        await drain(observed);
+        await observed.result();
+      });
+      expect(events[1]).toMatchObject({ timeToFirstTokenUpperBoundMs: 80 });
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );
 

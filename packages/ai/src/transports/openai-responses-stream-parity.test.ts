@@ -143,7 +143,7 @@ const fixtures: ParityFixture[] = [
     [
       ...textEvents("Hello"),
       blockEvent("text_start", 1),
-      blockEvent("text_delta", 1, "Hello again"),
+      { ...blockEvent("text_delta", 1, "Hello again"), buffered: true },
       blockEvent("toolcall_start", 2),
       blockEvent("toolcall_end", 2),
       blockEvent("text_end", 1, "Hello again"),
@@ -329,6 +329,26 @@ const fixtures: ParityFixture[] = [
 ];
 
 describe("Responses stream processor parity fixtures", () => {
+  it.each([
+    ["", true],
+    ["Other", false],
+  ] as const)(
+    "classifies output after a completed %j message by whether it was held",
+    async (prior, buffered) => {
+      const result = await runFixture([
+        outputItem("done", message("prior", prior)),
+        outputItem("added", startedMessage("next")),
+        { type: "response.output_text.delta", item_id: "next", delta: "Answer" },
+        outputItem("done", tool("boundary", "{}", "completed")),
+        outputItem("done", message("next", "Answer")),
+        completed("resp"),
+      ]);
+      expect(result.error).toBeNull();
+      const delta = result.events.find((event) => event.type === "text_delta");
+      expect(delta?.delta).toBe("Answer");
+      expect(delta?.buffered === true).toBe(buffered);
+    },
+  );
   it.skipIf(Boolean(process.versions.bun))(
     "keeps bookkeeping events within the stream promise budget",
     async () => {

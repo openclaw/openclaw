@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { copyAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
   normalizePlainTextToolCallStreamEvents,
@@ -126,6 +127,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       [Symbol.asyncIterator]: () => sourceIterator,
     } as AsyncIterable<unknown>;
     const normalized = normalizePlainTextToolCallStreamEvents(source, {
+      projectEventTiming: copyAssistantEventTimes,
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,

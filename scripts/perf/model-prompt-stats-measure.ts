@@ -91,7 +91,7 @@ if (values.lifecycle) {
   measure = (streamContext) => {
     const callId = `synthetic-${sequence++}`;
     const lifecycle = createModelLifecycle({
-      modelReasoning: false,
+      model: { reasoning: false, baseUrl: "https://example.test" },
       ctx: {
         runId: callId,
         provider: "synthetic",

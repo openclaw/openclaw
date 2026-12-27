@@ -171,6 +171,11 @@ pass it to token requests and release resources when it aborts.
 Custom `StreamFn` factories may return a producer stream, or a read-only stream with an async iterator and `result()`,
 directly or through a Promise.
 
+Use `createAssistantMessageEventStream()` from `openclaw/plugin-sdk/llm` to record output arrival before consumer queueing.
+On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` when replaying held output or reconstructing a delta from a complete message, argument snapshot or final parser flush. Preserve this flag when wrapping events. Omit it for live fragments. Existing unmarked deltas are treated as live; custom iterators without producer timestamps use delivery time. If the first output is buffered, [request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing) reports only an upper bound.
+
+If a wrapper copies an event, call `copyAssistantEventTimes(original, copy)` from `openclaw/plugin-sdk/provider-stream-shared` before yielding the copy. This keeps a slow reader from changing first-output and generation times.
+
 | Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `supportsSystemPromptCacheBoundary: true` | Your `createStreamFn` transport handles the stable/dynamic prompt marker. Split it with `splitSystemPromptCacheBoundary` from `openclaw/plugin-sdk/provider-transport-runtime`, or `stripSystemPromptCacheBoundary` when caching is off, and never send the marker. By default OpenClaw strips it. |
