@@ -531,7 +531,7 @@ export async function trySessionsSendActiveRunDelivery(
                 childReport ||
                 !accepted ||
                 !(error instanceof MessageInjectionWithdrawnError) ||
-                (access ? access.signal.aborted : !restarted)
+                (!access && !restarted)
               ) {
                 return;
               }

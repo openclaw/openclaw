@@ -104,7 +104,7 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
 - For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
-- `sessions_send` reaches any chat you can write to except incognito. `notify` and `resume` are refused.
+- `sessions_send` reaches chats you can write to, except incognito, its own and supervised children. `notify` and `resume` are refused.
 - Personal accounts need current access. For background sends, first message the coordinator from the Control UI.
 - Turning off or replacing a shared token does not stop sends as Gateway owner.
 - Sandboxed turns and messages from outside channels without a verified sign-in cannot act as you.

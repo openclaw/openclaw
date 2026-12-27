@@ -61,6 +61,9 @@ const log = createSubsystemLogger("gateway/session-communication");
 
 class SessionCommunicationDeniedError extends Error {}
 
+const ownerTargetRefusal =
+  "This message was not sent. The trusted agent cannot message this chat as the owner. Choose an existing chat that is not incognito, not its own chat and not one of its supervised child tasks.";
+
 export const THREAD_TARGET_REFUSAL =
   "sessions_send cannot target a thread session unless tools.sessions.allowThreadTargets is enabled. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
 
@@ -104,7 +107,7 @@ export async function prepareSessionsSendCommunication(params: {
     );
   }
   if (requireOwner && !params.target.entry) {
-    throw new SessionCommunicationDeniedError(asUserRefusal);
+    throw new SessionCommunicationDeniedError(ownerTargetRefusal);
   }
   const run = caller?.operationalRunInstance;
   const config = params.config;
@@ -428,18 +431,20 @@ export async function prepareSessionsSendCommunication(params: {
     const initialPlan = plan();
     await refresh();
     const destination = currentTarget.entry;
+    const reachable =
+      !ownedTask &&
+      (params.source.agentId !== currentTarget.agentId ||
+        params.source.sessionKey !== currentTarget.sessionKey) &&
+      destination?.sessionId &&
+      !destination.incognito;
     const grant =
       context &&
       run &&
-      !ownedTask &&
+      reachable &&
       !sandboxed &&
       params.allowWorkerMessage &&
       params.inputProvenance?.sourceTool === "sessions_send" &&
-      (params.source.agentId !== currentTarget.agentId ||
-        params.source.sessionKey !== currentTarget.sessionKey) &&
-      context.isSessionOrchestrator?.(params.source.agentId) &&
-      destination?.sessionId &&
-      !destination.incognito
+      context.isSessionOrchestrator?.(params.source.agentId)
         ? captureOrchestratorGrant(
             { agentId: params.source.agentId, sessionKey: params.source.sessionKey },
             context,
@@ -447,7 +452,7 @@ export async function prepareSessionsSendCommunication(params: {
         : undefined;
     const ownerRequest = grant?.commitGuard(params.signal);
     if (requireOwner && !ownerRequest) {
-      throw new SessionCommunicationDeniedError(asUserRefusal);
+      throw new SessionCommunicationDeniedError(reachable ? asUserRefusal : ownerTargetRefusal);
     }
     if (ownerRequest && grant && context && destination) {
       const [
