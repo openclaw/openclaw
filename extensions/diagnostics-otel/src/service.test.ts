@@ -2759,6 +2759,36 @@ describe("diagnostics-otel service", () => {
     ]);
   });
 
+  test.each(["local", "http"] as const)(
+    "keeps a missing %s parent missing when the trace has a remembered root",
+    async (parentKind) => {
+      await startServiceFixture(["traces", "metrics"]);
+      const runId = "run-root";
+      const rootTrace = createTestTrace(SPAN_ID);
+      emitTrustedEvent("run.started", { runId, trace: rootTrace });
+      emitTrustedEvent("run.completed", { runId, trace: rootTrace });
+      const runSpan = telemetryState.spans.find((span) => span.name === "openclaw.run");
+
+      const untypedTrace = createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID);
+      emitTrustedEvent("model.usage", { trace: untypedTrace });
+      emitTrustedEvent("model.usage", { trace: { ...untypedTrace, parentKind } });
+
+      const usageParents = startedSpanParentContexts("openclaw.model.usage");
+      expect(usageParents.map((parent) => parent?.spanId)).toEqual([
+        runSpan?.spanContext().spanId,
+        undefined,
+      ]);
+      expect(
+        [0, 1].map(
+          (index) =>
+            startedSpanOptions("openclaw.model.usage", index)?.attributes?.[
+              "openclaw.parent_missing"
+            ],
+        ),
+      ).toEqual([undefined, true]);
+    },
+  );
+
   test("does not create live started spans for untrusted lifecycle diagnostics", async () => {
     await startServiceFixture(["traces", "metrics"]);
 

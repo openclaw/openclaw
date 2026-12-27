@@ -252,6 +252,10 @@ export function createDiagnosticsTraceRuntime(
     if (traceContext.parentSpanIdSource === "remote") {
       return contextForTraceContext({ ...traceContext, spanId: parentSpanId });
     }
+    // A typed parent names one exact span; another ancestor would hide that it is missing.
+    if (traceContext.parentKind) {
+      return null;
+    }
     const logicalSpanContext = firstTrustedSpanContextForTraceId(traceContext.traceId);
     return logicalSpanContext
       ? trace.setSpanContext(otelContextApi.active(), logicalSpanContext)
