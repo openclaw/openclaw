@@ -499,7 +499,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
             "Tell a stuck session's work to stop when Stop takes too long.",
           ],
         ])}\n\n${theme.muted(
-          "For emergencies only; use Stop first. Requires operator.admin. The session takes new messages once its turns let go; if it stays stuck, restart the Gateway. Saved history stays readable. Harness-run subagents and restart-waiting turns are left to Stop.",
+          "For emergencies only; use Stop first. Requires operator.admin. The session takes new messages once its turns let go; if it stays stuck, restart the Gateway. If the session store doesn't answer, force-kill acts on the running turn and also drops the session's queued messages; pass the full key (agent:<id>:<name>) then. Saved history stays readable. Harness-run subagents and restart-waiting turns are left to Stop.",
         )}`,
     )
     .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))

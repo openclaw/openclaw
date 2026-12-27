@@ -471,9 +471,12 @@ Force-kill reads the session's store entry first and then targets the same turns
 queued messages and commands that Stop would, bound to that session's store and ID.
 If the session store doesn't answer within 2 seconds, for example because saves are
 stuck, force-kill acts on the session's running turn instead and says so with
-`"storeUnanswered": true`. If it can't
-read the entry and finds no single running turn, it stops nothing and says so. It doesn't cover everything Stop does. Use
-Stop, or restart the Gateway, for:
+`"storeUnanswered": true`. It then also drops that session's queued messages. In that
+case pass the full session key, such as `agent:main:main`: a shorthand like `main`
+finds no running turn while the store doesn't answer. If it finds no running turn, it
+stops nothing and says so.
+
+Force-kill doesn't cover everything Stop does. Use Stop, or restart the Gateway, for:
 
 - subagents run by an external harness such as Codex. Force-kill asks them to stop only
   after slow saves have finished, and can miss them when the session has no turn

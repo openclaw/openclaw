@@ -66,7 +66,9 @@ export async function sessionsForceKillCommand(
     [
       `Force-kill sent to session ${sanitizeTerminalText(result.sessionKey)}.`,
       ...(result.storeUnanswered
-        ? ["The session store didn't answer, so force-kill acted on the session's running turn."]
+        ? [
+            "The session store didn't answer, so force-kill acted on the session's running turn and also dropped its queued messages.",
+          ]
         : []),
       `Turns told to stop: ${result.turnsSignalled}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
       ...(result.subagentsPending > 0
