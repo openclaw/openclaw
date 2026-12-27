@@ -46,6 +46,7 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
+import type { GatewayServiceCommandSnapshot } from "../../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
@@ -158,13 +159,20 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
-  workingDirectory: string | undefined,
+  managed: Pick<GatewayServiceCommandSnapshot, "environment" | "workingDirectory">,
 ): { message: string; hints: string[] } | undefined {
+  if (!serviceEnv.OPENCLAW_CONFIG_PATH?.trim() && managed.environment?.OPENCLAW_WRAPPER?.trim()) {
+    return undefined;
+  }
   const startupEnv = resolveStartupEnv(serviceEnv);
   const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
+  const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
+  if (relative && !managed.workingDirectory) {
+    return undefined;
+  }
   const serviceConfig =
-    selector && workingDirectory && !path.isAbsolute(selector) && !selector.startsWith("~")
-      ? path.resolve(workingDirectory, selector)
+    relative && managed.workingDirectory
+      ? path.resolve(managed.workingDirectory, selector)
       : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
   if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
@@ -181,12 +189,13 @@ function formatNodeServiceConfigMismatch(
 
 export async function findNodeServiceConfigMismatch(): Promise<string | undefined> {
   const command = await resolveNodeService().readCommand(process.env);
-  if (!resolveManagedGatewayServiceCommand(command)) {
+  const managed = resolveManagedGatewayServiceCommand(command);
+  if (!managed) {
     return undefined;
   }
   const mismatch = formatNodeServiceConfigMismatch(
     mergeGatewayServiceEnv(process.env, command),
-    command?.workingDirectory,
+    managed,
   );
   return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
 }
@@ -409,7 +418,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand.workingDirectory)
+    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand)
     : undefined;
   if (configMismatch) {
     fail(configMismatch.message, configMismatch.hints);

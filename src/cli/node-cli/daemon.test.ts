@@ -441,6 +441,26 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  it.each([
+    [
+      "a wrapper that may set the config path",
+      { OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node" },
+      ["/opt/wrap/openclaw-node", "node", "run"],
+    ],
+    [
+      "a relative config path without a working directory",
+      { OPENCLAW_CONFIG_PATH: "./node.json" },
+      [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+    ],
+  ])("reinstalls as before when the service has %s", async (_case, environment, args) => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    pinSnapshotMock.mockReturnValue(runtimePin(NODE_RUNTIME_PATH));
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({ programArguments: args, environment });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
   it("reads a relative service config path from the service's working directory", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.resolve("/home/pi/node.json"));
     mocks.service.isLoaded.mockResolvedValue(true);
