@@ -82,6 +82,10 @@ explicit API use the generic OpenAI-compatible bridge. For ClawRouter, see
 [Text embeddings for memory](/providers/clawrouter#text-embeddings-for-memory)
 for the `/v1` base URL, explicit router credential binding, and qualified model id.
 
+If the agent does not use that model for chat, Models checks access with an
+embeddings request for a direct API key or a keyless endpoint. Saved profiles
+continue to use the chat check.
+
 When `memory.search.provider` is unset or `"auto"`, embeddings go to the OpenAI
 provider's endpoint, which can be a custom `models.providers.openai.baseUrl`.
 If that endpoint answers its first embedding request with 404, 405, or 501, it

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import pMap from "p-map";
 import {
   resolveAgentDir,
@@ -25,6 +26,7 @@ import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-output.js";
+import { resolveMemorySearchEmbeddingSelection } from "../../agents/memory-search.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -58,6 +60,7 @@ import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cle
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
+  resolveChatModelRefs,
   selectProbeModel,
 } from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
@@ -567,6 +570,91 @@ export async function buildProbeTargets(params: {
   return { targets, results };
 }
 
+type MemoryEmbeddingSelection = ReturnType<typeof resolveMemorySearchEmbeddingSelection>;
+
+function isEmbeddingCheckTarget(params: {
+  cfg: OpenClawConfig;
+  selection: MemoryEmbeddingSelection;
+  chatModels: ReadonlySet<string>;
+  target: AuthProbeTarget;
+  model: { provider: string; model: string };
+}): boolean {
+  const { model, target } = params;
+  const configured = params.selection.model?.trim();
+  if (
+    !configured ||
+    !params.selection.enabled ||
+    target.profileId ||
+    target.mode === "oauth" ||
+    (target.useRuntimeAuth && target.boundValue) ||
+    target.mode === "token" ||
+    normalizeProviderId(params.selection.provider) !== model.provider ||
+    params.chatModels.has(`${model.provider}/${model.model}`)
+  ) {
+    return false;
+  }
+  const entry = resolveMergedModelProviderEntry(params.cfg, model.provider);
+  if (
+    !entry ||
+    Object.keys(entry.providerConfig.request ?? {}).some((key) => key !== "allowPrivateNetwork")
+  ) {
+    return false;
+  }
+  const slash = configured.indexOf("/");
+  return (
+    configured === model.model ||
+    (slash > 0 &&
+      normalizeProviderId(configured.slice(0, slash)) === model.provider &&
+      configured.slice(slash + 1) === model.model)
+  );
+}
+
+async function runEmbeddingCheck(params: {
+  config: OpenClawConfig;
+  agentDir: string;
+  model: { provider: string; model: string };
+  selection: MemoryEmbeddingSelection;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+}): Promise<number[][]> {
+  const { createEmbeddingProvider } =
+    await import("../../plugin-sdk/memory-core-bundled-runtime.js");
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(Math.ceil(params.timeoutMs)),
+    ...(params.abortSignal ? [params.abortSignal] : []),
+  ]);
+  const creating = createEmbeddingProvider({
+    config: params.config,
+    agentDir: params.agentDir,
+    provider: params.model.provider,
+    model: params.model.model,
+    fallback: "none",
+    inputType: params.selection.inputType,
+    queryInputType: params.selection.queryInputType,
+    documentInputType: params.selection.documentInputType,
+    outputDimensionality: params.selection.outputDimensionality,
+  });
+  const created = await racePromiseWithAbortSignal(
+    creating,
+    signal,
+    (aborted) => aborted.reason,
+  ).catch((err: unknown) => {
+    void creating.then((late) => late.provider?.close?.()).catch(() => {});
+    throw err;
+  });
+  if (!created.provider) {
+    throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
+  }
+  try {
+    return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+      inputType: "query",
+      signal,
+    });
+  } finally {
+    await Promise.resolve(created.provider.close?.()).catch(() => {});
+  }
+}
+
 type AuthProbeStateOwnership = {
   mode: "exclusive";
 };
@@ -632,6 +720,9 @@ export async function runAuthProbes(
       if (params.stateOwnership) {
         await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
       }
+
+      const memoryEmbedding = resolveMemorySearchEmbeddingSelection(cfg, agentId);
+      const chatModels = new Set(resolveChatModelRefs(cfg, agentId));
 
       await fs.mkdir(workspaceDir, { recursive: true });
 
@@ -709,36 +800,62 @@ export async function runAuthProbes(
                   throw new Error("Could not prepare isolated auth check profile");
                 }
               }
-              // Keep normal status reads from loading the inference runtime; only --probe needs it.
-              const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-              const completionResult = await work.run(() =>
-                runIsolatedCompletion({
-                  config: probeConfig,
-                  agentId,
-                  agentDir: isolatedAgentDir ?? agentDir,
-                  workspaceDir,
-                  provider: model.provider,
-                  model: model.model,
-                  authProfileId: isolatedProfileId ?? target.profileId,
-                  ...(isolatedAgentDir
-                    ? { preparedModelRuntimeMode: "isolated-read-only" as const }
-                    : {}),
-                  // Preserve the existing raw transport and persistent credential-refresh owner.
-                  agentHarnessRuntimeOverride: "openclaw",
-                  systemPrompt: "",
-                  prompt: CONNECTION_CHECK_PROMPT,
-                  timeoutMs,
-                  abortSignal: probeAbortSignal,
-                  thinkLevel: "off",
-                  ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
-                  outputTextPolicy: "strict-visible",
-                  onRequestComplete: (durationMs) => {
-                    latencyMs = Math.round(durationMs);
-                  },
-                }),
-              );
-              if (!completionResult.text.trim()) {
-                return buildResult("format", "The provider returned no visible text.");
+              if (
+                isEmbeddingCheckTarget({
+                  cfg,
+                  selection: memoryEmbedding,
+                  chatModels,
+                  target,
+                  model,
+                })
+              ) {
+                const embedding = await work.run(() =>
+                  runEmbeddingCheck({
+                    config: probeConfig,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    model,
+                    selection: memoryEmbedding,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                  }),
+                );
+                if (!embedding[0]?.length) {
+                  return buildResult(
+                    "format",
+                    "The provider returned no embedding. Check that the Memory Search model is an embedding model, then retry.",
+                  );
+                }
+              } else {
+                const { runIsolatedCompletion } =
+                  await import("../../agents/isolated-completion.js");
+                const completionResult = await work.run(() =>
+                  runIsolatedCompletion({
+                    config: probeConfig,
+                    agentId,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    workspaceDir,
+                    provider: model.provider,
+                    model: model.model,
+                    authProfileId: isolatedProfileId ?? target.profileId,
+                    ...(isolatedAgentDir
+                      ? { preparedModelRuntimeMode: "isolated-read-only" as const }
+                      : {}),
+                    agentHarnessRuntimeOverride: "openclaw",
+                    systemPrompt: "",
+                    prompt: CONNECTION_CHECK_PROMPT,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                    thinkLevel: "off",
+                    ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
+                    outputTextPolicy: "strict-visible",
+                    onRequestComplete: (durationMs) => {
+                      latencyMs = Math.round(durationMs);
+                    },
+                  }),
+                );
+                if (!completionResult.text.trim()) {
+                  return buildResult("format", "The provider returned no visible text.");
+                }
               }
               return buildResult("ok");
             } catch (err) {
