@@ -15,7 +15,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
@@ -33,6 +33,7 @@ import {
   loadOwnCancelledInputs,
   mutateChatPendingInput,
   readChatInputRunIds,
+  reconcileQueuedInputs,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
 import { steerQueuedChatMessage } from "./chat-send-actions.ts";
@@ -40,7 +41,7 @@ import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
-import { renderChatView } from "./chat-view.test-helpers.ts";
+import { keydownComposer, renderChatView } from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -100,6 +101,66 @@ async function queueText(host: Parameters<typeof loadChatHistory>[0]) {
   await vi.dynamicImportSettled();
   flush();
   return Array.from(container.querySelectorAll(".chat-queue__text"), (row) => row.textContent);
+}
+
+function makeQueueShelfHost(
+  pendingPage: (before?: number) => ChatPendingInputsPage | Promise<ChatPendingInputsPage>,
+) {
+  return makeChatHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatRunId: "active-run",
+    chatStream: "Working",
+    requestHandlers: {
+      "chat.history": async (params: { pendingBefore?: number; inputRunIds?: string[] }) => ({
+        sessionId,
+        pendingInputs: await pendingPage(params.pendingBefore),
+        inputReceipts: params.inputRunIds?.map((runId) => ({
+          runId,
+          state: "pending",
+          queued: true,
+        })),
+      }),
+      "chat.steerNow": { status: "queued", reason: "busy" },
+    },
+  });
+}
+
+async function expectQueueShelfAndEmptyEnter(
+  host: ReturnType<typeof makeQueueShelfHost>,
+  expectedIds: string[],
+  expectedRunId: string,
+) {
+  const steers: Promise<void>[] = [];
+  const onSend = vi.fn();
+  const pane = renderChatView({
+    sessionKey,
+    currentSessionId: sessionId,
+    historyState: host,
+    runActive: true,
+    runId: host.chatRunId,
+    stream: host.chatStream,
+    canAbort: true,
+    canSteerNow: true,
+    mobileComposer: false,
+    onQueueSteer: (id) => {
+      steers.push(steerQueuedChatMessage(host, id));
+    },
+    onSend,
+  });
+  await vi.dynamicImportSettled();
+  flush();
+  const rows = pane.querySelectorAll("[data-chat-queue-item]");
+  expect
+    .soft(Array.from(rows, (row) => row.getAttribute("data-chat-queue-item")))
+    .toEqual(expectedIds.map((id) => `pending-input:${id}`));
+  expect(keydownComposer(pane, "Enter").defaultPrevented).toBe(true);
+  await Promise.all(steers);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  expect(requestCalls(host.request, "chat.steerNow").map(([, params]) => params)).toEqual([
+    expect.objectContaining({ sessionKey, sessionId, runId: expectedRunId, retryQueued: true }),
+  ]);
 }
 
 function expectPage(
@@ -409,6 +470,269 @@ describe("server-owned pending input pagination", () => {
     expect(ids()).toEqual(["earlier"]);
     await loadChatPendingInputs(host);
     expect(ids()).toEqual(latestIds);
+  });
+
+  it.each([
+    { name: "distinct acceptedAt on one page", secondAt: 1001, split: false },
+    { name: "distinct acceptedAt across two pages", secondAt: 1001, split: true },
+    { name: "tied acceptedAt on one page", secondAt: 1000, split: false },
+    { name: "tied acceptedAt across two pages", secondAt: 1000, split: true },
+  ])("$name", async ({ secondAt, split }) => {
+    const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
+    const second = queuedInput("a-second", secondAt, "pending:a-second", "run-B");
+    const latest = split ? { items: [second], nextBefore: 2 } : { items: [first, second] };
+    const host = makeQueueShelfHost((before) => ({
+      ...(before === 2 ? { items: [first] } : latest),
+      total: 2,
+      queuedCount: 2,
+    }));
+    applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
+    await loadChatPendingInputs(host);
+    const reads = requestCalls(host.request, "chat.history");
+    expect(reads).toHaveLength(split ? 2 : 1);
+    expect(reads[0]?.[1]).not.toHaveProperty("pendingBefore");
+    if (split) {
+      expect(reads[1]?.[1]).toMatchObject({ pendingBefore: 2, inputRunIds: ["run-B"] });
+    }
+
+    await expectQueueShelfAndEmptyEnter(host, ["z-first", "a-second"], "run-A");
+  });
+
+  it("keeps the older tie first when Earlier replaces discovery at the same cursor", async () => {
+    const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
+    const second = queuedInput("a-second", 1000, "pending:a-second", "run-B");
+    const earlier = { items: [first], total: 2, queuedCount: 2 };
+    const started = createDeferred();
+    const stale = createDeferred<ChatPendingInputsPage>();
+    const pendingPage = vi
+      .fn()
+      .mockReturnValueOnce({ items: [second], nextBefore: 2, total: 2, queuedCount: 2 })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return stale.promise;
+      })
+      .mockReturnValue(earlier);
+    const host = makeQueueShelfHost(pendingPage);
+    applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
+
+    const discovering = loadChatPendingInputs(host);
+    await started.promise;
+    await loadChatPendingInputs(host, 2);
+    const reads = requestCalls(host.request, "chat.history");
+    expect(reads).toHaveLength(3);
+    expect(reads[0]?.[1]).not.toHaveProperty("pendingBefore");
+    for (const [, params] of reads.slice(1)) {
+      expect(params).toMatchObject({ pendingBefore: 2, inputRunIds: ["run-B"] });
+    }
+    expect(await queueText(host)).toEqual(["z-first", "a-second"]);
+
+    stale.resolve({ items: [{ ...first, queued: undefined }], total: 2, queuedCount: 1 });
+    await discovering;
+    expectPage(host, earlier, 2);
+    await expectQueueShelfAndEmptyEnter(host, ["z-first", "a-second"], "run-A");
+  });
+
+  it.each([false, true])(
+    "keeps wider history order when Earlier replaces discovery (second cancelled=%s)",
+    async (cancelled) => {
+      const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
+      const second = queuedInput("a-second", 1000, "pending:a-second", "run-B");
+      const wider = createDeferred<unknown>();
+      const earlier = createDeferred<unknown>();
+      const host = makeHost(
+        ({ limit }: { limit: number }) => {
+          if (limit === 8) {
+            return {
+              sessionId,
+              messages: [],
+              pendingInputs: { items: [second], total: 2, queuedCount: 2, nextBefore: 2 },
+            };
+          }
+          return limit === 80 ? wider.promise : earlier.promise;
+        },
+        { currentSessionId: null, chatRunId: "active-run", chatStream: "Working" },
+      );
+      await loadChatHistory(host, { deferBranches: true });
+      await vi.dynamicImportSettled();
+      const loading = loadChatHistory(host, { deferBranches: true });
+      const paging = loadChatPendingInputs(host, 2);
+      await vi.dynamicImportSettled();
+      const reads = requestCalls(host.request, "chat.history");
+      const olderQuery = expect.objectContaining({
+        limit: 20,
+        pendingBefore: 2,
+        inputRunIds: ["run-B"],
+      });
+      expect(reads.map(([, params]) => params)).toEqual([
+        expect.objectContaining({ limit: 8 }),
+        olderQuery,
+        expect.objectContaining({ limit: 80, inputRunIds: ["run-B"] }),
+        olderQuery,
+      ]);
+      wider.resolve({
+        sessionId,
+        messages: [],
+        pendingInputs: { items: [first, second], total: 2, queuedCount: 2 },
+        inputReceipts: [
+          {
+            runId: "run-B",
+            state: "pending",
+            ...(cancelled ? { cancelled: true } : { queued: true }),
+          },
+        ],
+      });
+      await loading;
+      const expected = cancelled ? ["z-first"] : ["z-first", "a-second"];
+      const view = expectDefined(getChatPendingInputs(host), "pending inputs");
+      expect(view.loading).toBe(true);
+      expect(view.page.items.map((item) => item.id)).toEqual(["a-second"]);
+      expect(view.queuedInputs.map((item) => item.id)).toEqual(
+        cancelled ? ["z-first"] : ["a-second", "z-first"],
+      );
+      expect(await queueText(host)).toEqual(expected);
+
+      earlier.resolve({
+        sessionId,
+        pendingInputs: { items: [{ ...first, queued: undefined }], total: 2, queuedCount: 1 },
+        inputReceipts: [{ runId: "run-B", state: "pending", queued: true }],
+      });
+      await paging;
+      expect(view.before).toBe(2);
+      await expectQueueShelfAndEmptyEnter(host, expected, "run-A");
+    },
+  );
+
+  it("keeps a receipt-backed tied input first on a disjoint Earlier page", async () => {
+    const held = queuedInput("z-held", 1000, "pending:z-held", "run-A");
+    const later = queuedInput("a-later", 1000, "pending:a-later", "run-B");
+    const host = makeQueueShelfHost(() => ({
+      items: [later],
+      total: 3,
+      nextBefore: 2,
+      queuedCount: 2,
+    }));
+    applyChatPendingInputs(host, { items: [held], total: 1, queuedCount: 1 });
+    applyChatPendingInputs(
+      host,
+      { items: [input], total: 3, nextBefore: 21, queuedCount: 2 },
+      { queriedRunIds: ["run-A"], receipts: [{ runId: "run-A", state: "pending", queued: true }] },
+    );
+    await loadChatPendingInputs(host, 21);
+
+    expect(requestCalls(host.request, "chat.history").map(([, params]) => params)).toEqual([
+      expect.objectContaining({ pendingBefore: 21, inputRunIds: ["run-A"] }),
+    ]);
+    await expectQueueShelfAndEmptyEnter(host, ["z-held", "a-later"], "run-A");
+  });
+
+  it("inserts a discovered tie before its newer page but after an older held row", async () => {
+    const held = queuedInput("z-held", 1000, "pending:z-held", "run-A");
+    const missing = queuedInput("m-missing", 1000, "pending:m-missing", "run-B");
+    const newest = queuedInput("a-newest", 1000, "pending:a-newest", "run-C");
+    const host = makeQueueShelfHost((before) => {
+      if (before === undefined) {
+        return { items: [newest], nextBefore: 4, total: 4, queuedCount: 3 };
+      }
+      if (before === 4) {
+        return { items: [input], nextBefore: 3, total: 4, queuedCount: 3 };
+      }
+      return { items: [missing], nextBefore: 2, total: 4, queuedCount: 3 };
+    });
+    applyChatPendingInputs(host, { items: [held], total: 1, queuedCount: 1 });
+    await loadChatPendingInputs(host);
+
+    const reads = requestCalls(host.request, "chat.history");
+    expect(reads).toHaveLength(3);
+    expect(reads[0]?.[1]).not.toHaveProperty("pendingBefore");
+    expect(reads[1]?.[1]).toMatchObject({ pendingBefore: 4 });
+    expect(reads[2]?.[1]).toMatchObject({ pendingBefore: 3 });
+    await expectQueueShelfAndEmptyEnter(host, ["z-held", "m-missing", "a-newest"], "run-A");
+  });
+
+  it("keeps an unbounded held tie before the trailing arrival on an overlapping page", async () => {
+    const shared = queuedInput("shared", 100);
+    const held = queuedInput("held", 100);
+    const arrival = queuedInput("arrival", 100);
+    const newest = queuedInput("newest", 100);
+    const host = makeQueueShelfHost(() => ({ items: [shared, arrival], total: 4, queuedCount: 4 }));
+    applyChatPendingInputs(host, { items: [shared, held], total: 2, queuedCount: 2 });
+    applyChatPendingInputs(host, { items: [newest], nextBefore: 4, total: 4, queuedCount: 3 });
+
+    await loadChatPendingInputs(host, 4);
+    expect(await queueText(host)).toEqual(["shared", "held", "arrival", "newest"]);
+  });
+
+  it("merges an overlapping earlier page in place and appends a tied latest arrival", async () => {
+    const first = queuedInput("first", 100);
+    const missing = queuedInput("missing", 100);
+    const shared = queuedInput("shared", 100);
+    const last = queuedInput("last", 100);
+    const consumed = queuedInput("consumed", 100);
+    const absent = queuedInput("absent", 100);
+    const updated = { ...shared, message: { role: "user", content: "Updated text" } };
+    const newest = queuedInput("newest", 100);
+    const host = makeHost((params: { pendingBefore?: number; inputRunIds?: string[] }) =>
+      params.pendingBefore === 4
+        ? {
+            sessionId,
+            pendingInputs: { items: [missing, updated], total: 6, queuedCount: 6 },
+            inputReceipts: params.inputRunIds?.map((runId) => ({
+              runId,
+              state: "pending",
+              queued: true,
+            })),
+          }
+        : {
+            sessionId,
+            pendingInputs: {
+              items: [{ ...first, state: "cancelled", queued: undefined }, missing, last, newest],
+              total: 7,
+              queuedCount: 4,
+              nextBefore: 4,
+            },
+            inputReceipts: [
+              { runId: "first", state: "pending", cancelled: true },
+              { runId: "missing", state: "pending", queued: true },
+              { runId: "shared", state: "pending", queued: true },
+              { runId: "last", state: "pending", queued: true },
+              { runId: "consumed", state: "consumed", consumedByEventId: "reply" },
+            ],
+          },
+    );
+    applyChatPendingInputs(host, {
+      items: [first, shared, last, consumed, absent],
+      total: 6,
+      queuedCount: 5,
+    });
+    await loadChatPendingInputs(host, 4);
+    expect(await queueText(host)).toEqual([
+      "first",
+      "missing",
+      "Updated text",
+      "last",
+      "consumed",
+      "absent",
+    ]);
+    await loadChatPendingInputs(host);
+    expect(await queueText(host)).toEqual(["missing", "Updated text", "last", "newest"]);
+  });
+
+  it("keeps surviving tied rows in place when a sparse update cancels an earlier row", () => {
+    const first = queuedInput("first", 100);
+    const held = queuedInput("held", 100);
+    const refreshed = queuedInput("refreshed", 100);
+    const arrival = queuedInput("arrival", 100);
+    const updated = { ...refreshed, message: { role: "user", content: "Updated" } };
+    const items = [{ ...first, state: "cancelled" as const, queued: undefined }, arrival, updated];
+    const rows = reconcileQueuedInputs(
+      makeChatHost(),
+      [first, held, refreshed],
+      { items, total: 4 },
+      undefined,
+      [],
+      "delta",
+    );
+    expect(rows).toEqual([held, updated, arrival]);
   });
 
   it("discovers the whole queue without changing pages and retains it until an exact receipt", async () => {
@@ -2502,6 +2826,7 @@ it.each([false, true])(
   "keeps newer queue custody when older history resolves (replacement=%s)",
   async (replacement) => {
     const consumed = queuedInput("Already delivered", 1);
+    const waiting = queuedInput("Previously waiting", 22);
     const retained = queuedInput("Still waiting", 22);
     const entered = createDeferred();
     const reply = createDeferred<{ sessionId: string; pendingInputs: ChatPendingInputsPage }>();
@@ -2510,10 +2835,16 @@ it.each([false, true])(
       entered.resolve();
       return reply.promise;
     });
-    applyChatPendingInputs(host, { items: [consumed], total: 1, queuedCount: 1 });
-    applyChatPendingInputs(host, { items: [input], total: 21, nextBefore: 21, queuedCount: 1 });
+    const held = replacement ? [consumed, waiting] : [consumed];
+    applyChatPendingInputs(host, { items: held, total: held.length, queuedCount: held.length });
+    applyChatPendingInputs(host, {
+      items: [input],
+      total: 21,
+      nextBefore: 21,
+      queuedCount: held.length,
+    });
     const reading = loadChatPendingInputs(host, 21);
-    const expected = replacement ? [retained.message.content] : [];
+    const expected = replacement ? [waiting.message.content, retained.message.content] : [];
     try {
       await Promise.race([
         entered.promise,

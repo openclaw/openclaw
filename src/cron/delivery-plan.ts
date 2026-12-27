@@ -251,7 +251,7 @@ export function resolveFailureDestination(
   // resolveFailureAlert compares chats after inheriting the primary account and thread.
   return {
     mode: "announce",
-    channel: resolveAnnounceChannel({ channel, to }),
+    channel: channel || to ? resolveAnnounceChannel({ channel, to }) : undefined,
     ...(threadId !== undefined ? { threadId } : {}),
     to,
     accountId,
