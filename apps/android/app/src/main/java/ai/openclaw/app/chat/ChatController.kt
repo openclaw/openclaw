@@ -979,6 +979,7 @@ class ChatController internal constructor(
 
   @Volatile private var chatVisible = false
   private var chatBeingLeft: String? = null
+  private var pickedChat: String? = null
 
   // Armed on disconnect so the next health event refetches history and re-adopts
   // any run the gateway still reports in flight (chat.history `inFlightRun`).
@@ -1234,6 +1235,7 @@ class ChatController internal constructor(
       sessionsListLimit = null
       clearSessionRosterPaging()
       unreadPatchSessionKey = null
+      pickedChat = null
       unreadActivationObserved = false
       unreadActivationMarkedUnreadAt = null
       unreadPatchRequested = false
@@ -2542,6 +2544,7 @@ class ChatController internal constructor(
       return false
     }
     if (!_isCreatingSession.compareAndSet(false, true)) {
+      if (!chatVisible) chatBeingLeft = parentKey
       return false
     }
     chatBeingLeft = parentKey.takeUnless { chatVisible }
@@ -2600,7 +2603,6 @@ class ChatController internal constructor(
       publishGatewayState(lease, ::ownsSelection) { updateErrorText(err.message) }
       false
     } finally {
-      chatBeingLeft = null
       _isCreatingSession.value = false
       acknowledgeVisibleChat()
     }
@@ -3248,6 +3250,7 @@ class ChatController internal constructor(
 
   private fun prepareSessionSelection(key: String) {
     trackUnread(key)
+    pickedChat = key
     chatBeingLeft = null
     unreadActivationObserved = false
     acknowledgeUnreadIfNeeded(key, _sessions.value.firstOrNull { it.key == key })
@@ -9295,7 +9298,9 @@ class ChatController internal constructor(
     if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
       return
     }
-    if (entry.unread != true || unreadPatchRequested || !chatVisible || key == chatBeingLeft) return
+    val marksHaveTimes = gatewayAdvertisesCapability(SESSION_UNREAD_ACK_CAPABILITY) == true
+    val held = if (marksHaveTimes) !chatVisible || (_isCreatingSession.value && key == chatBeingLeft) else key != pickedChat
+    if (entry.unread != true || unreadPatchRequested || held) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
@@ -9303,7 +9308,7 @@ class ChatController internal constructor(
     // Native app and Gateway releases can skew. Only current Gateways accept
     // the closed-schema conditional acknowledgement field.
     val unreadExpectation =
-      if (gatewayAdvertisesCapability(SESSION_UNREAD_ACK_CAPABILITY) == true) {
+      if (marksHaveTimes) {
         ChatSessionUnreadExpectation(entry.markedUnreadAt)
       } else {
         null

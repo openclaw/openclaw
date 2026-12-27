@@ -236,6 +236,21 @@ class ChatReadMarkTest {
   }
 
   @Test
+  fun answerInThePreviousChatStaysNewWhenNewChatIsTappedAgain() {
+    tapNewChatWithASlowGateway()
+    leaveAnUnseenAnswerInTheStartupChat()
+    composeRule.runOnUiThread {
+      model.startNewChat()
+      model.requestHomeDestination(HomeDestination.Chat)
+    }
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
+    creation.complete("""{"ok":true,"key":"$NEW_CHAT"}""")
+    awaitSelected(NEW_CHAT)
+    assertNothingMarkedRead()
+  }
+
+  @Test
   fun answerInThePreviousChatIsReadWhenTheNewChatIsRefused() {
     val startupChat = leaveAnUnseenAnswerInTheStartupChat()
     tapNewChatWithASlowGateway()

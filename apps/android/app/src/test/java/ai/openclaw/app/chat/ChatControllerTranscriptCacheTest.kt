@@ -212,7 +212,6 @@ class ChatControllerTranscriptCacheTest {
       controller.switchSession("main")
       runCurrent()
       assertEquals(listOf("main"), controller.sessions.value.map { it.key })
-      controller.setChatVisible(true)
       list.complete(Unit)
       advanceUntilIdle()
       assertEquals(listOf<String?>("""{"key":"main","agentId":"main","unread":false}"""), patches)

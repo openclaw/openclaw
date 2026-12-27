@@ -733,7 +733,6 @@ class ChatControllerCommandControlsTest {
           .sessionId,
       )
 
-      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       controller.switchSession("main")
@@ -802,7 +801,6 @@ class ChatControllerCommandControlsTest {
 
       controller.refreshSessions()
       advanceUntilIdle()
-      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       assertEquals(1, requests.count { it.first == "sessions.patch" })
@@ -964,6 +962,7 @@ class ChatControllerCommandControlsTest {
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
+          gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
           respond("sessions.list", """{"sessions":[{"key":"agent:beta:main","agentId":"beta","unread":true,"markedUnreadAt":100}]}""")
         }
       controller.setChatVisible(true)
@@ -989,6 +988,7 @@ class ChatControllerCommandControlsTest {
     var row = """{"key":"agent:main:node-phone","agentId":"main","unread":false,"lastReadAt":100,"lastActivityAt":100}"""
     val (controller, requests) =
       chatControllerTestSetup {
+        gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
         respond("sessions.list") { error("no list") }
         respond(slowMethod) {
           val older = row
@@ -1033,6 +1033,7 @@ class ChatControllerCommandControlsTest {
     capability: String? = SESSION_UNREAD_ACK_CAPABILITY,
   ) = runTest {
     val key = "agent:main:node-phone"
+    val reads = if (capability == null) 0 else 1
     val replySent = CompletableDeferred<Unit>()
     val (controller, requests) =
       chatControllerTestSetup {
@@ -1050,7 +1051,7 @@ class ChatControllerCommandControlsTest {
     runCurrent()
     controller.setChatVisible(true)
     runCurrent()
-    assertEquals(1, requests.count { it.first == "sessions.patch" })
+    assertEquals(reads, requests.count { it.first == "sessions.patch" })
     publish(""""unread":false,"lastReadAt":300,"lastActivityAt":200""")
     if (reminder) publish(""""unread":true,"lastReadAt":300,"lastActivityAt":200,"markedUnreadAt":400""")
     controller.setChatVisible(!unread)
@@ -1062,8 +1063,36 @@ class ChatControllerCommandControlsTest {
         .single { it.key == key }
         .unread,
     )
-    assertEquals(1, requests.count { it.first == "sessions.patch" })
+    assertEquals(reads, requests.count { it.first == "sessions.patch" })
   }
+
+  @Test
+  fun anOlderGatewayGetsReadsOnlyForChatsPickedInTheApp() =
+    runTest {
+      val (controller, requests) = chatControllerTestSetup { respond("sessions.create", """{"ok":true,"key":"agent:main:new"}""") }
+
+      fun publishUnread(key: String) = controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":{"key":"$key","agentId":"main","unread":true,"lastReadAt":300,"lastActivityAt":200}}""")
+      controller.applyMainSessionKey("agent:main:node-phone")
+      controller.setChatVisible(true)
+      publishUnread("agent:main:node-phone")
+      advanceUntilIdle()
+      controller.startNewChat()
+      advanceUntilIdle()
+      assertEquals("agent:main:new", controller.sessionKey.value)
+      publishUnread("agent:main:new")
+      advanceUntilIdle()
+      assertEquals(0, requests.count { it.first == "sessions.patch" })
+      controller.setChatVisible(false)
+      controller.switchSession("agent:main:work")
+      publishUnread("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(listOf<String?>("""{"key":"agent:main:work","agentId":"main","unread":false}"""), requests.filter { it.first == "sessions.patch" }.map { it.second })
+      controller.onGatewayScopeChanging()
+      controller.applyMainSessionKey("agent:main:work")
+      publishUnread("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(1, requests.count { it.first == "sessions.patch" })
+    }
 
   @Test
   fun answerReadWhileAnOlderHistoryIsAppliedIsMarkedReadOnce() =
@@ -1072,6 +1101,7 @@ class ChatControllerCommandControlsTest {
       val replySent = CompletableDeferred<Unit>()
       val (controller, requests) =
         chatControllerTestSetup {
+          gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
           respond("sessions.list") { error("no list") }
           respond("chat.history") {
             replySent.await()
@@ -1101,6 +1131,7 @@ class ChatControllerCommandControlsTest {
       val creation = CompletableDeferred<String>()
       val (controller, requests) =
         chatControllerTestSetup {
+          gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
           respond("sessions.list") { list.await() }
           respond("sessions.create") { creation.await() }
         }

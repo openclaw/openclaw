@@ -238,7 +238,6 @@ class ChatControllerReconnectRestoreTest {
       gateway.respondWith("sessions.patch", """{"ok":true,"key":"$sessionKey"}""")
       gateway.respondWith("chat.history", history(emptyList()))
       val controller = newScopedController(gateway)
-      controller.setChatVisible(true)
       controller.handleGatewayEvent(
         "sessions.changed",
         """{"reason":"patch","sessionKey":"$sessionKey","session":{"key":"$sessionKey","unread":true}}""",
