@@ -69,6 +69,9 @@ export function spawnOwnedVitestProcess(spec: {
     fs.writeFileSync(path.join(tempRoot, "package.json"), "{}\n");
     owner = createVitestResourceOwner(tempRoot);
     const childEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot };
+    if (process.platform === "linux") {
+      childEnv.MIMALLOC_ALLOW_THP ??= "0";
+    }
     if (mode !== "tooling") {
       delete childEnv.TSX_DISABLE_CACHE;
     }
