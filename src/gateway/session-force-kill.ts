@@ -50,13 +50,6 @@ export type SessionForceKillReceipt =
       failures: string[];
     };
 
-export class SessionForceKillAccessLostError extends Error {
-  constructor() {
-    super("Your admin access ended before force-kill could start, so nothing was stopped.");
-    this.name = "SessionForceKillAccessLostError";
-  }
-}
-
 export class SessionForceKillReadError extends Error {
   constructor(sessionKey: string, cause: unknown) {
     super(
