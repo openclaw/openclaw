@@ -13,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -238,12 +239,14 @@ class ChatControllerReconnectRestoreTest {
       gateway.respondWith("sessions.patch", """{"ok":true,"key":"$sessionKey"}""")
       gateway.respondWith("chat.history", history(emptyList()))
       val controller = newScopedController(gateway)
+      controller.setChatVisible(true)
       controller.handleGatewayEvent(
         "sessions.changed",
         """{"reason":"patch","sessionKey":"$sessionKey","session":{"key":"$sessionKey","unread":true}}""",
       )
 
       controller.prepareAndSelectMainSessionKey(sessionKey)
+      controller.trackChatOpening(launch {})
       controller.onGatewayConnected(MainSessionBinding(sessionKey, "OpenClaw App · Pixel · device"))
       runCurrent()
 

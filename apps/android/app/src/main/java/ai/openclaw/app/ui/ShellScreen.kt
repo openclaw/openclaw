@@ -88,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +102,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -137,6 +139,8 @@ fun ShellScreen(
     var conversationScreenWasActive by rememberSaveable { mutableStateOf(false) }
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
     val gatewayAddition by viewModel.gatewayAdditionRequest.collectAsState()
+    var gatewayPickerOpen by remember { mutableStateOf(false) }
+    val shellLayerOpen = commandOpen || pendingTrust != null || gatewayAddition != null || gatewayPickerOpen
     FoldAwareContent(
       features = features,
       modifier = modifier.background(ClawTheme.colors.canvas),
@@ -147,6 +151,7 @@ fun ShellScreen(
       val permanentSidebar = sidebarPanes != null
       // Mode changes discard modal operations and their drag state, not the two content slots.
       val sidebarDrawerState = key(permanentSidebar) { rememberDrawerState(initialValue = DrawerValue.Closed) }
+      var chatCovered by remember(sidebarDrawerState) { mutableStateOf(false) }
       var sidebarRowDragging by remember(sidebarDrawerState) { mutableStateOf(false) }
       val drawerScope = key(sidebarDrawerState) { rememberCoroutineScope() }
       val openSidebar: () -> Unit = {
@@ -196,6 +201,20 @@ fun ShellScreen(
           viewModel.setVoiceScreenActive(conversationScreenActive)
         }
         conversationScreenWasActive = conversationScreenActive
+      }
+
+      val chatVisible = nav.activeTab == Tab.Chat && !shellLayerOpen && !chatCovered
+      val visibilityScope = rememberCoroutineScope()
+      LifecycleStartEffect(viewModel, runtimeInitialized, chatVisible) {
+        val shown =
+          visibilityScope.launch {
+            withFrameNanos {}
+            viewModel.setChatVisible(chatVisible)
+          }
+        onStopOrDispose {
+          shown.cancel()
+          viewModel.setChatVisible(false)
+        }
       }
 
       BackHandler(
@@ -253,6 +272,7 @@ fun ShellScreen(
           drawerState = sidebarDrawerState,
           sidebarPanes = sidebarPanes,
           sidebarBand = foldBounds.sidebarBand,
+          onDrawerShownChange = { chatCovered = it },
           gesturesEnabled = !sidebarRowDragging,
           drawerContent = {
             OpenClawSidebar(
@@ -269,6 +289,7 @@ fun ShellScreen(
               showCloseButton = !permanentSidebar,
               onClose = closeSidebar,
               onDragActiveChange = { sidebarRowDragging = it },
+              onGatewayPickerOpenChange = { gatewayPickerOpen = it },
               onNewSession = {
                 viewModel.startNewChat(worktree = false)
                 openChat()

@@ -24,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -730,6 +731,7 @@ class ChatControllerCommandControlsTest {
           .sessionId,
       )
 
+      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       controller.switchSession("main")
@@ -798,6 +800,7 @@ class ChatControllerCommandControlsTest {
 
       controller.refreshSessions()
       advanceUntilIdle()
+      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       assertEquals(1, requests.count { it.first == "sessions.patch" })
@@ -868,6 +871,7 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[{"key":"main","unread":false}]}""")
         }
 
+      controller.setChatVisible(true)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
@@ -915,6 +919,7 @@ class ChatControllerCommandControlsTest {
           )
         }
 
+      controller.setChatVisible(true)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
@@ -950,6 +955,56 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"unread\":false"))
       assertTrue(patch.contains("\"expectedMarkedUnreadAt\":100"))
       assertFalse(patch.contains("readIntent"))
+    }
+
+  @Test
+  fun answerDuringASessionListReadStaysUnread() =
+    runTest {
+      val listSent = CompletableDeferred<Unit>()
+      var unread = false
+      val (controller, _) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            val row = """{"key":"main","unread":$unread}"""
+            listSent.await()
+            """{"sessions":[$row]}"""
+          }
+        }
+      controller.refreshSessions()
+      runCurrent()
+      unread = true
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true}}""",
+      )
+      listSent.complete(Unit)
+      advanceUntilIdle()
+      val row = controller.sessions.value.first { it.key == "main" }
+      assertEquals(true, row.unread)
+    }
+
+  @Test
+  fun openingAnUnreadChatDoesNotWaitForTheConnectionLock() =
+    runTest {
+      val connectionLock = Any()
+      val controller =
+        createChatController(
+          cacheScope = { ChatCacheScope("gateway-a", 1) },
+          captureRequestLease = { synchronized(connectionLock) { null } },
+        )
+      controller.setChatVisible(true)
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"sessionKey":"agent:main:other","session":{"key":"agent:main:other","agentId":"main","unread":true}}""",
+      )
+      assertTrue(controller.sessions.value.any { it.key == "agent:main:other" })
+      val opening = thread(start = false, isDaemon = true) { controller.switchSession("agent:main:other", "main") }
+      synchronized(connectionLock) {
+        opening.start()
+        opening.join(5_000)
+        assertFalse(opening.isAlive)
+      }
+      assertEquals("agent:main:other", controller.sessionKey.value)
     }
 
   @Test
