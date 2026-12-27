@@ -480,15 +480,21 @@ export async function handleTelegramAction(
     }
     const result = durableResult.results.at(-1);
     const receipt = durableResult.receipt;
+    const mediaParts = receipt.parts.filter(({ kind }) => kind === "media" || kind === "voice");
     notifyVisibleOutboundSuccess(to, messageThreadId);
     return jsonResult({
       ok: true,
       messageId:
         result?.messageId ?? receipt.primaryPlatformMessageId ?? receipt.platformMessageIds.at(-1),
       chatId: result?.target?.kind === "chat" ? result.target.id : undefined,
-      receipt: { threadId: receipt.threadId, replyToId: receipt.replyToId },
-      mediaDelivered: receipt.parts.filter(({ kind }) => kind === "media" || kind === "voice")
-        .length,
+      receipt: {
+        threadId: receipt.threadId,
+        replyToId: receipt.replyToId,
+        ...(mediaUrls.length
+          ? { uploadedFilenames: mediaParts.flatMap((part) => part.uploadedFilename ?? []) }
+          : {}),
+      },
+      mediaDelivered: mediaParts.length,
       ...buildTelegramControlDegradation(droppedControls, Boolean(content.trim())),
     });
   }

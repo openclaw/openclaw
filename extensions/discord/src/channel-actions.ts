@@ -316,13 +316,11 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     const discordData = asNonArrayRecord(payloadWithDeliveryMetadata.channelData?.discord);
     return {
       ...payloadWithDeliveryMetadata,
-      // Component text wins over the message. Keep it in one place so a send hook can change it.
-      ...(componentSpec?.text ? { text: componentSpec.text } : {}),
       channelData: {
         ...payloadWithDeliveryMetadata.channelData,
         discord: {
           ...discordData,
-          ...(componentSpec ? { components: { ...componentSpec, text: undefined } } : {}),
+          ...(componentSpec ? { components: componentSpec } : {}),
           ...(nativeComponents ? { components: nativeComponents } : {}),
           ...(embeds?.length ? { embeds } : {}),
           ...(filename ? { filename } : {}),

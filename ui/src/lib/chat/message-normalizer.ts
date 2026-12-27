@@ -23,6 +23,7 @@ import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readTemplatePluginInstallNotice } from "../../../../src/shared/template-install-notice.js";
+import { isSentElsewhereMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import { getMediaFileExtension, labelForMediaPath } from "../media-file-extension.ts";
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
@@ -442,6 +443,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
         ? m.text
         : undefined;
   const contentItems = Array.isArray(contentRaw) ? contentRaw : null;
+  const sentElsewhere = isSentElsewhereMessage(m);
   const isAssistantMessage = role === "assistant";
   const delivery = isAssistantMessage ? readMessageDelivery(m.openclawDelivery) : undefined;
   const projectedCanvasPreviews = (contentItems ?? []).flatMap((value) => {
@@ -453,7 +455,11 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   let audioAsVoice = false;
   let replyTarget = resolveDeliveryReplyTarget(delivery);
   const normalizeText = (text: string, block = false): MessageContentItem[] => {
-    if (!isAssistantMessage || asOptionalRecord(m["__openclaw"])?.catalogSource === true) {
+    if (
+      !isAssistantMessage ||
+      sentElsewhere ||
+      asOptionalRecord(m["__openclaw"])?.catalogSource === true
+    ) {
       return [{ type: "text", text, ...(block ? { name: undefined, args: undefined } : {}) }];
     }
     audioAsVoice = delivery?.audioAsVoice === true;
@@ -629,7 +635,9 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const suggestedBy =
     role === "user" ? normalizeSenderIdentity(asOptionalRecord(openClawMeta?.suggestedBy)) : null;
 
-  content = stripMessageDisplayMetadata(content, role);
+  if (!sentElsewhere) {
+    content = stripMessageDisplayMetadata(content, role);
+  }
   const senderSession = readMessageSenderSession(m.senderSession);
 
   const normalized: NormalizedMessage = {

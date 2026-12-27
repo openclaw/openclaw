@@ -5,23 +5,111 @@ import {
   prepareChatMessageRender,
   resolveMessageDisplayMarkdown,
 } from "../../../lib/chat/message-display.ts";
-import { extractText } from "../../../lib/chat/message-extract.ts";
+import { extractText, extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import type { ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import * as toolCards from "../../../lib/chat/tool-cards.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import * as thinking from "../../../lib/strip-thinking-tags.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { MessageMarkdown } from "./chat-message-text-view.tsx";
+import { projectTranscriptRecovery } from "./chat-transcript-recovery.ts";
 
 const cappedMeta = { id: "msg-1", truncated: true, reason: "display-cap" };
 
 describe("message action projections", () => {
+  it("keeps literal sent text through recovery, copy and search without exposing assistant traces", async () => {
+    const example = [
+      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+      "Receipt example 7139",
+      "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+    ];
+    const lines = [
+      "Tool result: 42 tests passed",
+      "<think>literal</think>",
+      ...example,
+      "user[Thu 2026-07-02] example",
+      "NO_REPLY",
+    ].join("\n");
+    const content = "**To Ivan · Telegram**\n\n" + lines;
+    const message = { role: "assistant", content: [{ type: "text", text: content }] };
+    const receipt = {
+      ...message,
+      provenance: { kind: "internal_system", sourceTool: "message" },
+      openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+    };
+    const prepared = prepareChatMessageRender(receipt);
+    const { container, dispose } = mountSolid(GroupedMessage, {
+      preparation: prepared,
+      messageKey: "note",
+      options: { isStreaming: false, showReasoning: false },
+    });
+    onTestFinished(dispose);
+    expect.soft(prepared.displayMarkdown).toBe(content);
+    expect.soft(extractTextCached(receipt)).toBe(content);
+    expect.soft(container.querySelector(".assistant-transcript-role")).toBeNull();
+    expect(container.querySelector("strong")?.textContent).toBe("To Ivan · Telegram");
+    for (const line of lines.split("\n")) {
+      expect.soft(container.textContent).toContain(line);
+    }
+    const preview = { ...receipt, __openclaw: cappedMeta, content: "Preview" };
+    const messages = new Map<string, AssistantMessageExpansionState>();
+    const facts: ChatRowDisplayFacts = {};
+    const displayFacts = {
+      forRow: () => ({
+        read: () => ({ scope: "test", facts }),
+        write: (update: Partial<ChatRowDisplayFacts>) => Object.assign(facts, update),
+      }),
+    };
+    const recovery = projectTranscriptRecovery(messages, {
+      sessionKey: "agent:main:main",
+      messages: [preview],
+      toolMessages: [],
+      displayFacts,
+      loadFullAssistantMessage: async () => ({ ok: true, message: receipt }),
+    });
+    recovery.expand(cappedMeta.id);
+    await waitForSolid(() => expect(recovery.get(cappedMeta.id)?.status).toBe("loaded"));
+    expect.soft(recovery.get(cappedMeta.id)).toMatchObject({ markdown: content });
+    for (const retained of [false, true]) {
+      if (retained) {
+        messages.clear();
+      }
+      const cached = retained ? displayFacts : undefined;
+      const expanded = resolveMessageActionDetails(prepareChatMessageRender(preview), {
+        messageId: cappedMeta.id,
+        senderLabel: "Assistant",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: recovery.get,
+        displayFacts: cached,
+      });
+      expect.soft(expanded?.copyMarkdown).toBe(content);
+      for (const query of example) {
+        expect
+          .soft(
+            compileTranscriptSearch(query).matches?.(preview, {
+              messages,
+              revision: 1,
+              displayFacts: cached,
+            }),
+          )
+          .toBe(true);
+      }
+    }
+    expect(extractTextCached(message)).not.toMatch(
+      /OPENCLAW_INTERNAL_CONTEXT|Receipt example 7139/,
+    );
+    expect(prepareChatMessageRender(message).displayMarkdown).not.toMatch(/Tool result:|literal/);
+  });
+
   it("reuses prepared assistant text but sanitizes newly loaded action text", () => {
     const strip = vi.spyOn(thinking, "stripThinkingTags");
     onTestFinished(() => strip.mockRestore());

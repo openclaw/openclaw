@@ -38,7 +38,7 @@ import { readSessionHistorySnapshotAsync } from "../../gateway/session-history-s
 import * as actions from "../../infra/outbound/message-action-runner.js";
 import * as logger from "../../logger.js";
 import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
-import { loadWebMedia } from "../../media/web-media.js";
+import * as webMedia from "../../media/web-media.js";
 import {
   createMessageReceiptFromOutboundResults,
   sendDurableMessageBatch,
@@ -663,6 +663,50 @@ it("shows the uploaded filename from a Discord component card, not the source na
   );
 });
 
+it("keeps explicit Discord card text when a hook rewrites the message", async () => {
+  await withLocalSource(
+    "automatic",
+    async ({ tool, scope }) => {
+      const registry = getActivePluginRegistry()!;
+      const inputs: string[] = [];
+      addTestHook({
+        registry,
+        pluginId: "discord",
+        hookName: "message_sending",
+        handler: ({ content }) => {
+          inputs.push(content);
+          return { content: "Reviewed" };
+        },
+      });
+      initializeGlobalHookRunner(registry);
+      onTestFinished(resetGlobalHookRunner);
+      const posts: unknown[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+        if (init?.method === "POST") {
+          if (typeof init.body !== "string") {
+            throw new Error("Expected a JSON card request");
+          }
+          posts.push(JSON.parse(init.body));
+          return Response.json({ id: "sent", channel_id: "99999" });
+        }
+        return Response.json({ id: "99999", type: 0 });
+      });
+      await tool.execute("post", {
+        action: "send",
+        target: "99999",
+        message: "Draft",
+        components: { text: "Choose" },
+      });
+      expect.soft(inputs).toEqual(["Draft"]);
+      expect.soft(posts).toMatchObject([{ components: [{ components: [{ content: "Choose" }] }] }]);
+      expect(await assistantMessages(scope)).toMatchObject([
+        { content: [{ text: "**To another chat · Discord**\n\nChoose" }] },
+      ]);
+    },
+    { prepared: true, realDiscord: true },
+  );
+});
+
 it("keeps uploaded filenames across a multipart Discord component card send", async () => {
   await withLocalSource(
     "automatic",
@@ -859,6 +903,9 @@ it("keeps the send result when the private row write fails", async () => {
 it.each([
   ["native", "Ivan id:456", "Ivan"],
   ["native-doc", "Ivan id:456", "Ivan"],
+  ["remote-doc", "Ivan id:456", "Ivan"],
+  ["unnamed-doc", "Ivan id:456", "Ivan"],
+  ["voice-fallback", "Ivan id:456", "Ivan"],
   ["no-reply", "Ivan id:456", "Ivan"],
   ["album", "Ivan id:456", "Ivan"],
   ["unknown", "Ivan id:456", "Ivan"],
@@ -877,14 +924,38 @@ it.each([
     const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
     const native = origin === "native";
     const nativeDoc = origin === "native-doc";
+    const remote = origin === "remote-doc" || origin === "unnamed-doc";
+    const voice = origin === "voice-fallback";
+    const nativeMedia = nativeDoc || remote || voice;
     const noReply = origin === "no-reply";
     const album = origin === "album";
     let posted = "";
     const telegram = { enabled: true, apiRoot: "http://127.0.0.1:1", botToken: "123:test" };
-    if (native || nativeDoc || album) {
+    if (native || nativeMedia || album) {
       const api = await startJsonLoopback((body, res) => {
         posted = body;
-        const first = { message_id: 1, chat: { id: 456 } };
+        if (voice && !res.req.url?.endsWith("/sendMessage")) {
+          const reason = res.req.url?.endsWith("/sendVoice")
+            ? "VOICE_MESSAGES_FORBIDDEN"
+            : "DOCUMENT_INVALID";
+          return replyJson(
+            res,
+            { ok: false, error_code: 400, description: "Bad Request: " + reason },
+            400,
+          );
+        }
+        const first = {
+          message_id: 1,
+          chat: { id: 456 },
+          ...(remote
+            ? {
+                document: {
+                  file_id: "doc",
+                  file_name: origin === "remote-doc" ? "report.pdf" : undefined,
+                },
+              }
+            : {}),
+        };
         replyJson(res, { ok: true, result: album ? [first, { ...first, message_id: 2 }] : first });
       });
       onTestFinished(api.close);
@@ -947,12 +1018,15 @@ it.each([
     });
     registerMessageChannel({
       ...telegramPlugin,
-      outbound: { ...(album || nativeDoc ? telegramPlugin.outbound : {}), deliveryMode: "direct" },
+      outbound: {
+        ...(album || nativeMedia ? telegramPlugin.outbound : {}),
+        deliveryMode: "direct",
+      },
       actions: {
         describeMessageTool: () => ({ actions: ["send"] }),
         prepareSendPayload: album ? async ({ payload }) => payload : undefined,
         handleAction:
-          native || nativeDoc
+          native || nativeMedia
             ? telegramPlugin.actions!.handleAction
             : async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
       },
@@ -1006,14 +1080,33 @@ it.each([
     if (nativeDoc) {
       await fs.writeFile(sourcePdf, "%PDF-1.7");
     }
-    const args = album
-      ? { mediaUrls }
-      : nativeDoc
-        ? { media: sourcePdf, filename: "report.pdf" }
-        : privateTurn
-          ? { media }
-          : { message: noReply ? "Ticket ready\nNO_REPLY" : native ? "Draft" : "Private note" };
-    await tool.execute("note", { action: "send", channel, target: "456", ...args });
+    if (voice) {
+      vi.spyOn(webMedia, "loadWebMedia").mockResolvedValueOnce({
+        buffer: Buffer.from("OggS\0\x02voice-note"),
+        fileName: "note.ogg",
+        contentType: "audio/ogg",
+        kind: "audio",
+      });
+    }
+    if (remote) {
+      vi.spyOn(webMedia, "loadWebMedia").mockResolvedValueOnce({
+        buffer: Buffer.from("%PDF-1.7"),
+        contentType: "application/pdf",
+        kind: "document",
+      });
+    }
+    const args = voice
+      ? { media: "https://example.test/note.ogg", asVoice: true, message: "Spoken answer" }
+      : remote
+        ? { media: "https://example.test/source.pdf", message: "Report" }
+        : album
+          ? { mediaUrls }
+          : nativeDoc
+            ? { media: sourcePdf, filename: "report.pdf" }
+            : privateTurn
+              ? { media }
+              : { message: noReply ? "Ticket ready\nNO_REPLY" : native ? "Draft" : "Private note" };
+    const result = await tool.execute("note", { action: "send", channel, target: "456", ...args });
     const history = (await readSessionHistorySnapshotAsync({ target })).history.messages;
     if (native) {
       expect(JSON.parse(posted)).toMatchObject({ text: "Approved" });
@@ -1023,17 +1116,30 @@ it.each([
         album ? photos : ["source.pdf"],
       );
     }
-    const body = album
-      ? photos.join(", ")
-      : nativeDoc
-        ? "source.pdf"
-        : noReply
-          ? "Ticket ready\nNO_REPLY"
-          : privateTurn
-            ? "report.pdf"
-            : native
-              ? "Approved"
-              : "Private note";
+    if (voice) {
+      expect(result.details).toMatchObject({ mediaDelivered: 0 });
+      expect(JSON.parse(posted)).toMatchObject({ text: "Spoken answer" });
+    }
+    if (remote) {
+      expect(posted).toContain("%PDF-1.7");
+    }
+    const body = voice
+      ? "Spoken answer"
+      : remote
+        ? origin === "remote-doc"
+          ? "Report\nreport.pdf"
+          : "Report"
+        : album
+          ? photos.join(", ")
+          : nativeDoc
+            ? "source.pdf"
+            : noReply
+              ? "Ticket ready\nNO_REPLY"
+              : privateTurn
+                ? "report.pdf"
+                : native
+                  ? "Approved"
+                  : "Private note";
     const heading = `**To ${recipient} · Telegram**`;
     const text = origin === "unknown" ? heading : `${heading}\n\n${body}`;
     for (const rows of [live, history]) {
@@ -1077,7 +1183,7 @@ function loadSentMedia(
     const { mediaUrl, ...access } = options as { mediaUrl: string } & NonNullable<
       Parameters<typeof buildOutboundMediaLoadOptions>[0]
     >;
-    const media = await loadWebMedia(
+    const media = await webMedia.loadWebMedia(
       mediaUrl,
       buildOutboundMediaLoadOptions({ ...access, maxBytes }),
     );

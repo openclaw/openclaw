@@ -4,6 +4,7 @@ import { onSettled, Show } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import { stripAssistantMessageText } from "../../../lib/chat/assistant-message-text.ts";
 import type { ChatItem, NormalizedMessage } from "../../../lib/chat/chat-types.ts";
 import {
   prepareChatMessageRender,
@@ -12,7 +13,6 @@ import {
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { stripThinkingTags } from "../../../lib/strip-thinking-tags.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import {
   type AssistantMessageExpansionState,
@@ -97,7 +97,7 @@ export function resolveMessageActionDetails(
   const expandedMarkdown = expansion?.status === "loaded" ? expansion.markdown : previewMarkdown;
   const visibleMarkdown =
     role === "assistant" && expansion?.status === "loaded"
-      ? stripThinkingTags(expandedMarkdown)
+      ? stripAssistantMessageText(message, expandedMarkdown, "display")
       : expandedMarkdown;
   const isConversationMessage = role === "assistant" || role === "user";
   const markdown = isConversationMessage || pendingInput ? visibleMarkdown : undefined;

@@ -833,9 +833,11 @@ function* createMessageToolSteps(
                       : undefined),
                 }));
               });
+              const deliveredCount = sent?.mediaDelivered;
               const refused =
-                confirmed.some((part) => part?.kind !== "unknown") &&
-                Number(sent?.mediaDelivered) < media.length;
+                typeof deliveredCount === "number" &&
+                deliveredCount < media.length &&
+                (!confirmed.length || confirmed.some((part) => part?.kind !== "unknown"));
               const mediaParts = confirmed.filter(
                 (part) =>
                   part?.kind === "media" ||
@@ -844,18 +846,23 @@ function* createMessageToolSteps(
               );
               const names = refused
                 ? []
-                : media.map(({ url, appliedFilename }, index) => {
-                    const uploaded =
-                      mediaParts.length === media.length
-                        ? normalizeOptionalString(mediaParts[index]?.uploadedFilename)
-                        : media.length === 1
-                          ? mediaParts
-                              .map((part) => normalizeOptionalString(part?.uploadedFilename))
-                              .find(Boolean)
-                          : undefined;
-                    const name = uploaded ?? appliedFilename;
-                    return name ? basenameFromAnyPath(name) : fileName(url);
-                  });
+                : Array.isArray(receipt?.uploadedFilenames)
+                  ? receipt.uploadedFilenames.flatMap((value) => {
+                      const name = normalizeOptionalString(value);
+                      return name ? [basenameFromAnyPath(name)] : [];
+                    })
+                  : media.map(({ url, appliedFilename }, index) => {
+                      const uploaded =
+                        mediaParts.length === media.length
+                          ? normalizeOptionalString(mediaParts[index]?.uploadedFilename)
+                          : media.length === 1
+                            ? mediaParts
+                                .map((part) => normalizeOptionalString(part?.uploadedFilename))
+                                .find(Boolean)
+                            : undefined;
+                      const name = uploaded ?? appliedFilename;
+                      return name ? basenameFromAnyPath(name) : fileName(url);
+                    });
               const text = payloads.map((p) => p.text).join("\n");
               const { channel } = result;
               const via =

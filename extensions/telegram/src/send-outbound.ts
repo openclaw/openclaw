@@ -101,6 +101,7 @@ export function buildTelegramProviderDeliveryResult(params: {
   successfulSendThread?: TelegramThreadSpec;
   acceptedReplyToMessageId?: number | null;
   kind?: MessageReceiptPartKind;
+  uploadedFilename?: string;
   meta?: TelegramSendResult["meta"];
 }): TelegramSendResult {
   const messageId = String(params.messageId);
@@ -110,7 +111,9 @@ export function buildTelegramProviderDeliveryResult(params: {
     successfulSendThread: params.successfulSendThread,
   });
   const receipt =
-    providerThreadId !== undefined || params.acceptedReplyToMessageId !== undefined
+    providerThreadId !== undefined ||
+    params.acceptedReplyToMessageId !== undefined ||
+    params.uploadedFilename
       ? createMessageReceiptFromOutboundResults({
           results: [{ messageId, chatId }],
           kind: params.kind,
@@ -118,6 +121,10 @@ export function buildTelegramProviderDeliveryResult(params: {
           replyToId: params.acceptedReplyToMessageId?.toString(),
         })
       : undefined;
+  const uploadedPart = receipt?.parts[0];
+  if (uploadedPart && params.uploadedFilename) {
+    uploadedPart.uploadedFilename = params.uploadedFilename;
+  }
   if (receipt && params.acceptedReplyToMessageId === null) {
     for (const part of receipt.parts) {
       part.nativeReplyAbsent = true;

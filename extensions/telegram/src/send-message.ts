@@ -404,9 +404,20 @@ export async function sendMessageTelegram(
           await recordMediaPromptPart(part, finalPart && index === mediaParts.length - 1);
         }
       };
+      let uploadIndex = 0;
       await sender.acceptMany(
         mediaParts,
         async (part) => {
+          const upload = mediaParts.length === batch.length ? batch[uploadIndex++] : undefined;
+          const message = part.result;
+          const uploadedFilename =
+            message.document?.file_name ??
+            message.animation?.file_name ??
+            message.audio?.file_name ??
+            message.video?.file_name ??
+            (upload && !/^https?:\/\//i.test(upload.mediaUrl)
+              ? upload.mediaPlan.fileName
+              : undefined);
           const deliveredCaption = part.plainText || undefined;
           const resolvedChatId = String(part.result.chat?.id ?? chatId);
           const meta = {
@@ -424,6 +435,7 @@ export async function sendMessageTelegram(
             message: part.result,
             meta,
             kind: "media",
+            uploadedFilename,
             onPrepared: (delivery) => {
               mediaDeliveryResult = delivery;
             },

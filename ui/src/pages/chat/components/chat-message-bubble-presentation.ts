@@ -5,6 +5,7 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { isSentElsewhereMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
+import { useAssistantTranscriptFormatting } from "../../../lib/chat/assistant-message-text.ts";
 import {
   type ChatMessageRenderPreparation,
   prepareChatMessageRender,
@@ -274,7 +275,7 @@ export function createMessageMediaOptions(
 
 export function messageMarkdownRenderOptions(
   role: string,
-  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
+  preparation: Pick<ChatMessageRenderPreparation, "message" | "displayMarkdown" | "humanMentions">,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
@@ -282,7 +283,7 @@ export function messageMarkdownRenderOptions(
   >,
 ): MarkdownRenderOptions {
   return {
-    assistantTranscriptRoleHeaders: role === "assistant",
+    assistantTranscriptRoleHeaders: useAssistantTranscriptFormatting(role, preparation.message),
     codeBlockChrome: role === "user" ? "none" : "copy",
     codeBlockInteraction:
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
