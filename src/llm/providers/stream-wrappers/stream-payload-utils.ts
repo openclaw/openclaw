@@ -25,7 +25,8 @@ export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverride
 
 export type CopiedClear = {
   prepare?: () => void;
-  finish: (validated: PropertyDescriptor | undefined) => void;
+  reinsert?: boolean;
+  finish: (validated: PropertyDescriptor | undefined, reinsert?: boolean) => void;
 };
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
@@ -65,7 +66,7 @@ export function prepareCopiedClear(
     // the clear here, before the provider decides whether to omit it.
     payload.reasoning_effort = null;
   }
-  return clear.finish;
+  return clear;
 }
 
 // Providers re-check the same configured object after an in-place callback.
@@ -140,26 +141,26 @@ export function copyWithClearedEffort(
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
   // A switch may install a getter that throws before assignment. Commit
   // the data field first and verify locked setters that ignore a clear.
-  function commit(field: PropertyDescriptor | undefined): boolean {
+  function commit(field: PropertyDescriptor | undefined, request = target): boolean {
     if (!field) {
-      return !Object.hasOwn(target, effort) || Reflect.deleteProperty(target, effort);
+      return !Object.hasOwn(request, effort) || Reflect.deleteProperty(request, effort);
     }
     return (
-      Reflect.defineProperty(target, effort, field) ||
-      target[effort] === field.value ||
-      (Reflect.set(target, effort, field.value) && target[effort] === field.value)
+      Reflect.defineProperty(request, effort, field) ||
+      request[effort] === field.value ||
+      (Reflect.set(request, effort, field.value) && request[effort] === field.value)
     );
   }
   let validated: PropertyDescriptor | undefined;
   let settled = true;
   let restored = false;
-  function finish(providerField: PropertyDescriptor | undefined) {
+  function finish(providerField: PropertyDescriptor | undefined, reinsert = false) {
     // Transport filters can copy enumerable fields before JSON encoding.
     // Ordinary getters must already see the final effort on their receiver.
     validated = providerField;
     // A provider may delete effort before the clear is restored. Match the
     // key order of that delete and re-insert on an in-place request.
-    restored = !providerField;
+    restored = reinsert && !providerField;
     settled = commit(Object.getOwnPropertyDescriptor(scalar, effort));
   }
   const payload = new Proxy(scalar, {
@@ -179,13 +180,16 @@ export function copyWithClearedEffort(
         }
         return value;
       }
-      if (!applied) {
-        throw new TypeError(
-          "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
-        );
-      }
-      // A transport can copy this method after filtering unsupported tools.
       return function (this: unknown, ...args: unknown[]): unknown {
+        // A transport can copy an enumerable serializer while removing tools.
+        // Restore only its validated effort on that copy. Binding the original
+        // instance here would also bring the removed tools back.
+        const copy = original && this !== receiver && asOptionalObjectRecord(this);
+        if (!applied || (copy && !commit(validated, copy))) {
+          throw new TypeError(
+            "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
+          );
+        }
         return Reflect.apply(value, this === receiver ? target : this, args);
       };
     },
@@ -245,8 +249,8 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            const finish = edited && prepareCopiedClear(replacement, patchOptions);
-            if (finish) {
+            const clear = edited && prepareCopiedClear(replacement, patchOptions);
+            if (clear) {
               patchPayload(replacement);
               const validated = Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
               // Without a reconciler the provider's omission is final. A
@@ -255,7 +259,7 @@ export function streamWithPayloadPatch(
                 replacement.reasoning_effort = null;
                 reconcileEdit?.(replacement, () => patchPayload(replacement));
               }
-              finish(validated);
+              clear.finish(validated, clear.reinsert);
             } else {
               patchPayload(replacement);
             }

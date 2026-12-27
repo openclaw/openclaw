@@ -738,6 +738,58 @@ it.each(["inherited", "own", "snapshot"])(
   },
 );
 
+it.each([
+  ["deepseek", "deepseek-v4-pro", "high", "high"],
+  ["zai", "glm-5.2", "high", undefined],
+  ["qwen", "qwen4-max", "off", "high"],
+] as const)(
+  "passes the validated %s effort to a serializer on %s",
+  async (providerId, id, level, expected) => {
+    for (const supportsTools of [false, true]) {
+      const model = makeProviderModelFixture<"openai-completions">({
+        provider: providerId,
+        id,
+        api: "openai-completions",
+        reasoning: true,
+        baseUrl: "https://example.invalid/v1",
+        compat: { supportsTools },
+      });
+      const controls =
+        providerId === "zai"
+          ? { thinking: { type: "disabled" } }
+          : providerId === "qwen"
+            ? { enable_thinking: true }
+            : {};
+      const stream = configuredTransport(model, level, {
+        extra_body: { reasoning_effort: null, ...controls },
+      });
+      const sent = await captureCompletion(model, level).send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return {
+          ...input,
+          tools: [{ type: "function", function: { name: "lookup" } }],
+          get toJSON() {
+            return function (this: Record<string, unknown>) {
+              return { ...this, serialized: true };
+            };
+          },
+        };
+      });
+      expect(sent).toMatchObject({ serialized: true });
+      if (expected) {
+        expect(sent).toHaveProperty("reasoning_effort", expected);
+      } else {
+        expect(sent).not.toHaveProperty("reasoning_effort");
+      }
+      if (supportsTools) {
+        expect(sent).toHaveProperty("tools");
+      } else {
+        expect(sent).not.toHaveProperty("tools");
+      }
+    }
+  },
+);
+
 it.each(["method", "accessor", "lazy"])(
   "uses the validated instance for a custom %s serializer",
   async (style) => {

@@ -229,7 +229,7 @@ function patchQwenEffortPayload(
   enableThinking: boolean,
   modelGeneration: "3.8" | "4",
   allowed: ReturnType<typeof resolveQwenThinking>["allowed"],
-  override?: string | null,
+  override?: string,
 ): void {
   delete payload.thinking;
   if (!enableThinking || payload.thinking_budget !== undefined) {
@@ -264,7 +264,7 @@ function patchQwenEffortPayload(
   // Validate after setting the switch. A hook setter may have changed
   // the scalar, but an account with no admitted tier still omits it.
   if (selected) {
-    payload.reasoning_effort = override === null ? null : selected;
+    payload.reasoning_effort = selected;
   } else {
     delete payload.reasoning_effort;
   }
@@ -574,11 +574,9 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   enableThinking,
                   tokenPlanContract.modelGeneration,
                   selection.allowed,
-                  retainedClear
-                    ? null
-                    : payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
-                      ? rawThinkingLevel
-                      : selection.override,
+                  payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
+                    ? rawThinkingLevel
+                    : selection.override,
                 );
               } else if (isTokenPlanEffortContract(tokenPlanContract)) {
                 if (
@@ -605,7 +603,13 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               delete payload.reasoningEffort;
               delete payload.reasoning;
               if (retainedClear) {
-                retainedClear(Object.getOwnPropertyDescriptor(payload, "reasoning_effort"));
+                // Match the SDK wrapper. Existing serializers own the validated
+                // tier, while an ordinary copy retains null only on admitted tiers.
+                const validated = Object.getOwnPropertyDescriptor(payload, "reasoning_effort");
+                if (validated) {
+                  payload.reasoning_effort = null;
+                }
+                retainedClear.finish(validated);
               }
             }
             return value;

@@ -239,17 +239,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
               delete payload.thinking;
             }
           } else {
-            // A configured thinking object alone keeps an admitted clear in
-            // place. Only explicit off switches and missing tiers remove the
-            // scalar before reconciliation, which changes its wire order.
-            if (
-              omitEffort ||
-              disabled ||
-              configuredSwitch === false ||
-              !prepareCopiedClear(payload, options)
-            ) {
-              delete payload.reasoning_effort;
-            }
+            delete payload.reasoning_effort;
             // A proxy that forbids scalar effort may read only its own switch.
             // Match it to the configured value even after a payload replacement.
             const enabled = configuredSwitch ?? !keepDisabled;
@@ -267,10 +257,14 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       (payload, restore) => {
-        if (prepareCopiedClear(payload, options)) {
+        const clear = prepareCopiedClear(payload, options);
+        if (clear) {
           if (omitEffort) {
             delete payload.reasoning_effort;
           }
+          // Only an explicit Off repair deletes and re-adds the effort on
+          // the original request. Preserve that order without replaying setters.
+          clear.reinsert = disabled || configuredSwitch === false;
           return;
         }
         const scalar = payload.reasoning_effort;
