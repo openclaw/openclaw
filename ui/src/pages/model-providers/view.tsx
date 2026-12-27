@@ -217,7 +217,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         if (
           props.cards.length === 0 &&
           (props.initialConfigPending ||
-            (props.localDiscoveryAvailable && props.agentModelRef && props.catalogDiscovering))
+            (props.localDiscoveryAvailable && props.agentModelRef && props.initialCatalogPending))
         ) {
           return previous ?? "pending";
         }

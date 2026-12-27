@@ -85,6 +85,7 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "openai/gpt-5", fallbacks: [], utilityModel: null },
         renderCatalog: () => catalog,
         localDiscoveryAvailable: true,
+        initialCatalogPending: true,
         catalogDiscovering: true,
       });
       const container = mount(initial);
@@ -99,7 +100,12 @@ describe("renderModelProviders", () => {
         catalogStatus: "unavailable",
       });
       mount(
-        { ...initial, cards: listed ? [unavailable] : [], catalogDiscovering: false },
+        {
+          ...initial,
+          cards: listed ? [unavailable] : [],
+          initialCatalogPending: false,
+          catalogDiscovering: !listed,
+        },
         container,
       );
       expect(container.querySelector("#settings-model-behavior")).toBe(defaults);

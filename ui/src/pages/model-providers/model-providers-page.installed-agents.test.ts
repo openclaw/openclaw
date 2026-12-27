@@ -319,15 +319,28 @@ it("lists every reported agent with its installation status only when advertised
 });
 
 it("keeps pending discovery silent and lets Check again recover failed models", async () => {
-  const { context, request } = createAgentsHarness(async () => ({
+  const { context, request, snapshot } = createAgentsHarness(async () => ({
     agents: [
       agent("qwen", "Qwen Code"),
       agent("kilocode", "Kilo Code"),
       agent("opencode", "OpenCode"),
     ],
   }));
+  snapshot.hello!.features!.methods!.push("openclaw.setup.detect", "openclaw.setup.options");
   let recovered = false;
   handleRequests(request, {
+    "config.get": () => ({
+      config: { agents: { defaults: { model: "acp-opencode/cedar" } } },
+      hash: "saved-primary",
+      valid: true,
+    }),
+    "openclaw.setup.options": () => ({
+      candidates: [],
+      manualProviders: [],
+      prepareOptions: [],
+      workspace: "fixture",
+      setupComplete: true,
+    }),
     "models.list": (params) => {
       recovered ||= params?.refresh === true;
       return recovered
@@ -354,6 +367,13 @@ it("keeps pending discovery silent and lets Check again recover failed models", 
     expect(agentText(page)).not.toMatch(/discovering models/i);
     expect(agentText(page)).toMatch(/installed/i);
     expect(agentText(page)).not.toMatch(/sign.in/i);
+    expect(page.view.props.catalogDiscovering).toBe(true);
+    expect(page.view.props.cards).toHaveLength(0);
+    expect(page.querySelector("[data-models-catalog-search]")).not.toBeNull();
+    expect(
+      page.querySelector<HTMLButtonElement>('[data-models-catalog-provider="anthropic"] button')
+        ?.disabled,
+    ).toBe(false);
   });
   expect(toggle(page).hasAttribute("aria-disabled")).toBe(false);
   refreshButton(page, ".model-providers__installed-agents").click();

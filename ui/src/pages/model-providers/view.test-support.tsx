@@ -50,6 +50,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     fastMode: false,
     fastModeOverridden: true,
     catalogDiscovering: false,
+    initialCatalogPending: false,
     catalogDiscoveryError: null,
     configBusy: false,
     unconfiguredProviders: [{ id: "anthropic", displayName: "Anthropic" }],
