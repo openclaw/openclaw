@@ -93,6 +93,36 @@ async function authorizePhysicalReadPath(
   return { expectedPolicyPath };
 }
 
+async function authorizePhysicalCopySourceReadPath(
+  fsBridge: OpenClawExecServer["fsBridge"],
+  policy: ResolvedFsSandboxPolicy | undefined,
+  sourcePath: string,
+  signal?: AbortSignal,
+): Promise<{ expectedPolicyPath?: string }> {
+  if (!policy || policy.unrestricted) {
+    return {};
+  }
+  const resolveCopySourcePolicyPath =
+    fsBridge.resolveCopySourcePolicyPath?.bind(fsBridge) ??
+    fsBridge.resolveReadPolicyPath?.bind(fsBridge);
+  if (!resolveCopySourcePolicyPath) {
+    return {};
+  }
+  try {
+    const expectedPolicyPath = await resolveCopySourcePolicyPath({ filePath: sourcePath, signal });
+    assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
+    return { expectedPolicyPath };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Codex fs sandbox denied read access to ")
+    ) {
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   if (stat.type === "file" && stat.size > CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES) {
     throw new Error(
@@ -586,6 +616,11 @@ export class CodexSandboxExecSession {
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
+    const readPolicy = await authorizePhysicalCopySourceReadPath(
+      fsBridge,
+      params.fsSandboxPolicy,
+      params.sourcePath,
+    );
     const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
@@ -647,6 +682,7 @@ export class CodexSandboxExecSession {
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        ...readPolicy,
       });
       return;
     }
@@ -655,6 +691,7 @@ export class CodexSandboxExecSession {
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      ...readPolicy,
     });
     await fsBridge.writeFile({
       filePath: params.destinationPath,

@@ -106,6 +106,24 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
+  async resolveCopySourcePolicyPath(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
+  ): Promise<string> {
+    const target = this.resolveTarget(params);
+    const { logicalPath } = await this.resolveCanonicalPath({
+      containerPath: target.containerPath,
+      mountRootPath: target.mountRootPath,
+      action: "authorize file reads",
+      signal: params.signal,
+    });
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), logicalPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+      );
+    }
+    return logicalPath;
+  }
+
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     return (await this.readFileWithSource(params)).data;
   }
@@ -201,7 +219,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       containerPath: destination.containerPath,
       signal: params.signal,
     });
-    const sourcePinned = await this.resolvePinnedTarget(source, "copy files", params.signal);
+    const sourcePinned =
+      params.expectedPolicyPath !== undefined
+        ? await this.resolveAdmittedCopySource(source, params.expectedPolicyPath, params.signal)
+        : await this.resolvePinnedTarget(source, "copy files", params.signal);
     const destinationPinned = await this.resolvePinnedTarget(
       destination,
       "copy files",
@@ -708,6 +729,54 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     return {
       mountRootPath: canonicalMountRoot,
+      relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
+      basename,
+    };
+  }
+
+  private async resolveAdmittedCopySource(
+    target: ResolvedRemotePath,
+    expectedPolicyPath: string,
+    signal?: AbortSignal,
+  ): Promise<RemotePinnedTarget> {
+    const canonical = await this.resolveCanonicalPath({
+      containerPath: target.containerPath,
+      mountRootPath: target.mountRootPath,
+      action: "authorize file reads",
+      signal,
+    });
+    if (canonical.logicalPath !== normalizeContainerPath(expectedPolicyPath)) {
+      throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+    }
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    const basename = path.posix.basename(target.containerPath);
+    if (!basename || basename === "." || basename === "/") {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    const parentCanonical = await this.resolveCanonicalPath({
+      containerPath: normalizeContainerPath(path.posix.dirname(target.containerPath)),
+      mountRootPath: target.mountRootPath,
+      action: "copy files",
+      signal,
+    });
+    const relativeParentPath = path.posix.relative(
+      parentCanonical.canonicalMountRoot,
+      parentCanonical.canonicalPath,
+    );
+    if (relativePathEscapesContainerRoot(relativeParentPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    assertNotOpenClawIdKey(path.posix.join(parentCanonical.canonicalPath, basename));
+    return {
+      mountRootPath: parentCanonical.canonicalMountRoot,
       relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
       basename,
     };

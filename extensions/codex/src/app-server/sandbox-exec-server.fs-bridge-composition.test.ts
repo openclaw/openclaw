@@ -202,3 +202,69 @@ it.runIf(process.platform !== "win32")(
     socket.close();
   },
 );
+
+it.runIf(process.platform !== "win32")(
+  "denies restricted remote copies of an alias whose canonical source is read-denied",
+  async () => {
+    const stateDir = tempDirs.make("openclaw-codex-remote-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("public"), { recursive: true });
+    await fs.mkdir(local("private"), { recursive: true });
+    await fs.writeFile(local("private/secret.txt"), "denied");
+    await fs.writeFile(local("public/ok.txt"), "allowed");
+    await fs.symlink(local("private/secret.txt"), local("public/alias.txt"));
+
+    const runtime = {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+        await runLocalShellScript(command, mountDir),
+    };
+    const runShell = (command: SandboxBackendCommandParams) =>
+      runLocalShellScript(command, mountDir);
+    const sandboxContext = createSandboxContext({
+      workspaceDir: mountDir,
+      agentWorkspaceDir: mountDir,
+      workspaceAccess: "rw",
+      runShellCommand: runShell,
+    });
+    const fsBridge = createRemoteShellSandboxFsBridge({
+      sandbox: sandboxContext,
+      runtime,
+    });
+    const socket = await openSandboxSocket({
+      ...sandboxContext,
+      fsBridge,
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("root"), access: "read" },
+        { path: specialPath("project_roots"), access: "write" },
+        { path: { type: "path", path: "file:///workspace/private" }, access: "deny" },
+      ],
+    });
+    const copy = (source: string, destination: string) =>
+      rpc(socket, "fs/copy", {
+        sourcePath: `file:///workspace/${source}`,
+        destinationPath: `file:///workspace/${destination}`,
+        sandbox: policy,
+      });
+
+    await expect(copy("public/ok.txt", "public/copied.txt")).resolves.toEqual({});
+    await expect(fs.readFile(local("public/copied.txt"), "utf8")).resolves.toBe("allowed");
+
+    let error: Error | undefined;
+    try {
+      await copy("public/alias.txt", "public/exfil.txt");
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/alias.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    await expect(fs.stat(local("public/exfil.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    socket.close();
+  },
+);

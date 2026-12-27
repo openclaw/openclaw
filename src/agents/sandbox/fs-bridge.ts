@@ -117,6 +117,12 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     );
   }
 
+  async resolveCopySourcePolicyPath(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
+  ): Promise<string> {
+    return await this.resolveReadPolicyPath(params);
+  }
+
   async resolvePinnedMutationTarget(
     params: Parameters<NonNullable<SandboxFsBridge["resolvePinnedMutationTarget"]>>[0],
   ): Promise<{ policyPath: string; pinnedPath: string }> {
@@ -169,16 +175,29 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       cwd: params.cwd,
     });
     this.ensureWriteAccess(destination, "copy files");
+    const expectedPolicyPath = params.expectedPolicyPath;
+    const resolvedSource =
+      expectedPolicyPath === undefined
+        ? undefined
+        : await this.pathGuard.resolveReadPolicyTarget(source, params.signal);
+    if (
+      resolvedSource &&
+      expectedPolicyPath !== undefined &&
+      normalizeContainerPathCore(resolvedSource.policyPath) !==
+        normalizeContainerPathCore(expectedPolicyPath)
+    ) {
+      throw new Error(`Sandbox file changed after authorization: ${source.containerPath}`);
+    }
+    const copySource = resolvedSource?.target ?? source;
+    const sourcePinned = resolvedSource
+      ? this.pathGuard.resolvePinnedEntry(copySource, "copy files")
+      : await this.pathGuard.resolveAnchoredPinnedEntry(source, "copy files", params.signal);
     await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "copy",
-        sourceTarget: source,
+        sourceTarget: copySource,
         destinationTarget: destination,
-        source: await this.pathGuard.resolveAnchoredPinnedEntry(
-          source,
-          "copy files",
-          params.signal,
-        ),
+        source: sourcePinned,
         destination: await this.resolveMutationPin(
           destination,
           params.pinnedPath,

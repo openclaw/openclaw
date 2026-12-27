@@ -192,6 +192,88 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("denies copies whose canonical source is policy-protected", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const stat = vi.fn(async () => ({ ...fileStat(7), type: "file" as const }));
+    const socket = await connect({
+      copyFile,
+      stat,
+      resolveReadPolicyPath: async () => "/workspace/private/secret.txt",
+    });
+    let error: Error | undefined;
+    try {
+      await copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/alias_direct/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    expect(stat).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
+  it("passes the canonical source policy path to copyFile", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      copyFile,
+      resolveReadPolicyPath: async () => "/workspace/public/ok.txt",
+    });
+    await expect(
+      copy(socket, "public/alias.txt", "public/copied.txt", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/public/alias.txt",
+        destinationPath: "/workspace/public/copied.txt",
+        expectedPolicyPath: "/workspace/public/ok.txt",
+      }),
+    );
+  });
+
+  it("preserves the requested source entry kind for recursive copy", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const readFile = vi.fn(async () => {
+      throw new Error("EISDIR: illegal operation on a directory, read");
+    });
+    const stat = vi.fn(async (params?: { expectedPolicyPath?: string }) =>
+      params?.expectedPolicyPath !== undefined
+        ? { type: "directory" as const, size: 1, mtimeMs: 1 }
+        : { type: "other" as const, size: 1, mtimeMs: 1 },
+    );
+    const socket = await connect({
+      mkdirp,
+      readFile,
+      stat,
+      resolveReadPolicyPath: async () => "/workspace/public/drafts",
+    });
+    await expect(
+      copy(socket, "public/drafts-link", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("EISDIR");
+    expect(stat).toHaveBeenCalledWith({ filePath: "/workspace/public/drafts-link" });
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
   it("honors Codex fs sandbox protected metadata carveouts", async () => {
     const remove = vi.fn(async () => undefined);
     const writeFile = vi.fn(async () => undefined);
