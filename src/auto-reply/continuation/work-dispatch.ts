@@ -61,7 +61,6 @@ import {
   markPendingWorkSuperseded,
   peekSoonestQueuedWorkDueAt,
   peekSoonestRunningWorkRecoveryDueAt,
-  peekSoonestUnmaturedWorkDueAt,
 } from "./work-store.js";
 import {
   deliverPendingTerminalNoticeWithRetry,
@@ -505,6 +504,8 @@ export async function dispatchPendingContinuationWork(
   }
   const interrupted: PendingContinuationWork[] = [];
   let works: PendingContinuationWork[];
+  // Claiming takes time. Re-arm from this moment, so a wake that comes due meanwhile still fires.
+  const consumedAsOf = Date.now();
   try {
     works = await consumePendingWork(params.sessionKey, {
       includeRunning: recoverRunning && !runningRecoveryBlockedByActiveReply,
@@ -549,7 +550,9 @@ export async function dispatchPendingContinuationWork(
       { sessionKey: params.sessionKey, trusted: true },
     );
   }
-  const soonestQueued = await peekSoonestUnmaturedWorkDueAt(params.sessionKey);
+  const soonestQueued = await peekSoonestQueuedWorkDueAt(params.sessionKey, {
+    after: consumedAsOf,
+  });
   const runningRecoveryDueAt = await peekSoonestRunningWorkRecoveryDueAt(
     params.sessionKey,
     RUNNING_WORK_RECOVERY_STALE_MS,

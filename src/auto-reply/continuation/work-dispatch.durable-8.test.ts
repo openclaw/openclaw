@@ -503,4 +503,44 @@ describe("durable continuation_work dispatch", () => {
     expect(getReplyFromConfigMock).toHaveBeenCalledTimes(1);
     expect(await firstWorkRecord()).toMatchObject({ status: "failed" });
   });
+
+  it("still runs a wake that comes due while an earlier wake is being claimed", async () => {
+    const sessionKey = "agent:main:subagent:continuation-due-during-claim";
+    mockSessionStore[sessionKey] = { sessionKey };
+    const electedAt = Date.now();
+    await enqueuePendingWork({
+      sessionKey,
+      hop: 1,
+      delayMs: 0,
+      electedAt,
+      dueAt: electedAt,
+      maxChainLength: 200,
+      reason: "first wake",
+    });
+    await enqueuePendingWork({
+      sessionKey,
+      hop: 2,
+      delayMs: 5,
+      electedAt,
+      dueAt: electedAt + 5,
+      maxChainLength: 200,
+      reason: "second wake",
+    });
+    // The first claim takes long enough for the second wake to come due behind the pass.
+    let claimed = false;
+    workDispatchCustodyHooks.onApplied = (update) => {
+      if (!claimed && update.patch.status === "running") {
+        claimed = true;
+        vi.setSystemTime(electedAt + 10);
+      }
+    };
+
+    await dispatchPendingContinuationWork({ sessionKey });
+    expect(claimed).toBe(true);
+    expect(turnGrants).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settleWorkDispatchCustody();
+    expect(turnGrants).toHaveLength(2);
+  });
 });

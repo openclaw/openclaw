@@ -724,12 +724,6 @@ export async function markPendingWorkReaped(
   });
 }
 
-export async function peekSoonestUnmaturedWorkDueAt(
-  sessionKey: string,
-): Promise<number | undefined> {
-  return await peekSoonestQueuedWorkDueAt(sessionKey, { after: Date.now() });
-}
-
 export async function peekSoonestQueuedWorkDueAt(
   sessionKey: string,
   options: { after?: number } = {},
