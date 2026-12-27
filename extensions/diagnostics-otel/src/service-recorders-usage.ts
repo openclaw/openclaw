@@ -236,7 +236,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),
       );
@@ -279,7 +279,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const span =
         trackedSpan ??
         runtime.spanWithDuration("openclaw.message.processed", spanAttrs, evt.durationMs, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
       runtime.setSpanAttrs(span, spanAttrs);
