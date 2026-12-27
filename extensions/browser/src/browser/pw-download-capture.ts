@@ -91,14 +91,20 @@ async function isBrowserFileGone(
 }
 
 async function* readBrowserFile(send: CDPSession["send"], file: string, signal?: AbortSignal) {
-  const open = () => openBrowserFile(send, file);
-  const { handle, objectId } = await withTimeout(open().catch(open), 5_000).catch(
+  const open = async () => {
+    signal?.throwIfAborted();
+    return await openBrowserFile(send, file);
+  };
+  const opening = withTimeout(open().catch(open), 5_000);
+  const { handle, objectId } = await racePromiseWithAbortSignal(opening, signal).catch(
     (cause: unknown) => {
+      signal?.throwIfAborted();
       throw new DownloadOpenError(OPEN_FAILED, { cause });
     },
   );
   try {
     for (let eof = false; !eof;) {
+      signal?.throwIfAborted();
       const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
       const chunk = await racePromiseWithAbortSignal(read, signal).catch(async (cause: unknown) => {
         const gone = () => withTimeout(isBrowserFileGone(send, objectId, file), 5_000);
@@ -189,11 +195,9 @@ export async function saveBrowserDownload(
   opts.signal?.throwIfAborted();
   const requestedPath = readNonBlankString(opts.outputPath);
   const implicitRoot = opts.outputRoot ?? DEFAULT_DOWNLOAD_DIR;
-  if (
-    opts.pendingDownload &&
-    !requestedPath &&
-    path.resolve(implicitRoot) === path.resolve(DEFAULT_DOWNLOAD_DIR)
-  ) {
+  const claimsManagedCopy =
+    !requestedPath && path.resolve(implicitRoot) === path.resolve(DEFAULT_DOWNLOAD_DIR);
+  if (opts.pendingDownload && claimsManagedCopy) {
     const result = await opts.pendingDownload.saved.catch((error: unknown) => {
       if (!canReadDownloadAgain(download)) {
         throw error;
@@ -244,7 +248,11 @@ export async function saveBrowserDownload(
     }
     throw error;
   });
-  return { ...candidate, path: savedPath };
+  const saved = { ...candidate, path: savedPath };
+  if (opts.pendingDownload && claimsManagedCopy) {
+    opts.pendingDownload.saved = Promise.resolve(saved);
+  }
+  return saved;
 }
 
 export function createDownloadCaptureForPage(

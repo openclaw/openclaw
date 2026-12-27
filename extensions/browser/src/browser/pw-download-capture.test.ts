@@ -10,6 +10,7 @@ import { observeOutputWriteSettlement } from "./output-files.test-support.js";
 import {
   createDownloadCaptureForPage,
   type BrowserDownloadCaptureOptions,
+  saveBrowserDownload,
 } from "./pw-download-capture.js";
 import { ensurePageState } from "./pw-session-state.js";
 import * as pwSession from "./pw-session.js";
@@ -213,7 +214,10 @@ describe("downloads that finish on the browser's own filesystem", () => {
   const browserPath = "/browser-only/report";
   const contents = Buffer.from([0, 255, 10, 13, 200, 0, 7]);
 
-  async function openRemotePage(beforeRead: () => Promise<void> = async () => {}) {
+  async function openRemotePage(
+    beforeRead: () => Promise<void> = async () => {},
+    beforeOpen: () => Promise<void> = async () => {},
+  ) {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
     onTestFinished(async () => await fs.rm(rootDir, { recursive: true, force: true }));
     const browser = { files: [browserPath], streamOpen: false, openPages: [] as object[] };
@@ -231,6 +235,9 @@ describe("downloads that finish on the browser's own filesystem", () => {
         }
         if (method === "Runtime.callFunctionOn" && params && "returnByValue" in params) {
           return { result: { value: !browser.files.includes(selected) } };
+        }
+        if (method === "Page.getFrameTree") {
+          await beforeOpen();
         }
         browser.streamOpen = method === "IO.read" || (browser.streamOpen && method !== "IO.close");
         if (method === "IO.read") {
@@ -323,6 +330,49 @@ describe("downloads that finish on the browser's own filesystem", () => {
       expect(state.unreportedDownloads).toEqual([]);
     },
   );
+
+  it("reads nothing when a cancel arrives while the download is being opened", async () => {
+    const opening = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const beforeRead = vi.fn(async () => {});
+    const { page, state, emit, rootDir } = await openRemotePage(beforeRead, async () => {
+      opening.resolve();
+      await release.promise;
+    });
+    const { write, writeSettled } = observeOutputWriteSettlement(outputFiles);
+    onTestFinished(() => write.mockRestore());
+    const controller = new AbortController();
+    const options = { outputRoot: rootDir, signal: controller.signal };
+    const saving = createDownloadCaptureForPage(page, state, 5_000, options).promise;
+    const outcome = expect(saving).rejects.toThrow("request cancelled");
+    emit();
+    await opening.promise;
+    controller.abort(new Error("request cancelled"));
+    await outcome;
+    await writeSettled.promise;
+    release.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(beforeRead).not.toHaveBeenCalled();
+  });
+
+  it("returns the same default copy to a claim that repeats after a retry", async () => {
+    let failing = true;
+    const { state, emit } = await openRemotePage(async () => {
+      if (failing) {
+        failing = false;
+        throw new Error("Protocol error (IO.read): Read failed");
+      }
+    });
+    emit();
+    const pendingDownload = state.unreportedDownloads![0]!;
+    await expect(pendingDownload.saved).rejects.toThrow("Read failed");
+    const claim = () => saveBrowserDownload(pendingDownload.download, { pendingDownload });
+    const first = await claim();
+    onTestFinished(async () => await fs.rm(first.path, { force: true }));
+    await expect(claim()).resolves.toEqual(first);
+  });
 
   it.each([{ closes: "before" }, { closes: "during" }])(
     "saves a download whose tab closes $closes the copy",

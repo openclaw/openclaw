@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getBridgeAuthForPort } from "./bridge-auth-registry.js";
 import { startBrowserBridgeServer, stopBrowserBridgeServer } from "./bridge-server.js";
 import { resolveBrowserConfig } from "./config.js";
+import { sandboxDownloadDir } from "./sandbox-downloads.js";
 import { isBrowserRuntimeRunning } from "./server-context.lifecycle.js";
 
 const tokenAuth = { authToken: "secret-token" };
@@ -20,7 +21,7 @@ describe("startBrowserBridgeServer auth", () => {
           evaluateEnabled: false,
           attachOnly: true,
           defaultProfile: "openclaw",
-          profiles: { openclaw: { cdpPort: 1 } },
+          profiles: { openclaw: { cdpUrl: "http://127.0.0.1:1" } },
         }),
         controlPort: 0,
       },
@@ -74,7 +75,10 @@ describe("startBrowserBridgeServer auth", () => {
   });
 
   it("closes ingress but retains exact bridge cleanup state for retry", async () => {
-    const bridge = await startBridge(tokenAuth);
+    const resolveSandboxNoVncToken = () => null;
+    const bridge = await startBridge({ ...tokenAuth, resolveSandboxNoVncToken });
+    const { cdpUrl } = bridge.state.resolved.profiles.openclaw!;
+    expect(sandboxDownloadDir(cdpUrl!)).toBeDefined();
     const close = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("relay cleanup failed"))
@@ -88,6 +92,7 @@ describe("startBrowserBridgeServer auth", () => {
     await expect(firstStop).rejects.toThrow("relay cleanup failed");
     expect(bridge.server.listening).toBe(false);
     expect(getBridgeAuthForPort(bridge.port)).toBeUndefined();
+    expect(sandboxDownloadDir(cdpUrl!)).toBeUndefined();
     expect(close).toHaveBeenCalledOnce();
 
     await expect(stopBrowserBridgeServer(bridge.server)).resolves.toBeUndefined();

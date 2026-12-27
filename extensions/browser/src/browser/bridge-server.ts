@@ -216,13 +216,15 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
     onWarn: () => {},
   });
   const settled = await Promise.allSettled([httpClose, runtimeClose]);
+  if (settled[0].status === "fulfilled") {
+    releaseSandboxDownloadDirs(server);
+  }
   const failed = settled.find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );
   if (failed) {
     throw failed.reason;
   }
-  releaseSandboxDownloadDirs(server);
   bridgeStates.delete(server);
 }
 
