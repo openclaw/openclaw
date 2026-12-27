@@ -19,6 +19,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   git("init");
   const old = "request({ timeoutMs: 20 });\n";
   write("src/client.ts", old);
+  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; inspect(defaults);");
   git("add", ".");
   git("commit", "-m", "base");
   write("src/client.ts", old + "request({ timeoutMs: 20 });");
@@ -57,9 +58,15 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
     "src/configurable.ts",
-    "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+    "const defaults = { timeoutMs: 1000 }; Object.keys(defaults); request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
   );
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  const advice: string[] = [];
+  expect(findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message))).toEqual(
+    [],
+  );
+  expect(advice).toEqual(["src/configurable.ts:1 fixed timeoutMs: 1000"]);
+  write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
+  write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
     "src/overridden.ts",
     "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
@@ -68,6 +75,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/shared-override.ts",
     "const configured = { timeoutMs: cfg.timeoutMs }; request(flag ? configured : { timeoutMs: 1000, ...configured });",
   );
+  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; axios.get(url, defaults);");
   write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
   write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
@@ -96,6 +104,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
     "apps/linux/worker.py:1 fixed timeout=3",
@@ -103,6 +112,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "scripts/download.sh:1 fixed --max-time 60",
     "src/conditional.ts:1 fixed timeoutMs: 1400",
     "src/conditional.ts:1 fixed timeoutMs: 1500",
+    "src/constructor.ts:1 fixed timeoutMs: 1900",
+    "src/consumed.ts:1 fixed timeoutMs: 1800",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
