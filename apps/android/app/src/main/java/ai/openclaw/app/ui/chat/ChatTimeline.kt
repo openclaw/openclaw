@@ -114,6 +114,7 @@ internal data class ChatTimeline(
 
 internal data class PreparedChatHistory(
   val rows: List<ChatTimelineItem>,
+  val nestedToolParents: Set<Pair<String, String?>>,
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val rawHistoryVersionPrefix: String,
@@ -132,9 +133,19 @@ internal fun prepareChatHistory(
   mainSessionKey: String,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
+  val nestedToolParents =
+    buildSet {
+      for (message in messages) {
+        if (message.role != "custom" || message.runId == null) continue
+        for (part in message.content) {
+          val parent = part.toolActivity?.parentToolCallId ?: continue
+          add(toolIdentity(message.runId, parent))
+        }
+      }
+    }
   val emptyResults = mutableMapOf<String, MutableList<ChatTimelineTool>>()
   val tools =
-    projectTranscriptToolActivity(messages) { index, result ->
+    projectTranscriptToolActivity(messages, nestedToolParents) { index, result ->
       emptyResults.getOrPut(toolScopes[index]) { mutableListOf() }.add(result)
     }
   val rows = buildTranscriptTimeline(messages, toolScopes, tools)
@@ -170,6 +181,7 @@ internal fun prepareChatHistory(
   val latest = messages.lastOrNull()
   return PreparedChatHistory(
     rows = rows,
+    nestedToolParents = nestedToolParents,
     latestUserMessageId = latestUser?.id,
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
     rawHistoryVersionPrefix =
@@ -653,8 +665,14 @@ private class TranscriptMessageTools {
 private val ChatToolActivity.requiresReply: Boolean
   get() = hasFailedOutcome || activity?.status == "blocked"
 
+internal fun toolIdentity(
+  runId: String?,
+  toolCallId: String?,
+): Pair<String, String?> = "${runId.orEmpty()}:$toolCallId" to toolCallId
+
 private fun projectTranscriptToolActivity(
   messages: List<ChatMessage>,
+  nestedToolParents: Set<Pair<String, String?>>,
   onEmptyResult: (Int, ChatTimelineTool) -> Unit,
 ): List<TranscriptMessageTools> {
   val projected = messages.map { TranscriptMessageTools() }
@@ -677,6 +695,7 @@ private fun projectTranscriptToolActivity(
     }
     message.content.forEach { content ->
       val tool = content.toolActivity?.let { raw -> raw.copy(activity = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId }, activityPrepared = message.activity != null) } ?: return@forEach
+      if (tool.dispatcher && toolIdentity(message.runId, tool.toolCallId) in nestedToolParents) return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
       if (result && tool.activity?.unpairedCall == true) return@forEach
       val candidates = if (result) tool.toolCallId?.let(calls::get) else null

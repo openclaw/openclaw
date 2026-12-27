@@ -1441,24 +1441,34 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
-  fun resultOnlyProcessPollStaysQuietWithoutHidingLogsOrFailures() =
+  fun resultOnlyProcessPollStaysQuietWithoutHidingLogsOrFailures() = assertResultOnlyProcessPoll(dispatched = false)
+
+  @Test
+  fun dispatchedProcessPollWithoutStartKeepsLogsAndFailuresVisible() = assertResultOnlyProcessPoll(dispatched = true)
+
+  private fun assertResultOnlyProcessPoll(dispatched: Boolean) =
     runTest {
       val controller = loadSubscribedController()
       controller.handleGatewayEvent("sessions.changed", remoteActive)
+      val name = if (dispatched) "dispatch_action" else "process"
 
       fun result(
         id: String,
         details: String,
-      ) = controller.handleGatewayEvent(
-        "session.tool",
-        """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"process","toolCallId":"$id","isError":false,"result":{"details":$details}}}""",
-      )
+      ) {
+        val receipt = if (dispatched) dispatchedDetails("process", details) else details
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"$name","toolCallId":"$id","isError":false,"result":{"details":$receipt}}}""",
+        )
+      }
 
       result("waiting", """{"sessionId":"build","status":"running","aggregated":""}""")
       result("finished", """{"sessionId":"build","status":"completed","aggregated":"Complete","exitCode":0}""")
       assertTrue(controller.attachedRows().isEmpty())
       result("failure", """{"sessionId":"build","status":"completed","aggregated":"Build failed","exitCode":2}""")
       val rows = controller.attachedRows()
+      assertTrue(rows.all { it.name == "process" })
       assertEquals("Complete", rows.single { it.toolCallId == "finished" }.result)
       assertEquals("Failed", completedToolResultPresentation(rows.single { it.toolCallId == "failure" }).outcome)
       result("log", """{"sessionId":"build","status":"completed","output":"Log tail","totalLines":10}""")
@@ -1542,6 +1552,11 @@ class ChatControllerStreamReplayTest {
   @Test
   fun liveCompletionDoesNotEraseADispatchedCommandExit() = assertDispatchedExit(resultFirst = false, prepared = true)
 
+  private fun dispatchedDetails(
+    target: String,
+    details: String,
+  ) = """{"tool":{"name":"$target","id":"openclaw:core:$target"},"result":{"content":[],"details":$details}}"""
+
   private fun assertDispatchedExit(
     resultFirst: Boolean,
     prepared: Boolean = false,
@@ -1549,11 +1564,13 @@ class ChatControllerStreamReplayTest {
     val controller = loadSubscribedController()
     controller.handleGatewayEvent("sessions.changed", remoteActive)
     for (name in listOf("dispatch_action", "tool_call")) {
-      val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}"""
+      val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:core:exec","args":{"command":"check report"}}}"""
       val end = """{"kind":"tool","itemId":"tool:$name","toolCallId":"$name","phase":"end","name":"exec","title":"Exec","status":"completed"}"""
+      val exit = """{"status":"completed","exitCode":2,"aggregated":"Missing report"}"""
+      val details = if (name == "dispatch_action") dispatchedDetails("exec", exit) else exit
       if (!resultFirst) controller.attachedFrame("tool", start)
       if (prepared && name == "tool_call") controller.attachedFrame("item", end)
-      controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":$details}}""")
       if (prepared && name == "dispatch_action") controller.attachedFrame("item", end)
       if (resultFirst) controller.attachedFrame("tool", start)
       val tool = controller.attachedRows().single { it.toolCallId == name }
@@ -1629,6 +1646,75 @@ class ChatControllerStreamReplayTest {
       assertEquals("Not permitted", row.result)
       assertEquals("Blocked", completedToolResultPresentation(row).outcome)
       assertTrue(controller.pendingToolCalls.value.isEmpty())
+    }
+
+  @Test
+  fun dispatchedCommandUsesOneChildReceiptWhenTheDispatcherFinishesSuccessfully() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun tool(data: String) = controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","agentId":"main","runId":"remote","stream":"tool","data":$data}""")
+
+      fun end(
+        id: String,
+        status: String,
+      ) = controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:$id","toolCallId":"$id","phase":"end","name":"exec","title":"Exec","status":"$status"}""")
+
+      tool("""{"phase":"start","name":"dispatch_action","toolCallId":"dispatch","args":{"id":"openclaw:core:exec","args":{"command":"echo draft; exit 2"}}}""")
+      tool("""{"phase":"start","name":"exec","toolCallId":"command","parentToolCallId":"dispatch","args":{"command":"echo draft; exit 2"}}""")
+      tool("""{"phase":"result","name":"exec","toolCallId":"command","parentToolCallId":"dispatch","isError":false,"result":{"content":[{"type":"text","text":"Command exited with code 2"}],"details":{"status":"completed","exitCode":2}}}""")
+      end("command", "failed")
+      tool("""{"phase":"result","name":"dispatch_action","toolCallId":"dispatch","isError":false,"result":{"content":[{"type":"text","text":"Command exited with code 2"}],"details":{}}}""")
+      end("dispatch", "completed")
+      val row = controller.attachedRows().single()
+      assertEquals("command", row.toolCallId)
+      assertEquals("echo draft; exit 2", completedCommandText(row))
+      assertEquals("Command exited with code 2", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
+  fun resultOnlyPollAndItsTrimmedDispatcherStayQuiet() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"result","name":"process","toolCallId":"poll","parentToolCallId":"call","isError":false,"result":{"details":{"sessionId":"job","status":"completed","exitCode":0,"aggregated":"done"}}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":false,"result":{"content":[{"type":"text","text":"done"}],"details":{}}}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"process","title":"Process","status":"completed"}""")
+      assertTrue(controller.attachedRows().isEmpty())
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun savedNestedFailureReplacesOnlyItsOwnDispatcher() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[
+            {"role":"assistant","__openclaw":{"id":"other","runId":"parallel"},"content":[{"type":"toolCall","id":"call","name":"dispatch_action","arguments":{"id":"exec","args":{"command":"echo other"}}}]},
+            {"role":"assistant","__openclaw":{"id":"parent","runId":"remote"},"content":[{"type":"toolCall","id":"call","name":"dispatch_action","arguments":{"id":"exec","args":{"command":"echo draft; exit 2"}}}]},
+            {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"child","runId":"remote"},"content":[
+              {"type":"toolCall","id":"command","name":"exec","parentToolCallId":"call","arguments":{"command":"echo draft; exit 2"}},
+              {"type":"toolResult","toolCallId":"command","toolName":"exec","parentToolCallId":"call","isError":false,"content":[{"type":"text","text":"Command exited with code 2"}],"details":{"exitCode":2}}
+            ]},
+            {"role":"toolResult","__openclaw":{"id":"receipt","runId":"remote"},"toolCallId":"call","toolName":"dispatch_action","isError":false,"content":"Command exited with code 2"}
+          ],
+          "activity":[{"messageId":"parent","items":[]},{"messageId":"child","items":[{"kind":"tool","name":"exec","itemId":"tool:command","toolCallId":"command","phase":"end","title":"Exec","status":"failed"}]},{"messageId":"receipt","items":[]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val rows = controller.attachedRows()
+      assertEquals("echo other", completedCommandText(rows.single { it.toolCallId == "call" }))
+      val saved = rows.single { it.toolCallId == "command" }
+      assertEquals("echo draft; exit 2", completedCommandText(saved))
+      assertEquals("Command exited with code 2", saved.result)
+      assertEquals("Failed", completedToolResultPresentation(saved).outcome)
     }
 
   @Test

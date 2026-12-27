@@ -7730,6 +7730,11 @@ class ChatController internal constructor(
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
+          val result = data["result"]
+          val envelope = result.asObjectOrNull()
+          val outer = envelope?.get("details").asObjectOrNull()
+          val dispatched = if (outer != null && isToolDispatcher(name)) outer["result"].asObjectOrNull() else null
+          val details = dispatched?.get("details").asObjectOrNull() ?: outer
           val merged =
             when {
               activity != null -> {
@@ -7752,20 +7757,20 @@ class ChatController internal constructor(
               }
 
               phase == "result" -> {
-                val result = data["result"]
-                val envelope = result.asObjectOrNull()
-                val details = envelope?.get("details").asObjectOrNull()
                 val resultActivity = call.resultActivity(details)
                 val resultError = data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
                     ?: toolResultText(data["text"])
                     ?: toolResultText(data["output"])
+                    ?: toolResultText(dispatched)
                     ?: details.nonBlankString("aggregated")
                     ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
+                val target = if (dispatched == null) null else outer?.get("tool").asObjectOrNull().nonBlankString("name")
+                val completed = unwrapToolCallForDisplay(if (args.isNullOrEmpty()) call.name else name, mergeToolArgs(call.args, args), target)
                 call.copy(
-                  name = if (args.isNullOrEmpty()) call.name else name,
-                  args = mergeToolArgs(call.args, args),
+                  name = completed.name,
+                  args = completed.args,
                   exitedNonzero = exitedNonzero(details),
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   activity = resultActivity,
@@ -7784,9 +7789,17 @@ class ChatController internal constructor(
               }
             }
           val display = unwrapToolCallForDisplay(merged.name, merged.args, merged.activity?.name)
-          val rawPoll = display.name.equals("process", ignoreCase = true) && data.isProcessPoll(display.args)
-          val quiet = activity == null && (rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true)
-          val updated = if (quiet) merged.copy(hideFromChannelProgress = true) else merged
+          val rawPoll = display.name.equals("process", ignoreCase = true) && isProcessPoll(display.args, details)
+          val updated =
+            if (activity == null) {
+              merged.copy(
+                dispatcher = merged.dispatcher || isToolDispatcher(name),
+                parentToolCallId = merged.parentToolCallId ?: data.nonBlankString("parentToolCallId"),
+                hideFromChannelProgress = merged.hideFromChannelProgress || rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true,
+              )
+            } else {
+              merged
+            }
           if (retired != null || awaiting != null) {
             val bounded = updated.copy(name = display.name, args = toolPresentationArguments(display.args))
             if (awaiting == null) {
@@ -9916,10 +9929,13 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
 }
 
-private fun JsonObject.isProcessPoll(args: JsonObject?): Boolean {
+private fun isProcessPoll(
+  args: JsonObject?,
+  details: JsonObject?,
+): Boolean {
   val action = args.nonBlankString("action")
   if (action != null) return action == "poll"
-  val details = this["result"].asObjectOrNull()?.get("details").asObjectOrNull() ?: return false
+  if (details == null) return false
   return (details["sessionId"] as? JsonPrimitive)?.isString == true &&
     details.nonBlankString("status") in setOf("running", "completed") &&
     (details["aggregated"] as? JsonPrimitive)?.isString == true
@@ -10005,6 +10021,8 @@ private fun parseToolActivityContent(
         result = result,
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
+        dispatcher = isToolDispatcher(name),
+        parentToolCallId = obj.nonBlankString("parentToolCallId"),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
       ),
   )

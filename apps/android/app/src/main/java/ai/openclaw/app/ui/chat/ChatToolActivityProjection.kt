@@ -20,9 +20,14 @@ internal fun PreparedChatHistory.projectToolActivity(
   live: List<ChatPendingToolCall>,
   parallelToolRuns: Boolean,
 ): List<ChatTimelineItem> {
+  val nestedParents =
+    live.mapNotNullTo(mutableSetOf()) { call ->
+      if (call.runId == null) null else call.parentToolCallId?.let { toolIdentity(call.runId, it) }
+    }
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
-  items.asReversed().filterIsInstance<ChatTimelineItem.ToolActivity>().forEach { group ->
+  items.asReversed().filterIsInstance<ChatTimelineItem.ToolActivity>().forEach { source ->
+    val group = if (nestedParents.isEmpty()) source else source.copy(tools = source.tools.filterNot { it.activity.dispatcher && it.identity in nestedParents })
     val previous = groups[group.disclosureKey]
     groups[group.disclosureKey] =
       if (previous == null) {
@@ -46,6 +51,10 @@ internal fun PreparedChatHistory.projectToolActivity(
 
   val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
+    if (call.dispatcher) {
+      val identity = toolIdentity(call.runId, call.toolCallId)
+      if (identity in nestedParents || identity in nestedToolParents) return@forEach
+    }
     val scope = call.historyScope()
     if (scope != toolScope && scope !in anchors && durable.none { it.toolScope == scope }) {
       if (scope != "root" || rootAnchor == null || call.runId == null) return@forEach
