@@ -2050,7 +2050,6 @@
 ["src/auto-reply/reply/dispatch-acp.test.ts","../../tts/tts.runtime.js","b5aec34671a1ed8dc2c3c8c07c8f66e329fff7694fa077f0a66830a689ec4ad3",1]
 ["src/auto-reply/reply/dispatch-acp.test.ts","./dispatch-acp-transcript.runtime.js","a8eedc1b3c1789cc2aaf0f0452244d9b3ee2ed652d70ff1be7f73da911becadc",1]
 ["src/auto-reply/reply/dispatch-from-config.secrets.test.ts","../../agents/tools/gateway.js","f54d201c610531baf0e969dbc3a95cd9848933e6046d3521c226806333104d64",1]
-["src/auto-reply/reply/dispatch-from-config.shared.test-harness.ts","../../agents/runtime-plugins.js","564ab7274db19ea270642392e2f6a6e32c0f15197077817623f3eff6352c06c5",1]
 ["src/auto-reply/reply/dispatch-from-config.shared.test-harness.ts","../../agents/tools/ask-user-tool.js","81e33fead0959da88a6b9ccb778ec8b918bc623308777af9ee0483241a190dd8",1]
 ["src/auto-reply/reply/dispatch-from-config.shared.test-harness.ts","../../audit/message-audit-events.js","12ecba93be8735db51a91475494acad58076e007612c03276d3fab4cc26ece91",1]
 ["src/auto-reply/reply/dispatch-from-config.shared.test-harness.ts","../../channels/plugins/session-thread-info-loaded.js","8c5e3aa0aa286e0024a320669bd8ad54746ccd9c776da4a9480798a457308bb4",1]

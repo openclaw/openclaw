@@ -752,9 +752,6 @@ describe("Goal chat admission and continuation", () => {
         });
         runtimeSpies.push(
           vi
-            .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
-            .mockReturnValue(getTestPluginRegistry()),
-          vi
             .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync")
             .mockResolvedValue(getTestPluginRegistry()),
         );

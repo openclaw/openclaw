@@ -7,6 +7,7 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
+import { loadPreparedInboundPluginRegistry } from "./prepared-model-runtime.inbound-registry.js";
 import { withAgentPluginRegistry } from "./runtime-plugins.js";
 
 afterEach(resetPluginLoaderTestStateForTest);
@@ -56,37 +57,45 @@ async function withTicker<T>(run: (probe: Probe) => Promise<T>): Promise<T> {
   }
 }
 
-it("lets the event loop run between plugins while building an ingress run registry", async () => {
-  const first = writeProbePlugin("ingress-load-first");
-  const second = writeProbePlugin("ingress-load-second");
-  const seen = await withTicker(async (probe) => {
-    const loaded = await withAgentPluginRegistry({
-      config: configFor([first, second]),
-      workspaceDir: makePluginLoaderTempDir(),
-      run: async (registry) =>
-        registry.plugins.filter((plugin) => plugin.status === "loaded").map((plugin) => plugin.id),
-    });
-    expect(loaded).toEqual(expect.arrayContaining([first.id, second.id]));
-    return probe.seen;
-  });
-  expect(seen[second.id]).toBeGreaterThan(seen[first.id]!);
-});
+const loaders = {
+  "an ingress run": (config: OpenClawConfig, workspaceDir: string) =>
+    withAgentPluginRegistry({ config, workspaceDir, run: async (registry) => registry }),
+  "an automation script": (config: OpenClawConfig, workspaceDir: string) =>
+    loadPreparedInboundPluginRegistry({ config, workspaceDir, allowGatewaySubagentBinding: true }),
+};
 
-it("shares one registry load between concurrent ingress runs for the same workspace", async () => {
-  const plugin = writeProbePlugin("ingress-load-shared");
-  const config = configFor([plugin]);
-  const workspaceDir = makePluginLoaderTempDir();
-  const { results, evaluations } = await withTicker(async (probe) => {
-    const run = () =>
-      withAgentPluginRegistry({
-        config,
-        workspaceDir,
-        run: async (registry) =>
-          registry.plugins.find((entry) => entry.id === plugin.id)?.status ?? "missing",
-      });
-    const statuses = await Promise.all([run(), run()]);
-    return { results: statuses, evaluations: probe.evaluations };
-  });
-  expect(results).toEqual(["loaded", "loaded"]);
-  expect(evaluations).toBe(1);
-});
+it.each(Object.entries(loaders))(
+  "lets the event loop run between plugins while loading a registry for %s",
+  async (_caller, load) => {
+    const first = writeProbePlugin("ingress-load-first");
+    const second = writeProbePlugin("ingress-load-second");
+    const seen = await withTicker(async (probe) => {
+      const registry = await load(configFor([first, second]), makePluginLoaderTempDir());
+      const loaded = registry.plugins.filter(({ status }) => status === "loaded");
+      expect(loaded.map(({ id }) => id)).toEqual(expect.arrayContaining([first.id, second.id]));
+      return probe.seen;
+    });
+    expect(seen[second.id]).toBeGreaterThan(seen[first.id]!);
+  },
+);
+
+it.each(Object.entries(loaders))(
+  "shares one registry load between concurrent requests for %s in the same workspace",
+  async (_caller, load) => {
+    const plugin = writeProbePlugin("ingress-load-shared");
+    const config = configFor([plugin]);
+    const workspaceDir = makePluginLoaderTempDir();
+    const { results, evaluations } = await withTicker(async (probe) => {
+      const registries = await Promise.all([
+        load(config, workspaceDir),
+        load(config, workspaceDir),
+      ]);
+      const statuses = registries.map(
+        ({ plugins }) => plugins.find(({ id }) => id === plugin.id)?.status ?? "missing",
+      );
+      return { results: statuses, evaluations: probe.evaluations };
+    });
+    expect(results).toEqual(["loaded", "loaded"]);
+    expect(evaluations).toBe(1);
+  },
+);

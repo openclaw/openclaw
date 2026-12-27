@@ -15,10 +15,7 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 import { retainRuntimePluginWork } from "./runtime-plugin-work.js";
-import {
-  loadAgentRuntimePluginRegistryHandle,
-  loadAgentRuntimePluginRegistryHandleAsync,
-} from "./runtime-plugins.js";
+import { loadAgentRuntimePluginRegistryHandleAsync } from "./runtime-plugins.js";
 
 type PreparedInboundRegistryInput = Pick<
   PreparedModelRuntimeInput,
@@ -103,24 +100,40 @@ function resolveInboundRegistryLoad(
   };
 }
 
-export function loadPreparedInboundPluginRegistry(
+export async function loadPreparedInboundPluginRegistry(
   input: PreparedInboundRegistryInput,
   metadataSnapshot = prepareOwnedPluginLoadContext(input, input.env ?? process.env, undefined),
   getConfiguredHarnessRuntimes?: () => readonly string[],
   onPrimaryRegistry?: (registry: PluginRegistry) => void,
-): PluginRegistry {
+  onRegistryReady?: (registry: PluginRegistry) => void,
+): Promise<PluginRegistry> {
   const { reusableGatewayRegistry, params } = resolveInboundRegistryLoad(
     input,
     metadataSnapshot,
     getConfiguredHarnessRuntimes,
   );
-  const registry =
-    reusableGatewayRegistry ?? loadAgentRuntimePluginRegistryHandle(params, onPrimaryRegistry);
-  if (reusableGatewayRegistry) {
-    onPrimaryRegistry?.(reusableGatewayRegistry);
+  const releaseLender =
+    params.borrowRegistry && !reusableGatewayRegistry
+      ? retainRuntimePluginWork([params.borrowRegistry], "registry-construction")
+      : undefined;
+  try {
+    let primaryRegistry = reusableGatewayRegistry;
+    const registry =
+      reusableGatewayRegistry ??
+      (await loadAgentRuntimePluginRegistryHandleAsync(
+        params,
+        (source) => {
+          primaryRegistry = source;
+        },
+        onRegistryReady,
+      ));
+    prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
+    onRegistryReady?.(registry);
+    onPrimaryRegistry?.(primaryRegistry ?? registry);
+    return registry;
+  } finally {
+    releaseLender?.();
   }
-  prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
-  return registry;
 }
 
 export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLoader {
@@ -146,35 +159,20 @@ export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLo
       onRegistryReady?.(existing.registry);
       return existing.registry;
     }
-    const { reusableGatewayRegistry, params } = resolveInboundRegistryLoad(
+    let primaryRegistry: PluginRegistry | undefined;
+    const registry = await loadPreparedInboundPluginRegistry(
       input,
       metadataSnapshot,
       getConfiguredHarnessRuntimes,
+      (source) => {
+        primaryRegistry = source;
+      },
+      onRegistryReady,
     );
-    const releaseLender =
-      params.borrowRegistry && !reusableGatewayRegistry
-        ? retainRuntimePluginWork([params.borrowRegistry], "registry-construction")
-        : undefined;
-    try {
-      let sourceRegistry: PluginRegistry | undefined;
-      const registry =
-        reusableGatewayRegistry ??
-        (await loadAgentRuntimePluginRegistryHandleAsync(
-          params,
-          (source) => {
-            sourceRegistry = source;
-          },
-          onRegistryReady,
-        ));
-      prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
-      onRegistryReady?.(registry);
-      const primaryRegistry = sourceRegistry ?? registry;
-      registries.set(key, { metadataSnapshot, registry, primaryRegistry });
-      onPrimaryRegistry?.(primaryRegistry);
-      return registry;
-    } finally {
-      releaseLender?.();
-    }
+    primaryRegistry ??= registry;
+    registries.set(key, { metadataSnapshot, registry, primaryRegistry });
+    onPrimaryRegistry?.(primaryRegistry);
+    return registry;
   };
 }
 

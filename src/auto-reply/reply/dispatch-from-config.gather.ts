@@ -528,19 +528,33 @@ export async function gatherDispatchRequest(
       ) ?? "off",
   });
   onDispose?.(verboseProgress.release);
-  const pluginRegistry =
-    preparedReplyDispatchRuntime?.inboundPluginRegistry ??
-    (await traceReplyPhase("reply.load_runtime_plugin_registry_handle", async () => {
-      const { loadAgentRuntimePluginRegistryHandle } = await traceReplyPhase(
-        "reply.load_runtime_plugins",
-        loadRuntimePlugins,
+  let pluginRegistry = preparedReplyDispatchRuntime?.inboundPluginRegistry;
+  if (!pluginRegistry) {
+    try {
+      pluginRegistry = await traceReplyPhase(
+        "reply.load_runtime_plugin_registry_handle",
+        async () => {
+          const { loadAgentRuntimePluginRegistryHandleAsync } = await traceReplyPhase(
+            "reply.load_runtime_plugins",
+            loadRuntimePlugins,
+          );
+          return loadAgentRuntimePluginRegistryHandleAsync({
+            config: cfg,
+            workspaceDir,
+            allowGatewaySubagentBinding: true,
+          });
+        },
       );
-      return loadAgentRuntimePluginRegistryHandle({
-        config: cfg,
-        workspaceDir,
-        allowGatewaySubagentBinding: true,
-      });
-    }));
+    } catch (error) {
+      if (params.replyOptions?.abortSignal?.aborted) {
+        return finishReplyOperationAborted();
+      }
+      throw error;
+    }
+    if (params.replyOptions?.abortSignal?.aborted) {
+      return finishReplyOperationAborted();
+    }
+  }
   const hookRunner = getGlobalHookRunner();
   const timestamp =
     ctx.Timestamp !== undefined && Number.isFinite(ctx.Timestamp) ? ctx.Timestamp : undefined;

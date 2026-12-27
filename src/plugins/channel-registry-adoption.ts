@@ -22,6 +22,14 @@ type RuntimeChannelSource = {
   isCurrent: () => boolean;
 };
 
+export class RuntimeChannelOwnerChangedError extends Error {
+  override readonly name = "RuntimeChannelOwnerChangedError";
+
+  constructor() {
+    super("Channel runtime owner changed during prepared registry admission");
+  }
+}
+
 export function captureRuntimeChannelSource(
   registry: PluginRegistry | null,
 ): RuntimeChannelSource | undefined {
@@ -45,7 +53,7 @@ export function adoptRuntimeChannelRegistrations(
     return target;
   }
   if (!source.isCurrent()) {
-    throw new Error("Channel runtime owner changed during prepared registry admission");
+    throw new RuntimeChannelOwnerChangedError();
   }
   const donor = source.registry;
   const targetContext = getPluginRuntimeLoadContext(target);

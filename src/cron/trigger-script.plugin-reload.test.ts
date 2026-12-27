@@ -1,11 +1,24 @@
 import { afterEach, expect, it } from "vitest";
 import { jsonResult } from "../agents/tools/common.js";
+import {
+  adoptRuntimeChannelRegistrations,
+  captureRuntimeChannelSource,
+  RuntimeChannelOwnerChangedError,
+} from "../plugins/channel-registry-adoption.js";
 import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { cronScriptFailureMetadata } from "./script-failure.js";
+import { resolveTransientCronRetryDecision } from "./service/timer-trigger.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type PreparedRuntime = Awaited<
@@ -116,4 +129,58 @@ it("never replays a script that fails after a tool effect and plugin retirement"
     }),
   ).resolves.toMatchObject({ kind: "error" });
   expect(effects).toBe(1);
+});
+
+it("lets a one-time script retry when a reload replaces the channel owner during preparation", async () => {
+  const previous = captureActivePluginRegistrySnapshot();
+  const plugin = createChannelTestPluginBase({ id: "probe-channel" });
+  const createChannelRegistry = () =>
+    createTestRegistry([{ pluginId: "probe-channel", plugin, source: "test" }]);
+  let preparations = 0;
+  const runtime = createCronScriptRuntime({
+    config: {},
+    prepareRuntime: async () => {
+      preparations += 1;
+      if (preparations === 1) {
+        const live = createChannelRegistry();
+        setActivePluginRegistry(live);
+        const source = captureRuntimeChannelSource(live);
+        await Promise.resolve();
+        setActivePluginRegistry(createChannelRegistry());
+        adoptRuntimeChannelRegistrations(createChannelRegistry(), source);
+      }
+      return preparePluginRuntime(preparations).prepared;
+    },
+  });
+  try {
+    const failed = await runtime.executePayload(request);
+    if (failed.kind !== "error") {
+      throw new Error("Expected the owner change to stop preparation");
+    }
+    expect(failed.error).toContain("Channel runtime owner changed");
+    expect(
+      resolveTransientCronRetryDecision({
+        ...cronScriptFailureMetadata("payload", failed.code),
+        error: failed.error,
+        consecutiveErrors: 1,
+      }),
+    ).toMatchObject({ retryable: true });
+    await expectGeneration(runtime, 2);
+  } finally {
+    restoreActivePluginRegistrySnapshot(previous);
+  }
+});
+
+it("does not mark an owner change retryable once the script was admitted", async () => {
+  const runtime = createCronScriptRuntime({
+    config: {},
+    prepareRuntime: async () => preparePluginRuntime(1).prepared,
+    runHeadless: async () => {
+      throw new RuntimeChannelOwnerChangedError();
+    },
+  });
+  await expect(runtime.executePayload(request)).resolves.toMatchObject({
+    kind: "error",
+    code: "internal_error",
+  });
 });

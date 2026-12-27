@@ -28,7 +28,7 @@ import {
   resolveHostToolConstructionPlan,
 } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
-import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
+import { loadAgentRuntimePluginRegistryHandleAsync } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
 import {
   resolveScheduledToolPolicyContext,
@@ -51,6 +51,7 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { logWarn } from "../logger.js";
+import { RuntimeChannelOwnerChangedError } from "../plugins/channel-registry-adoption.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRegistryRecordSetAdmitting,
@@ -154,7 +155,7 @@ type LoadTriggerPluginRegistry = (input: {
   config: OpenClawConfig;
   workspaceDir: string;
   allowGatewaySubagentBinding: boolean;
-}) => PluginRegistry;
+}) => PluginRegistry | Promise<PluginRegistry>;
 
 type CronTriggerEvaluatorDeps = {
   config?: OpenClawConfig;
@@ -182,7 +183,7 @@ function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string
 
 async function prepareTriggerRuntime(
   params: Parameters<PrepareTriggerRuntime>[0],
-  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandle,
+  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandleAsync,
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
@@ -211,11 +212,12 @@ async function prepareTriggerRuntime(
   });
   preparationSignal?.throwIfAborted();
   const workspaceDir = workspace.dir;
-  const pluginRegistry = loadPluginRegistry({
+  const pluginRegistry = await loadPluginRegistry({
     config,
     workspaceDir,
     allowGatewaySubagentBinding: true,
   });
+  preparationSignal?.throwIfAborted();
 
   const prepare = async (): Promise<PreparedTriggerRuntime> => {
     const rawSessionKey = `cron:${params.jobId}:trigger`;
@@ -667,7 +669,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           ? "timeout"
           : error instanceof CodeModeHeadlessAbortError
             ? "aborted"
-            : prAutoFixFailureCode(params, error),
+            : !admission && error instanceof RuntimeChannelOwnerChangedError
+              ? "runtime_unavailable"
+              : prAutoFixFailureCode(params, error),
       );
     } finally {
       try {
