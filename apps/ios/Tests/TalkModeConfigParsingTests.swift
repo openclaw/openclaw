@@ -287,6 +287,7 @@ struct TalkModeManagerTests {
                 URLComponents(url: $0, resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "model_id" }?.value
             }
+            #expect(requests.contains { $0.query?.contains("output_format=mp3_44100_128&model_id=silentModel") == true })
             #expect(models == [
                 "acceptedModel", "otherModel", "acceptedModel", "rejectedModel",
                 "acceptedModel", "rejectedModel", "acceptedModel", "acceptedModel",

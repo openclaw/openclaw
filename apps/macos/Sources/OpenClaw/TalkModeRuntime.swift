@@ -909,7 +909,9 @@ extension TalkModeRuntime {
                         "talk TTS failed: \(error.localizedDescription, privacy: .public); " +
                             "retrying gateway talk.speak")
             }
-            await self.playGatewayTalkSpeakOrSystemVoice(input: input)
+            var gatewayRetry = input
+            gatewayRetry.modelOverride = nil
+            await self.playGatewayTalkSpeakOrSystemVoice(input: gatewayRetry)
             return
         case .gatewayTalkSpeakThenSystemVoice:
             await self.playGatewayTalkSpeakOrSystemVoice(input: input)
@@ -989,7 +991,7 @@ extension TalkModeRuntime {
         let voiceId: String?
         let voicePreset: String?
         let voiceOverride: String?
-        let modelOverride: String?
+        var modelOverride: String?
         let language: String?
         let referenceAudioPath: String?
         let referenceText: String?

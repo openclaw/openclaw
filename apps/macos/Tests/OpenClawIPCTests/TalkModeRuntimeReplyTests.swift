@@ -229,6 +229,10 @@ private actor TalkReplyWire {
         case "talk.speak":
             self.speechVoices.append(params["voiceId"] as? String)
             self.speechModels.append(params["modelId"] as? String)
+            if params["modelId"] as? String == "retiredModel" {
+                let audio = Data(repeating: 0, count: 4800).base64EncodedString()
+                return #"{"provider":"elevenlabs","audioBase64":"\#(audio)","outputFormat":"pcm_24000"}"#
+            }
             if params["voiceId"] as? String == "emptyVoice" {
                 return #"{"provider":"elevenlabs","audioBase64":"AQID","outputFormat":"mp3_44100"}"#
             }
@@ -598,7 +602,9 @@ struct TalkModeRuntimeReplyTests {
             let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
                 let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
                 received.withLock { $0.append(target) }
-                if target.contains("/deletedVoice/") || target.contains("model_id=rejectedModel") {
+                if target.contains("/deletedVoice/") || target.contains("model_id=rejectedModel") ||
+                    target.contains("model_id=retiredModel")
+                {
                     let rejection = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     return .init(data: Data(rejection.utf8))
                 }
@@ -628,6 +634,8 @@ struct TalkModeRuntimeReplyTests {
                             "Continue.",
                             #"{"model":"acceptedModel"}"# + "\nModel.",
                             #"{"model":"rejectedModel"}"# + "\nTry model.",
+                            "Continue.",
+                            #"{"model":"retiredModel"}"# + "\nGateway substitutes.",
                             "Continue.",
                         ] {
                             try await wire.setReplyText(reply)
@@ -659,13 +667,13 @@ struct TalkModeRuntimeReplyTests {
                     "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
                     "acceptedVoice", "deletedVoice", "acceptedVoice",
                     "emptyVoice", "acceptedVoice",
-                    "acceptedVoice", "acceptedVoice", "acceptedVoice",
+                    "acceptedVoice", "acceptedVoice", "acceptedVoice", "acceptedVoice", "acceptedVoice",
                 ])
-                let models = speech.suffix(3).map {
+                let models = speech.suffix(5).map {
                     URLComponents(url: $0, resolvingAgainstBaseURL: false)?
                         .queryItems?.first { $0.name == "model_id" }?.value
                 }
-                #expect(models == ["acceptedModel", "rejectedModel", "acceptedModel"])
+                #expect(models == ["acceptedModel", "rejectedModel", "acceptedModel", "retiredModel", "acceptedModel"])
             } else {
                 #expect(targets.contains("/changed/v1/voices"))
                 #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
