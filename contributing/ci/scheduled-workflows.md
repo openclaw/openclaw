@@ -974,11 +974,18 @@ Barnacle pauses both the warning and the close when a maintainer has the next
 step. Use the **Stale** run summary to find these items, not the stale label:
 an earlier warning can still be visible while the item is protected.
 
-- **Issues (pending ClawSweeper rollout):** Issue protection starts only when
+**Rollout:** Enable the [ClawSweeper publisher](https://github.com/openclaw/clawsweeper/pull/2486)
+first where possible. Until both changes are active and you have verified the
+matching issue labels or current-head PR review, use `no-stale` for a known
+maintainer wait. Keep existing manual holds until a maintainer clears them.
+If publication stops or the signals do not match, use the same manual fallback.
+CI approval protection works independently once Barnacle is active.
+
+- **Issues:** Issue protection starts only when
   ClawSweeper publishes `status: ⏳ waiting on maintainer` with
   `clawsweeper:needs-maintainer-review` or `clawsweeper:needs-product-decision`.
-  Neither advisory label alone is a hold. Until publication, maintainers can
-  use `no-stale`. The newer of the complete handoff and a request for information
+  Neither advisory label alone is a hold. The newer of the complete handoff
+  and a request for information
   or live reproduction determines who acts next. A reporter request without a
   complete handoff does not restart inactivity. Clearing the reporter request
   does not revive an older handoff. Only a new complete handoff can do that.
@@ -999,7 +1006,9 @@ an earlier warning can still be visible while the item is protected.
   verified review on the new head, including when the review history is the
   only record of the head change, not the older label date. Generic blocked
   history does not prove a prior wait. A confirming review keeps the age of
-  an uninterrupted bot-applied proof status on the same head. If a label
+  an uninterrupted ready or proof status on the same head. For a legacy ready
+  hold without a leased review, a dated human removal starts a fresh inactivity
+  window. If a label
   survives a push, ClawSweeper can supply the first typed assignment time
   on the new head. This dates reminders only. When old reviews leave the
   visible history, Barnacle needs both a recorded previous head and evidence
@@ -1015,11 +1024,13 @@ an earlier warning can still be visible while the item is protected.
   repository and branch, and PR number when GitHub supplies it. Without a PR
   number, the source must uniquely identify the PR unless all matching runs
   were explicitly skipped. Ambiguous runs do not establish an approval or a
-  release. An ambiguous skip does not clear a verified approval wait for this PR.
+  release. A newer run that cannot be attributed to this PR does not clear
+  its verified approval wait.
   Failed, queued, waiting and skipped runs do not establish an approval block.
-  A deliberately skipped run needs no execution proof. If a skip supersedes a
-  verified approval wait, the first replacement starts the new window. Later
-  skips do not move it or erase an earlier execution. GitHub can update a
+  A deliberately skipped run needs no execution proof. A verified cancellation
+  before execution also leaves ordinary inactivity unchanged. If either ends a
+  recorded approval wait, the first replacement starts the new window. Later
+  skips and cancellations cannot erase earlier execution. GitHub can update a
   fork run in place or start a new attempt after approval. Barnacle reads
   [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
   in order, skipping empty attempts. The first verified execution bounds the

@@ -155,7 +155,7 @@ function reviewAssignment(line, version, state, decision) {
     return state !== "blocked" ? {} : decision ? { ownership: "legacy" } : null;
   }
   const verdict =
-    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: prior_head=(?<priorHead>[0-9a-f]{40}) prior_head_reviewed_at=(?<priorHeadReviewed>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision)(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?)?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
+    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: prior_head=(?<priorHead>[0-9a-f]{40}) prior_head_reviewed_at=(?<priorHeadReviewed>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
       line,
     )?.groups;
   if (
@@ -180,7 +180,16 @@ function reviewAssignment(line, version, state, decision) {
   ) {
     return null;
   }
-  const transition = { priorHead: verdict.priorHead, priorHeadAt };
+  const assignmentStart = time(verdict.since);
+  if (
+    verdict.since &&
+    ((!verdict.incoming && verdict.kind !== "pass") ||
+      !assignmentStart ||
+      assignmentStart > time(verdict.reviewed))
+  ) {
+    return null;
+  }
+  const transition = { priorHead: verdict.priorHead, priorHeadAt, assignmentStart };
   const handback = REVIEW_STATUS.get(verdict.outgoing);
   const prior = time(verdict.prior);
   if (verdict.outgoing && (!handback || !prior || prior > time(verdict.reviewed))) {
@@ -208,10 +217,6 @@ function reviewAssignment(line, version, state, decision) {
   const ownership =
     REVIEW_STATUS.get(verdict.incoming) ??
     (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
-  const assignmentStart = time(verdict.since);
-  if (verdict.since && (!assignmentStart || assignmentStart > time(verdict.reviewed))) {
-    return null;
-  }
   return { ownership, handback, prior, assignmentStart };
 }
 
@@ -414,25 +419,29 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   if (outgoing) {
     first = marker.prior;
   }
-  if (status !== READY_FOR_MAINTAINER) {
-    if (!outgoing && marker.ownership === status && marker.assignmentStart) {
-      const start = Math.max(since, marker.assignmentStart);
-      const returned = Math.max(
-        snapshot.changeRequestedAt ?? 0,
-        labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
-        marker.handback === status ? marker.prior : 0,
-      );
-      if (
-        start <= end &&
-        marker.assignmentStart >= time(snapshot.pr.created_at) &&
-        returned < start &&
-        (!marker.previousHeadAt || marker.assignmentStart > marker.previousHeadAt) &&
-        !reviews.some((review) => review.at >= start && !review.blocked && !review.decision)
-      ) {
-        return start;
-      }
-      return first ? Math.max(since, first) : end;
+  if (!outgoing && matchesHandoff(marker, status) && marker.assignmentStart) {
+    const start = Math.max(since, marker.assignmentStart);
+    const returned = Math.max(
+      snapshot.changeRequestedAt ?? 0,
+      labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
+      marker.handback === status ? marker.prior : 0,
+    );
+    if (
+      start <= end &&
+      marker.assignmentStart >= time(snapshot.pr.created_at) &&
+      returned < start &&
+      (!marker.previousHeadAt || marker.assignmentStart > marker.previousHeadAt) &&
+      !reviews.some(
+        (review) =>
+          review.at >= start &&
+          (status === READY_FOR_MAINTAINER ? !review.ready : !review.blocked && !review.decision),
+      )
+    ) {
+      return start;
     }
+    return first ? Math.max(since, first) : end;
+  }
+  if (status !== READY_FOR_MAINTAINER) {
     if (
       (outgoing || marker.ownership === status) &&
       assignedBySweeper(snapshot, status, since) &&
@@ -559,8 +568,20 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
   const status = event?.label.name.toLowerCase();
   const applied = labelTime(snapshot, [status], "labeled");
   const marker = reviewMarker(snapshot);
-  if (!applied || applied >= removed || !marker) {
+  if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
+  }
+  if (!marker) {
+    return status === READY_FOR_MAINTAINER &&
+      event.actor?.type === "User" &&
+      Number.isSafeInteger(event.actor.id) &&
+      event.actor.id > 0 &&
+      !snapshot.comments.some(
+        (comment) =>
+          trustedClawSweeper(comment) && comment.body.includes("<!-- clawsweeper-review-version "),
+      )
+      ? { released: removed }
+      : UNKNOWN_HANDOFF;
   }
   const push = newHeadRelease(snapshot, marker, status, applied, witnesses);
   if (push) {
@@ -665,10 +686,8 @@ function labelHandoff(snapshot, witnesses) {
 
 function reminderStart(snapshot, ci, handoff) {
   if (!ci.task) {
-    const approval = ci.approvalSince ?? snapshot.approvalSince;
-    return approval &&
-      approval < handoff.since &&
-      (ci.released ?? snapshot.firstStartedAt) >= handoff.since
+    const approval = ci.approvalSince;
+    return approval && approval < handoff.since && ci.released >= handoff.since
       ? approval
       : handoff.since;
   }
@@ -790,10 +809,10 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", "executed-ci-proof");
   }
   const warning = latestWarning(snapshot);
-  if (ci.forkRun && !snapshot.firstStartedAt) {
+  if (ci.forkRun) {
     return result("preserve", "unknown-ci-authorization");
   }
-  const released = Math.max(ci.released ?? 0, snapshot.firstStartedAt ?? 0, handoff.released ?? 0);
+  const released = Math.max(ci.released ?? 0, handoff.released ?? 0);
   const activity = activityAt(snapshot, witnesses, released, ignoredComment);
   const ownClose =
     warning &&

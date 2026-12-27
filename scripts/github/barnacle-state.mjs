@@ -476,7 +476,7 @@ export function sourceMatches(pr, run) {
   );
 }
 
-export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
+export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }) {
   if (!pr.head) {
     return {};
   }
@@ -504,7 +504,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
   const index = matching.findIndex(
-    (run) => run.status !== "completed" || run.conclusion !== "skipped",
+    (run) => !unexecuted?.has(run) && (run.status !== "completed" || run.conclusion !== "skipped"),
   );
   if (index < 0) {
     return {};
@@ -520,7 +520,10 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
     return unknown;
   }
   if (!uniqueSource && !run.pull_requests?.length) {
-    return { ...unknown, needsSourceCheck: true };
+    const confirmed = matching.find((candidate) => candidate.pull_requests?.length);
+    return confirmed && required(confirmed)
+      ? { task: "authorize CI", since: time(confirmed.created_at), needsSourceCheck: true }
+      : { ...unknown, needsSourceCheck: true };
   }
   if (required(run)) {
     const since = time(run.created_at);
@@ -539,14 +542,10 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   return {};
 }
 
-async function observedCiHandoff(io, pr, workflowRuns) {
-  const ci = ciHandoff({ pr, workflowRuns });
-  if (!ci.needsSourceCheck) {
-    return ci;
-  }
+async function uniqueCiSource(io, pr) {
   const owner = pr.head.repo?.owner?.login;
   if (!owner) {
-    return ci;
+    return false;
   }
   const pulls = await io.pages(io.github.rest.pulls.list, {
     state: "all",
@@ -556,17 +555,60 @@ async function observedCiHandoff(io, pr, workflowRuns) {
     ({ head }) =>
       head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref && head.sha === pr.head.sha,
   );
-  return matching.length === 1 && matching[0].number === pr.number
-    ? ciHandoff({ pr, workflowRuns, uniqueSource: true })
-    : ci;
+  return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function firstExecutionStart(io, run, checkApproval) {
+async function observedCiHandoff(io, pr, workflowRuns) {
+  const unexecuted = new Set();
+  let uniqueSource;
+  const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
+  for (;;) {
+    const ci = ciHandoff({ pr, workflowRuns, uniqueSource, unexecuted });
+    if (ci.needsSourceCheck && uniqueSource === undefined) {
+      uniqueSource = await uniqueCiSource(io, pr);
+      continue;
+    }
+    if (!ci.forkRun) {
+      return ci;
+    }
+    const execution = await forkRunOutcome(io, ci.forkRun, checkApproval);
+    if (!execution.unexecuted) {
+      return execution.released ? execution : ci;
+    }
+    unexecuted.add(ci.forkRun);
+  }
+}
+
+async function workflowAttempt(io, run, attempt) {
+  try {
+    const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
+      run_id: run.id,
+      attempt_number: attempt,
+    });
+    return data.id === run.id && data.head_sha === run.head_sha && data.run_attempt === attempt
+      ? data
+      : null;
+  } catch (error) {
+    if (error.status === 404 || error.status === 403) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function forkRunOutcome(io, run, checkApproval) {
   const attempts = run.run_attempt ?? 1;
-  if (!Number.isSafeInteger(run.id) || run.id <= 0 || !Number.isSafeInteger(attempts)) {
+  if (
+    !Number.isSafeInteger(run.id) ||
+    run.id <= 0 ||
+    !Number.isSafeInteger(attempts) ||
+    attempts < 1
+  ) {
     return {};
   }
+  const cancelled = run.status === "completed" && run.conclusion === "cancelled";
   let approvalSince = 0;
+  let cancelledAt = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let jobs;
     try {
@@ -603,31 +645,49 @@ async function firstExecutionStart(io, run, checkApproval) {
           ),
       )
       .map((job) => time(job.started_at));
-    if (checkApproval && !approvalSince && (attempt < attempts || starts.length)) {
-      try {
-        const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
-          run_id: run.id,
-          attempt_number: attempt,
-        });
-        if (
-          data.id === run.id &&
-          data.head_sha === run.head_sha &&
-          data.run_attempt === attempt &&
-          (data.status === "action_required" || data.conclusion === "action_required")
-        ) {
-          approvalSince = time(data.created_at);
+    const inspectCancellation = cancelled && !starts.length;
+    if (
+      inspectCancellation &&
+      jobs.some(
+        (job) =>
+          job.status !== "completed" ||
+          !["cancelled", "skipped"].includes(job.conclusion) ||
+          job.steps?.some((step) => time(step.started_at)),
+      )
+    ) {
+      return {};
+    }
+    if (
+      inspectCancellation ||
+      (checkApproval && !approvalSince && (attempt < attempts || starts.length))
+    ) {
+      const data =
+        inspectCancellation && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
+      if (data?.status === "action_required" || data?.conclusion === "action_required") {
+        approvalSince ||= time(data.created_at);
+        if (inspectCancellation && !approvalSince) {
+          return {};
         }
-      } catch (error) {
-        if (error.status !== 404 && error.status !== 403) {
-          throw error;
+      } else if (inspectCancellation) {
+        if (data?.status !== "completed" || !["cancelled", "skipped"].includes(data.conclusion)) {
+          return {};
+        }
+        if (approvalSince && !cancelledAt) {
+          cancelledAt = time(data.run_started_at);
+          if (cancelledAt <= approvalSince) {
+            return {};
+          }
         }
       }
     }
     if (starts.length) {
-      return { firstStartedAt: Math.min(...starts), approvalSince };
+      return { released: Math.min(...starts), approvalSince };
     }
   }
-  return {};
+  if (cancelledAt) {
+    return { released: cancelledAt, approvalSince };
+  }
+  return cancelled ? { unexecuted: true } : {};
 }
 
 export async function snapshotOf(
@@ -749,13 +809,6 @@ export async function snapshotOf(
     editHistory.activityProtection = "unknown-activity-identity";
   }
   const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns) : {};
-  const { firstStartedAt = 0, approvalSince = 0 } = ci.forkRun
-    ? await firstExecutionStart(
-        io,
-        ci.forkRun,
-        labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)),
-      )
-    : {};
   const changeRequestedAt = inspectChecks
     ? await outstandingChangeRequestAt(io, pr, reviews, timeline)
     : 0;
@@ -775,8 +828,6 @@ export async function snapshotOf(
     runs,
     workflowRuns,
     ci,
-    firstStartedAt,
-    approvalSince,
     statuses,
     checkRollup,
     ownershipProtection: ownerProtection,

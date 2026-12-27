@@ -612,6 +612,26 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("resumes a legacy ready hold only after a dated human removal", async () => {
+    const h = harness();
+    h.state.timeline.push(statusEvent(READY, "2026-09-01T00:00:00Z"));
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const deadline = Date.parse(RECENT) + 7 * DAY;
+    const cleared = statusEvent(READY, RECENT, "unlabeled");
+    h.state.timeline.push(cleared);
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    cleared.actor = { id: 42, login: "release-owner", type: "User" };
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(deadline).toISOString()));
+    assert.equal((await scan(deadline + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    cleared.created_at = null;
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("distinguishes verified, unpaired and unknown removed PR statuses", async () => {
     const seed = handOff(snapshot(), WAITING);
     seed.pr.labels = ["stale"];
@@ -970,6 +990,42 @@ describe("Barnacle maintainer handoffs", () => {
     marker.body = renewed.comments.at(-1).body;
     marker.updated_at = "2026-09-13T00:00:00Z";
     assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
+  });
+
+  it("keeps the leased ready start beyond eight visible confirmations", async () => {
+    const h = harness(handOff(snapshot(), READY, firstProof));
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-10-12T00:00:00.000Z";
+    const footer = marker.body.replace(firstProof, marker.updated_at);
+    const pass = `<!-- clawsweeper-verdict:pass item=10 sha=${HEAD} confidence=high updated_at=${OLD} reviewed_at=${marker.updated_at} lease_owner=fixture lease_comment_id=77 source_revision=${"c".repeat(64)} handback=waiting_on_maintainer handoff_reviewed_at=${WARNING} handoff_since=${firstProof} -->`;
+    const history = Array.from(
+      { length: 8 },
+      (_, i) =>
+        `- reviewed ${new Date(Date.parse(firstProof) + (3 + i) * DAY).toISOString()} sha ${HEAD} :: passed. :: none`,
+    );
+    marker.body = [
+      "<details>",
+      "<!-- clawsweeper-review-history v=1 total=11 -->",
+      ...history,
+      "</details>",
+      pass,
+      footer,
+    ].join("\n");
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    assert.partialDeepStrictEqual((await scan(NOW))[0], {
+      since: firstProof,
+      task: "review",
+      priority: "remind",
+    });
+    assert.equal((await scan(Date.parse(firstProof) + 14 * DAY))[0]?.priority, "escalate");
+    h.state.timeline.push(
+      statusEvent(READY, "2026-10-06T00:00:00Z", "unlabeled"),
+      statusEvent(READY, "2026-10-07T00:00:00Z"),
+    );
+    assert.equal((await scan(NOW))[0]?.since, "2026-10-07T00:00:00.000Z");
+    marker.body = marker.body.replace("lease_comment_id=77", "lease_comment_id=78");
+    assert.deepEqual(await scan(NOW), []);
   });
 
   it("bounds a confirmed ready review by the uninterrupted label interval", async () => {
@@ -1388,6 +1444,16 @@ describe("Barnacle maintainer handoffs", () => {
       task: "authorize CI",
       since: new Date(pending.created_at).toISOString(),
     });
+    for (const change of [
+      { status: "queued", conclusion: null },
+      { status: "in_progress", conclusion: null },
+      { status: "completed", conclusion: "failure" },
+      { status: "completed", conclusion: "cancelled" },
+    ]) {
+      Object.assign(h.run, change);
+      assert.deepEqual((await runStaleLifecycle(h.options)).maintainerQueue, queue);
+    }
+    h.run.conclusion = "skipped";
     h.state.workflowRuns.unshift({
       ...h.run,
       id: 901,
@@ -1633,6 +1699,51 @@ describe("Barnacle maintainer handoffs", () => {
     h.options.github.rest.pulls.list = async () => ({
       data: [h.state.pr, { ...h.state.pr, number: 12 }],
     });
+    assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("ages a verified pre-execution cancellation without dropping an earlier approval release", async () => {
+    const h = forkRun(null);
+    Object.assign(h.run, { run_attempt: 1, conclusion: "cancelled", created_at: RECENT });
+    const actions = h.options.github.rest.actions;
+    const empty = async () => ({ data: { jobs: [], total_count: 0 } });
+    actions.listJobsForWorkflowRunAttempt = empty;
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).action, "close");
+    const pending = { ...blockedCi(), id: 899 };
+    h.state.workflowRuns.push(pending);
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    h.state.workflowRuns.pop();
+    Object.assign(h.run, {
+      run_attempt: 2,
+      created_at: pending.created_at,
+      run_started_at: RECENT,
+    });
+    const first = { ...pending, id: h.run.id, run_attempt: 1 };
+    const second = { ...h.run };
+    actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.equal(run_id, h.run.id);
+      return { data: attempt_number === 1 ? first : second };
+    };
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    Object.assign(h.run, { run_attempt: 3, run_started_at: "2026-10-15T00:00:00Z" });
+    assert.equal((await scan(due)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(due + 7 * DAY)).action, "close");
+    for (const field of ["run_started_at", "head_sha", "conclusion"]) {
+      const saved = second[field];
+      second[field] = null;
+      assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
+      second[field] = saved;
+    }
+    actions.listJobsForWorkflowRunAttempt = async () => {
+      throw Object.assign(new Error("missing"), { status: 404 });
+    };
     assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
     assert.deepEqual(h.writes, []);
   });
