@@ -801,7 +801,13 @@ class ChatCompletedWorkLayoutTest {
     val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool details")))
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"kind":"tool","itemId":"tool:poll","toolCallId":"poll","name":"process","title":"Check process","phase":"start","status":"running","hideFromChannelProgress":true}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.any { it.toolCallId == "poll" } } }
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
     group.performClick()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()

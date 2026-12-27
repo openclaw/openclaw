@@ -1126,25 +1126,37 @@ class ChatControllerStreamReplayTest {
         assertEquals("refused", controller.attachedRows().single().result)
         assertTrue(send("newer"))
         val visible = controller.selectedActiveRunPresentation.value
-        val rows =
-          prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
+
+        fun rows(messages: List<ChatMessage>) =
+          prepareChatHistory(messages, owner.sessionKey, owner.sessionKey)
             .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
             .items
-        val prompt = rows.filterIsInstance<ChatTimelineItem.Message>().single()
-        val tools = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
-        assertEquals(1, tools.size)
-        assertTrue(rows.indexOf(tools.single()) > rows.indexOf(prompt))
+
+        val prompt = controller.messages.value.single()
+        val receipt = ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("call", "tool", null, null, false))
+        val result = ChatMessage("saved", "toolresult", listOf(receipt), 3, runId = "remote")
+        for (saved in listOf(false, true)) {
+          val frame = rows(if (saved) listOf(prompt, result) else listOf(prompt))
+          val question = frame.filterIsInstance<ChatTimelineItem.Message>().single()
+          val group = frame.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+          val tool = group.tools.single().activity
+          assertTrue(frame.indexOf(group) > frame.indexOf(question))
+          assertEquals("check report", completedCommandText(tool))
+          assertEquals(if (saved) null else "refused", tool.result)
+          assertEquals(!saved, tool.isError)
+        }
+        val unowned = rows(listOf(prompt, result.copy(runId = null))).filterIsInstance<ChatTimelineItem.ToolActivity>().single()
         assertEquals(
           "refused",
-          tools
-            .single()
-            .tools
+          unowned.tools
             .single()
             .activity.result,
         )
-        val boundary = listOf(prompt.message.copy(turnBoundary = true))
-        val reset = prepareChatHistory(boundary, owner.sessionKey, owner.sessionKey).buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
-        assertTrue(reset.items.none { it is ChatTimelineItem.ToolActivity })
+        val original = prompt.copy(id = "original", idempotencyKey = "original:user", runId = "remote")
+        val confirmed = rows(listOf(original, prompt, result)).filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        assertEquals("original:user", confirmed.toolScope)
+        val reset = rows(listOf(prompt.copy(turnBoundary = true)))
+        assertTrue(reset.none { it is ChatTimelineItem.ToolActivity })
       }
     }
 
@@ -1250,6 +1262,46 @@ class ChatControllerStreamReplayTest {
       .filterIsInstance<ChatTimelineItem.ToolActivity>()
       .flatMap { group -> group.tools.map { it.activity } }
   }
+
+  @Test
+  fun attachedExecUsesBoundedAggregateOnlyWhenTextIsMissing() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      for ((event, error) in listOf("session.tool" to false, "agent" to true)) {
+        val output = if (error) "report unavailable" else "ok".repeat(1100)
+        controller.handleGatewayEvent(
+          event,
+          """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"$event","isError":$error,"result":{"content":[],"details":{"status":"completed","aggregated":"$output"}}}}""",
+        )
+        val row = controller.attachedRows().single { it.toolCallId == event }
+        val display = completedToolResultPresentation(row)
+        assertEquals(if (error) "report unavailable" else "ok".repeat(1000) + "…", display.output)
+        assertEquals(if (error) "Failed" else null, display.outcome)
+      }
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"text","result":{"content":[{"type":"text","text":"ready"}],"details":{"aggregated":"old"}}}""")
+      assertEquals("ready", controller.attachedRows().single { it.toolCallId == "text" }.result)
+    }
+
+  @Test
+  fun attachedPollStaysQuietWithoutLosingDiagnosticsOrFailures() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:poll","toolCallId":"poll","name":"process","title":"Check process","phase":"start","status":"running","hideFromChannelProgress":true}""")
+      controller.attachedFrame("tool", """{"phase":"start","toolCallId":"poll","name":"process","args":{"action":"poll"}}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("tool", """{"phase":"result","toolCallId":"poll","name":"process","result":"Process still running","isError":false}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:poll","toolCallId":"poll","name":"process","title":"Check process","phase":"end","status":"completed","hideFromChannelProgress":true}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:next","toolCallId":"next","name":"process","title":"Check process","phase":"start","status":"running","hideFromChannelProgress":true}""")
+      controller.attachedFrame("tool", """{"phase":"result","toolCallId":"next","name":"process","result":"Process stopped","isError":true}""")
+      val rows = controller.attachedRows()
+      assertEquals("Process still running", rows.single { it.toolCallId == "poll" }.result)
+      val failure = completedToolResultPresentation(rows.single { it.toolCallId == "next" })
+      assertEquals("Failed", failure.outcome)
+      assertEquals("Process stopped", failure.output)
+    }
 
   @Test
   fun earlyDispatcherKeepsItsTargetWhenTheResultOmitsArguments() =

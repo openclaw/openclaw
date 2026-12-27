@@ -2845,7 +2845,7 @@ private fun ToolActivityDisclosure(
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
 
-  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  fun ChatPendingToolCall.isRunning() = !isComplete && activity?.isVisible != false && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space

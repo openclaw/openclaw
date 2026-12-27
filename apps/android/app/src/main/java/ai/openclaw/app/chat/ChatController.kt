@@ -7711,12 +7711,14 @@ class ChatController internal constructor(
 
               phase == "result" -> {
                 val result = data["result"]
-                val resultError = data["isError"].asBooleanOrNull() ?: result.asObjectOrNull()?.get("isError").asBooleanOrNull()
+                val envelope = result.asObjectOrNull()
+                val resultError = data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
                     ?: toolResultText(data["text"])
                     ?: toolResultText(data["output"])
-                    ?: result.asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
+                    ?: envelope?.get("details").asObjectOrNull().nonBlankString("aggregated")
+                    ?: envelope?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
                 call.copy(
                   name = if (args.isNullOrEmpty()) call.name else name,
                   args = mergeToolArgs(call.args, args),

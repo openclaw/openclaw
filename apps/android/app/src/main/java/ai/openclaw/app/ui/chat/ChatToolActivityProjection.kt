@@ -28,10 +28,18 @@ internal fun PreparedChatHistory.projectToolActivity(
       }
   }
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
-  val anchors = items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.toolScopeKey() }.toSet()
+  val messages = items.filterIsInstance<ChatTimelineItem.Message>()
+  val anchors = messages.map { it.message.toolScopeKey() }.toSet()
   val rootAnchor = firstPrompt?.takeIf { toolScope != "root" && it in anchors }
 
-  fun ChatPendingToolCall.historyScope() = runId?.let(toolScopesByRun::get) ?: originalScope ?: toolScope
+  fun ChatPendingToolCall.historyScope(): String {
+    val run = runId ?: return originalScope ?: toolScope
+    val recorded = toolScopesByRun[run] ?: return originalScope ?: toolScope
+    if (originalScope == null || originalScope == recorded) return recorded
+    val anchored = messages.any { it.message.runId == run && it.message.startsToolScope() } || durable.any { run in it.knownRunIds }
+    return if (anchored) recorded else originalScope
+  }
+
   val claimCounts = if (!parallelToolRuns && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.historyScope()
@@ -49,7 +57,8 @@ internal fun PreparedChatHistory.projectToolActivity(
     val key = matches.singleOrNull()?.identity ?: call.presentationKey()
     val saved =
       if (matches.isEmpty()) {
-        emptyResults[scope]?.singleOrNull(::matchesCall)?.activity
+        val recorded = call.runId?.let(toolScopesByRun::get) ?: scope
+        emptyResults[recorded]?.singleOrNull { matchesCall(it) && (scope == recorded || it.key == qualifiedKey) }?.activity
       } else {
         matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
       }
@@ -99,13 +108,19 @@ internal fun PreparedChatHistory.projectToolActivity(
       )
     groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (settled) call.copy(isComplete = true) else call))
   }
+  val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
+  groups.entries.removeAll { (key, group) ->
+    key !in visibleScopes &&
+      group.tools.all { entry ->
+        group.liveTools[entry.identity]?.activity?.isVisible == false && !entry.activity.hasFailedOutcome && entry.activity.activity?.status !in setOf("blocked", "skipped")
+      }
+  }
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
     var liveIndex = 0
     group.copy(tools = group.tools.map { if (it.identity in group.liveTools) byStart[liveIndex++] else it })
   }
   val emitted = mutableSetOf<String>()
-  val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
   val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }
   val edgeScopes =
     groups.keys.filter { key ->
