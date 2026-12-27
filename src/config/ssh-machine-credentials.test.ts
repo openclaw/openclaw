@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { coerceConfig } from "./io.read-helpers.js";
+import { applyMergePatch } from "./merge-patch.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
 import { findSshMachineWithMovedCredential } from "./ssh-machine-credentials.js";
 
@@ -9,6 +11,9 @@ const saved = { gateway: { nodes: { ssh: { Lab: lab } } } };
 const find = (settings: unknown, partial: boolean) =>
   findSshMachineWithMovedCredential({
     submitted: { gateway: { nodes: { ssh: { Lab: settings } } } },
+    effective: coerceConfig(
+      applyMergePatch(saved, { gateway: { nodes: { ssh: { Lab: settings } } } }),
+    ),
     snapshot: { config: saved, sourceConfig: saved },
     partial,
   });
@@ -45,6 +50,9 @@ describe("SSH credential binding", () => {
     findSshMachineWithMovedCredential({
       snapshot: { config, sourceConfig: config },
       submitted: { gateway: { nodes: { ssh: { Lab: edit } } } },
+      effective: coerceConfig(
+        applyMergePatch(config, { gateway: { nodes: { ssh: { Lab: edit } } } }),
+      ),
       partial: true,
     });
 
@@ -64,6 +72,7 @@ describe("SSH credential binding", () => {
       findSshMachineWithMovedCredential({
         snapshot: { config: saved, sourceConfig: saved, authoredConfig },
         submitted: { gateway: { nodes: { ssh: { Lab: { ...lab, ...moved, password } } } } },
+        effective: { gateway: { nodes: { ssh: { Lab: { ...lab, ...moved, password } } } } },
       }),
     ).toBe("Lab");
   });

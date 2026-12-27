@@ -14,6 +14,7 @@ import {
   type PluginManifestRegistry,
 } from "../plugins/manifest-registry.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context-state.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { resolveUserPath } from "../utils.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -58,6 +59,7 @@ const SAFE_EXEC_ERROR_CODES = new Set(["AMBIGUOUS_DUPLICATE_KEY", "NOT_FOUND"]);
 export type { SecretRefResolveCache } from "./resolve-types.js";
 
 type ResolveSecretRefOptions = {
+  assertCurrent?: () => void;
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   cache?: SecretRefResolveCache;
@@ -341,9 +343,9 @@ async function resolveProviderRefs({
       );
       const jsonOnly = providerConfig.jsonOnly ?? true;
 
-      const result = await runCommandWithTimeout(
-        [secureCommandPath, ...(providerConfig.args ?? [])],
-        {
+      const launch = () => {
+        options.assertCurrent?.();
+        return runCommandWithTimeout([secureCommandPath, ...(providerConfig.args ?? [])], {
           baseEnv: {},
           cwd: path.dirname(secureCommandPath),
           env: childEnv,
@@ -355,8 +357,11 @@ async function resolveProviderRefs({
           outputCapture: "head",
           terminateOnOutputLimit: true,
           timeoutMs,
-        },
-      );
+        });
+      };
+      const result = await (options.assertCurrent
+        ? runWithSpawnBroker(undefined, launch)
+        : launch());
       let failure: string | undefined;
       if (result.termination === "timeout") {
         failure = `Exec provider "${providerName}" timed out after ${timeoutMs}ms.`;

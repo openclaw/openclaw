@@ -32,7 +32,10 @@ import {
 } from "../../config/runtime-schema.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
-import { findSshMachineWithMovedCredential } from "../../config/ssh-machine-credentials.js";
+import {
+  findSshMachineWithMovedCredential,
+  sameSshDestination,
+} from "../../config/ssh-machine-credentials.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
@@ -268,6 +271,7 @@ function rejectDroppedAgentRosterEntries(params: {
 }
 
 async function ensureResolvableSecretRefsOrRespond(params: {
+  assertCurrent: () => void;
   config: OpenClawConfig;
   writeSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>;
   submitted: unknown;
@@ -300,12 +304,15 @@ async function ensureResolvableSecretRefsOrRespond(params: {
         return null;
       }
     }
+    params.assertCurrent();
     const snapshot = await prepareSecretsRuntimeSnapshot({
+      assertCurrent: params.assertCurrent,
       config: projected?.resolvedConfig ?? params.config,
       env: projected?.resolutionEnv,
       includeAuthStoreRefs: false,
       allowUnavailableSecretOwners: true,
     });
+    params.assertCurrent();
     for (const owner of snapshot.degradedOwners ?? []) {
       const reason = redactSecretDegradationReason(owner.reason);
       if (!isRetryableSecretDegradationReason(reason) && !isRuntimeSshMachineSecretOwner(owner)) {
@@ -314,6 +321,7 @@ async function ensureResolvableSecretRefsOrRespond(params: {
     }
     return snapshot;
   } catch (error) {
+    params.assertCurrent();
     const details = formatErrorMessage(error);
     params.respond(
       false,
@@ -472,7 +480,11 @@ async function commitGatewayConfigWriteOrRespond(
   }
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
     const { config, authoredConfig } = params.snapshot;
+    const previous = config.gateway?.nodes?.ssh?.[name];
+    const effective = params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings;
     if (
+      previous &&
+      sameSshDestination(previous, effective) &&
       [config, authoredConfig].some((saved) =>
         isDeepStrictEqual(settings, saved?.gateway?.nodes?.ssh?.[name]),
       )
@@ -484,11 +496,7 @@ async function commitGatewayConfigWriteOrRespond(
       await import("../../agents/ssh-machine-credentials.js");
     params.writer.assertCurrent();
     const checked = await runSshMachineCommand({
-      machine: sshMachineFromConfig(
-        params.resolvedConfig,
-        name,
-        params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings,
-      ),
+      machine: sshMachineFromConfig(params.resolvedConfig, name, effective),
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
       signal: params.writer.signal,
@@ -644,6 +652,7 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      assertCurrent: authority.assertCurrent,
       writeSnapshot: parsed.writeSnapshot,
       submitted: parsed.submitted,
       config: parsed.config,
@@ -813,6 +822,7 @@ export const configHandlers: GatewayRequestHandlers = {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      assertCurrent: authority.assertCurrent,
       writeSnapshot,
       submitted: normalizedPatch,
       partial: true,
@@ -872,6 +882,7 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      assertCurrent: authority.assertCurrent,
       writeSnapshot: parsed.writeSnapshot,
       submitted: parsed.submitted,
       config: parsed.config,

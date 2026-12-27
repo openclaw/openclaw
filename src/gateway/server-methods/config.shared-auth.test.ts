@@ -245,11 +245,15 @@ describe.each(["config.patch", "config.set", "config.apply"])(
       expectRpcError(respond, { message: expect.stringContaining("SSH machine") });
       expect(verify).not.toHaveBeenCalled();
       expect(writeConfigFileMock).not.toHaveBeenCalled();
-      await runWrite(method, withHost(machine.host, "replacement", nextHost));
-      expect(verify.mock.calls[0]?.[0].machine.settings).toMatchObject({
-        host: nextHost,
-        password: "replacement",
-      });
+      for (const password of ["replacement", "saved-placeholder"]) {
+        verify.mockClear();
+        await runWrite(method, withHost(machine.host, password, nextHost));
+        expect(verify.mock.calls[0]?.[0].machine.settings).toMatchObject({
+          host: nextHost,
+          password,
+        });
+        expect(writeConfigFileMock).not.toHaveBeenCalled();
+      }
     });
 
     it.each(["password", "identityData"] as const)(
@@ -385,6 +389,10 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         await expect(expectDefined(configHandlers[method], method)(handler)).rejects.toThrow(
           reason === "aborted request" ? "access revoked" : "Operator execution ended",
         );
+        const preparation = prepareSecretsRuntimeSnapshotMock.mock.calls[0]?.[0];
+        expect(preparation.assertCurrent).toThrow(
+          reason === "aborted request" ? "access revoked" : "Operator execution ended",
+        );
         expect(verify).not.toHaveBeenCalled();
         expect(writeConfigFileMock).not.toHaveBeenCalled();
       } finally {
@@ -498,6 +506,7 @@ describe("config shared auth disconnects", () => {
     mockDegradedTts("secret reference was not found");
     const { respond } = await runWrite("config.set", ttsConfig);
     expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledWith({
+      assertCurrent: expect.any(Function),
       config: ttsConfig,
       includeAuthStoreRefs: false,
       allowUnavailableSecretOwners: true,

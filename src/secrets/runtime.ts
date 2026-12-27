@@ -116,6 +116,7 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
 }
 
 type PrepareSecretsRuntimeSnapshotParams = {
+  assertCurrent?: () => void;
   config: OpenClawConfig;
   inspectChannelContracts?: ChannelContractInspection;
   assignmentConfig?: OpenClawConfig;
@@ -301,6 +302,7 @@ async function prepareSnapshot(
           context,
           allowOwnerIsolation: params.allowUnavailableSecretOwners,
           options: {
+            assertCurrent: params.assertCurrent,
             config: sourceConfig,
             env: context.env,
             cache: context.cache,

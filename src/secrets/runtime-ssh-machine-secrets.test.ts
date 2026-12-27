@@ -8,6 +8,7 @@ import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import * as runtime from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as providerPath from "./exec-provider-path-validation.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 
 const tempDirs: string[] = [];
@@ -17,6 +18,49 @@ afterEach(async () => {
 });
 
 describe("SSH machine secrets", () => {
+  it.skipIf(process.platform === "win32")(
+    "stops a revoked writer before starting an SSH credential provider",
+    async () => {
+      const dir = makeTempDir(tempDirs, "ssh-provider-");
+      const command = path.join(dir, "lookup");
+      await fs.writeFile(
+        command,
+        `#!/bin/sh\ncat >/dev/null\n: > started\necho '{"protocolVersion":1,"values":{"lab":"placeholder"}}'\n`,
+        { mode: 0o700 },
+      );
+      const password = { source: "exec", provider: "fixture", id: "lab" } as const;
+      const config: OpenClawConfig = {
+        secrets: { providers: { fixture: { source: "exec", command } } },
+        gateway: {
+          nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22, password } } },
+        },
+      };
+      const source = new AbortController();
+      const validate = providerPath.assertSecureExecCommandPath;
+      using check = vi.spyOn(providerPath, "assertSecureExecCommandPath");
+      check.mockImplementationOnce(async (params) => {
+        const checked = await validate(params);
+        source.abort(new Error("revoked"));
+        return checked;
+      });
+      const prepare = (signal: AbortSignal) =>
+        prepareSecretsRuntimeSnapshot({
+          config,
+          env: {},
+          includeAuthStoreRefs: false,
+          allowUnavailableSecretOwners: true,
+          loadablePluginOrigins: new Map(),
+          assertCurrent: () => signal.throwIfAborted(),
+        });
+      await prepare(source.signal);
+      expect(check).toHaveBeenCalledOnce();
+      expect(await fs.readdir(dir)).not.toContain("started");
+      const allowed = await prepare(new AbortController().signal);
+      expect(allowed.config.gateway?.nodes?.ssh?.Lab?.password).toBe("placeholder");
+      expect(await fs.readdir(dir)).toContain("started");
+    },
+  );
+
   it.each(["missing", "resolved"])(
     "uses resolution facts for a %s password at dispatch",
     async (state) => {

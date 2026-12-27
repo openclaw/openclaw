@@ -6,6 +6,12 @@ import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
 
 export const SSH_MACHINE_CREDENTIALS = ["identityData", "identityPassphrase", "password"] as const;
 
+type SshDestination = { host: string; port: number; user: string };
+
+export function sameSshDestination(a: SshDestination, b: SshDestination): boolean {
+  return a.host === b.host && a.port === b.port && a.user === b.user;
+}
+
 function retainsCredential(saved: SecretInput, next: unknown, partial: boolean): boolean {
   if (next === undefined) {
     return partial;
@@ -35,27 +41,22 @@ function retainsCredential(saved: SecretInput, next: unknown, partial: boolean):
 
 export function findSshMachineWithMovedCredential(params: {
   submitted: unknown;
-  effective?: OpenClawConfig;
+  effective: OpenClawConfig;
   snapshot: Pick<ConfigFileSnapshot, "config" | "authoredConfig" | "sourceConfig">;
   partial?: boolean;
 }): string | undefined {
   const gateway = asNullableRecord(asNullableRecord(params.submitted)?.gateway);
   const machines = asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
-  const effective = params.effective?.gateway?.nodes?.ssh;
-  if (!machines && !effective) {
+  const effective = params.effective.gateway?.nodes?.ssh;
+  if (!effective) {
     return undefined;
   }
   const { config, authoredConfig, sourceConfig } = params.snapshot;
   const authored = (authoredConfig ?? sourceConfig).gateway?.nodes?.ssh;
   for (const [name, saved] of Object.entries(config.gateway?.nodes?.ssh ?? {})) {
     const next = asNullableRecord(machines?.[name]);
-    const destination = params.effective ? effective?.[name] : next;
-    if (
-      !destination ||
-      !(["host", "user", "port"] as const).some(
-        (key) => destination[key] !== undefined && destination[key] !== saved[key],
-      )
-    ) {
+    const destination = effective[name];
+    if (!destination || sameSshDestination(destination, saved)) {
       continue;
     }
     for (const field of SSH_MACHINE_CREDENTIALS) {

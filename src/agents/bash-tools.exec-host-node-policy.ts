@@ -1,4 +1,5 @@
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { sameSshDestination } from "../config/ssh-machine-credentials.js";
 import { resolveSshNodeCommands } from "../gateway/node-command-policy.js";
 import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
@@ -31,9 +32,7 @@ export function resolveCurrentSshMachine(params: {
   const current = resolveAgentSshNodes(config, params.agentId)?.[name];
   if (
     !current ||
-    current.host !== settings.host ||
-    current.user !== settings.user ||
-    current.port !== settings.port ||
+    !sameSshDestination(current, settings) ||
     !resolveSshNodeCommands(config).includes("system.run")
   ) {
     throw execHostShared.execDeniedError(
