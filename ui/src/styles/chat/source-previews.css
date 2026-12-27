@@ -1,11 +1,17 @@
-openclaw-chat-sources {
+openclaw-chat-sources,
+.chat-source-reservation {
   display: block;
   min-width: 0;
   width: 100%;
 }
 
-.chat-source-strip {
+.chat-source-strip,
+.chat-source-reservation {
   margin-top: 16px;
+}
+
+.chat-source-reservation {
+  visibility: hidden;
 }
 
 .chat-source-strip__label,
@@ -31,7 +37,8 @@ openclaw-chat-sources {
   flex: 0 1 220px;
 }
 
-.chat-source-card {
+.chat-source-card,
+.chat-source-reservation__card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;

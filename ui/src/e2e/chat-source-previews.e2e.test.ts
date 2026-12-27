@@ -6,9 +6,17 @@ import {
   polledCount,
   polledFocus,
   polledVisible,
+  twoFrames,
 } from "./chat-presentation.test-support.ts";
 import { sourcePreviewFixture, sourcePreviewHistory } from "./chat-source-previews.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Chat source previews",
@@ -19,6 +27,19 @@ const modes = [
   { name: "desktop", width: 1200, height: 900, colorScheme: "dark" as const, favicons: true },
   { name: "mobile", width: 390, height: 844, colorScheme: "light" as const, favicons: false },
 ];
+
+const matcherModule = () => controlUiE2eBuiltModuleRequest("ui/src/lib/chat/source-previews.ts");
+
+async function sourceSpace(page: Page) {
+  return page.locator('.chat-bubble[data-entry-id="source-preview-6"]').evaluate(async (answer) => {
+    await document.fonts.ready;
+    const footer = answer.closest(".chat-group")?.querySelector(".chat-group-footer");
+    if (!footer) {
+      throw new Error("Missing answer footer");
+    }
+    return footer.getBoundingClientRect().top - answer.getBoundingClientRect().bottom;
+  });
+}
 
 async function verifySources(page: Page, mode: (typeof modes)[number]) {
   const { name, width, favicons } = mode;
@@ -53,9 +74,23 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
     automaticallyFetchFavicons: favicons,
     historyMessages: sourcePreviewHistory(sessionUrl),
   });
-  await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.sessionKey));
+  const matcher = await holdModuleResponse(page, matcherModule());
+  const viewer = await holdModuleResponse(
+    page,
+    controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-source-previews.tsx"),
+  );
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.sessionKey), {
+    waitUntil: "commit",
+  });
+  await matcher.request;
+  const reserved = await sourceSpace(page);
+  matcher.release();
+  await viewer.request;
+  expect(await sourceSpace(page)).toBe(reserved);
+  viewer.release();
   const cards = page.locator(".chat-source-card");
   await polledCount(cards).toBe(2);
+  expect(await sourceSpace(page)).toBe(reserved);
   const checklist = cards.filter({ hasText: fixture.checklistTitle });
   const forecast = cards.filter({ hasText: fixture.forecastTitle });
   expect(
@@ -137,6 +172,25 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
 }
 
 suite.define(() => {
+  it("keeps the answer in place when a newer build has retired its optional matcher", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const failure = await failControlUiModuleForDocuments(page, matcherModule());
+      const session = controlUiSessionUrl(suite.server.baseUrl, sourcePreviewFixture.sessionKey);
+      await installMockGateway(page, { historyMessages: sourcePreviewHistory(session) });
+      const probe = page.waitForResponse(
+        (response) => response.request().headers()["x-openclaw-reachability-probe"] === "1",
+      );
+      await page.goto(session);
+      await (await probe).finished();
+      await twoFrames(page);
+      await page.getByText("Pack a repair kit", { exact: false }).first().waitFor();
+      expect(failure.documentCount()).toBe(1);
+      expect(
+        await page.locator(".lazy-view-error, .chat-source-reservation, .chat-source-card").count(),
+      ).toBe(0);
+    });
+  });
+
   it.each(modes)("previews recorded sources and opens the original page ($name)", (mode) =>
     suite.withPage(
       { viewport: { width: mode.width, height: mode.height }, colorScheme: mode.colorScheme },

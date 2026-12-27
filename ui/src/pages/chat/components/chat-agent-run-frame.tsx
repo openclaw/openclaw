@@ -10,6 +10,7 @@ import {
   Match,
   merge,
   onSettled,
+  Repeat,
   runWithOwner,
   Show,
   Switch,
@@ -17,6 +18,9 @@ import {
   type Accessor,
 } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
+import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
+import { parseGitHubLinkTarget } from "../../../components/github-link-target.ts";
+import { parseLocalMarkdownSessionUrl } from "../../../components/markdown-session-links.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
@@ -284,20 +288,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
   const sourcePreviews = actionOwner &&
     /https?:|www\.|\][(:]/iu.test(extractTextCached(actionOwner.message) ?? "") &&
-    replyGroups.some(
-      (group) =>
-        group.runId === frame.runId &&
-        group.messages.some(
-          ({ message }) =>
-            message != null &&
-            extractToolCardsCached(message).some(
-              (card) =>
-                card.runId === frame.runId &&
-                (card.name === "web_search" || card.name === "web_fetch") &&
-                resolveToolCardOutcome(card, false) === "succeeded",
-            ),
-        ),
-    ) && {
+    hasWebResult(replyGroups, frame.runId) && {
       groups: replyGroups,
       answer: actionOwner.message,
       runId: frame.runId,
@@ -352,6 +343,78 @@ export function AgentRunFrame(props: FrameProps) {
   return (
     <Show when={statusParts()} fallback={<RunFrame frame={props.frame} options={props.options} />}>
       {(parts) => <StreamGroup parts={parts()} options={props.options.streamOptions} />}
+    </Show>
+  );
+}
+
+function hasWebResult(groups: readonly MessageGroupData[], runId: string, href?: string) {
+  return groups.some(
+    (group) =>
+      group.runId === runId &&
+      group.messages.some(
+        ({ message }) =>
+          message != null &&
+          extractToolCardsCached(message).some(
+            (card) =>
+              card.runId === runId &&
+              (card.name === "web_search" || card.name === "web_fetch") &&
+              resolveToolCardOutcome(card, false) === "succeeded" &&
+              (!href || !card.outputText || card.outputTruncated || card.outputText.includes(href)),
+          ),
+      ),
+  );
+}
+
+async function loadSourceMatcher() {
+  try {
+    const { extractChatSourcePreviews } = await import("../../../lib/chat/source-previews.ts");
+    return extractChatSourcePreviews;
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+    return null;
+  }
+}
+
+function SourcePreviewSpace(props: {
+  input: Exclude<ReturnType<typeof prepareFrame>["sourcePreviews"], false | null>;
+}) {
+  const count = createMemo(() => {
+    const { answer, basePath, sessionPublicOrigin, groups, runId } = props.input;
+    const links = new Set<string>();
+    for (const [href] of (extractTextCached(answer) ?? "").matchAll(
+      /(?:https?:\/\/|www\.)[^\s<>#)]+/giu,
+    )) {
+      links.add(href.replace(/[.,;!?]+$/u, ""));
+      if (links.size === 8) {
+        break;
+      }
+    }
+    return links.size
+      ? [...links].filter(
+          (href) =>
+            !parseGitHubLinkTarget(href) &&
+            !parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) &&
+            hasWebResult(groups, runId, href),
+        ).length
+      : 1;
+  });
+  return (
+    <Show when={count() > 0}>
+      <div class="chat-source-reservation" aria-hidden="true">
+        <div class="chat-source-strip__label">&nbsp;</div>
+        <div class="chat-source-strip__cards">
+          <Repeat count={count()}>
+            {() => (
+              <div class="chat-source-strip__item">
+                <div class="chat-source-reservation__card">
+                  <span class="chat-source-card__title">&nbsp;</span>
+                  <span class="chat-source-card__domain">&nbsp;</span>
+                </div>
+              </div>
+            )}
+          </Repeat>
+        </div>
+      </div>
     </Show>
   );
 }
@@ -494,21 +557,15 @@ function RunFrame(props: FrameProps) {
     </Show>,
     <Show when={state().sourcePreviews}>
       {(input) => {
-        const sources = createMemo(async () => {
-          const params = input();
-          const { extractChatSourcePreviews } =
-            await import("../../../lib/chat/source-previews.ts");
-          return extractChatSourcePreviews(params);
-        });
+        const match = createMemo(loadSourceMatcher);
+        const sources = createMemo(() => match()?.(input()) ?? []);
         return (
-          <ChatLazyBoundary hideError>
+          <ChatLazyBoundary fallback={<SourcePreviewSpace input={input()} />}>
             <Show when={sources().length > 0}>
-              <ChatLazyBoundary>
-                <ChatSourcePreviews
-                  sources={sources()}
-                  fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-                />
-              </ChatLazyBoundary>
+              <ChatSourcePreviews
+                sources={sources()}
+                fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+              />
             </Show>
           </ChatLazyBoundary>
         );
