@@ -333,7 +333,7 @@ export function createApplicationGateway(
       allowedScopes: next.scopes ?? [],
     });
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}, replaceClient = false) => {
+  const connect = (overrides: ApplicationGatewayConnectOptions = {}, accessWithdrawnClient = false) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -386,7 +386,7 @@ export function createApplicationGateway(
     if (
       client &&
       everConnected &&
-      !replaceClient &&
+      !accessWithdrawnClient &&
       !credentialsChanged &&
       requestedSessionKey === undefined &&
       (snapshot.phase === "connected" || snapshot.phase === "reconnecting")
@@ -690,6 +690,7 @@ export function createApplicationGateway(
     updateAvatarContext();
     setConnectionSnapshot({
       client: nextClient,
+      accessLost: accessWithdrawnClient,
       phase: everConnected ? "reconnecting" : "connecting",
       reconnectAt: undefined,
       selfUser:
