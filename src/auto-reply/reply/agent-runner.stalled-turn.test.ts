@@ -3,7 +3,6 @@ import {
   awaitGateBeforeSettlement,
   createDeferred,
   nextEventLoopTurn,
-  raceWithTimeoutResult,
 } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
@@ -340,12 +339,13 @@ describe("runReplyAgent stalled turn continuation", () => {
       try {
         await finalizationReached.promise;
         expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
-        const stateBeforeCleanup = await raceWithTimeoutResult<"settled" | "pending">(
-          run.then(() => "settled"),
-          50,
-          "pending",
-        );
-        expect(stateBeforeCleanup).toBe("pending");
+        let settled = false;
+        void run.then(() => {
+          settled = true;
+        });
+        await nextEventLoopTurn();
+        await nextEventLoopTurn();
+        expect(settled).toBe(false);
         cleanup.resolve();
         await expect(run).resolves.toBeUndefined();
         expect(onObservedReplyDelivery).toHaveBeenCalledTimes(steered ? 2 : 1);
