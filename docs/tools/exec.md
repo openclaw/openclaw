@@ -73,8 +73,8 @@ On these hosts, a service without `pty: true` also survives Gateway restarts (se
 - macOS in a logged-in desktop session
 
 Such a service accepts no input; use `pty: true` if it needs input. Its output is saved under `$OPENCLAW_STATE_DIR/processes/`. A managed
-GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and when the
-[secret-egress proxy](/gateway/secrets#secret-egress-proxy) is on, it is an ordinary background process.
+GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and services that use the
+[secret-egress proxy](/gateway/secrets#secret-egress-proxy), it is an ordinary background process.
 
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>

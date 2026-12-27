@@ -454,7 +454,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             );
           }
           warnings.push(
-            "Secret proxy off for this command: it connects directly and gets no protected stored secrets.",
+            "Secret proxy off for this command: it skips OpenClaw's secret egress proxy and gets no protected stored secrets.",
           );
         }
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;

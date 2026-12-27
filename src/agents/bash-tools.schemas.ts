@@ -60,6 +60,12 @@ export const execSchema = Type.Object({
       description: "Host elevation if allowed.",
     }),
   ),
+  secretProxy: Type.Optional(
+    Type.Boolean({
+      description:
+        "Gateway host only. false: skip OpenClaw's secret proxy; the command gets no protected stored secrets. Use for a daemon that detaches itself, or a background service that must survive a Gateway restart, when it needs no stored secret.",
+    }),
+  ),
   host: optionalStringEnum(EXEC_TOOL_HOST_VALUES, {
     description: "Omit: named node or configured host. auto: configured host.",
   }),
@@ -88,13 +94,6 @@ export function createExecCompletionSchema(
   return execSchemas(defaults).completion;
 }
 
-const secretProxySchema = Type.Optional(
-  Type.Boolean({
-    description:
-      "Gateway host only. false: connect directly, without the secret proxy or protected stored secrets. Use for a daemon that detaches itself, or a background service that must survive a Gateway restart, when it needs no stored secret.",
-  }),
-);
-
 function offersSecretProxyOptOut(): boolean {
   return isSecretEgressProxyActive() && !secretEgressProxyRestrictsTraffic();
 }
@@ -122,10 +121,11 @@ function buildExecSchemas(
           placementSandbox,
         })),
   );
+  const { secretProxy, ...properties } = execSchema.properties;
   const standard = Type.Object({
-    ...execSchema.properties,
-    ...(offersSecretProxyOptOut() && hosts.includes("gateway")
-      ? { secretProxy: secretProxySchema }
+    ...properties,
+    ...(offersSecretProxyOptOut() && !defaults?.sandboxRequired && configuredTarget !== "node"
+      ? { secretProxy }
       : {}),
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,

@@ -120,7 +120,7 @@ Some programs outlive the command that starts them, for example a daemon that de
 { "tool": "exec", "command": "codex remote-control --json start", "secretProxy": false }
 ```
 
-- The command connects directly. It gets no placeholders, and the proxy does not check or record its requests.
+- The command keeps the Gateway's own network settings, including any `HTTPS_PROXY`. It gets no placeholders, and the secret egress proxy does not check or record its requests.
 - With `background: true`, it can [survive a Gateway restart](/gateway/background-process#durable-processes).
 - The approval prompt and the command result say that the proxy is off.
 - It is refused while `secrets.egressProxy.allowedHosts` is set.
