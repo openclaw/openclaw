@@ -360,6 +360,7 @@ describe("CI changed Node test plan", () => {
         // under this support's channel operator.
         "src/auto-reply/continuation/work-operator-continuation.producers.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
+        "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
         "src/gateway/cron-stream-source-authority.test.ts",

@@ -188,6 +188,8 @@ private actor RealtimeAudioSender {
 @MainActor
 public final class RealtimeTalkRelaySession {
     private static let agentControlToolName = "openclaw_agent_control"
+    private static let terminalReplyWaitMs = 10000
+    private static let terminalReplyRequestTimeoutMs: Double = 15000
 
     public struct Options: Sendable {
         public let sessionKey: String
@@ -956,9 +958,14 @@ extension RealtimeTalkRelaySession {
                     runId: runId,
                     stream: completionStream)
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
+                let text = if completion.failed || completion.text != nil {
+                    completion.text
+                } else {
+                    try await self.terminalReplyText(runId: runId, lifecycleGeneration: lifecycleGeneration)
+                }
                 result = completion.failed
                     ? ["error": AnyCodable("OpenClaw tool call failed")]
-                    : ["text": AnyCodable(completion.text ?? "OpenClaw finished with no text.")]
+                    : ["text": AnyCodable(text ?? "OpenClaw finished with no text.")]
             }
             try await self.submitToolResult(
                 callId: callId,
@@ -1030,6 +1037,17 @@ extension RealtimeTalkRelaySession {
             payload: payload,
             decodeAs: TalkSessionOkResult.self,
             lifecycleGeneration: lifecycleGeneration)
+    }
+
+    private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
+        try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        let payload: [String: AnyCodable] = [
+            "runId": AnyCodable(runId),
+            "timeoutMs": AnyCodable(Self.terminalReplyWaitMs),
+        ]
+        let response = try? await self.transport.request("agent.wait", payload, Self.terminalReplyRequestTimeoutMs)
+        try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(
