@@ -48,7 +48,7 @@ export const measuredRequestPressure = {
 };
 
 const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
-type SnapshotTextProjection = (text: string) => string;
+export type SnapshotTextProjection = (text: string) => string | undefined;
 type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
 
 export const providerSnapshotText = {
@@ -59,7 +59,12 @@ export const providerSnapshotText = {
     const outer = owner[snapshotTextKey];
     return {
       ...owner,
-      [snapshotTextKey]: outer ? (text: string) => outer(project(text)) : project,
+      [snapshotTextKey]: outer
+        ? (text: string) => {
+            const prefix = project(text);
+            return prefix ? outer(prefix) : prefix;
+          }
+        : project,
     };
   },
   copy(source: SnapshotTextCarrier | undefined, target: SnapshotTextCarrier): void {

@@ -82,7 +82,7 @@ function isMessagePart(
 type SnapshotTextProjection = ResponsesStreamOptions["projectSnapshotText"];
 
 function hasVisibleSnapshot(text: unknown, project: SnapshotTextProjection): boolean {
-  return typeof text === "string" && text.length > 0 && (project ? project(text).length > 0 : true);
+  return typeof text === "string" && text.length > 0 && project?.(text) !== "";
 }
 
 function hasSeededText(part: unknown, project: SnapshotTextProjection): boolean {
@@ -399,9 +399,13 @@ export async function processResponsesStream<TApi extends Api>(
         const item = event.item;
         if (
           (item.type === "message" &&
-            hasSeededParts(item.content, (part) =>
-              hasSeededText(part, options?.projectSnapshotText),
-            )) ||
+            Array.isArray(item.content) &&
+            (options?.projectSnapshotText && item.content.length > 1
+              ? hasVisibleSnapshot(
+                  renderResponsesMessageText(item.content).prose,
+                  options.projectSnapshotText,
+                )
+              : item.content.some((part) => hasSeededText(part, options?.projectSnapshotText)))) ||
           (item.type === "reasoning" &&
             (hasSeededParts(item.summary, hasSeededReasoning) ||
               hasSeededParts(item.content, hasSeededReasoning))) ||

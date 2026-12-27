@@ -235,20 +235,25 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       });
       return invoke(target, context);
     };
-    for (const replacement of ["", "Kept."]) {
-      const stream = await transform("First.", replacement);
+    for (const { from, to, prefix } of [
+      { from: "First.", to: "", prefix: "" },
+      { from: "First.", to: "Kept.", prefix: "Kept." },
+      { from: /^First[.]$/, to: "", prefix: "First." },
+      { from: /First[.](?!hello)/, to: "", prefix: "First." },
+    ]) {
+      const stream = await transform(from, to);
       const deltas = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {
           deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt !== undefined]);
         }
       }
-      expect(deltas).toEqual([["hello", Boolean(replacement)]]);
+      expect(deltas).toEqual([["hello", Boolean(prefix)]]);
       const result = await stream.result();
-      expect(result.content).toMatchObject([{ type: "text", text: replacement + "hello" }]);
+      expect(result.content).toMatchObject([{ type: "text", text: prefix + "hello" }]);
       expect(
         result.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
-      ).toBe(Boolean(replacement));
+      ).toBe(Boolean(prefix));
     }
     const sticky = await transform(/First[.]|he/y, "");
     const text = [];

@@ -57,7 +57,10 @@ response (including tool arguments and recovered text) instead get
 `openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
 estimate. The same bound applies when a provider starts with a text or reasoning
 snapshot, or when an output rewrite removes the first of several queued fragments
-and the surviving text has no exact start time.
+and the surviving text has no exact start time. If a replacement can depend on
+text that has not arrived yet, the span keeps the earlier snapshot bound. A
+literal replacement that unconditionally removes the snapshot lets the next
+live fragment set the first-output time.
 
 When the provider reports processing time, including compatible local servers,
 `openclaw.model_call.provider_processing_ms` and

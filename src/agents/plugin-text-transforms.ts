@@ -283,6 +283,23 @@ function wrapStreamTextTransforms(
   return stream;
 }
 
+function projectStablePrefix(
+  text: string,
+  replacements: PluginTextReplacement[],
+): string | undefined {
+  let prefix = text;
+  for (const { from, to } of replacements) {
+    if (!prefix) {
+      break;
+    }
+    if (typeof from !== "string" || !prefix.includes(from) || to.includes("$'")) {
+      return undefined;
+    }
+    prefix = prefix.replace(from, to);
+  }
+  return prefix;
+}
+
 export function wrapStreamFnTextTransforms(params: {
   streamFn: StreamFn;
   input?: PluginTextReplacement[];
@@ -320,17 +337,7 @@ export function wrapStreamFnTextTransforms(params: {
     const output = params.output;
     const nextOptions = output?.length
       ? providerSnapshotText.withProjection(options ?? {}, (text) =>
-          applyPluginTextReplacements(
-            text,
-            output.map((rule) => {
-              if (typeof rule.from === "string" || (!rule.from.global && !rule.from.sticky)) {
-                return rule;
-              }
-              const from = new RegExp(rule.from.source, rule.from.flags);
-              from.lastIndex = rule.from.lastIndex;
-              return { from, to: rule.to };
-            }),
-          ),
+          projectStablePrefix(text, output),
         )
       : options;
     return mapAssistantMessageStream(params.streamFn(model, nextContext, nextOptions), (stream) =>
