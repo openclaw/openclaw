@@ -104,6 +104,7 @@ export type WorkboardCardReadScope =
       limit: number;
     }
   | { kind: "board"; boardId: string }
+  | { kind: "idempotency"; boardId: string; key: string; tenant?: string }
   | { kind: "session"; sessionKey: string }
   | { kind: "session-links"; sessionKey: string; boardId?: string }
   | { kind: "lifecycle"; boardId?: string }
@@ -133,6 +134,8 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     expectedUpdatedAt: number,
     ownerSlot: WorkboardOwnerSlot,
   ): Promise<WorkboardOwnerClaimResult>;
+  maxPosition(boardId: string, status: WorkboardCard["status"]): Promise<number>;
+  listReferencingCardIds(targetCardId: string): Promise<string[]>;
   findCardIdsByPrefix(prefix: string): Promise<string[]>;
   listCardStatuses(ids: readonly string[]): Promise<Array<{ id: string; status: string }>>;
   listBoardAggregates(): Promise<WorkboardBoardCardAggregate[]>;

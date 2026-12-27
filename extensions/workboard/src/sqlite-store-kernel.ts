@@ -41,6 +41,7 @@ import {
 import {
   blobToBase64,
   findCardIdsByPrefix,
+  idempotencyPredicate,
   jsonValue,
   loadCardChildRows,
   numberValue,
@@ -57,6 +58,7 @@ import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-s
 import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
+import { compareCards } from "./store-card-helpers.js";
 import {
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
@@ -258,7 +260,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    return scope?.kind === "worker-context" ||
+    return scope?.kind === "idempotency" ||
+      scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
       scope?.kind === "lifecycle" ||
       scope?.kind === "lifecycle-event" ||
@@ -310,6 +313,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         .orderBy("created_at", "asc")
         .orderBy("id", "asc")
         .limit(scope.limit);
+    } else if (scope?.kind === "idempotency") {
+      query = query
+        .where("board_id", "=", scope.boardId)
+        .where(idempotencyPredicate(this.db, scope));
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
@@ -360,6 +367,39 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  maxPosition(boardId: string, status: WorkboardCard["status"]): number {
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+        .selectFrom("workboard_cards")
+        .select((eb) => eb.fn.max("position").as("position"))
+        .where("board_id", "=", boardId)
+        .where("status", "=", status),
+    );
+    return row ? (numberValue(row, "position") ?? 0) : 0;
+  }
+
+  listReferencingCardIds(targetCardId: string): string[] {
+    const db = getNodeSqliteKysely<WorkboardCardDatabase>(this.db);
+    const sources = db
+      .selectFrom("workboard_card_links")
+      .select("card_id")
+      .where("target_card_id", "=", targetCardId);
+    const query = db
+      .selectFrom("workboard_cards")
+      .select(["id", "status", "position", "created_at"])
+      .where("id", "in", sources)
+      .orderBy("id");
+    return Array.from(iterateSqliteQuerySync(this.db, query), (row) => ({
+      id: requiredString(row, "id"),
+      status: requiredString(row, "status") as WorkboardCard["status"],
+      position: requiredNumber(row, "position"),
+      createdAt: requiredNumber(row, "created_at"),
+    }))
+      .toSorted(compareCards)
+      .map((card) => card.id);
   }
 
   findCardIdsByPrefix(prefix: string): string[] {
