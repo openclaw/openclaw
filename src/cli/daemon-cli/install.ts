@@ -19,6 +19,7 @@ import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
+import { assertNotMacAppLoginItem } from "../../daemon/launchd-runtime.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
@@ -190,6 +191,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
+    await assertNotMacAppLoginItem(process.env);
     existingServiceCommand = await service.readCommand(process.env, {
       requireEffective: true,
       allowMissingDefinition: true,
