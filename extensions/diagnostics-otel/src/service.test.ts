@@ -2732,6 +2732,33 @@ describe("diagnostics-otel service", () => {
     expect(usageParents[1]).toBeUndefined();
   });
 
+  test("bounds the root spans kept by trace id by evicting the oldest traces", async () => {
+    await startServiceFixture(["traces", "metrics"]);
+    const traceIdAt = (index: number) => (index + 1).toString(16).padStart(32, "0");
+
+    for (let index = 0; index <= MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; index += 1) {
+      const runId = `run-${index}`;
+      const trace = { ...createTestTrace(numberedSpanId(index)), traceId: traceIdAt(index) };
+      emitTrustedEvent("run.started", { runId, trace });
+      emitTrustedEvent("run.completed", { runId, trace });
+    }
+    const runSpans = telemetryState.spans.filter((span) => span.name === "openclaw.run");
+    telemetryState.tracer.startSpan.mockClear();
+
+    for (const index of [MAX_RETAINED_TRUSTED_SPAN_CONTEXTS, 1, 0]) {
+      emitTrustedEvent("model.usage", {
+        trace: { ...createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID), traceId: traceIdAt(index) },
+      });
+    }
+
+    const usageParents = startedSpanParentContexts("openclaw.model.usage");
+    expect(usageParents.map((parent) => parent?.spanId)).toEqual([
+      runSpans.at(-1)?.spanContext().spanId,
+      runSpans[1]?.spanContext().spanId,
+      undefined,
+    ]);
+  });
+
   test("does not create live started spans for untrusted lifecycle diagnostics", async () => {
     await startServiceFixture(["traces", "metrics"]);
 

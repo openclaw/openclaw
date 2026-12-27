@@ -165,6 +165,7 @@ export function createDiagnosticsTraceRuntime(
       return;
     }
     trustedSpanContextsByTraceId.set(traceContext.traceId, spanContext);
+    pruneMapToMaxSize(trustedSpanContextsByTraceId, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
   };
   const exportedSpanContextForDiagnosticTraceContext = (
     traceContext: DiagnosticTraceContext,
