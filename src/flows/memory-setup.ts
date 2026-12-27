@@ -1,4 +1,5 @@
 import type { SecretInputMode } from "../commands/onboard-types.js";
+import { usesImplicitMemoryEmbeddings } from "../config/implicit-memory-embedding-era.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -45,13 +46,17 @@ export async function runMemorySetupFlow(
     const [
       { loadManifestContractSnapshot, listAvailableManifestContractValues },
       { resolveConfiguredGenericEmbeddingProviderId },
-      { resolveMemorySearchProviderId },
+      { resolveConfiguredMemorySearchProvider, resolveMemorySearchProviderId },
     ] = await Promise.all([
       import("../plugins/manifest-contract-eligibility.js"),
       import("../plugins/embedding-provider-config.js"),
       import("../agents/memory-search.js"),
     ]);
-    previousProvider = resolveMemorySearchProviderId(config.memory?.search?.provider);
+    const configuredProvider = resolveConfiguredMemorySearchProvider(config);
+    previousProvider =
+      configuredProvider === undefined && (await usesImplicitMemoryEmbeddings(config))
+        ? "openai"
+        : resolveMemorySearchProviderId(configuredProvider);
     const ids = new Set<string>(["openai-compatible"]);
     if (config.plugins?.enabled !== false) {
       const snapshot = loadManifestContractSnapshot({ config });
@@ -121,7 +126,7 @@ export async function runMemorySetupFlow(
   }
 
   const { isSameMemorySearchProvider } = await import("../agents/memory-search.js");
-  const sameProvider = isSameMemorySearchProvider(selected, previousProvider);
+  const sameProvider = isSameMemorySearchProvider(selected, config.memory?.search?.provider);
   const initialModel = (sameProvider ? previous?.model : undefined) || adapter.defaultModel || "";
   const model = (
     await prompter.text({
@@ -244,6 +249,7 @@ export async function runMemorySetupFlow(
             },
           },
           agentId,
+          { unsetProvider: "openai" },
         );
         if (!effective) {
           continue;
@@ -399,7 +405,11 @@ export async function runMemorySetupFlow(
     return config;
   }
   await prompter.note(
-    `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model. If the provider or model changes, rebuild the index explicitly with \`openclaw memory index --force\` before vector search resumes.${
+    `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model.${
+      previousProvider === "none"
+        ? ""
+        : " If the provider or model changes for an existing embedding index, rebuild it with `openclaw memory index --force` before vector search resumes."
+    }${
       skippedMedia.length
         ? ` For agents whose embedding model does not support ${skippedMedia.join(" or ")} files, memory will skip those files. See each agent’s memory status for details.`
         : ""

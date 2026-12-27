@@ -13,7 +13,9 @@ The number of results is set with `maxResults` (an integer of at least 1). `max_
 
 ## Quick start
 
-OpenClaw uses OpenAI embeddings by default. To use another provider, set it:
+New standard SQLite installs default to keyword-only search, and setting `memory.search.provider: "none"` guarantees it for that agent. Upgrades, PostgreSQL stores, unreadable stores, and configs first saved with only database settings can still default to OpenAI.
+
+When you add a provider to a keyword-only index, a running Gateway keeps answering keyword searches while it builds embeddings. Without a Gateway, `openclaw memory search` builds them before it answers.
 
 ```json5
 {
@@ -42,13 +44,14 @@ To move off Ollama, [llmman](/providers/llmman#advanced-configuration) serves th
 
 ### When the provider is missing or fails
 
-| `memory.search.provider`      | What happens                                                                                                                       |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Unset, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
-| `"none"`                      | Keyword search only, on purpose. Status shows `fts-only`.                                                                          |
-| Any other named provider      | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
+| `memory.search.provider`                           | What happens                                                                                                                       |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Unset in an earlier config, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
+| `"none"`, or unset on new standard SQLite installs | Keyword search only. Status shows `fts-only`.                                                                                      |
+| Unset in a new config on a PostgreSQL agent store  | As in an earlier config. Set `provider: "none"` for keyword search only.                                                           |
+| Any other named provider                           | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
 
-With `provider` unset or `"auto"`, embeddings go to the OpenAI provider's endpoint, which can be a custom `models.providers.openai.baseUrl`. If that endpoint answers its first embedding request with 404, 405, or 501, OpenClaw logs one warning and uses keyword search from then on. `openclaw memory status` shows the reason on its `Embeddings` line. To check the endpoint again, run `openclaw memory status --index`, or change the endpoint or model. Setting `memory.search.fallback` uses the fallback provider instead.
+With `provider` unset in an earlier config, or `"auto"`, embeddings go to the OpenAI provider's endpoint, which can be a custom `models.providers.openai.baseUrl`. If that endpoint answers its first embedding request with 404, 405, or 501, OpenClaw logs one warning and uses keyword search from then on. `openclaw memory status` shows the reason on its `Embeddings` line. To check the endpoint again, run `openclaw memory status --index`, or change the endpoint or model. Setting `memory.search.fallback` uses the fallback provider instead.
 
 If the query and the index have different embedding dimensions, search reports a mismatch. Check the provider's model, then run `openclaw memory index --force --agent <agent-id>`.
 

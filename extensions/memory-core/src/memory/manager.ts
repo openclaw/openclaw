@@ -116,8 +116,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return await managerRegistry.acquire(
       { agentId, purpose },
       {
-        prepare: () => {
-          const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
+        prepare: async () => {
+          const settings =
+            source?.settings ??
+            (await resolveMemorySearchConfig(cfg, agentId, { inspectIndex: true }));
           if (!settings) {
             return null;
           }

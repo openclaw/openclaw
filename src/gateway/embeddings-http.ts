@@ -206,7 +206,7 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     return true;
   }
   const agentDir = resolveAgentDir(cfg, agentId);
-  const memorySearch = resolveMemorySearchConfig(cfg, agentId);
+  const memorySearch = resolveMemorySearchConfig(cfg, agentId, { unsetProvider: "openai" });
   const configuredProvider = memorySearch?.provider ?? "openai";
   const overrideModel =
     normalizeOptionalString(getHeader(req, "x-openclaw-model")) ||

@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
@@ -67,6 +68,55 @@ async function prepareHistoryRead(
         { snapshot: true },
       );
       return () => ({ kind: request.kind, result: read() });
+    }
+    case "memory-embedding-index": {
+      const { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } =
+        await import("../../infra/kysely-sync.js");
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        ({ db }) => {
+          const query = getNodeSqliteKysely<{
+            memory_index_meta: { key: string; value: string };
+            memory_index_chunks: { model: string };
+          }>(db);
+          const row = executeSqliteQueryTakeFirstSync(
+            db,
+            query
+              .selectFrom("memory_index_meta")
+              .select("value")
+              .where("key", "=", "memory_index_meta_v1"),
+          );
+          if (!row) {
+            return Boolean(
+              executeSqliteQueryTakeFirstSync(
+                db,
+                query
+                  .selectFrom("memory_index_chunks")
+                  .select("model")
+                  .where("model", "!=", "fts-only")
+                  .limit(1),
+              ),
+            );
+          }
+          const meta = asNullableRecord(JSON.parse(row.value));
+          return (
+            typeof meta?.provider === "string" &&
+            meta.provider !== "none" &&
+            typeof meta.model === "string" &&
+            meta.model !== "fts-only"
+          );
+        },
+        (reason) => reason === "schema-missing",
+      );
+      if (request.preserveSourceArtifacts) {
+        const { withArtifactPreservingStateReads } =
+          await import("../../state/artifact-preserving-state-reads.js");
+        return () => ({
+          kind: request.kind,
+          embedded: withArtifactPreservingStateReads(read, { agentDatabases: true }),
+        });
+      }
+      return () => ({ kind: request.kind, embedded: read() });
     }
     case "agent-tool-usage": {
       const { readAgentToolUsageInWorker } = await import("./tool-usage-read.worker.js");

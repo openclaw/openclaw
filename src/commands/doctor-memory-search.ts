@@ -336,7 +336,7 @@ async function inspectMemorySearchHealthForAgent(
   report: MemorySearchHealthReporter,
 ): Promise<void> {
   const { agentId, agentDir } = scope;
-  const resolved = resolveMemorySearchConfig(cfg, agentId);
+  const resolved = await resolveMemorySearchConfig(cfg, agentId, { inspectIndex: true });
 
   if (!resolved) {
     const recallEnabled = inspectRememberAcrossConversationsHealth({

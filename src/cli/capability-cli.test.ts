@@ -57,9 +57,9 @@ const mocks = await vi.hoisted(async () => ({
   }),
   resolveAgentDir: vi.fn((_cfg: unknown, agentId: string) => `/tmp/agent-${agentId}`),
 
-  resolveMemorySearchConfig: vi.fn<
-    typeof import("../agents/memory-search.js").resolveMemorySearchConfig
-  >(() => null),
+  resolveMemorySearchConfig: vi
+    .fn<typeof import("../agents/memory-search.js").resolveMemorySearchConfig>()
+    .mockReturnValue(null),
   loadModelCatalog: vi.fn<
     typeof import("../agents/prepared-model-catalog.js").readPreparedModelCatalog
   >(async () => [{ id: "gpt-5.4", provider: "openai", name: "GPT-5.4" }]),
@@ -1868,6 +1868,15 @@ describe("capability cli", () => {
     expect(firstJsonOutput()).toEqual([
       expect.objectContaining({ id: "openai", available: true, selected: false }),
     ]);
+  });
+
+  it("resolves an unset memory provider as OpenAI with saved settings for explicit embedding", async () => {
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      { unsetProvider: "openai" },
+    );
   });
 
   it("uses the selected agent's configured embedding width only with its memory provider", async () => {

@@ -85,6 +85,57 @@ describe("memory search config", () => {
   const resolve = (...args: Parameters<typeof searchConfig>) =>
     resolveMemorySearchConfig(searchConfig(...args), args[2] ?? "main");
 
+  it.each([
+    [
+      "a config created by this release",
+      { migrations: { explicitMemoryProvider: true } },
+      undefined,
+      "none",
+    ],
+    ["an earlier config", { lastTouchedVersion: "2026.12.21" }, undefined, "openai"],
+    [
+      "an earlier config with a blank provider",
+      { lastTouchedVersion: "2026.12.21" },
+      "  ",
+      "openai",
+    ],
+    ["a config OpenClaw never wrote", undefined, undefined, "none"],
+  ] as const)("resolves an unset provider for %s", (_name, meta, provider, expected) => {
+    const cfg = asConfig({
+      ...(meta && { meta }),
+      memory: { search: provider === undefined ? {} : { provider } },
+    });
+    const resolved = resolveMemorySearchConfig(cfg, "main");
+    expect(resolved?.provider).toBe(expected);
+    expect(resolved?.providerSelection).toBe(expected === "none" ? "keyword-default" : undefined);
+  });
+
+  it("keeps the legacy provider for an unstamped PostgreSQL agent store", () => {
+    const cfg = asConfig({ database: { families: { agent: { engine: "postgres" } } } });
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe("openai");
+  });
+
+  it("keeps saved remote settings when an explicit request reads an unset provider as OpenAI", () => {
+    const cfg = asConfig({
+      meta: { migrations: { explicitMemoryProvider: true } },
+      memory: { search: { remote: { baseUrl: "https://embeddings.example.test/v1" } } },
+    });
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe("none");
+    const explicit = resolveMemorySearchConfig(cfg, "main", { unsetProvider: "openai" });
+    expect(explicit?.provider).toBe("openai");
+    expect(explicit?.remote?.baseUrl).toBe("https://embeddings.example.test/v1");
+    expect(explicit?.providerSelection).toBeUndefined();
+  });
+
+  it.each([
+    ["openai", "explicit"],
+    ["auto", "explicit"],
+    ["none", undefined],
+  ] as const)("marks provider %s as chosen: %s", (provider, expected) => {
+    const cfg = asConfig({ memory: { search: { provider } } });
+    expect(resolveMemorySearchConfig(cfg, "main")?.providerSelection).toBe(expected);
+  });
+
   it("returns null when disabled", () => {
     expect(resolve({ enabled: true }, { enabled: false })).toBeNull();
   });

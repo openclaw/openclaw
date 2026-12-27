@@ -15,7 +15,7 @@ import { resolveFutureConfigActionBlock } from "../../../config/future-version-g
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
 import { canRepairMainConfig } from "../../../config/include-write-boundary.js";
 import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
-import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
+import { prepareConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
 import { prepareConfigWriteTopology } from "../../../config/io.write-topology.js";
@@ -85,10 +85,12 @@ async function prepareAutomaticConfigRepairWrite(
     unsetPaths,
     env,
   });
-  return stampConfigWriteMetadata(
+  return prepareConfigWriteMetadata(
     applyUnsetPathsForWrite(topology.nextConfig, unsetPaths),
     undefined,
     snapshot.parsed,
+    env,
+    { resolvedPreviousConfig: snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig },
   );
 }
 

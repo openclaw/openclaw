@@ -3,6 +3,7 @@ import type { SessionTranscriptWorkerInput } from "./session-transcript-worker.t
 const historyReadKinds = [
   "transcript-facts-discover",
   "transcript-facts-probe",
+  "memory-embedding-index",
   "agent-tool-usage",
   "agent-tool-usage-import",
   "trajectory-log-source",

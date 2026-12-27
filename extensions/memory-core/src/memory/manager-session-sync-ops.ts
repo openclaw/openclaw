@@ -55,6 +55,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
   private sessionIndexRetryRequested = false;
+  private sessionRecoveryRebuild = false;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
@@ -427,7 +428,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.scheduleSessionIndexPass();
   }
 
-  protected requestIndexRecovery(): void {
+  protected requestIndexRecovery(params?: { rebuild?: boolean }): void {
+    this.sessionRecoveryRebuild ||= params?.rebuild === true;
     if (this.sessionBackgroundIndexing) {
       return;
     }
@@ -525,7 +527,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
-          if (this.dirty || this.sessionsDirty) {
+          if (this.dirty || this.sessionsDirty || this.sessionRecoveryRebuild) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });
           }
         } else {
@@ -546,6 +548,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.sessionFullSyncPending = true;
       } finally {
         if (completed) {
+          this.sessionRecoveryRebuild &&= !recovery;
           this.sessionRetryAttempt = 0;
           this.sessionRetryAt = 0;
         } else if (!recovery || this.sources.has("sessions")) {

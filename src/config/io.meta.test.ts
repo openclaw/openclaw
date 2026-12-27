@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../version.js";
-import { stampConfigWriteMetadata } from "./io.meta.js";
+import { usesImplicitMemoryEmbeddings } from "./implicit-memory-embedding-era.js";
+import { prepareConfigWriteMetadata, stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -69,6 +70,49 @@ describe("config write metadata stamping", () => {
       VERSION,
     );
   });
+
+  it.each([
+    ["a new config", null, true],
+    ["a config OpenClaw never wrote", {}, true],
+    [
+      "a config an earlier release wrote",
+      { meta: { lastTouchedVersion: "2026.12.21" } },
+      undefined,
+    ],
+    [
+      "an earlier-release config replaced without its marker",
+      { meta: { lastTouchedVersion: "2026.12.22", migrations: { explicitMemoryProvider: true } } },
+      true,
+    ],
+  ] as const)("marks memory search as explicit for %s", async (_name, previous, expected) => {
+    expect(
+      (await prepareConfigWriteMetadata({}, undefined, previous)).meta?.migrations
+        ?.explicitMemoryProvider,
+    ).toBe(expected);
+  });
+
+  it("skips the index check for a write without database access", async () => {
+    const saved = await prepareConfigWriteMetadata({}, undefined, {}, process.env, {
+      databaseAccess: "none",
+    });
+    expect(saved.meta?.migrations?.explicitMemoryProvider).toBeUndefined();
+  });
+
+  it.each([
+    { database: { engine: "postgres" as const } },
+    { database: { families: { agent: { engine: "postgres" as const } } } },
+  ])(
+    "treats an unstamped config whose agent store is not SQLite as earlier (%j)",
+    async (config) => {
+      expect(await usesImplicitMemoryEmbeddings(config)).toBe(true);
+      for (const previous of [config, null]) {
+        expect(
+          (await prepareConfigWriteMetadata(config, undefined, previous)).meta?.migrations
+            ?.explicitMemoryProvider,
+        ).toBeUndefined();
+      }
+    },
+  );
 
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {
     const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };

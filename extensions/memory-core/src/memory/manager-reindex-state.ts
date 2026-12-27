@@ -208,6 +208,7 @@ type MemoryIndexIdentityParams = {
   providerRebuildFrom?: MemoryEmbeddingProviderRuntime["indexRebuildFrom"];
   documentPrefix?: string;
   providerKeyKnown?: boolean;
+  providerSelection?: "explicit" | "keyword-default";
   configuredSources: MemorySource[];
   configuredScopeHash: string;
   chunkTokens: number;
@@ -253,6 +254,32 @@ function resolveConfigurationIndexIdentityState(
         ...openClawIndexMismatch("embedding_weights", "embedding model identity changed", "older"),
         lexicalCompatible: true,
       };
+    }
+    const enableEmbeddings =
+      params.provider &&
+      params.providerSelection === "explicit" &&
+      meta.model === "fts-only" &&
+      meta.provider === "none";
+    const clearProvider =
+      !params.provider &&
+      params.providerSelection === "keyword-default" &&
+      meta.provider !== "none";
+    if (enableEmbeddings || clearProvider) {
+      const content = resolveContentScopeIdentityState(params, meta);
+      if (content.status === "valid") {
+        return {
+          ...openClawIndexMismatch("embedding_weights", "embedding provider changed", "older"),
+          lexicalCompatible: true,
+        };
+      }
+      if (
+        content.code === "scope" &&
+        meta.scopeHash &&
+        resolveContentScopeIdentityState({ ...params, configuredScopeHash: meta.scopeHash }, meta)
+          .status === "valid"
+      ) {
+        return { ...content, scopeOnly: true };
+      }
     }
     return configuredIndexMismatch(
       "model",

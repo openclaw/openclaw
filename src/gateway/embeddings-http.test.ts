@@ -337,6 +337,19 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     },
   );
 
+  it("embeds with OpenAI when a new config sets no memory search provider", async () => {
+    await writeEmbeddingConfig({
+      meta: { migrations: { explicitMemoryProvider: true } },
+      memory: { search: {} },
+    });
+    const res = await post(
+      { input: "hello" },
+      { "x-openclaw-model": "openai/text-embedding-3-small" },
+    );
+    expect(res.status).toBe(200);
+    expect(createProvider.mock.lastCall?.[0]).toMatchObject({ provider: "openai" });
+  });
+
   it("rejects explicit unknown agent ids", async () => {
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, beta: {} } };
     resetConfigRuntimeState();

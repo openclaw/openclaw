@@ -133,6 +133,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-facts-probe", ...input }),
     (value) => value.result,
   ),
+  hasMemoryEmbeddingIndex: reader(
+    "memory-embedding-index",
+    (input) => ({ kind: "memory-embedding-index", ...input }),
+    (value) => value.embedded,
+  ),
   readAgentToolUsage: reader(
     "agent-tool-usage",
     (input) => ({ kind: "agent-tool-usage", ...input }),

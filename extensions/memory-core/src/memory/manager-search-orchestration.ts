@@ -396,13 +396,19 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
+      const rebuildKeywordIndex =
+        indexIdentity.status === "mismatched" &&
+        indexIdentity.owner === "openclaw" &&
+        indexIdentity.code === "embedding_weights" &&
+        indexIdentity.lexicalCompatible === true &&
+        (indexState.meta?.model === "fts-only" ||
+          this.settings.providerSelection === "keyword-default");
       const repairInBackground =
         this.purpose === "default" &&
-        this.sources.has("memory") &&
-        isScopeOnlyMismatch(indexIdentity);
+        ((this.sources.has("memory") && isScopeOnlyMismatch(indexIdentity)) || rebuildKeywordIndex);
       if (repairInBackground) {
         this.recordAutomaticRebuild();
-        this.requestIndexRecovery();
+        this.requestIndexRecovery({ rebuild: rebuildKeywordIndex });
       } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {
@@ -491,6 +497,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
 
       const keywordOnly =
         embeddingBootstrapKeywordOnly ||
+        (isScopeOnlyMismatch(effectiveIdentity) && indexState.meta?.model === "fts-only") ||
         formatUpgradePendingKeywordOnly(effectiveIdentity) ||
         !this.provider ||
         opts?.lexicalOnly;

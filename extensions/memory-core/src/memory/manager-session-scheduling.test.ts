@@ -196,6 +196,18 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
+  it("rebuilds a sessions-only index for a chosen provider without new chats", async () => {
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([]);
+    harness["requestIndexRecovery"]({ rebuild: true });
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
   it("backs off handled fallback failures, yields to turns, and stops retrying until new activity", async () => {
     const target = await append("fallback");
     const sessionFile = "/tmp/fallback.jsonl";

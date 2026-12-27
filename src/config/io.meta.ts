@@ -12,6 +12,7 @@ import { writeConfigMachineStateAsync } from "../state/config-machine-state-asyn
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
 import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
+import { hasEarlierMemoryEmbeddingIndex } from "./memory-embedding-index-evidence.js";
 import { materializeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
@@ -24,6 +25,7 @@ export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "migrations", "utilityModelSeparation"],
   ["meta", "migrations", "skillWorkshopPlugin"],
   ["meta", "migrations", "skillLibraryToolSplit"],
+  ["meta", "migrations", "explicitMemoryProvider"],
 ] as const;
 
 export function hasWebhookMigrationProgress(
@@ -66,6 +68,36 @@ export function projectWebhookMigrationIncludeWrite(
     unsetConfigValueAtPath(config, field, previous);
   }
   return { config, paths };
+}
+
+export async function prepareConfigWriteMetadata(
+  cfg: OpenClawConfig,
+  version?: string,
+  previousConfig?: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { databaseAccess?: "none"; resolvedPreviousConfig?: unknown } = {},
+): Promise<OpenClawConfig> {
+  const previousMeta = asNullableRecord(asNullableRecord(previousConfig)?.meta);
+  const explicitMemoryProvider =
+    asNullableRecord(previousMeta?.migrations)?.explicitMemoryProvider === true ||
+    ((previousConfig === null ||
+      (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)) &&
+      options.databaseAccess !== "none" &&
+      !(await hasEarlierMemoryEmbeddingIndex(
+        options.resolvedPreviousConfig ?? previousConfig ?? cfg,
+        env,
+      )));
+  const created: OpenClawConfig =
+    explicitMemoryProvider && cfg.meta?.migrations?.explicitMemoryProvider !== true
+      ? {
+          ...cfg,
+          meta: {
+            ...cfg.meta,
+            migrations: { ...cfg.meta?.migrations, explicitMemoryProvider: true },
+          },
+        }
+      : cfg;
+  return stampConfigWriteMetadata(created, version, previousConfig, env);
 }
 
 export function stampConfigWriteMetadata(

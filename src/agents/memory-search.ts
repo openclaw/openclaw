@@ -1,6 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/config.js";
 import {
+  implicitMemoryEmbeddingDefault,
+  usesImplicitMemoryEmbeddings,
+} from "../config/implicit-memory-embedding-era.js";
+import {
   normalizeConfiguredMemoryExtraPaths,
   resolveRememberAcrossConversations,
 } from "../memory-host-sdk/host/config-utils.js";
@@ -44,6 +48,7 @@ export type ResolvedMemorySearchConfig = Omit<
   | "inputType"
   | "local"
   | "outputDimensionality"
+  | "providerSelection"
   | "queryInputType"
   | "queryInstruction"
   | "remote"
@@ -56,6 +61,7 @@ export type ResolvedMemorySearchConfig = Omit<
   queryInstruction?: string;
   documentInputType?: string;
   outputDimensionality?: number;
+  providerSelection?: "explicit" | "keyword-default";
   cache: Omit<ProducedMemorySearchConfig["cache"], "maxEntries"> & { maxEntries?: number };
   local: Omit<ProducedMemorySearchConfig["local"], "modelPath"> & {
     modelPath?: string;
@@ -87,17 +93,26 @@ const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
 
 export function resolveMemorySearchProviderId(provider?: string): string {
   const configured = provider?.trim();
-  if (configured?.toLowerCase() === "none") {
+  if (!configured || configured.toLowerCase() === "none") {
     return "none";
   }
-  return configured && configured.toLowerCase() !== "auto"
-    ? configured
-    : DEFAULT_MEMORY_EMBEDDING_PROVIDER;
+  return configured.toLowerCase() === "auto" ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : configured;
+}
+
+export function resolveConfiguredMemorySearchProvider(
+  cfg: OpenClawConfig,
+  agentId?: string,
+): string | undefined {
+  const agentProvider =
+    agentId === undefined ? undefined : resolveAgentConfig(cfg, agentId)?.memory?.search?.provider;
+  return (agentProvider ?? cfg.memory?.search?.provider)?.trim() || undefined;
 }
 
 export function isSameMemorySearchProvider(left?: string, right?: string): boolean {
   const canonical = (id?: string) => {
-    const normalized = resolveMemorySearchProviderId(normalizeProviderId(id ?? ""));
+    const normalized = resolveMemorySearchProviderId(
+      normalizeProviderId(id?.trim() ? id : DEFAULT_MEMORY_EMBEDDING_PROVIDER),
+    );
     return normalized === "google" ? "gemini" : normalized;
   };
   return canonical(left) === canonical(right);
@@ -188,16 +203,27 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   };
 }
 
-function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
+type MemorySearchResolveOptions = { unsetProvider?: "openai" };
+
+function produceMemorySearchConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  options: MemorySearchResolveOptions = {},
+) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
   if (!indexConfig) {
     return null;
   }
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
+  const configuredProvider = resolveConfiguredMemorySearchProvider(cfg, agentId);
+  const requestedProvider =
+    configuredProvider ??
+    options.unsetProvider ??
+    (implicitMemoryEmbeddingDefault(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined);
+  const provider = resolveMemorySearchProviderId(requestedProvider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
-  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  const sameProvider = isSameMemorySearchProvider(configuredProvider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
@@ -277,6 +303,12 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
     ...indexConfig,
     multimodal,
     provider,
+    providerSelection:
+      requestedProvider === undefined
+        ? ("keyword-default" as const)
+        : configuredProvider && configuredProvider.toLowerCase() !== "none"
+          ? ("explicit" as const)
+          : undefined,
     remote,
     fallback,
     model,
@@ -312,8 +344,29 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
 export function resolveMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
-): ResolvedMemorySearchConfig | null {
-  return produceMemorySearchConfig(cfg, agentId);
+  options: { inspectIndex: true },
+): Promise<ResolvedMemorySearchConfig | null>;
+export function resolveMemorySearchConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  options?: MemorySearchResolveOptions,
+): ResolvedMemorySearchConfig | null;
+export function resolveMemorySearchConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  options?: MemorySearchResolveOptions | { inspectIndex: true },
+): ResolvedMemorySearchConfig | null | Promise<ResolvedMemorySearchConfig | null> {
+  if (!options || !("inspectIndex" in options)) {
+    return produceMemorySearchConfig(cfg, agentId, options);
+  }
+  if (resolveConfiguredMemorySearchProvider(cfg, agentId)) {
+    return Promise.resolve(produceMemorySearchConfig(cfg, agentId));
+  }
+  return usesImplicitMemoryEmbeddings(cfg).then((implicit) =>
+    produceMemorySearchConfig(cfg, agentId, {
+      unsetProvider: implicit ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined,
+    }),
+  );
 }
 
 function resolveSyncConfig() {

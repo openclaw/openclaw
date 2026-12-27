@@ -93,7 +93,7 @@ To search by keyword only, without `vector`, set `memory.search.provider: "none"
 
 ## Memory search
 
-With an embedding provider, `memory_search` combines search by meaning with keyword search. OpenAI embeddings are the default. Set `memory.search.provider` to use another provider or a local model. See [Memory search](/concepts/memory-search).
+With an embedding provider, `memory_search` combines search by meaning with keyword search. New standard SQLite installs default to keyword-only search, and setting `memory.search.provider: "none"` guarantees it for that agent. Existing installs keep their previous default. See [Memory search](/concepts/memory-search).
 
 ## Memory engines
 
