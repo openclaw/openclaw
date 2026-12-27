@@ -1049,8 +1049,9 @@ function maybeEmitFailureAlert(
         return;
       }
       const incident = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
-      incident.renewalOutcome = { atMs: now, signature: ownerIncident.signature };
-      params.eventPlan.renewalOutcomeNotice = true;
+      const id = randomUUID();
+      incident.renewalOutcome = { id, atMs: now, signature: ownerIncident.signature };
+      params.eventPlan.renewalOutcomeId = id;
       return;
     }
     if (

@@ -330,7 +330,7 @@ export type CronJobState = Omit<
   }[];
   failureAlertIncident?: {
     /** Private run outcome requested before an external failure alert was due. */
-    renewalOutcome?: { atMs: number; signature: string };
+    renewalOutcome?: { id: string; atMs: number; signature: string };
     signature?: string;
     scope: "run" | "trigger";
   };

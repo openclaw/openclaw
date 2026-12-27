@@ -51,6 +51,7 @@ import {
   SESSION,
   SESSION_ID,
 } from "./server-methods/requester-cron-authority.test-support.js";
+import * as sessionStore from "./session-utils-store-worker.js";
 
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -95,6 +96,24 @@ async function contextWithNextQuestion() {
 async function expectOnlyNextQuestion() {
   const { messages, question } = await contextWithNextQuestion();
   expect(messages).toEqual([question]);
+}
+
+async function expectQuotedRenewalWithNextQuestion() {
+  const { messages, question } = await contextWithNextQuestion();
+  expect(projectTranscriptForModel(messages.slice(0, -1))).toEqual([]);
+  expect(projectTranscriptForModel(messages)).toEqual([
+    expect.objectContaining({
+      role: "user",
+      synthetic: true,
+      content: [
+        expect.objectContaining({
+          type: "text",
+          text: expect.stringMatching(/it grants no permission[\s\S]*toolsAllowMode/),
+        }),
+      ],
+    }),
+    question,
+  ]);
 }
 
 async function shownNoticeRoles(
@@ -702,6 +721,157 @@ it.each([204, 400, "lost response"] as const)(
   },
 );
 
+function interruptRenewalCommit(
+  failure: "read failed" | "refused" | "lost acknowledgement",
+  error: string,
+  onAttempt?: () => void,
+) {
+  const commit = conversationResult.commitCronConversationResult;
+  const persist = sessionAccessor.persistSessionTranscriptTurn;
+  return vi
+    .spyOn(conversationResult, "commitCronConversationResult")
+    .mockImplementationOnce(async (params) => {
+      using read = vi.spyOn(sessionReads, "withSessionEntryReadOnlyInWorker");
+      using write = vi.spyOn(sessionAccessor, "persistSessionTranscriptTurn");
+      if (failure === "read failed") {
+        read.mockRejectedValueOnce(new Error(error));
+      } else {
+        write.mockImplementationOnce(async (...args) => {
+          onAttempt?.();
+          if (failure === "refused") {
+            return { messages: [], rejectedReason: "session-rebound", sessionEntry: undefined };
+          }
+          await persist(...args);
+          throw new Error(error);
+        });
+      }
+      return await commit(params);
+    });
+}
+
+it.each([
+  ["disabled", "lookup"],
+  ["below threshold", "refused"],
+  ["rejected webhook", "lookup"],
+  ["disabled", "lost acknowledgement"],
+  ["rejected webhook", "lost acknowledgement"],
+] as const)("settles a private renewal post with %s alerts (%s)", async (route, first) => {
+  const url = "https://example.invalid/threshold";
+  const routed = route === "rejected webhook";
+  const uncertain = first === "lost acknowledgement";
+  using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => ({
+    response: new Response(null, { status: 400 }),
+    finalUrl: url,
+    release: async () => {},
+  }));
+  const { context, job, enqueue, send } = await createRenewalAlertFixture();
+  await context.cron.update(job.id, {
+    failureAlert:
+      route === "disabled" ? false : routed ? { after: 2, mode: "webhook", to: url } : { after: 4 },
+  });
+  using lookup = vi.spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker");
+  if (first === "lookup") {
+    lookup.mockRejectedValueOnce(new Error("owner lookup failed"));
+  }
+  using conversation =
+    first === "lookup"
+      ? undefined
+      : interruptRenewalCommit(first, "lost acknowledgement after commit");
+  const run = async () => {
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await waitForGatewayRootWorkIdle({});
+  };
+  await run();
+  expect(lookup).toHaveBeenCalledOnce();
+  if (first === "lookup") {
+    await expect(lookup.mock.results[0]?.value).rejects.toThrow("owner lookup failed");
+  } else if (first === "refused") {
+    await expect(conversation?.mock.results[0]?.value).resolves.toMatchObject({
+      ok: false,
+      reason: "session-rebound",
+    });
+  } else {
+    await expect(conversation?.mock.results[0]?.value).rejects.toThrow(
+      "lost acknowledgement after commit",
+    );
+  }
+  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(uncertain ? ["assistant"] : []);
+  expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+    "not-requested",
+  );
+  expect(send).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  await run();
+  if (routed) {
+    await expect(send.mock.results[0]?.value).rejects.toThrow("HTTP 400");
+    if (!uncertain) {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    }
+    await vi.waitFor(() =>
+      expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        uncertain ? "not-delivered" : "delivered",
+      ),
+    );
+  }
+  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  await run();
+  if (routed && uncertain) {
+    await expect(send.mock.results[1]?.value).rejects.toThrow("HTTP 400");
+  }
+  expect(webhook).toHaveBeenCalledTimes(routed ? (uncertain ? 2 : 1) : 0);
+  expect(enqueue).toHaveBeenCalledTimes(routed && !uncertain ? 1 : 0);
+  expect(lookup).toHaveBeenCalledTimes(routed || uncertain ? 1 : 2);
+  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  if (routed && !uncertain) {
+    await expectQuotedRenewalWithNextQuestion();
+  } else {
+    await expectOnlyNextQuestion();
+  }
+});
+
+it.each([false, true])(
+  "settles a late private renewal post only for its own incident (recovered = %s)",
+  async (recover) => {
+    let blocked = true;
+    const { context, job } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => (blocked ? blockedRenewalRun() : { status: "ok" }),
+    });
+    await context.cron.update(job.id, { failureAlert: false });
+    const pending = Promise.withResolvers<never>();
+    using commit = vi.spyOn(conversationResult, "commitCronConversationResult");
+    using lookup = vi
+      .spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker")
+      .mockImplementationOnce(() => pending.promise);
+    const run = async () => {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    };
+    try {
+      await run();
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+      blocked = !recover;
+      await run();
+      if (recover) {
+        blocked = true;
+        await run();
+        await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+        await expect(commit.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
+        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+      } else {
+        expect(lookup).toHaveBeenCalledOnce();
+      }
+    } finally {
+      pending.reject(new Error("owner lookup failed late"));
+      await waitForGatewayRootWorkIdle({});
+    }
+    await run();
+    await waitForGatewayRootWorkIdle({});
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    await expectOnlyNextQuestion();
+  },
+);
+
 it.each([
   ["read failed", "conversation lookup failed"],
   ["refused", "session-rebound"],
@@ -712,27 +882,8 @@ it.each([
     const { context, job, enqueue, send } = await createRenewalAlertFixture();
     await context.cron.update(job.id, { failureAlert: { after: 1, channel: "last" } });
     const uncertain = failure === "lost acknowledgement";
-    const commit = conversationResult.commitCronConversationResult;
-    const persist = sessionAccessor.persistSessionTranscriptTurn;
     const attempted = vi.fn();
-    using conversation = vi.spyOn(conversationResult, "commitCronConversationResult");
-    conversation.mockImplementationOnce(async (params) => {
-      using read = vi.spyOn(sessionReads, "withSessionEntryReadOnlyInWorker");
-      using write = vi.spyOn(sessionAccessor, "persistSessionTranscriptTurn");
-      if (failure === "read failed") {
-        read.mockRejectedValueOnce(new Error(error));
-      } else {
-        write.mockImplementationOnce(async (...args) => {
-          attempted();
-          if (failure === "refused") {
-            return { messages: [], rejectedReason: "session-rebound", sessionEntry: undefined };
-          }
-          await persist(...args);
-          throw new Error(error);
-        });
-      }
-      return await commit(params);
-    });
+    using conversation = interruptRenewalCommit(failure, error, attempted);
     const run = async () => {
       expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
       await waitForGatewayRootWorkIdle({});
@@ -945,21 +1096,7 @@ it.each([
         expect(batch).toHaveBeenCalledOnce();
         expect(sendText).toHaveBeenCalledOnce();
         expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
-        const { messages, question } = await contextWithNextQuestion();
-        expect(projectTranscriptForModel(messages.slice(0, -1))).toEqual([]);
-        expect(projectTranscriptForModel(messages)).toEqual([
-          expect.objectContaining({
-            role: "user",
-            synthetic: true,
-            content: [
-              expect.objectContaining({
-                type: "text",
-                text: expect.stringMatching(/it grants no permission[\s\S]*toolsAllowMode/),
-              }),
-            ],
-          }),
-          question,
-        ]);
+        await expectQuotedRenewalWithNextQuestion();
         return;
       }
     }

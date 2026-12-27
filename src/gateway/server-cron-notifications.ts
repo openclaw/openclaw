@@ -672,7 +672,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
-  renewalOutcomeNotice?: true;
+  onRenewalNoticeMissed?: () => Promise<void>;
   failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
@@ -688,7 +688,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   if (
     params.job &&
     params.resolveCronAgent &&
-    (!renewal || params.renewalOutcomeNotice) &&
+    (!renewal || params.onRenewalNoticeMissed) &&
     !params.quietTrigger &&
     !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&
@@ -701,7 +701,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;
-    void runWithGatewayIndependentRootWorkContinuation(async () => {
+    let mayHavePosted = false;
+    const post = async () => {
       const { agentId, cfg } = resolveCronAgent(job.owner?.agentId ?? job.agentId);
       const sessionKey = job.owner?.sessionKey ?? resolveCronDeliverySessionKey(job);
       if (
@@ -709,7 +710,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         params.evt.runAtMs === undefined ||
         (params.evt.status === "skipped" && params.evt.triggerFired === false)
       ) {
-        return;
+        return params.onRenewalNoticeMissed?.();
       }
       const { entry } = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg,
@@ -736,17 +737,31 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         conversation: { sessionKey },
         payloads: [{ text: redactSensitiveText(text) }],
         ...(renewal ? { displayOnly: true } : {}),
+        onCommitAttempt: () => {
+          mayHavePosted = true;
+        },
         deliveryAttemptFence: null,
       });
       if (!result.ok) {
+        mayHavePosted = false;
         throw new Error(result.reason);
       }
-    }, "cron:run-outcome-notice").catch((error: unknown) => {
+    };
+    const failed = async (error: unknown) => {
       params.logger.warn(
         { jobId: job.id, err: formatErrorMessage(error) },
         "cron: run outcome notice failed",
       );
-    });
+      // An exception after the write began can mean only the acknowledgement was lost.
+      if (!mayHavePosted) {
+        await params.onRenewalNoticeMissed?.();
+      }
+    };
+    // Settle the reminder before releasing Gateway work. Admission itself can also fail.
+    void runWithGatewayIndependentRootWorkContinuation(
+      () => post().catch(failed),
+      "cron:run-outcome-notice",
+    ).catch(failed);
   }
   const webhookToken = normalizeOptionalString(params.webhookToken);
   const redactedWebhookEvent = redactCommandCronEventForExternalDelivery(params.evt, params.job);

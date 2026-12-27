@@ -176,6 +176,17 @@ function failureAlertCycle(
   };
 }
 
+export function createRenewalNoticeMissHandler(
+  state: CronServiceState,
+  job: CronNotificationIntent["job"],
+  missedRenewalId: string,
+) {
+  const cycle = failureAlertCycle(state, job);
+  return async () => {
+    await recordFailureAlertOutcome(state, cycle, { missedRenewalId });
+  };
+}
+
 const FAILURE_ALERT_ERROR_MAX_LENGTH = 1_000;
 type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 

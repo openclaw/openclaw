@@ -152,7 +152,10 @@ export type CronRuntimeMutationInputs = {
     alertAtMs: number | undefined;
     notificationId: string | undefined;
     ownerPost: boolean;
-    outcome: CronFailureNotificationDelivery | { rejectedRepairId: string };
+    outcome:
+      | CronFailureNotificationDelivery
+      | { rejectedRepairId: string }
+      | { missedRenewalId: string };
   };
 };
 
@@ -160,7 +163,7 @@ export type CronRunEventPlan = {
   outcomeIndex: number;
   job: CronJob;
   nextOccurrenceAtMs?: number;
-  renewalOutcomeNotice?: true;
+  renewalOutcomeId?: string;
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {

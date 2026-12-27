@@ -347,7 +347,7 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(job);
               }
             } else {
-              delete eventPlan.renewalOutcomeNotice;
+              delete eventPlan.renewalOutcomeId;
             }
             const skippedOutsideActiveHours =
               !completed.request &&

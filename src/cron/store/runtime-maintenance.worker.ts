@@ -178,6 +178,19 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      if ("missedRenewalId" in input.outcome) {
+        // A later run can still be waiting on this post, or have replaced it after recovery.
+        // Release only the matching reminder, leaving any routed alert receipt untouched.
+        if (
+          !job ||
+          job.state.failureAlertIncident?.renewalOutcome?.id !== input.outcome.missedRenewalId
+        ) {
+          return { outcome: {} };
+        }
+        delete job.state.failureAlertIncident.renewalOutcome;
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
       if ("rejectedRepairId" in input.outcome) {
         const { rejectedRepairId } = input.outcome;
         const rejected = job?.state.checkFailures?.filter(
