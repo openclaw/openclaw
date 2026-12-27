@@ -407,7 +407,7 @@ describe("buildAgentSystemPrompt", () => {
       [
         "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
         "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
-        "which deletes rollback copies (explicit request only; `dryRun` previews)",
+        "which deletes rollback copies (`dryRun` previews)",
       ],
       ["models/providers, updates: ask `openclaw`"],
     ],
