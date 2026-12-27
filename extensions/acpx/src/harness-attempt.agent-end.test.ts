@@ -3697,6 +3697,23 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.assistantTexts).toEqual([messages.join("\n\n")]);
   });
 
+  it("does not join executor examples across a silent reply", async () => {
+    const first = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
+    const second = " INVALID_ARGUMENT (code 400): Check the request.";
+    const { result } = await streamNotice([first, "NO_REPLY", second]);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([first + "\n\n" + second]);
+  });
+
+  it.each([invalid, exhausted])(
+    "preserves a complete notice before a silent reply: %s",
+    async (notice) => {
+      const { result, onPartialReply } = await streamNotice([notice, "NO_REPLY"]);
+      expect(result.terminal.kind).toBe("failed");
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
   it("retains the first message ID across anonymous whitespace", async () => {
     const first = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
     const second = "INVALID_ARGUMENT (code 400): Check the request.";

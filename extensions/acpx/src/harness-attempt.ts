@@ -615,6 +615,7 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
+  let terminalNotice: RegExpExecArray | null = null;
   let heldNotice: { match: RegExpExecArray; messageId?: string } | null = null;
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
@@ -656,12 +657,15 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
-    } else if (segmentText) {
+      heldNotice = null;
+    } else if (segmentText.trim() || (segmentText && heldNotice)) {
       if (segmentText.trim()) {
         text = joinedText();
       }
-      const match = antigravity ? trailingNotice(text) : null;
-      heldNotice = match ? { match, messageId: segmentMessageId ?? heldNotice?.messageId } : null;
+      terminalNotice = antigravity ? trailingNotice(text) : null;
+      heldNotice = terminalNotice
+        ? { match: terminalNotice, messageId: segmentMessageId ?? heldNotice?.messageId }
+        : null;
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -1889,6 +1893,7 @@ export async function runAcpHarnessAttempt(params: {
                   preToolFallbackText = text;
                   text = "";
                   heldNotice = null;
+                  terminalNotice = null;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1951,7 +1956,8 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = heldNotice?.match;
+      const notice = terminalNotice;
+      terminalNotice = null;
       heldNotice = null;
       const body = notice?.[1] ?? "";
       const exhausted = notice?.[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
