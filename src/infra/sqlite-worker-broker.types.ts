@@ -86,6 +86,7 @@ export type Job = {
   detach(): void;
 };
 export type Slot = {
+  postgresStore?: object;
   postgresWriter?: number;
   carrierClass?: "agent" | "shared-state" | "external";
   postgresPoolSent?: boolean;
@@ -179,6 +180,7 @@ export type SqliteWorkerStoreOptions = {
 };
 
 export type PreparedSqliteWorkerOpen = {
+  postgresStore?: object;
   postgresWriter?: number;
   databaseEngine?: DatabaseEngineId;
   carrierClass?: Slot["carrierClass"];
@@ -237,7 +239,8 @@ export type SqliteWorkerOpenCustody = Pick<
   | "retireIdle"
   | "carrierClass"
   | "postgresWriter"
-> & { preparation?: unknown; postgresStore?: object };
+  | "postgresStore"
+> & { preparation?: unknown };
 export type SqliteWorkerInputRetention = "snapshot" | "stream";
 export type SqliteWorkerInputPreparation = {
   assertCurrent: () => void;

@@ -25,7 +25,10 @@ import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
 } from "./sqlite-lifecycle-errors.js";
-import { SQLITE_WORKER_ADMISSION_TIMEOUT_MS } from "./sqlite-worker-broker-admission.js";
+import {
+  hasSqliteWorkerStoreCapacity,
+  SQLITE_WORKER_ADMISSION_TIMEOUT_MS,
+} from "./sqlite-worker-broker-admission.js";
 import { receiveSqliteWorkerReply } from "./sqlite-worker-broker-reply.js";
 import type {
   Actor,
@@ -148,7 +151,9 @@ export function createSqliteWorkerLifecycle({
       !pool.some((slot) => slot.borrowedGenerationSlot);
     if (
       !borrowedGenerationSlot &&
-      (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
+      (shareWorkers
+        ? pool.length >= maxWorkers
+        : !hasSqliteWorkerStoreCapacity(slots, limits.maxStores, options.postgresStore))
     ) {
       if (!available.length || !shareWorkers) {
         const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
@@ -214,6 +219,7 @@ export function createSqliteWorkerLifecycle({
       | "signal"
       | "carrierClass"
       | "postgresWriter"
+      | "postgresStore"
     >,
     borrowedGenerationSlot: boolean,
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
@@ -257,6 +263,7 @@ export function createSqliteWorkerLifecycle({
       trackSqliteDatabaseAdmissionWorker(worker);
     }
     const slot: Slot = {
+      postgresStore: explicitSqliteCloseReleasesNativeResources ? undefined : options.postgresStore,
       postgresWriter: options.postgresWriter,
       carrierClass: options.carrierClass,
       postgresPoolSent: postgresPool !== undefined,

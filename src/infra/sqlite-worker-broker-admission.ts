@@ -69,19 +69,27 @@ export function validateSqliteWorkerDatabaseLocator(databasePath: string): void 
   }
 }
 
+// Dedicated slots and client handles have the same store budget. Only peers
+// of one PostgreSQL generation share a charge, never unrelated SQLite opens.
+export function hasSqliteWorkerStoreCapacity(
+  owners: ReadonlySet<{ postgresStore?: object }>,
+  limit: number,
+  postgresStore?: object,
+): boolean {
+  if (owners.size < limit) {
+    return true;
+  }
+  const stores = new Set([...owners].map((owner) => owner.postgresStore ?? owner));
+  return stores.size < limit || (postgresStore !== undefined && stores.has(postgresStore));
+}
+
 export function reserveSqliteWorkerClient(
   clients: Set<{ postgresStore?: object }>,
   stores: Iterable<StoreClient>,
   limit: number,
   client: { postgresStore?: object },
 ): boolean {
-  // Keep each client independently releasable. Only the three handles owned by
-  // one native PostgreSQL generation share a store charge.
-  let reserved = clients.size < limit;
-  if (!reserved) {
-    const storesInUse = new Set([...clients].map((c) => c.postgresStore ?? c));
-    reserved = storesInUse.size < limit || storesInUse.has(client.postgresStore ?? client);
-  }
+  const reserved = hasSqliteWorkerStoreCapacity(clients, limit, client.postgresStore);
   if (!reserved && ![...stores].some((store) => store.retireIdle)) {
     throw new SqliteWorkerError("SQLite worker store capacity reached", "overloaded");
   }
@@ -141,13 +149,7 @@ export function captureSqliteWorkerOpen(
   const capturedModule = pluginInstanceInvocation
     .getStore()
     ?.instance.resolveModuleSource?.(fileURLToPath(options.moduleUrl));
-  const {
-    createAdmission,
-    preparation,
-    retireIdle,
-    postgresStore: _postgresStore,
-    ...native
-  } = custody;
+  const { createAdmission, preparation, retireIdle, ...native } = custody;
   const inCaller = AsyncLocalStorage.snapshot();
   const ownedAdmission = options.admission;
   const checkOpening = ownedAdmission

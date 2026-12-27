@@ -237,6 +237,33 @@ it.each(["shared-state", "agent", "external"] as const)(
 
 await initializeSqliteRuntimeCapabilities();
 const { databasePath } = useSqliteWorkerStoreFixture("sqlite-capacity-drain-");
+it("counts dedicated PostgreSQL writer slots by store", async () => {
+  const create = workerLifecycle.createSqliteWorkerLifecycle;
+  using _ = vi
+    .spyOn(workerLifecycle, "createSqliteWorkerLifecycle")
+    .mockImplementation((options) => {
+      const lifecycle = create({ ...options, explicitSqliteCloseReleasesNativeResources: false });
+      const acquire = lifecycle.acquireSlot;
+      lifecycle.acquireSlot = (o, limits, owner) => acquire(o, { ...limits, maxStores: 1 }, owner);
+      return lifecycle;
+    });
+  const broker = new SqliteWorkerBroker();
+  const moduleUrl = new URL("./sqlite-worker-store.test-support.ts", import.meta.url);
+  const open = (postgresStore: object, postgresWriter: number) => {
+    const input = { moduleUrl, databasePath: databasePath(), input: undefined };
+    return broker.open(input, undefined, undefined, { postgresStore, postgresWriter });
+  };
+  try {
+    const store = {};
+    for (const index of [0, 1, 2]) {
+      expect(await open(store, index)).toBeDefined();
+    }
+    await expect(open({}, 0)).rejects.toMatchObject({ code: "overloaded" });
+  } finally {
+    await broker.close();
+  }
+});
+
 it("settles cold admission filesystem failures before draining the broker", async () => {
   const pathname = databasePath();
   const failure = Object.assign(new Error("cold database permission denied"), { code: "EACCES" });
