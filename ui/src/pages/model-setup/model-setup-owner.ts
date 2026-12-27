@@ -6,6 +6,8 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
+import { currentSavedConfig } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
@@ -23,7 +25,11 @@ import { completeModelSetupWizard } from "./model-setup-completion.ts";
 import { createModelSetupIconLoader } from "./model-setup-icon-loader.tsx";
 import { createModelSetupSaving } from "./model-setup-saving.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
-import { candidateActivation, type ModelSetupPrepareOption } from "./prepare-options.ts";
+import {
+  candidateActivation,
+  preparedModelActivation,
+  type ModelSetupPrepareOption,
+} from "./prepare-options.ts";
 import { manualProviderActivation } from "./provider-picker.tsx";
 import type { ModelSetupDetection } from "./rpc.ts";
 import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./rpc.ts";
@@ -38,10 +44,20 @@ import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizar
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
+  onPrepared?: () => void;
+  /** Settings hosts the catalog inline and opens advanced setup only on request. */
+  inlineCatalog?: (
+    view: import("./view-types.ts").ModelSetupViewProps,
+  ) => import("@solidjs/web").JSX.Element;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  /**
+   * The first finished discovery decides where results render. In first run, an unresolved
+   * activation also fences catalog sign-in.
+   */
+  onSetupState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  /** The catalog painted before discovery finished; late results render below it. */
   resultsBelow?: boolean;
 };
 
@@ -72,7 +88,9 @@ export function createModelSetup(
   }
 
   let observedConnection: ReturnType<typeof captureModelSetupConnection> | null = null;
+  let needsDiscovery = false;
   let pendingPrepareOption: ModelSetupPrepareOption | null = null;
+  let preparedChoice: SystemAgentSetupDetectResult["candidates"][number] | undefined;
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
   let wizardReturnFocus: HTMLElement | null = null;
@@ -161,6 +179,7 @@ export function createModelSetup(
       }
       state.detectionRequest = null;
       if ("error" in outcome) {
+        needsDiscovery = Boolean(props.inlineCatalog);
         if (state.pageState.phase !== "ready") {
           firstRun.setReadyConnection(null);
           state.pageState = { phase: "detect-error" };
@@ -201,7 +220,9 @@ export function createModelSetup(
     if (state.wizardState.phase !== "idle") {
       wizardDialog?.setReturnFocusTarget(wizardReturnFocus);
     }
-    iconLoader.reconcile();
+    if (!props.inlineCatalog || props.discoveryOpen) {
+      iconLoader.reconcile();
+    }
     firstRun.start();
     const next = {
       unresolved: firstRun.unresolved,
@@ -211,7 +232,7 @@ export function createModelSetup(
     };
     if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
       reported = next;
-      props.onFirstRunState?.(next);
+      props.onSetupState?.(next);
     }
   }
 
@@ -230,6 +251,7 @@ export function createModelSetup(
     }
     const connection = observation.connection;
     observedConnection = connection;
+    preparedChoice = undefined;
     const suspendedNotice =
       snapshot.phase !== "connected" && state.wizardMode === "auth"
         ? t("modelSetup.wizard.gatewayReconnecting")
@@ -270,6 +292,7 @@ export function createModelSetup(
       firstRun.connectionChanged(connection);
     }
     state.detectionRequest = null;
+    needsDiscovery = false;
     setDetectionRequest(undefined);
     retireWizardMutation();
     void runDetection([null, null, null]);
@@ -280,8 +303,31 @@ export function createModelSetup(
     void wizard.cancel();
     state.pageState = { phase: "loading" };
     if (canUseSetup(connection.client, currentRoute)) {
-      void detect(currentRoute);
+      void loadInitialOptions(connection, currentRoute);
     }
+  }
+
+  async function loadInitialOptions(
+    connection: ReturnType<typeof captureModelSetupConnection>,
+    currentRoute: ModelSetupRouteData,
+  ) {
+    if (props.inlineCatalog && connection.agentId && !props.discoveryOpen) {
+      const loaded = await context.runtimeConfig.ensureLoaded().then(
+        () => !context.runtimeConfig.state.configReadFailed,
+        () => false,
+      );
+      if (disposed || observedConnection !== connection || state.detectionRequest) {
+        return null;
+      }
+      const config = loaded ? currentSavedConfig(context.runtimeConfig.state) : null;
+      if (
+        !props.discoveryOpen &&
+        (!config || resolveAgentModelPrimary(config, connection.agentId))
+      ) {
+        return detect(currentRoute, true);
+      }
+    }
+    return detect(currentRoute);
   }
 
   function canUseSetup(
@@ -298,13 +344,18 @@ export function createModelSetup(
     );
   }
 
-  async function detect(currentRoute = routeData()): Promise<SystemAgentSetupDetectResult | null> {
+  async function detect(
+    currentRoute = routeData(),
+    listOnly = false,
+  ): Promise<SystemAgentSetupDetectResult | null> {
     const client = context.gateway.snapshot.client;
     if (!canUseSetup(client, currentRoute)) {
       return null;
     }
     resetVerify();
     const cold = state.pageState.phase !== "ready";
+    const includeOptions = cold && (!props.inlineCatalog || state.pageState.phase === "loading");
+    needsDiscovery = listOnly;
     if (cold) {
       state.pageState = { phase: "loading" };
     }
@@ -314,7 +365,7 @@ export function createModelSetup(
       client,
       agentSelection(currentRoute).state.selectedId,
       token,
-      cold,
+      listOnly ? "options" : includeOptions ? "both" : "detect",
     ]);
     setDetectionRequest({ completion });
     const outcome = await completion;
@@ -472,8 +523,31 @@ export function createModelSetup(
         const prepareOption = pendingPrepareOption;
         pendingPrepareOption = null;
         await completeModelSetupWizard(
-          { state, firstRun, isFirstRun: routeData()?.firstRun === true, wizard, detect, activate },
-          completion,
+          {
+            state,
+            firstRun,
+            isFirstRun: routeData()?.firstRun === true,
+            wizard,
+            detect,
+            activate,
+            onPrepared: () => {
+              if (prepareOption && completion.preparedModelRef) {
+                preparedChoice = {
+                  ...preparedModelActivation(prepareOption, completion.preparedModelRef),
+                  label: prepareOption.label,
+                  brandId: prepareOption.brandId ?? prepareOption.id,
+                  detail: "",
+                  recommended: false,
+                };
+              }
+              props.onPrepared?.();
+            },
+          },
+          {
+            ...completion,
+            isCurrent: () =>
+              generation === wizardMutationGeneration && completion.isCurrent?.() !== false,
+          },
           prepareOption,
         );
       } else if (state.wizardState.phase === "step" && state.wizardState.busy) {
@@ -523,6 +597,25 @@ export function createModelSetup(
     }
   }
 
+  function closeDiscovery() {
+    preparedChoice = undefined;
+    if (props.inlineCatalog) {
+      wizardReturnFocus = null;
+      selectManualProvider("");
+      state.manualApiKey = "";
+      state.moreSignInOpen = false;
+    }
+    props.onClose?.();
+  }
+
+  function dismissSuccess() {
+    state.activationState = { phase: "idle" };
+    if (routeData()?.firstRun === true || props.inlineCatalog) {
+      void detect();
+    }
+    closeDiscovery();
+  }
+
   const view = () => {
     i18nRevision();
     projection.read();
@@ -539,13 +632,24 @@ export function createModelSetup(
         wizardDialog = element;
       },
       detecting: state.detectionRequest !== null,
+      preparedChoice,
       detectionIdentity,
       embedded: routeData()?.firstRun !== true,
-      discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
+      discoveryOpen:
+        (!props.inlineCatalog && routeData()?.firstRun !== true) || props.discoveryOpen === true,
+      inlineCatalog: props.inlineCatalog,
       resultsBelow: props.resultsBelow === true,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
-      onClose: props.onClose,
+      onClose: closeDiscovery,
+      onDiscoveryOpen: () => {
+        if (props.inlineCatalog) {
+          iconLoader.reconcile();
+        }
+        if (needsDiscovery) {
+          void detect();
+        }
+      },
       onDiscoveryShown: () => {
         if (state.wizardState.phase === "idle") {
           wizardReturnFocus?.focus({ preventScroll: true });
@@ -608,6 +712,7 @@ export function createModelSetup(
         );
       },
       onStartPrepare: (option: ModelSetupPrepareOption) => {
+        preparedChoice = undefined;
         pendingPrepareOption = option;
         state.wizardMode = "prepare";
         void runWizardMutation(() => wizard.start(option.id, "openclaw.setup.prepare.start"));
@@ -623,15 +728,9 @@ export function createModelSetup(
       },
       onIconError: iconLoader.invalidate,
       onOpenChat: () =>
-        routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
+        routeData()?.firstRun === true ? firstRun.continueSetup() : dismissSuccess(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
-      onSuccessClose: () => {
-        if (routeData()?.firstRun === true) {
-          state.activationState = { phase: "idle" };
-          void detect();
-        }
-        props.onClose?.();
-      },
+      onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
       },
@@ -666,7 +765,9 @@ export function createModelSetup(
     const stopGateway = context.gateway.subscribe(synchronizeCurrentGateway);
     const stopFirstRun = firstRun.subscribe(notify);
     const stopCatalog = subscribeModelCatalogChanges(context.gateway, () => {
-      if (!actionsDisabled()) {
+      if (props.inlineCatalog && (!props.discoveryOpen || actionsDisabled())) {
+        needsDiscovery = true;
+      } else if (!actionsDisabled()) {
         void detect();
       }
     });

@@ -23,7 +23,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import * as hostedSetup from "../../system-agent/hosted-setup.runtime.js";
 import { SystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
-import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
+import * as discovery from "../../system-agent/setup-inference-detect.js";
 import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
 import * as workerConversation from "../../system-agent/worker-conversation.js";
 import type { SystemAgentWorkerRunTarget } from "../../system-agent/worker-session.js";
@@ -42,7 +42,6 @@ import {
   inferenceFallbackMocks,
   makeContext,
   makeRespond,
-  setupInferenceDetectionMocks,
   setupInferenceMocks,
   systemAgentHandler,
   systemAgentLane,
@@ -451,9 +450,6 @@ describe("openclaw.chat", () => {
           .spyOn(backends, "detectInferenceBackends")
           .mockResolvedValue([]);
         vi.spyOn(providerChoices, "resolveManifestProviderAuthChoices").mockReturnValue([]);
-        setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(
-          async (params) => detectSetupInference(params?.agentId),
-        );
         const { calls, respond } = makeRespond();
         await systemAgentHandler("openclaw.setup.detect")({
           params: { agentId: "research" },
@@ -484,10 +480,18 @@ describe("openclaw.chat", () => {
   it("keeps read-only setup detection outside the serialized system-agent lane", async () => {
     const started = createDeferred();
     const release = createDeferred();
-    setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(async () => {
+    const detect = vi.spyOn(discovery, "detectSetupInference").mockImplementationOnce(async () => {
       started.resolve();
       await release.promise;
-      return { setupComplete: false } as never;
+      return {
+        setupComplete: false,
+        workspace: "fixture",
+        candidates: [],
+        unavailableCandidates: [],
+        manualProviders: [],
+        authOptions: [],
+        recommendedInstalls: [],
+      };
     });
     const activeAtResponse: number[] = [];
 
@@ -504,9 +508,7 @@ describe("openclaw.chat", () => {
     await pending;
 
     expect(activeAtResponse).toEqual([0]);
-    const [detectOptions] =
-      setupInferenceDetectionMocks.detectSetupInferenceIsolated.mock.calls[0]!;
-    expect(detectOptions?.agentId).toBe("research");
+    expect(detect).toHaveBeenCalledExactlyOnceWith("research");
   });
 
   it.each([

@@ -24,6 +24,8 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   catalogDiscovering: boolean;
   catalogDiscoveryError: string | null;
   providerDetailsReady?: boolean;
+  initialConfigPending?: boolean;
+  localDiscoveryAvailable?: boolean;
   installedAgents: JSX.Element | typeof undefined;
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
@@ -32,6 +34,12 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   providerQuery?: string;
   catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
-  onCatalogConnect: (providerId: string) => void;
+  onCatalogConnect: (providerId: string, owner?: string) => void;
+  onDiscover: () => void;
+  renderCatalog?: (
+    props: import("solid-js").ComponentProps<
+      typeof import("./provider-catalog.tsx").ProviderCatalog
+    >,
+  ) => JSX.Element;
   discoverDisabled: boolean;
 };

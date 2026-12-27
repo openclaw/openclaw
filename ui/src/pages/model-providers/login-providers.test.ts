@@ -2,8 +2,8 @@
 
 import { expect, it } from "vitest";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
-import { capability, loginOption } from "../../test-helpers/model-providers.ts";
-import { buildLoginProviders, filterLoginProviders } from "./login-providers.ts";
+import { capability, loginOption, profile } from "../../test-helpers/model-providers.ts";
+import { buildLoginProviders, filterLoginProviders, providerAccounts } from "./login-providers.ts";
 
 it("lists browser sign-in providers before key-only and token-only providers", () => {
   const providers = buildLoginProviders({
@@ -104,6 +104,36 @@ it("keeps a lone group member's own name", () => {
   expect(build([geminiApiKey])).toMatchObject([
     { id: "google", label: "Gemini API key", apiKeyLabel: "Gemini API key" },
   ]);
+});
+
+it("keeps shared profiles with their sign-in owner and keys with their regional provider", () => {
+  const capabilities = ["minimax", "minimax-cn"].map((id) =>
+    capability(id, { quickApiKeySetup: true, apiKeySupported: true }),
+  );
+  const status: ModelAuthStatusResult = {
+    ts: 1,
+    providerCapabilities: capabilities,
+    providers: [
+      {
+        provider: "minimax-cn",
+        authProvider: "minimax",
+        displayName: "MiniMax CN",
+        status: "ok",
+        profiles: [profile("minimax:saved")],
+        apiKey: { source: "config" },
+      },
+    ],
+  };
+  const groups = build(capabilities);
+  const accounts = (owner: string) =>
+    providerAccounts(
+      groups.find((group) => group.id === owner)!,
+      status,
+    );
+  const shared = accounts("minimax");
+  expect(shared[0]?.profiles.map((entry) => entry.profileId)).toEqual(["minimax:saved"]);
+  expect(shared[0]?.apiKey).toBeUndefined();
+  expect(accounts("minimax-cn")).toMatchObject([{ profiles: [], apiKey: { source: "config" } }]);
 });
 
 it("keeps a key form for every key owner a combined card holds", () => {

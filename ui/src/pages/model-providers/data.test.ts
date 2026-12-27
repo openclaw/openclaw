@@ -94,6 +94,33 @@ const outcome = (
   ...(profileId ? { profileId } : {}),
 });
 
+it("retains a missing key's provider and declared owner before combining regional status", () => {
+  const [regional] = build([
+    provider("minimax", { status: "expired", profiles: [profile("minimax:old", "expired")] }),
+    provider("minimax-cn", {
+      authProvider: "regional-sign-in",
+      status: "missing",
+      profiles: [{ profileId: "regional-sign-in:key", type: "api_key", status: "missing" }],
+    }),
+  ]);
+  expect(regional?.auth?.kind).toBe("expired");
+  expect(regional?.rejectedKeyProviders).toEqual(["minimax-cn", "regional-sign-in"]);
+});
+
+it("does not infer a saved key from a configured provider's listed model", () => {
+  const [listed] = build(
+    [],
+    {
+      configProviders: [{ key: "tencent-tokenhub", hasApiKey: false }],
+      models: [model("hy4-preview", { provider: "tencent-tokenhub", available: true })],
+    },
+    [capability("tencent-tokenhub")],
+  );
+  expect(listed?.availableModelCount).toBe(1);
+  expect(listed?.credentialProviderIds).toEqual([]);
+  expect(listed?.catalogProviderIds ?? []).toEqual([]);
+});
+
 it("retains model-service environment auth but excludes tool-only credentials", () => {
   const cards = build(
     [
@@ -158,6 +185,7 @@ it.each<[string, CardsInput, unknown[]]>([
       {
         id: "anthropic",
         credentialProviderIds: ["claude-cli"],
+        catalogProviderIds: ["anthropic"],
         displayName: "Claude",
         auth: { kind: "ok" },
         usage: {

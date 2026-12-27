@@ -10,7 +10,7 @@ import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
-import { loginOption } from "../../test-helpers/model-providers.ts";
+import { capability, loginOption, profile } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -32,6 +32,16 @@ import {
   expandProvider,
 } from "./model-providers-page.test-support.tsx";
 
+function createPendingConfigHarness() {
+  const harness = createHarness("main");
+  const config = deferred<unknown>();
+  const original = harness.request.getMockImplementation()!;
+  harness.request.mockImplementation((method) =>
+    method === "config.get" ? config.promise : original(method),
+  );
+  return { ...harness, config };
+}
+
 function createProviderAddHarness() {
   const harness = createHarness("main");
   const original = harness.request.getMockImplementation()!;
@@ -51,7 +61,9 @@ useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage agent scope", () => {
   it("recovers a failed preload provider usage result on the next page activation", async () => {
-    const { context, request, snapshot } = createHarness("main");
+    const { context, request, snapshot, config } = createPendingConfigHarness();
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const page = createPage(context);
@@ -71,6 +83,12 @@ describe("ModelProvidersPage agent scope", () => {
 
     mountPage(page);
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(true));
+    expect(page.renderRoot.textContent).toContain(
+      "Couldn’t load provider usage. Refresh to try again.",
+    );
+    expect(page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.disabled).toBe(
+      false,
+    );
     const previousCalls = requestCount(request, "usage.status");
 
     window.dispatchEvent(new Event("focus"));
@@ -79,6 +97,9 @@ describe("ModelProvidersPage agent scope", () => {
       expect(requestCount(request, "usage.status")).toBe(previousCalls + 1);
     });
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(false));
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
   });
 
   it("defers failed provider usage recovery while hidden until page activation", async () => {
@@ -108,6 +129,43 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() => expect(page.view.props.providerUsageFailed).toBe(false));
   });
 
+  it.each([
+    { saved: "minimax", selected: "minimax-cn", grouped: false },
+    { saved: "opencode", selected: "opencode-go", grouped: true },
+  ])(
+    "connects only $selected when $saved is already saved",
+    async ({ saved, selected, grouped }) => {
+      const { context, request } = createHarness("main");
+      const status = createAuthStatus([
+        {
+          provider: saved,
+          displayName: saved,
+          profiles: [profile(saved + ":saved")],
+        },
+      ]);
+      status.providerCapabilities = [saved, selected].map((id) =>
+        capability(id, {
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          groupId: grouped ? saved : id,
+        }),
+      );
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (method) =>
+        method === "models.authStatus" ? status : original(method),
+      );
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const action = (id: string) =>
+        page.querySelector<HTMLButtonElement>('[data-models-catalog-provider="' + id + '"] button');
+      await waitForSolid(() => expect(action(saved)?.textContent?.trim()).toBe("Manage"));
+      expect(action(selected)?.textContent?.trim()).toBe("Connect");
+      action(selected)!.click();
+      await waitForSolid(() => expect(page.view.props.addProviderId).toBe(selected));
+      expect(requestCount(request, "models.authSetApiKey")).toBe(0);
+    },
+  );
+
   it("opens a requested connection after an empty preload stops pending", async () => {
     const { context } = createHarness("main");
     const page = createPage(context);
@@ -122,6 +180,57 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() =>
       expect(page.querySelector("[data-models-login-discover]")).not.toBeNull(),
     );
+    expect(page.renderRoot.textContent).toContain("Update the Gateway to set up models.");
+    expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
+  });
+
+  it("keeps a signed-in provider and catalog Retry visible before config arrives", async () => {
+    const { context, config } = createPendingConfigHarness();
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
+    const page = createPage(context);
+    const failure = "Provider catalog unavailable";
+    publishRouteData(page, {
+      ...EMPTY_MODEL_PROVIDERS_DATA,
+      authStatus: createAuthStatus(),
+      catalogRequestFailed: true,
+      catalogError: failure,
+      updatedAt: 1,
+    });
+    mountPage(page);
+    const alert = () => page.querySelector('.model-providers__catalog-progress[role="alert"]');
+    await waitForSolid(() => expect(alert()?.textContent).toContain(failure));
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
+    expect(page.querySelector('[data-provider-id="openai"]')).not.toBeNull();
+    expect(alert()?.querySelector("button")?.disabled).toBe(false);
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
+  });
+
+  it("places saved providers before the catalog when config arrives after auth", async () => {
+    const { context, config } = createPendingConfigHarness();
+    const page = appendPage(context);
+    await waitForSolid(() => expect(page.view.props.authStatus).not.toBeNull());
+    expect(page.querySelector(".model-providers__loading")).not.toBeNull();
+    expect(page.querySelector("[data-models-catalog-search]")).toBeNull();
+
+    config.resolve({
+      config: {
+        models: {
+          providers: {
+            lmstudio: { baseUrl: "https://example.test/v1", api: "openai-completions" },
+          },
+        },
+      },
+      hash: "saved",
+      valid: true,
+    });
+    await waitForProviders(page);
+    const row = page.querySelector('[data-provider-id="lmstudio"]');
+    const search = page.querySelector("[data-models-catalog-search]");
+    expect(row).not.toBeNull();
+    expect(search).not.toBeNull();
+    expect(row!.compareDocumentPosition(search!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("does not readopt an old route snapshot when only loader pending changes", async () => {
@@ -135,7 +244,7 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     await page.updateComplete;
     expect(page.view.props.authStatus).toBe(data);
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.querySelector("[data-provider-id]")).toBe(row);
 
     page.loaderPending = false;
@@ -805,7 +914,16 @@ describe("ModelProvidersPage agent scope", () => {
     });
     const page = appendPage(context);
     await waitForProviders(page);
-    await openApiKeyProvider(page, "anthropic");
+    if (ownStatus === "ready") {
+      // Already-connected providers add another account from their management row.
+      const row = await expandProvider(page, "anthropic");
+      row.querySelector<HTMLButtonElement>('[data-models-connect-provider="anthropic"]')!.click();
+      await page.updateComplete;
+      page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")?.click();
+      await page.updateComplete;
+    } else {
+      await openApiKeyProvider(page, "anthropic");
+    }
     page.view.props.onAddProviderKeyChange("new-provider-key");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary")!.click();
@@ -1111,21 +1229,31 @@ describe("ModelProvidersPage agent scope", () => {
     ).toBe(false);
   });
 
-  it("shows a roster failure without automatically retrying it", async () => {
-    const { settingsAgentSelection, context } = createHarness("main");
+  it("shows a roster failure and allows Retry before config arrives", async () => {
+    const { settingsAgentSelection, context, config } = createPendingConfigHarness();
     settingsAgentSelection.state.selectedId = null;
     settingsAgentSelection.state.scopeId = null;
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
     context.agents.state.agentsList = null;
     context.agents.state.agentsError = "Agent roster unavailable";
 
     const page = appendPage(context);
     await page.updateComplete;
-
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
     expect(context.agents.ensureList).not.toHaveBeenCalled();
     expect(page.renderRoot.textContent).toContain("Agent roster unavailable");
 
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+    const retry = page.querySelector<HTMLButtonElement>(".model-providers__provider-list button");
+    expect(retry?.textContent?.trim()).toBe("Retry");
+    retry?.click();
     expect(context.agents.refreshList).toHaveBeenCalledOnce();
+
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(false));
+    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+    expect(context.agents.refreshList).toHaveBeenCalledTimes(2);
   });
 
   it("discards stale route data when selection changes during preload", async () => {
@@ -1248,8 +1376,46 @@ describe("ModelProvidersPage agent scope", () => {
   });
 });
 
+it("closes Advanced setup on agent change until the new agent explicitly opens it", async () => {
+  const { context, request, settingsAgentSelection, notifySelection } = createHarness("main", [
+    "openclaw.setup.detect",
+  ]);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method) =>
+    method === "openclaw.setup.detect" || method === "openclaw.setup.options"
+      ? {
+          candidates: [],
+          manualProviders: [],
+          prepareOptions: [],
+          workspace: "fixture",
+          setupComplete: false,
+        }
+      : original(method),
+  );
+  const page = appendPage(context);
+  const open = async () => {
+    const button = await waitForSolid(() => {
+      const target = page.querySelector<HTMLButtonElement>("[data-models-login-discover]");
+      expect(target?.disabled).toBe(false);
+      return target!;
+    });
+    button.click();
+    await waitForSolid(() => expect(page.querySelector(".model-setup-discovery")).not.toBeNull());
+  };
+  await open();
+  settingsAgentSelection.state.selectedId = "writer";
+  settingsAgentSelection.state.scopeId = "writer";
+  notifySelection();
+  await waitForSolid(() => {
+    expect(page.view.props.credentialAgentLabel).toBe("Writer");
+    expect(page.querySelector(".model-setup-discovery")).toBeNull();
+  });
+  await open();
+  expect(page.querySelector(".model-setup-discovery")?.textContent).toContain("Writer");
+});
+
 it("finishes loading with a system-only roster and keeps global defaults editable without scoped requests", async () => {
-  const { context, request, runtimeConfig } = createHarness("main");
+  const { context, request, runtimeConfig } = createHarness("main", ["openclaw.setup.detect"]);
   context.agents.state.agentsList = {
     defaultId: "main",
     mainKey: "main",
@@ -1269,8 +1435,14 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     await runtimeConfig.ensureLoaded();
     await page.updateComplete;
     expect(selection.state.selectedId).toBeNull();
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.renderRoot.textContent).toContain("No agents");
+    expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
+    expect(page.querySelector('[data-models-catalog] [aria-busy="true"]')).toBeNull();
+    expect(page.querySelector<HTMLButtonElement>("[data-models-login-discover]")?.disabled).toBe(
+      true,
+    );
+    expect(requestCount(request, "openclaw.setup.detect")).toBe(0);
 
     const groups = page.querySelectorAll(
       '.model-providers__defaults .settings-segmented[role="radiogroup"]',

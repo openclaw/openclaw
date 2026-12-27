@@ -51,21 +51,30 @@ export function createModelSetupDetectRequest(options: {
   onComplete: (outcome: ModelSetupDetectTaskResult) => boolean | void;
 }) {
   return createSetupRequest<
-    readonly [GatewayBrowserClient | null, string | null, object | null, boolean?],
+    readonly [
+      GatewayBrowserClient | null,
+      string | null,
+      object | null,
+      ("options" | "detect" | "both")?,
+    ],
     ModelSetupDetectTaskResult
-  >(async ([client, agentId, token, withOptions], signal) => {
+  >(async ([client, agentId, token, mode], signal) => {
     if (!client || !token) {
       return undefined;
     }
     const hello = options.getHello();
     const params = agentId ? { agentId } : {};
     const detection = captureModelSetupResult(client, () =>
-      client.request<SystemAgentSetupDetectResult>("openclaw.setup.detect", params, {
-        timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,
-        signal,
-      }),
+      client.request<SystemAgentSetupDetectResult>(
+        mode === "options" ? "openclaw.setup.options" : "openclaw.setup.detect",
+        params,
+        {
+          timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,
+          signal,
+        },
+      ),
     );
-    if (withOptions) {
+    if (mode === "both") {
       void client
         .request<SystemAgentSetupDetectResult>("openclaw.setup.options", params, {
           timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,

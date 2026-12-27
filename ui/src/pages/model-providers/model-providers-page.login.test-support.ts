@@ -114,7 +114,11 @@ export async function openPicker(page: ModelProvidersPageTestElement) {
 }
 
 export async function selectProvider(page: ModelProvidersPageTestElement, provider: string) {
-  await clickEnabled(page, `[data-models-catalog-provider="${provider}"] button`);
+  const selector = `[data-models-catalog-provider="${provider}"] button`;
+  await clickEnabled(page, selector);
+  if (page.querySelector(selector)?.textContent?.trim() === "Manage") {
+    await clickEnabled(page, `[data-models-connect-provider="${provider}"]`);
+  }
 }
 
 export async function chooseLogin(page: ModelProvidersPageTestElement, label = "Example API key") {

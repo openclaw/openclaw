@@ -1,7 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { flush } from "solid-js";
-import { expect, it } from "vitest";
+import { createComponent, createSignal, flush } from "solid-js";
+import { expect, it, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { buildModelProviderCards } from "./data.ts";
+import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, props, text } from "./view.test-support.tsx";
 
 function actions(container: HTMLElement, providerId: string) {
@@ -33,6 +37,284 @@ const providerCards = [
     availableModelCount: 0,
   }),
 ];
+
+it.each([
+  { localReady: true, remoteReady: true, localFirst: true },
+  { localReady: false, remoteReady: true, localFirst: false },
+  { localReady: true, remoteReady: false, localFirst: true },
+  { localReady: false, remoteReady: false, localFirst: false },
+])(
+  "keeps catalog focus and reading order (local ready: $localReady; remote ready: $remoteReady)",
+  ({ localReady, remoteReady, localFirst }) => {
+    const [presented, setPresented] = createSignal(false);
+    const [hasRemote, setHasRemote] = createSignal(remoteReady);
+    const provider = {
+      id: "demo",
+      label: "Demo",
+      choices: [],
+      authProviders: ["demo"],
+      apiKeyProviders: ["demo"],
+    };
+    let settle!: () => void;
+    const { container } = mountSolid(() =>
+      createComponent(ProviderCatalog, {
+        get providers() {
+          return hasRemote() ? [provider] : [];
+        },
+        connected: new Set<string>(),
+        first: true,
+        loading: false,
+        disabled: false,
+        onConnect: vi.fn(),
+        onDiscover: vi.fn(),
+        onManage: vi.fn(),
+        discoverDisabled: false,
+        searchRef: vi.fn(),
+        get presented() {
+          return presented();
+        },
+        renderLocal: (slot) => {
+          settle = slot.onSettled;
+          const local = document.createElement("button");
+          local.textContent = "Local runtime";
+          return local;
+        },
+      }),
+    );
+    if (localReady) {
+      settle();
+      flush();
+    }
+    setPresented(true);
+    flush();
+    const local = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Local runtime",
+    )!;
+    const remote = () =>
+      container.querySelector<HTMLButtonElement>('[data-models-catalog-provider="demo"] button')!;
+    const focused = remoteReady ? remote() : local;
+    focused.focus();
+    setHasRemote(true);
+    flush();
+    expect(document.activeElement).toBe(focused);
+    const target = localReady ? focused : remote();
+    target.focus();
+    const precedesRemote = () =>
+      Boolean(local.compareDocumentPosition(remote()) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(precedesRemote()).toBe(localFirst);
+    settle();
+    flush();
+    expect(precedesRemote()).toBe(localFirst);
+    expect(document.activeElement).toBe(target);
+  },
+);
+
+it("keeps llama.cpp Manage focused and managed setup available through external server detection", () => {
+  const [query, setQuery] = createSignal("");
+  const [prepared, setPrepared] = createSignal(false);
+  const onManage = vi.fn();
+  const onConnect = vi.fn();
+  const managed = {
+    id: "llama-cpp",
+    brandId: "llama-cpp",
+    label: "Managed local server",
+    description: "",
+    prepared: false,
+    detected: false,
+    actionLabel: "Set up model",
+    onConnect,
+  };
+  const { container } = mountSolid(() =>
+    createComponent(LocalCatalog, {
+      get providers() {
+        return [
+          managed,
+          {
+            ...managed,
+            id: "llama-cpp-existing-server",
+            label: "Existing llama-server",
+            prepared: prepared(),
+            detected: prepared(),
+            actionLabel: "Connect server",
+            onConnect: vi.fn(),
+          },
+        ];
+      },
+      get query() {
+        return query();
+      },
+      connected: new Set(["llama-cpp"]),
+      scanning: false,
+      disabled: false,
+      scanDisabled: false,
+      scan: vi.fn(),
+      onManage,
+      failed: false,
+    }),
+  );
+  const action = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`)!;
+  const manageBrand = () =>
+    Array.from(container.querySelectorAll("button")).find((button) =>
+      text(button).startsWith("Manage:"),
+    );
+  const expectChoices = () => {
+    expect(text(action("llama-cpp"))).toBe("Set up model");
+    expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
+    expect(
+      text(container.querySelector(".model-providers__catalog-heading .settings-status--ok")),
+    ).toBe("1 connected");
+  };
+  expectChoices();
+  const manage = manageBrand()!;
+  manage.click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  onManage.mockClear();
+  manage.focus();
+  expect(document.activeElement).toBe(manage);
+  setPrepared(true);
+  flush();
+  expect(manageBrand()).toBe(manage);
+  expect(document.activeElement).toBe(manage);
+  expectChoices();
+  expect(text(action("llama-cpp-existing-server").closest("article")!)).toContain("Connected");
+  expect(text(action("llama-cpp").closest("article")!)).not.toContain("Connected");
+  manage.click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  setQuery("managed");
+  flush();
+  expect(text(action("llama-cpp"))).toBe("Set up model");
+  action("llama-cpp").click();
+  expect(onConnect).toHaveBeenCalledOnce();
+  expect(onManage).toHaveBeenCalledOnce();
+});
+
+it("opens Manage, not Connect, for a connected provider in the Settings catalog", async () => {
+  await i18n.setLocale("en");
+  const onManageProvider = vi.fn();
+  const onCatalogConnect = vi.fn();
+  const container = mount(
+    props({
+      catalogProviders: [
+        {
+          id: "openai",
+          label: "OpenAI",
+          choices: [],
+          authProviders: ["openai"],
+          apiKeyProviders: ["openai"],
+        },
+      ],
+      onManageProvider,
+      onCatalogConnect,
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+    }),
+  );
+  const manage = container.querySelector<HTMLButtonElement>(
+    '[data-models-catalog-provider="openai"] button',
+  )!;
+  expect(text(manage)).toBe("Manage");
+  expect(manage.getAttribute("aria-label")).toBe("Manage: OpenAI");
+  const summary = container.querySelector<HTMLButtonElement>(
+    '[data-provider-id="openai"] .provider-row__summary',
+  )!;
+  manage.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("true");
+  summary.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  manage.click();
+  flush();
+  expect(summary.getAttribute("aria-expanded")).toBe("true");
+  expect(onManageProvider).toHaveBeenCalledTimes(2);
+  expect(onManageProvider).toHaveBeenCalledWith("openai");
+  expect(onCatalogConnect).not.toHaveBeenCalled();
+});
+
+it("opens the matching saved member of a grouped provider from search", async () => {
+  await i18n.setLocale("en");
+  const members = ["opencode", "opencode-go"];
+  const onManageProvider = vi.fn();
+  const onCatalogConnect = vi.fn();
+  const container = mount(
+    props({
+      cards: members.map((id) => card({ id, displayName: id, credentialProviderIds: [id] })),
+      catalogProviders: [
+        {
+          id: "opencode",
+          label: "OpenCode",
+          choices: [],
+          authProviders: members,
+          apiKeyProviders: members,
+        },
+      ],
+      onManageProvider,
+      onCatalogConnect,
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+    }),
+  );
+  const actionsForSearch = () => [
+    ...container.querySelectorAll<HTMLButtonElement>("[data-models-catalog-provider] button"),
+  ];
+  expect(actionsForSearch().map(text)).toEqual(["Manage", "Manage"]);
+  const input = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+  input.value = "opencode-go";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(actionsForSearch()).toHaveLength(1);
+  actionsForSearch()[0]!.click();
+  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("opencode-go");
+  expect(onCatalogConnect).not.toHaveBeenCalled();
+});
+
+it.each(["ok", "expired"] as const)(
+  "keeps a usable regional model manageable with a rejected sibling and %s status",
+  async (status) => {
+    await i18n.setLocale("en");
+    const onManageProvider = vi.fn();
+    const container = mount(
+      props({
+        cards: buildModelProviderCards({
+          providerUsage: null,
+          models: [{ id: "ready", provider: "minimax-cn", name: "Regional", available: true }],
+          authStatus: {
+            ts: 1,
+            providers: [
+              {
+                provider: "minimax",
+                displayName: "MiniMax",
+                status: "missing",
+                authProvider: "shared-sign-in",
+                profiles: [{ profileId: "shared-sign-in:key", type: "api_key", status: "missing" }],
+              },
+              { provider: "minimax-cn", displayName: "MiniMax CN", status, profiles: [] },
+            ],
+          },
+        }),
+        catalogProviders: ["minimax", "minimax-cn"].map((id) => ({
+          id,
+          label: id,
+          choices: [],
+          authProviders: [id],
+          apiKeyProviders: [id],
+        })),
+        onManageProvider,
+        renderCatalog: (catalog) =>
+          createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+      }),
+    );
+    const action = (id: string) =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-models-catalog-provider="' + id + '"] button',
+      )!;
+    expect(text(action("minimax"))).toBe("Connect");
+    expect(text(action("minimax-cn"))).toBe("Manage");
+    action("minimax-cn").click();
+    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax");
+  },
+);
 
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));
@@ -117,4 +399,76 @@ it("puts Replace on a key's row only when it is the provider's only key", () => 
     expect(rowReplace(container)).toEqual([]);
     expect(actions(container, "openai")).toContainEqual(setKey);
   }
+});
+
+it("keeps connected providers first in the default and expanded Remote lists", async () => {
+  await i18n.setLocale("en");
+  const featured = ["anthropic", "google", "meta", "openai", "openrouter", "xai"];
+  const ids = [
+    ...featured,
+    "nonpopular",
+    "other",
+    ...Array.from({ length: 39 }, (_, n) => `fixture-${n}`),
+  ];
+  const inventory = (markFeatured: boolean) =>
+    ids.map((id) => ({
+      id,
+      label: id,
+      choices: [],
+      authProviders: [id],
+      apiKeyProviders: [id],
+      ...(markFeatured && featured.includes(id) ? { featured: true as const } : {}),
+    }));
+  const [providers, setProviders] = createSignal(inventory(true));
+  const [inline, setInline] = createSignal(true);
+  const { container } = mountSolid(() =>
+    createComponent(ProviderCatalog, {
+      get providers() {
+        return providers();
+      },
+      connected: new Set(["google", "meta", "openai", "xai", "nonpopular"]),
+      first: false,
+      loading: false,
+      disabled: false,
+      discoverDisabled: false,
+      onConnect: vi.fn(),
+      onDiscover: vi.fn(),
+      onManage: vi.fn(),
+      searchRef: vi.fn(),
+      get renderLocal() {
+        return inline() ? () => undefined : undefined;
+      },
+    }),
+  );
+  const rows = () =>
+    [...container.querySelectorAll<HTMLElement>("[data-models-catalog-provider]")].map(
+      (el) => el.dataset.modelsCatalogProvider,
+    );
+  const toggle = () => {
+    container.querySelector<HTMLButtonElement>(".model-providers__catalog-more")!.click();
+    flush();
+  };
+  const connected = ["google", "meta", "openai", "xai", "nonpopular"];
+  const popular = [...connected, "anthropic", "openrouter"];
+  expect(rows()).toEqual(popular);
+  toggle();
+  expect(rows()).toEqual([...popular, "other", ...ids.slice(8)]);
+  toggle();
+  expect(rows()).toEqual(popular);
+  setProviders(inventory(false));
+  flush();
+  expect(rows()).toEqual([...popular, "other"]);
+  toggle();
+  setProviders(inventory(true));
+  flush();
+  toggle();
+  expect(rows()).toEqual(popular);
+  setInline(false);
+  flush();
+  expect(rows()).toEqual(featured);
+  toggle();
+  expect(rows()).toEqual(ids);
+  setProviders(inventory(false));
+  toggle();
+  expect(rows()).toEqual(ids.slice(0, 8));
 });

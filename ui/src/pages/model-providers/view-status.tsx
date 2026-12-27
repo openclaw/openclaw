@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
@@ -6,7 +7,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
-import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
+import { hasMissingApiKey, type ModelProviderAuthKind, type ModelProviderCard } from "./data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -132,16 +133,13 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
-export function providerSignInRejected(card: ModelProviderCard): boolean {
-  return (
-    card.auth?.kind === "missing" &&
-    card.profiles.some(
-      (profile) =>
-        profile.type === "api_key" &&
-        profile.status === "missing" &&
-        profile.reasonCode !== "setup_inactive",
-    )
-  );
+export function providerSignInRejected(card: ModelProviderCard, owner?: string): boolean {
+  if (owner !== undefined && card.rejectedKeyProviders) {
+    return card.rejectedKeyProviders.some(
+      (id) => normalizeProviderId(id) === normalizeProviderId(owner),
+    );
+  }
+  return card.auth?.kind === "missing" && hasMissingApiKey(card.profiles);
 }
 
 export function needsAuthAttention(card: ModelProviderCard): boolean {

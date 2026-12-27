@@ -32,6 +32,128 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it.each([false, true])(
+    "keeps a listed provider in place when config arrives (saved: %s)",
+    (saved) => {
+      const listed = card({
+        id: "lmstudio",
+        displayName: "LM Studio",
+        credentialProviderIds: ["lmstudio"],
+        apiKey: undefined,
+        modelCount: 0,
+        availableModelCount: 0,
+        catalogStatus: "unavailable",
+      });
+      const initial = props({
+        cards: [listed],
+        configuredModels: [],
+        defaultModels: { primary: "", fallbacks: [], utilityModel: null },
+        thinkingOverridden: false,
+        fastModeOverridden: false,
+        renderCatalog: () => document.createElement("section"),
+        initialConfigPending: true,
+      });
+      const container = mount(initial);
+      const providers = container.querySelector("#settings-model-providers");
+      const catalog = providers?.previousElementSibling;
+      expect(catalog?.localName).toBe("section");
+      const settled = { ...listed, configKeys: saved ? [listed.id] : [] };
+      mount({ ...initial, initialConfigPending: false, cards: [settled] }, container);
+      expect(container.querySelector("#settings-model-providers")).toBe(providers);
+      expect(providers?.previousElementSibling).toBe(catalog);
+
+      mount(
+        {
+          ...initial,
+          initialConfigPending: false,
+          cards: [{ ...settled, catalogStatus: "ready", availableModelCount: 1, modelCount: 1 }],
+        },
+        container,
+      );
+      expect(providers?.nextElementSibling).toBe(catalog);
+    },
+  );
+
+  it.each([true, false])(
+    "orders discovery after the first catalog for a saved primary (listed: %s)",
+    (listed) => {
+      const catalog = document.createElement("section");
+      const initial = props({
+        cards: [],
+        configuredModels: [],
+        agentModelRef: "openai/gpt-5",
+        defaultModels: { primary: "openai/gpt-5", fallbacks: [], utilityModel: null },
+        renderCatalog: () => catalog,
+        localDiscoveryAvailable: true,
+        initialCatalogPending: true,
+        catalogDiscovering: true,
+      });
+      const container = mount(initial);
+      const defaults = container.querySelector("#settings-model-behavior");
+      expect(defaults).not.toBeNull();
+      expect(container.querySelector(".model-providers__loading")).not.toBeNull();
+
+      const unavailable = card({
+        apiKey: undefined,
+        modelCount: 0,
+        availableModelCount: 0,
+        catalogStatus: "unavailable",
+      });
+      mount(
+        {
+          ...initial,
+          cards: listed ? [unavailable] : [],
+          initialCatalogPending: false,
+          catalogDiscovering: !listed,
+        },
+        container,
+      );
+      expect(container.querySelector("#settings-model-behavior")).toBe(defaults);
+      expect(catalog.isConnected).toBe(true);
+      expect(catalog.previousElementSibling?.id).toBe(
+        listed ? "settings-model-providers" : "settings-model-behavior",
+      );
+    },
+  );
+
+  it("keeps installed model choices visible and the empty catalog in place as providers arrive", () => {
+    const catalog = document.createElement("button");
+    const pull = document.createElement("input");
+    const initial = props({
+      cards: [],
+      configuredModels: [{ provider: "acp-opencode", id: "cedar", name: "Cedar", available: true }],
+      defaultModels: { primary: "", fallbacks: [], utilityModel: null },
+      thinkingOverridden: false,
+      fastModeOverridden: false,
+      modelPull: pull,
+      renderCatalog: () => catalog,
+      localDiscoveryAvailable: true,
+      initialConfigPending: true,
+    });
+    const container = mount(initial);
+    const behavior = container.querySelector("#settings-model-behavior");
+    expect(behavior).not.toBeNull();
+    expect(container.querySelector(".model-providers__loading")).not.toBeNull();
+
+    const loaded = { ...initial, initialConfigPending: false };
+    mount(loaded, container);
+    expect(container.querySelector(".model-providers__loading")).toBeNull();
+    expect(container.querySelector("#settings-model-behavior")).toBe(behavior);
+    expect(pull.nextElementSibling).toBe(catalog);
+    catalog.focus();
+
+    const pending = card({
+      checkingModels: true,
+      modelCount: 0,
+      availableModelCount: 0,
+      apiKey: undefined,
+    });
+    mount({ ...loaded, cards: [pending] }, container);
+    expect(catalog.nextElementSibling?.id).toBe("settings-model-providers");
+    expect(pull.nextElementSibling).toBe(catalog);
+    expect(document.activeElement).toBe(catalog);
+  });
+
   it("keeps the focused catalog search when a configured provider appears", () => {
     const initial = props({ cards: [], providerQuery: "openai" });
     const container = mount(initial);
@@ -681,12 +803,17 @@ describe("renderModelProviders", () => {
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
     button(catalog!, "Connect")?.click();
     expect(onCatalogConnect).toHaveBeenCalledWith("openai");
-    mount(props({ catalogProviders: [openai] }), container);
+    // Connected: the catalog moves below as "Add a provider" and marks the provider in use.
+    const onManageProvider = vi.fn();
+    mount(props({ catalogProviders: [openai], onManageProvider, onCatalogConnect }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
     expect(text(later)).toContain(t("modelProviders.catalog.title"));
     const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
     expect(text(openaiRow ?? null)).toContain("Connected");
+    button(later!, "Connect")?.click();
+    expect(onCatalogConnect).toHaveBeenCalledTimes(2);
+    expect(onManageProvider).not.toHaveBeenCalled();
 
     const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
     const showAccounts = (kind: "missing" | "api-key", status: "missing" | "static") => {
