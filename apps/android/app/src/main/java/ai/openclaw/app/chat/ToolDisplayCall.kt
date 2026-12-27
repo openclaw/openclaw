@@ -9,7 +9,7 @@ internal data class ToolDisplayCall(
 )
 
 private val catalogToolId = Regex("^(?:openclaw|mcp|client):[^:]+:(.+)$")
-private val dispatcherNames = setOf("dispatch_action", "tool_call")
+internal val dispatcherNames = setOf("dispatch_action", "tool_call")
 
 internal fun unwrapToolCallForDisplay(
   name: String,

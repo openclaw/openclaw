@@ -66,6 +66,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -793,6 +794,101 @@ class ChatCompletedWorkLayoutTest {
         searchGroup.performClick()
       }
     }
+    for ((index, activity) in listOf(
+      """[{"messageId":"delta-search-0-result","items":[{"itemId":"tool:delta-search-0","toolCallId":"delta-search-0","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
+      """[{"messageId":"delta-search-1-result","items":[{"itemId":"tool:delta-search-1","toolCallId":"delta-search-1","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","summary":"Outcome unknown","commandBearing":false}]}]""",
+      """[{"messageId":"delta-search-2-result","items":[{"itemId":"tool:delta-search-2","toolCallId":"delta-search-2","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"failed","commandBearing":false}]}]""",
+    ).withIndex()) {
+      val id = "delta-search-$index"
+      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"tool_call","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      showToolResults(listOf(call), cursor = "$id-before")
+      val earlier = composeRule.runOnIdle { model.chatMessages.value.single() }
+      var restored = emptyList<ChatMessage>()
+      drainWithMainLooper {
+        val cache = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache()
+        cache.saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, listOf(earlier))
+        restored = cache.loadTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION)
+      }
+      assertEquals(
+        "web_search",
+        restored
+          .single()
+          .content
+          .single()
+          .toolActivity
+          ?.name,
+      )
+      assertEquals(
+        earlier.content
+          .single()
+          .toolActivity
+          ?.arguments,
+        restored
+          .single()
+          .content
+          .single()
+          .toolActivity
+          ?.arguments,
+      )
+      assertNull(restored.single().activity)
+      val cached =
+        checkNotNull(
+          restored
+            .single()
+            .content
+            .single()
+            .toolActivity,
+        )
+      val cachedCall =
+        buildJsonObject {
+          put("type", "toolCall")
+          put("id", id)
+          put("name", cached.name)
+          cached.arguments?.let { put("arguments", it) }
+        }
+      showToolResults(listOf(JsonObject(call + ("content" to JsonArray(listOf(cachedCall))))), cursor = "$id-before")
+      val result = JsonObject(toolResult("$id-result", "tool_call", "Search result retained.", index == 2, toolCallId = id).filterKeys { index != 1 || it != "isError" })
+      historyResponse = """{"kind":"delta","messages":[{"sessionKey":"$SESSION","agentId":"main","message":$result}],"deltaCursor":"$id-after","sessionInfo":{"sessionId":"completed-work-proof"},"activity":$activity}"""
+      composeRule.runOnIdle { model.refreshChat() }
+      composeRule.waitUntil {
+        composeRule.runOnIdle { !model.chatHistoryLoading.value && model.chatMessages.value.map { it.entryId } == listOf("$id-start", "$id-result") }
+      }
+      composeRule.runOnIdle {
+        assertEquals(
+          earlier.id,
+          model.chatMessages.value
+            .first()
+            .id,
+        )
+        assertEquals(
+          "web_search",
+          model.chatMessages.value
+            .first()
+            .content
+            .single()
+            .toolActivity
+            ?.name,
+        )
+        assertEquals(
+          "tool_call",
+          model.chatMessages.value
+            .last()
+            .activity
+            ?.single()
+            ?.name,
+        )
+      }
+      capture("result-only-delta-$index-collapsed")
+      val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
+      assertions.checkSucceeds { group.assert(hasText(listOf("Searched", "Outcome unknown", "Tool Call (failed)")[index])) }
+      group.performClick()
+      val output = composeRule.onNode(hasClickAction() and hasText("Web Search", substring = true))
+      output.performClick()
+      composeRule.onNodeWithText("Search result retained.").assertIsDisplayed()
+      capture("result-only-delta-$index-output")
+      output.performClick()
+      group.performClick()
+    }
   }
 
   @Test
@@ -1266,7 +1362,7 @@ class ChatCompletedWorkLayoutTest {
       activity = Json.parseToJsonElement("""[{"messageId":"hidden-command","items":[]}]""").jsonArray,
     )
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-    for ((index, args) in listOf("""{"markdown":"","plan":[]}""", "{}").withIndex()) {
+    for ((index, args) in listOf("""{"markdown":"","plan":[]}""", "{}", """{"markdown":""}""", """{"markdown":" \n\t"}""").withIndex()) {
       val id = "bare-clear-$index"
       val bareClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
       showToolResults(
@@ -1315,6 +1411,7 @@ class ChatCompletedWorkLayoutTest {
   private fun showToolResults(
     results: List<JsonObject>,
     activity: JsonArray? = null,
+    cursor: String? = null,
   ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
@@ -1327,7 +1424,7 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + activity?.let { mapOf("activity" to it) }.orEmpty()).toString()
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + activity?.let { mapOf("activity" to it) }.orEmpty() + cursor?.let { mapOf("deltaCursor" to JsonPrimitive(it)) }.orEmpty()).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =

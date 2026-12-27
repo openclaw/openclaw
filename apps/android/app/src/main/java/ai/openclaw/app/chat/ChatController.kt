@@ -9729,7 +9729,7 @@ private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
         )
       }
     }
-  return projected.takeIf { it.isNotEmpty() || args.isEmpty() }
+  return projected.takeIf { it.isNotEmpty() || args.isEmpty() || (args.size == 1 && args["markdown"].asJsonStringOrNull()?.isBlank() == true) }
 }
 
 private fun parseToolActivityContent(
