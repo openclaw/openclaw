@@ -490,7 +490,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
         defer { model.detachTransport() }
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [
-          {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r"}},
+          {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r",
+           "senderIdentity":{"type":"profile","id":"alex"},"senderName":"Alex"}},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
            "__openclaw":{"runId":"r"},"content":[
             {"type":"text","text":"I’ll stop the watcher first."},
@@ -519,7 +520,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
             {"type":"toolCall","id":"card","name":"progress_card","arguments":{"markdown":"Checked"}}]},
           {"role":"toolResult","toolCallId":"card","toolName":"progress_card","content":"Saved",
            "__openclaw":{"runId":"r"}},
-          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next"}}
+          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next",
+           "senderIdentity":{"type":"profile","id":"blair"},"senderName":"Blair"}}
         ]
         """#.utf8))
         model.replaceMessages(history.flatMap(\.ingestedMessages))
@@ -528,6 +530,10 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(transcript.rows.map { row in
             row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
         }, ["Check the trail map.", "I’ll stop the watcher first.", "[activity]", "Is it ready?"])
+        let narration = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(
+            transcript.replyLines[narration.presentationID],
+            ChatReplyLine(name: "Alex", targetID: transcript.rows.first?.workMessage?.presentationID))
         guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
             return XCTFail("Expected one activity group after the narration")
         }
