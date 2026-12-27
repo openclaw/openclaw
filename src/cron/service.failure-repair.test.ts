@@ -594,6 +594,47 @@ describe("CronService failure repair", () => {
     }),
   );
 
+  it.each(["timed", "timed with inherited webhook", "recurring"])(
+    "asks the creator to renew a missing channel without starting an owner repair (%s)",
+    async (scenario) => {
+      const timed = scenario !== "recurring";
+      await withFailureAlertCron(
+        {
+          failureAlert:
+            scenario === "timed with inherited webhook"
+              ? { mode: "webhook", to: "https://example.invalid/alerts" }
+              : undefined,
+          runResult: {
+            status: "error",
+            error: "missing creator channel",
+            errorClassification: { kind: "missing-creator-channel" },
+            failureNotificationDetail: { kind: "missing-creator-channel" },
+          },
+        },
+        async (f) => {
+          const job = await f.addJob("report", {
+            ...owned,
+            schedule: timed ? oneShot() : { kind: "every", everyMs: 3_600_000 },
+          });
+          await f.cron.run(job.id, timed ? "due" : "force");
+          expectNotifications(f, 0, 0, 1);
+          expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+            expect.stringContaining('toolsAllowMode to "exact"'),
+            expect.objectContaining({ sessionKey: ownerSessionKey, skipRepairAfterPost: true }),
+          );
+          const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
+          expect(text?.includes("enable this one-time automation again")).toBe(timed);
+          if (timed) {
+            expectDisabled(await f.cron.readJob(job.id), 1);
+            await f.cron.run(job.id, "due");
+            expect(f.runIsolatedAgentJob).toHaveBeenCalledOnce();
+            expectNotifications(f, 0, 0, 1);
+          }
+        },
+      );
+    },
+  );
+
   it.each<[string, Partial<CronJob>, [number, number, number], boolean?]>([
     ["owned", { owner: owned.owner }, [1, 0, 0]],
     [

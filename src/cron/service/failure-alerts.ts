@@ -1066,9 +1066,12 @@ function maybeEmitFailureAlert(
     canRequestOwnerRepair(params.job, alertConfig, terminal);
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  const missingCreatorChannel =
+    params.failureNotificationDetail?.kind === "missing-creator-channel";
+  const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&
-    !isSignInFailure(params.errorReason) &&
+    !needsOwnerAction &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -1103,7 +1106,7 @@ function maybeEmitFailureAlert(
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
-      route: alertConfig,
+      route: ownerConversation && missingCreatorChannel ? AGENT_SESSION_NOTICE : alertConfig,
       status: params.status,
       oneTimeNotice,
       localProviderUnavailable,
@@ -1131,7 +1134,7 @@ function maybeEmitFailureAlert(
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
-  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+  if (ownerConversation && needsOwnerAction && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
       skipRepairAfterPost: true,
