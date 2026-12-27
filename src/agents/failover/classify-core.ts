@@ -17,6 +17,7 @@ import {
   isImageDimensionErrorMessage,
   isImageSizeError,
 } from "../embedded-agent-helpers/image-errors.js";
+import { resolveFailoverEvidence } from "../embedded-agent-helpers/thinking-rejection.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
   classifyAuthWrappedTransientHttpStatusReason,
@@ -131,12 +132,12 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
-  requestBodyTooLarge = false,
+  requireSpecificFormat = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+  if (requireSpecificFormat && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
@@ -172,7 +173,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
-    requestBodyTooLarge,
+    requireSpecificFormat,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -189,11 +190,11 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
-  requestBodyTooLarge: boolean,
+  requireSpecificFormat: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
     if (
-      requestBodyTooLarge &&
+      requireSpecificFormat &&
       classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
     ) {
       return toReasonClassification("format");
@@ -203,7 +204,7 @@ function classifyFailoverDetailCandidates(
       provider,
       undefined,
       status,
-      requestBodyTooLarge,
+      requireSpecificFormat,
     );
     if (classification) {
       return classification;
@@ -255,9 +256,10 @@ function hasIndependentTransientMessage(
 }
 
 export function classifyFailoverSignalCore(
-  signal: FailoverSignal,
+  input: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
+  const { signal, rejectedInput } = resolveFailoverEvidence(input);
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }
@@ -269,22 +271,28 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
-  const requestBodyTooLarge =
-    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
+  // A proxy can retain an earlier invalid_request_error on its final 5xx.
+  // A specific rejection code or a provider verdict still takes precedence.
+  const requireSpecificFormat =
+    (signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)) ||
+    (rejectedInput === "request" &&
+      inferredStatus !== undefined &&
+      inferredStatus >= 500 &&
+      inferredStatus < 600);
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
         signal.provider,
         signal.errorType,
         inferredStatus,
-        requestBodyTooLarge,
+        requireSpecificFormat,
       )
     : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,
     inferredStatus,
-    requestBodyTooLarge,
+    requireSpecificFormat,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
@@ -292,7 +300,7 @@ export function classifyFailoverSignalCore(
   );
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
     signal.errorType,
-    requestBodyTooLarge,
+    requireSpecificFormat,
   );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
@@ -420,7 +428,8 @@ export function classifyFailoverSignalCore(
       return { ...classification, sameModelRetry: false };
     }
   }
-  return classification;
+  // Returning null here permits the runner to replay a silent failure.
+  return classification ?? (rejectedInput ? toReasonClassification("format") : null);
 }
 export function isCloudCodeAssistFormatError(raw: string): boolean {
   return !isImageDimensionErrorMessage(raw) && matchesFormatErrorPattern(raw);

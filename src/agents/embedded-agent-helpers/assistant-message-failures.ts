@@ -15,6 +15,7 @@ import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
+import { withoutRejectedInput } from "./thinking-rejection.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
@@ -95,7 +96,10 @@ export function resolveAssistantFailoverFacts(
   };
 }
 export function isRateLimitAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return msg?.stopReason === "error" && isRateLimitErrorMessage(msg.errorMessage ?? "");
+  return (
+    msg?.stopReason === "error" &&
+    isRateLimitErrorMessage(withoutRejectedInput(msg.errorMessage ?? ""))
+  );
 }
 export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isBillingErrorMessage(msg.errorMessage ?? "");

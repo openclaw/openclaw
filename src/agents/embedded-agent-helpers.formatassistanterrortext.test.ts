@@ -13,7 +13,11 @@ import {
   createCapturedPluginRegistration,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+  isRateLimitAssistantError,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -22,6 +26,8 @@ import {
 import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
+import { classifyFailoverSignal } from "./failover/classify.js";
+import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -482,6 +488,318 @@ describe("formatAssistantErrorText", () => {
           status === 400 ? "low" : undefined,
         );
       }
+    }
+  });
+
+  it.each([
+    { statusCode: "HTTP 503" },
+    { response: { status: 429 } },
+    { status: "RESOURCE_EXHAUSTED" },
+  ])("does not treat echoed %j as a provider outage", (status) => {
+    const value = JSON.stringify({ ...status, message: "high" });
+    const message = "Invalid request: " + value + ". Supported values are: low.";
+    const detail = { param: "reasoning.effort", message };
+    const proxy = {
+      message: "Invalid request.",
+      attempts: [
+        {
+          status: 422,
+          details: {
+            error: { message: "422 Unprocessable Entity: " + JSON.stringify({ error: detail }) },
+          },
+        },
+      ],
+    };
+    for (const body of [detail, proxy]) {
+      const error = new APIError(
+        400,
+        { type: "invalid_request_error", ...body },
+        undefined,
+        new Headers(),
+      );
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      const signal = buildAssistantFailoverSignal(assistant);
+      expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+      expect(isRateLimitAssistantError(assistant)).toBe(false);
+      expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
+    }
+  });
+
+  it.each(["HTTP 503", "RESOURCE_EXHAUSTED", { status: 429 }])(
+    "distinguishes received data %j from the validation error",
+    (received) => {
+      const message = JSON.stringify({ error: "validation failed", received });
+      for (const diagnostic of [message, JSON.stringify({ error: { message } })]) {
+        const error = new APIError(
+          400,
+          { type: "invalid_request_error", message: diagnostic },
+          undefined,
+          new Headers(),
+        );
+        const assistant = makeAssistantMessageFixture(projectProviderError(error));
+        expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it.each(["too many requests", 'quoted "HTTP 503" and [data]'])(
+    "ignores a quoted rejection of %s without hiding the following diagnostic",
+    (input) => {
+      const message = "Invalid value for 'reasoning.effort': " + JSON.stringify(input);
+      const make = (errorMessage: string) =>
+        makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+      const assistant = make(message + ". Supported values are: low.");
+      expect(isRateLimitAssistantError(assistant)).toBe(false);
+      expect(
+        shouldRetryFailoverSignal({
+          signal: buildAssistantFailoverSignal(assistant),
+          classification: null,
+        }),
+      ).toBe(false);
+      expect(isRateLimitAssistantError(make(message + ". HTTP 429 Too many requests."))).toBe(true);
+    },
+  );
+
+  it.each(["400 Invalid request", "Parameter incorrect"])(
+    "uses the supported-values boundary for quoted inputs after %s",
+    (prefix) => {
+      const value = JSON.stringify('reported "too many requests"');
+      const message = prefix + ": " + value + ". Supported values are: low.";
+      for (const errorMessage of [message, JSON.stringify({ error: { message } })]) {
+        const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it.each(["", ". Supported values are: low."])(
+    "recognizes a named field across proxy encodings (%s)",
+    (suffix) => {
+      const message =
+        "Invalid value for 'reasoning.effort': " +
+        JSON.stringify({ value: "café", message: "too many requests" }) +
+        suffix;
+      const encoded = JSON.stringify({ error: { message } }).replace("é", "\\u00e9");
+      const indexed = message.replace("reasoning.effort", "messages[0].content");
+      const wrapper = JSON.stringify({
+        message: indexed,
+        attempts: [{ status: 422, details: { error: { message: "Invalid input." } } }],
+      });
+      for (const errorMessage of [message, indexed, "400 " + encoded, "400 " + wrapper]) {
+        const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    JSON.stringify({
+      type: "invalid_request_error",
+      message: "Input should be an integer",
+      received: "too many requests",
+    }),
+    ...[false, true].map((array) => {
+      const attempt = { status: 422, details: { message: 'Invalid value: "too many requests"' } };
+      const proxy = { attempts: [attempt] };
+      return "Invalid value: " + JSON.stringify(array ? [proxy] : proxy);
+    }),
+  ])("removes the received value from a nested rejection in %s", (message) => {
+    const make = (errorMessage: string) =>
+      makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+    const assistant = make(message);
+    expect(isRateLimitAssistantError(assistant)).toBe(false);
+    expect(
+      shouldRetryFailoverSignal({
+        signal: buildAssistantFailoverSignal(assistant),
+        classification: null,
+      }),
+    ).toBe(false);
+    expect(isRateLimitAssistantError(make(message + " HTTP 429 Too many requests."))).toBe(true);
+  });
+
+  it.each([
+    'Invalid value: {"response":{"statusCode":429},"code":"rate_limit_exceeded","message":"Too many requests"}',
+    'Invalid value: [{"response":{"status":429},"code":429,"message":"Too many requests"}]',
+    'Invalid value: [{"status":429,"param":"model","message":"Too many requests"}]',
+    'Invalid value: {"code":"rate_limit_exceeded","statusCode":429}',
+    'Invalid value: [{"statusCode":429,"type":"rate_limit_error","message":"Too many requests"}]',
+    'Invalid value: {"response":{"status":429},"type":"rate_limit_error","message":"Too many requests"}',
+    'Invalid value: [{"response":{"statusCode":429},"type":"rate_limit_error","message":"Too many requests"}]',
+    'Invalid request: {"status":503,"message":"too many requests"}',
+    'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
+    'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
+    'Invalid value: [{"attempts":[{"status":429,"message":"too many requests"}]}]',
+    'Invalid value: [{"error":{"message":"too many requests"}}]',
+    'Invalid value: [{"status":429,"type":"rate_limit_error","message":"Too many requests"}]',
+    'Invalid value: {"status":429,"type":"rate_limit_error","message":"Too many requests"}',
+    '400 Invalid request: "too many requests".',
+    'Invalid value: "too many requests',
+    'Invalid choice {"broken":"too many requests"',
+    '{"error":"Upstream response","received":"too many requests"}',
+    '{"error":"validation failed","received":"bad","message":"too many requests"}',
+  ])("preserves ambiguous or incomplete failure evidence %s", (errorMessage) => {
+    const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+    expect(isRateLimitAssistantError(assistant)).toBe(true);
+  });
+
+  it("keeps transient markers inside rejected values separate from service errors", async () => {
+    await fc.assert(
+      fc.property(
+        fc.constantFrom(
+          "Invalid request: ",
+          "Unsupported value ",
+          "Invalid choice ",
+          "Parameter incorrect: ",
+        ),
+        fc.constantFrom("HTTP 503", "RESOURCE_EXHAUSTED", "HTTP 429", "timed out"),
+        fc.string({ maxLength: 40 }),
+        fc.boolean(),
+        (prefix, status, note, array) => {
+          const item = { status, message: 'nested ["input"] } ' + note };
+          for (const value of [array ? [item] : item, status + note]) {
+            const base = prefix + JSON.stringify(value) + ". Supported values are: low.";
+            const check = (suffix: string, reason: string) => {
+              const message = base + suffix;
+              const detail = { type: "invalid_request_error", param: "reasoning.effort", message };
+              const raw = makeAssistantMessageFixture({
+                errorMessage: "400: " + message,
+                errorType: detail.type,
+              });
+              expect(classifyAssistantFailoverReason(raw)).toBe(reason);
+
+              const error = new APIError(400, detail, undefined, new Headers());
+              const projected = makeAssistantMessageFixture(projectProviderError(error));
+              // A brace inside a quoted scalar can trigger whole-message redaction.
+              // In that case the classifier only receives the 400 validation failure.
+              const redacted =
+                typeof value === "string" &&
+                projected.errorMessage === "400: [Malformed diagnostic JSON redacted]";
+              expect(classifyAssistantFailoverReason(projected)).toBe(redacted ? "format" : reason);
+            };
+            check("", "format");
+            check(" HTTP 429 Too Many Requests.", "rate_limit");
+            check(" HTTP 503 Service Unavailable.", "overloaded");
+          }
+        },
+      ),
+      { numRuns: 64, seed: 26122026 },
+    );
+  });
+
+  it("excludes rejected input from the registered Cloudflare quota hook", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("cloudflare-ai-gateway")).register(api);
+    const providerPlugin = requireRegisteredProvider(providers, "cloudflare-ai-gateway");
+    const quota = "workers_ai quota limit exceeded";
+    const message = "Invalid value for 'mode': " + JSON.stringify(quota);
+    // The provider matches workers_ai and a quota word on the same line.
+    const fields = { provider: "workers_ai", param: "limit", message: 'Invalid value: "medium"' };
+    const classify = (raw: string) =>
+      classifyFailoverSignal({ status: 400, message: raw }, { providerPlugin });
+    expect(classify(JSON.stringify(fields, null, 2))).toMatchObject({ reason: "format" });
+    expect(classify(JSON.stringify(fields))).toMatchObject({ reason: "rate_limit" });
+    const nested =
+      '{"attempts":[{"error":"validation failed","provider":"workers_ai","received":[\n"HTTP 429"\n],"param":"limit"}]}';
+    expect(classify(nested)).toMatchObject({ reason: "format" });
+    expect(classify('workers_ai Invalid choice [\n"medium"\n] limit')).toMatchObject({
+      reason: "format",
+    });
+    for (const status of [400, 422]) {
+      for (const signal of [
+        { status, message },
+        { status, message: "Invalid input", details: [message] },
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin });
+        expect(classification).toEqual({ kind: "reason", reason: "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      }
+      expect(
+        classifyFailoverSignal({ status, message: "workers_ai quota" }, { providerPlugin }),
+      ).toMatchObject({ reason: "rate_limit" });
+    }
+  });
+
+  it("preserves specific validation evidence and independent provider verdicts on a final 503", () => {
+    const signal = {
+      status: 503,
+      errorType: "invalid_request_error",
+      message: 'Invalid value: "HTTP 429".',
+    };
+    const explicit = { ...signal, code: "unknown_parameter" };
+    const classification = classifyFailoverSignal(explicit, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal: explicit, classification })).toBe(false);
+
+    const seen: string[] = [];
+    const providerPlugin = {
+      id: "test-provider",
+      classifyFailoverReason(error: { errorMessage: string }) {
+        seen.push(error.errorMessage);
+        return "route_unavailable" as const;
+      },
+    };
+    expect(classifyFailoverSignal(signal, { providerPlugin })).toMatchObject({
+      reason: "route_unavailable",
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toContain("HTTP 429");
+    expect(signal.message).toContain("HTTP 429");
+  });
+
+  it.each(["ultra", "HTTP 503", "too many requests"])(
+    "keeps a field-specific validation failure terminal on a 503 with rejected value %s",
+    (value) => {
+      const message = "Invalid value for 'mode': " + JSON.stringify(value) + ".";
+      const errorType = "invalid_request_error";
+      const error = new APIError(503, { type: errorType, message }, undefined, new Headers());
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      for (const signal of [
+        { status: 503, errorType, message },
+        buildAssistantFailoverSignal(assistant),
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      }
+    },
+  );
+
+  it.each([429, 503])("retains HTTP %i outside an echoed input", (status) => {
+    const message = 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.';
+    for (const type of [undefined, "invalid_request_error"]) {
+      const error = new APIError(
+        status,
+        { type, message },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignal(signal);
+      expect(signal).toMatchObject({ status, retryAfterMs: 2_000 });
+      expect(classification).toMatchObject({
+        reason: status === 503 ? "server_error" : "rate_limit",
+      });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
     }
   });
 

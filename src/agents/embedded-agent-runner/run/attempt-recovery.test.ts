@@ -715,6 +715,48 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it("does not resubmit a message-only rejection as an empty response", async () => {
+    const fixture = await recoverAfterTransportDrop({
+      errorMessage: `Invalid value for 'mode': "too many requests"`,
+      noTools: true,
+      replaySafe: true,
+      diagnostics: [],
+      content: [],
+    });
+    expectNoContinuation(fixture);
+    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+      reason: "format",
+    });
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expectNoProfileFailure(fixture);
+  });
+
+  it("honors a final 503 and retry floor alongside a quoted validation failure", async () => {
+    const error = new APIError(
+      503,
+      {
+        type: "invalid_request_error",
+        message: 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.',
+      },
+      undefined,
+      new Headers({ "retry-after": "2" }),
+    );
+    const fixture = await recoverAfterTransportDrop({
+      ...projectProviderError(error),
+      noTools: true,
+      replaySafe: true,
+      diagnostics: [],
+      content: [],
+    });
+    expect(fixture.recovery).toMatchObject({
+      action: "retry",
+      lastRetryFailoverReason: "server_error",
+    });
+    expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    expectNoProfileFailure(fixture);
+  });
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   it.each<[number, TransportDropScenario, boolean?]>([
     [

@@ -1,4 +1,7 @@
-import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import {
+  extractBalancedJsonFragments,
+  extractBalancedJsonPrefix,
+} from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
@@ -25,6 +28,7 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
+import type { FailoverSignal } from "../failover/signal.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 
 const EFFORT_CONTROL =
@@ -170,28 +174,187 @@ function isFailureLabel(value: unknown): boolean {
   );
 }
 
-// Echoed values can have their own message, type and status. An error or
-// proxy envelope can veto the surrounding offer, ordinary metadata cannot.
-function isFailureFragment(data: Record<string, unknown>): boolean {
+// A status in rejected input can veto changing the request, but cannot
+// establish an outage by itself. Error identities are evidence in both paths.
+function isFailureFragment(
+  data: Record<string, unknown>,
+  purpose: "offer" | "retry" = "offer",
+): boolean {
   if (data.error || (data.attempts != null && typeof data.attempts !== "number")) {
     return true;
   }
-  if (!("message" in data)) {
+  const diagnostic = "message" in data;
+  if (diagnostic && (hasNonEmptyString(data.param) || hasNonEmptyString(data.code))) {
+    return true;
+  }
+  if (purpose === "retry") {
+    return isFailureLabel(data.type) || isFailureLabel(data.code);
+  }
+  if (!diagnostic) {
     return false;
   }
   const response = asOptionalRecord(data.response);
+  return [
+    data.type,
+    data.code,
+    data.status,
+    data.statusCode,
+    response?.status,
+    response?.statusCode,
+  ].some(isFailureLabel);
+}
+
+const REJECTED_LABEL =
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?(?:\s*:)?\s*/iu;
+const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
+const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
+const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");
+const REJECTED_STRING = new RegExp(
+  `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
+  "giu",
+);
+
+// A generic request label may introduce an upstream error. Require the
+// provider's supported-values list before treating that value as caller input.
+function isRejectedValue(prefix: string, suffix: string): boolean {
   return (
-    hasNonEmptyString(data.param) ||
-    hasNonEmptyString(data.code) ||
-    [
-      data.type,
-      data.code,
-      data.status,
-      data.statusCode,
-      response?.status,
-      response?.statusCode,
-    ].some(isFailureLabel)
+    REJECTED_VALUE.test(prefix) ||
+    (REJECTED_REQUEST.test(prefix) && /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu.test(suffix))
   );
+}
+
+function omitRejectedValue(source: string, asJson = false) {
+  const marker = asJson ? '"(omitted)"' : "(omitted)";
+  // Do not join words on either side of a multiline value into one diagnostic.
+  return /[\r\n\u2028\u2029]/u.test(source) ? marker + "\n" : marker;
+}
+
+function cleanProse(prose: string): string {
+  return prose.replace(
+    REJECTED_STRING,
+    (match: string, prefix: string, quoted: string, start: number) =>
+      isRejectedValue(prefix, prose.slice(start + match.length)) &&
+      typeof safeParseJson(quoted) === "string"
+        ? prefix + omitRejectedValue(quoted)
+        : match,
+  );
+}
+
+function isValidationRecord(parent: Record<string, unknown> | undefined) {
+  const label = parent?.error ?? parent?.message;
+  return (
+    parent?.type === "invalid_request_error" ||
+    (typeof label === "string" &&
+      /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim()))
+  );
+}
+
+function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
+  const envelope = safeParseJson(json);
+  if (envelope === undefined) {
+    return json;
+  }
+  // Preserve the upstream record but still inspect its diagnostic. A proxy
+  // can report a real status and quote a rejected value in the same attempt.
+  if (
+    echoed &&
+    !(Array.isArray(envelope) ? envelope : [envelope]).some(
+      (item) => isRecord(item) && isFailureFragment(item, "retry"),
+    )
+  ) {
+    return omitRejectedValue(json);
+  }
+  // JSON has already been validated. Walk its values in source order so
+  // filtering a diagnostic cannot join fields for a line-sensitive matcher.
+  const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
+  const stack: { value: unknown; next: number }[] = [];
+  let kept = "";
+  let offset = 0;
+  for (const match of json.matchAll(fields)) {
+    if (match.index < offset) {
+      continue;
+    }
+    const [token, rawKey, raw = token] = match;
+    if (raw === "}" || raw === "]") {
+      stack.pop();
+      continue;
+    }
+    const frame = stack.at(-1);
+    const parent = asOptionalRecord(frame?.value);
+    const key = rawKey && safeParseJson(rawKey);
+    const value: unknown = !frame
+      ? envelope
+      : Array.isArray(frame.value)
+        ? frame.value[frame.next++]
+        : typeof key === "string"
+          ? parent?.[key]
+          : undefined;
+    const start = match.index + token.length - raw.length;
+    const nested = raw === "{" || raw === "[";
+    if (key === "received" && isValidationRecord(parent)) {
+      const span = nested ? extractBalancedJsonPrefix(json.slice(start))?.json : raw;
+      if (!span) {
+        return json;
+      }
+      kept += json.slice(offset, start) + omitRejectedValue(span, true);
+      offset = start + span.length;
+    } else if (nested) {
+      stack.push({ value, next: 0 });
+    } else if (
+      typeof value === "string" &&
+      (key === "message" || key === "details" || key === "error")
+    ) {
+      const cleaned = withoutRejectedInput(value, depth + 1);
+      if (cleaned !== value) {
+        kept += json.slice(offset, start) + JSON.stringify(cleaned);
+        offset = start + raw.length;
+      }
+    }
+  }
+  return kept + json.slice(offset);
+}
+
+export function withoutRejectedInput(raw: string, depth = 0): string {
+  if (
+    depth > MAX_PROVIDER_ERROR_DEPTH ||
+    !raw.includes('"') ||
+    !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw)
+  ) {
+    return raw;
+  }
+  let text = "";
+  let offset = 0;
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw, {
+    skipQuotedOpeners: true,
+  })) {
+    if (!json.includes('"')) {
+      continue;
+    }
+    const prefix = raw.slice(offset, startIndex);
+    const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
+    text += cleanProse(prefix) + cleanDiagnostic(json, echoed, depth);
+    offset = endIndex + 1;
+  }
+  return text + cleanProse(raw.slice(offset));
+}
+
+// Classifiers, provider hooks and retry checks must see the same evidence.
+// Keep the original signal intact for diagnostics and effort negotiation.
+export function resolveFailoverEvidence(input: FailoverSignal) {
+  let rejectedInput: "request" | "value" | undefined;
+  function clean(text: string) {
+    const filtered = withoutRejectedInput(text);
+    // Only a generic request label can be stale after a proxy retry. A
+    // specific rejection in either the message or its details still counts.
+    if (filtered !== text && rejectedInput !== "value") {
+      rejectedInput =
+        REQUEST_LABEL.test(filtered) && !REJECTED_LABEL.test(filtered) ? "request" : "value";
+    }
+    return filtered;
+  }
+  const message = input.message && clean(input.message);
+  const details = input.details?.map(clean);
+  return { signal: rejectedInput ? { ...input, message, details } : input, rejectedInput };
 }
 
 export function readValidationContent(

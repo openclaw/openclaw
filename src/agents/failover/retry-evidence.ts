@@ -18,6 +18,7 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
+import { resolveFailoverEvidence } from "../embedded-agent-helpers/thinking-rejection.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -73,19 +74,20 @@ function hasTransientRetryEvidence(
   signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
+  const { message = "", details } = signal;
   const wrappedStatus =
-    extractAuthWrappedTransientHttpStatus(signal.message) ??
-    signal.details?.reduce<number | undefined>(
+    extractAuthWrappedTransientHttpStatus(message) ??
+    details?.reduce<number | undefined>(
       (found, detail) => found ?? extractAuthWrappedTransientHttpStatus(detail),
       undefined,
     );
   return (
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
-    INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
-    MALFORMED_SSE_MESSAGE_RE.test(signal.message ?? "") ||
-    TRANSIENT_RETRY_EVIDENCE_RE.test(signal.message ?? "") ||
-    Boolean(signal.details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
+    INCOMPLETE_ASSISTANT_STREAM_RE.test(message) ||
+    MALFORMED_SSE_MESSAGE_RE.test(message) ||
+    TRANSIENT_RETRY_EVIDENCE_RE.test(message) ||
+    Boolean(details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
     isTransientNetworkError({ code: signal.code })
   );
 }
@@ -261,29 +263,29 @@ export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
   signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
 }): boolean {
+  const { signal } = resolveFailoverEvidence(params.signal);
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (
     (params.classification?.kind === "reason" && params.classification.sameModelRetry === false) ||
     reason === "route_unavailable" ||
-    !hasTransientRetryEvidence(params.signal)
+    !hasTransientRetryEvidence(signal)
   ) {
     return false;
   }
-  const status = resolveRetrySignalStatus(params.signal);
+  const status = resolveRetrySignalStatus(signal);
   if (
     reason === "format" &&
     (status === undefined ||
       (status >= 500 && status < 600) ||
-      (classifyFailoverReasonFromCode(params.signal.code) ??
-        classifyFailoverReasonFromCode(parseApiErrorInfo(params.signal.message)?.code)) ===
-        "format")
+      (classifyFailoverReasonFromCode(signal.code) ??
+        classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code)) === "format")
   ) {
     return false;
   }
-  const hasLongLimitWindow = classifyRateLimitWindow(params.signal).kind === "long";
+  const hasLongLimitWindow = classifyRateLimitWindow(signal).kind === "long";
   return !(
     hasLongLimitWindow &&
-    (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(params.signal))
+    (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(signal))
   );
 }
