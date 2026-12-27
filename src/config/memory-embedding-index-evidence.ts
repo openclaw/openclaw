@@ -59,7 +59,7 @@ async function listAgentDatabases(
   return [...databases].map(([file, agentId]) => ({ agentId, file }));
 }
 
-function usesSqliteAgentStore(config: unknown): boolean {
+export function usesSqliteAgentStore(config: unknown): boolean {
   const database = asNullableRecord(asNullableRecord(config)?.database);
   const engine = asNullableRecord(asNullableRecord(database?.families)?.agent)?.engine;
   return (engine ?? database?.engine ?? "sqlite") === "sqlite";

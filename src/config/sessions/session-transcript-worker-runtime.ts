@@ -308,6 +308,9 @@ export function retainSessionHistoryWorkerDatabase(
                           assertAgentAdmitted();
                         }
                         const input = prepare();
+                        if (preserveSourceArtifacts && input.kind === "memory-embedding-index") {
+                          input.preserveSourceArtifacts = true;
+                        }
                         if (preserveSourceArtifacts && input.kind === "session-exact-entries") {
                           inspectionIdentity =
                             options.readIdentity ??

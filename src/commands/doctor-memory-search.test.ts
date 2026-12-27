@@ -74,9 +74,7 @@ vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: Memory search configuration is supplied by each health scenario.
-vi.mock("../agents/memory-search.js", () => ({
-  resolveMemorySearchConfigAsync: resolveMemorySearchConfig,
-}));
+vi.mock("../agents/memory-search.js", () => ({ resolveMemorySearchConfig }));
 
 vi.mock("../agents/model-auth.js", () => ({
   resolveApiKeyForProviderCore,

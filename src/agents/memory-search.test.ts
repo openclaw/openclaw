@@ -110,6 +110,11 @@ describe("memory search config", () => {
     expect(resolved?.providerSelection).toBe(expected === "none" ? "keyword-default" : undefined);
   });
 
+  it("keeps the legacy provider for an unstamped PostgreSQL agent store", () => {
+    const cfg = asConfig({ database: { families: { agent: { engine: "postgres" } } } });
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe("openai");
+  });
+
   it("keeps saved remote settings when an explicit request reads an unset provider as OpenAI", () => {
     const cfg = asConfig({
       meta: { migrations: { explicitMemoryProvider: true } },

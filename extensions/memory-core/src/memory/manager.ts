@@ -3,7 +3,7 @@ import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-run
 import {
   createSubsystemLogger,
   resolveAgentWorkspaceDir,
-  resolveMemorySearchConfigAsync,
+  resolveMemorySearchConfig,
   resolveUserPath,
   type OpenClawConfig,
   type ResolvedMemorySearchConfig,
@@ -117,7 +117,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       { agentId, purpose },
       {
         prepare: async () => {
-          const settings = source?.settings ?? (await resolveMemorySearchConfigAsync(cfg, agentId));
+          const settings =
+            source?.settings ??
+            (await resolveMemorySearchConfig(cfg, agentId, { inspectIndex: true }));
           if (!settings) {
             return null;
           }

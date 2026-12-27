@@ -1,4 +1,7 @@
-import { hasEarlierMemoryEmbeddingIndex } from "./memory-embedding-index-evidence.js";
+import {
+  hasEarlierMemoryEmbeddingIndex,
+  usesSqliteAgentStore,
+} from "./memory-embedding-index-evidence.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 const unstampedEvidence = new WeakMap<OpenClawConfig, Promise<boolean>>();
@@ -7,7 +10,9 @@ export function implicitMemoryEmbeddingDefault(cfg: OpenClawConfig): boolean | u
   if (cfg.meta?.migrations?.explicitMemoryProvider === true) {
     return false;
   }
-  return cfg.meta?.lastTouchedVersion !== undefined ? true : undefined;
+  return cfg.meta?.lastTouchedVersion !== undefined || !usesSqliteAgentStore(cfg)
+    ? true
+    : undefined;
 }
 
 export async function usesImplicitMemoryEmbeddings(

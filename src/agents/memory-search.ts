@@ -344,21 +344,29 @@ function produceMemorySearchConfig(
 export function resolveMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
-  options?: MemorySearchResolveOptions,
-): ResolvedMemorySearchConfig | null {
-  return produceMemorySearchConfig(cfg, agentId, options);
-}
-
-export async function resolveMemorySearchConfigAsync(
+  options: { inspectIndex: true },
+): Promise<ResolvedMemorySearchConfig | null>;
+export function resolveMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
-): Promise<ResolvedMemorySearchConfig | null> {
-  const implicit =
-    !resolveConfiguredMemorySearchProvider(cfg, agentId) &&
-    (await usesImplicitMemoryEmbeddings(cfg));
-  return resolveMemorySearchConfig(cfg, agentId, {
-    unsetProvider: implicit ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined,
-  });
+  options?: MemorySearchResolveOptions,
+): ResolvedMemorySearchConfig | null;
+export function resolveMemorySearchConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  options?: MemorySearchResolveOptions | { inspectIndex: true },
+): ResolvedMemorySearchConfig | null | Promise<ResolvedMemorySearchConfig | null> {
+  if (!options || !("inspectIndex" in options)) {
+    return produceMemorySearchConfig(cfg, agentId, options);
+  }
+  if (resolveConfiguredMemorySearchProvider(cfg, agentId)) {
+    return Promise.resolve(produceMemorySearchConfig(cfg, agentId));
+  }
+  return usesImplicitMemoryEmbeddings(cfg).then((implicit) =>
+    produceMemorySearchConfig(cfg, agentId, {
+      unsetProvider: implicit ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined,
+    }),
+  );
 }
 
 function resolveSyncConfig() {

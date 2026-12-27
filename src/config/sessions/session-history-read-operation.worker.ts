@@ -108,6 +108,14 @@ async function prepareHistoryRead(
         },
         (reason) => reason === "schema-missing",
       );
+      if (request.preserveSourceArtifacts) {
+        const { withArtifactPreservingStateReads } =
+          await import("../../state/artifact-preserving-state-reads.js");
+        return () => ({
+          kind: request.kind,
+          embedded: withArtifactPreservingStateReads(read, { agentDatabases: true }),
+        });
+      }
       return () => ({ kind: request.kind, embedded: read() });
     }
     case "agent-tool-usage": {

@@ -336,6 +336,7 @@ export type SessionHistoryWorkerInput =
     }
   | {
       kind: "memory-embedding-index";
+      preserveSourceArtifacts?: true;
       database: { agentId: string; path: string };
       env: NodeJS.ProcessEnv;
     }

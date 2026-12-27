@@ -57,9 +57,9 @@ const mocks = await vi.hoisted(async () => ({
   }),
   resolveAgentDir: vi.fn((_cfg: unknown, agentId: string) => `/tmp/agent-${agentId}`),
 
-  resolveMemorySearchConfig: vi.fn<
-    typeof import("../agents/memory-search.js").resolveMemorySearchConfig
-  >(() => null),
+  resolveMemorySearchConfig: vi
+    .fn<typeof import("../agents/memory-search.js").resolveMemorySearchConfig>()
+    .mockReturnValue(null),
   loadModelCatalog: vi.fn<
     typeof import("../agents/prepared-model-catalog.js").readPreparedModelCatalog
   >(async () => [{ id: "gpt-5.4", provider: "openai", name: "GPT-5.4" }]),
@@ -281,7 +281,6 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
 
 vi.mock("../agents/memory-search.js", () => ({
   resolveMemorySearchConfig: mocks.resolveMemorySearchConfig,
-  resolveMemorySearchConfigAsync: mocks.resolveMemorySearchConfig,
 }));
 
 vi.mock("../commands/models/auth.js", () => ({

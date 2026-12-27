@@ -11,7 +11,7 @@ import {
   hasAuthProfileStoreSourceForProvider,
   isConfiguredAwsSdkAuthProfileForProvider,
 } from "../agents/auth-profiles.js";
-import { resolveMemorySearchConfigAsync } from "../agents/memory-search.js";
+import { resolveMemorySearchConfig } from "../agents/memory-search.js";
 import {
   resolveApiKeyForProviderCore,
   resolveEnvApiKey,
@@ -336,7 +336,7 @@ async function inspectMemorySearchHealthForAgent(
   report: MemorySearchHealthReporter,
 ): Promise<void> {
   const { agentId, agentDir } = scope;
-  const resolved = await resolveMemorySearchConfigAsync(cfg, agentId);
+  const resolved = await resolveMemorySearchConfig(cfg, agentId, { inspectIndex: true });
 
   if (!resolved) {
     const recallEnabled = inspectRememberAcrossConversationsHealth({

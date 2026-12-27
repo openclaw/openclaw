@@ -58,6 +58,26 @@ it.each([
   },
 );
 
+it("leaves a closed agent store untouched during dry repair planning", async () => {
+  const env = { OPENCLAW_STATE_DIR: await roots.make() };
+  const dir = path.join(env.OPENCLAW_STATE_DIR, "agents", "main", "agent");
+  const file = path.join(dir, "openclaw-agent.sqlite");
+  await seedIndex(env, "main", file, "none");
+  const { closeAgentAndStateDatabasesForTest } =
+    await import("../state/openclaw-agent-db-lifecycle.test-support.js");
+  await closeAgentAndStateDatabasesForTest();
+  const before = await fs.readdir(dir);
+  const { withArtifactPreservingStateReads } =
+    await import("../state/artifact-preserving-state-reads.js");
+  const { prepareConfigWriteMetadata } = await import("./io.meta.js");
+  const planned = await withArtifactPreservingStateReads(
+    () => prepareConfigWriteMetadata({}, undefined, {}, env),
+    { agentDatabases: true },
+  );
+  expect(planned.meta?.migrations?.explicitMemoryProvider).toBe(true);
+  expect(await fs.readdir(dir)).toEqual(before);
+});
+
 const workAgents = {
   ownership: "explicit",
   entries: { main: {}, work: { agentDir: "${MEMDATA}/work" } },
