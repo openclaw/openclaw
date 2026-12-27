@@ -203,6 +203,7 @@ it.each([false, true])(
         valid: false,
         issues: expect.arrayContaining([
           expect.objectContaining({ path: "plugins.entries.team-reports.config.github" }),
+          expect.objectContaining({ path: "agents.ownership" }),
         ]),
       });
       expect(result.snapshot.raw).toBe(before);

@@ -44,6 +44,7 @@ import {
 } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import {
   isStartupConfigStateRead,
@@ -190,7 +191,15 @@ async function readConfigPreflightSnapshot(
                   }
                 : undefined;
             const onValidationFailure = (issues: ConfigValidationIssue[]) => {
-              result = { ...result, snapshot: { ...result.snapshot, issues } };
+              result = {
+                ...result,
+                snapshot: {
+                  ...result.snapshot,
+                  issues: dedupeByKey([...issues, ...result.snapshot.issues], (issue) =>
+                    JSON.stringify([issue.path, issue.message]),
+                  ),
+                },
+              };
             };
             const repair = await automaticRepair.planAutomaticConfigRepair(
               captured.snapshot,
