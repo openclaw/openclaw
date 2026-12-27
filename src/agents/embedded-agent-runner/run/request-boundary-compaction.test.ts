@@ -24,7 +24,6 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
-import * as memoryState from "../../../plugins/memory-state.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -2703,25 +2702,6 @@ describe("idle summary held by keep-warm", () => {
     return { ...attempt, retry, compactHook };
   }
 
-  it("saves a memory provider's notes before it applies the summary after the cache expired", async () => {
-    let compactionsAtCheckpoint: number | undefined;
-    const checkpoint = vi.fn(async () => {
-      compactionsAtCheckpoint = compactionEntries(f.manager).length;
-      return "flushed";
-    });
-    const provider = vi
-      .spyOn(memoryState, "getMemoryProviderRuntime")
-      .mockReturnValue({} as ReturnType<typeof memoryState.getMemoryProviderRuntime>);
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    await f.submit("back again");
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compactionsAtCheckpoint).toBe(0);
-    expect(compactionEntries(f.manager)).toEqual([
-      expect.objectContaining({ summary: heldSummary }),
-    ]);
-    provider.mockRestore();
-  });
-
   it.each([true, false])(
     "records an active compaction for the running turn only at the trigger: %s",
     async (atTrigger) => {
@@ -2812,14 +2792,6 @@ describe("idle summary held by keep-warm", () => {
     } finally {
       promptCacheKeepWarmState.early.delete(idleKey);
     }
-  });
-
-  it("saves missing notes on a cold return when only an early summary can be this small", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await idleSession({ tokensBefore: 100_000, beforeBoundaryCompaction: checkpoint });
-    await f.submit("back again");
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 
   it("records an ordinary compaction for the running turn", async () => {

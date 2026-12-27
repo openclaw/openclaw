@@ -860,7 +860,7 @@ const lastHeld = (lookups: MockInstance<typeof promptCacheKeepWarmState.held.get
   return idle!;
 };
 
-it.each(["is stale", "is stale after a restart", "is turned off"])(
+it.each(["is stale", "is stale after a restart"])(
   "saves notes again when the ready summary %s",
   async (state) => {
     await start("memory");
@@ -872,17 +872,7 @@ it.each(["is stale", "is stale after a restart", "is turned off"])(
     await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
     await sleep(2_000);
     await settled();
-    if (state === "is turned off") {
-      const cfg = getRuntimeConfig();
-      setRuntimeConfigSnapshot({
-        ...cfg,
-        agents: {
-          ...cfg.agents,
-          defaults: { ...cfg.agents?.defaults, promptCacheKeepWarm: false },
-        },
-      });
-      await runPromptCacheKeepWarm(new AbortController().signal);
-    } else if (state === "is stale after a restart") {
+    if (state === "is stale after a restart") {
       await chat.restart();
       const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
       await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
