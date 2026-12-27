@@ -169,8 +169,8 @@ extension DashboardWindowOwnershipTests {
         #expect(controller.webView.isLoading)
     }
 
-    @Test(arguments: ["new-session", "window-close", "manager-close"])
-    func `pending notification click cannot supersede newer window intent`(_ action: String) async throws {
+    @Test(arguments: ["app-reopen", "open-dashboard", "new-session", "window-close", "manager-close"])
+    func `app reopen preserves a pending click until navigation or close`(_ action: String) async throws {
         let gate = DashboardWindowOwnershipPresentationGate(released: true)
         try await self.withNotificationDashboard(gate: gate) { server, manager in
             try await manager.show()
@@ -184,6 +184,8 @@ extension DashboardWindowOwnershipTests {
             }
             await gate.waitUntilRequested()
             switch action {
+            case "app-reopen": manager.presentDashboard(.reopen)
+            case "open-dashboard": manager.presentDashboard()
             case "new-session": manager.dispatchNativeCommand(.newSession)
             case "window-close": controller.window?.performClose(nil)
             default: manager.close()
@@ -192,11 +194,16 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
+            if action == "app-reopen" {
+                try await self.waitForSessionEntry(controller, path: "/chat/main/dashboard/completed")
+                return
+            }
+            if action == "open-dashboard" { try await manager.show() }
             #expect(controller._testPendingNativeNavigation == nil)
             #expect(controller._testNavigationGeneration == generation)
             #expect(controller.currentURL.path == "/")
             #expect(manager._testController() === controller)
-            #expect(controller.isWindowOpen == (action == "new-session"))
+            #expect(controller.isWindowOpen == (action == "new-session" || action == "open-dashboard"))
         }
     }
 
@@ -354,8 +361,8 @@ extension DashboardWindowOwnershipTests {
         }
     }
 
-    @Test(arguments: ["same-close", "other-open"])
-    func `manual window admission retires only its target notification`(_ action: String) async throws {
+    @Test(arguments: ["same-close", "other-open", "other-reopen"])
+    func `window admission retires only its target notification`(_ action: String) async throws {
         try await TestIsolation.withIsolatedState {
             let server = try await DashboardHTTPFixture.start()
             defer { server.stop() }
@@ -388,7 +395,11 @@ extension DashboardWindowOwnershipTests {
                 try await manager.openBackgroundSession(self.completion(), target: target, sourceURL: server.url())
             }
             await gate.waitUntilRequested()
-            manager.openOrFocusDashboard(for: action == "other-open" ? .primary : target)
+            if action == "other-reopen" {
+                manager.presentDashboard(.reopen)
+            } else {
+                manager.openOrFocusDashboard(for: action == "other-open" ? .primary : target)
+            }
             try await TestWait.state("manual notification window admission") {
                 manager._testController() != nil || !manager._testAuxiliaryWindows().isEmpty
             }

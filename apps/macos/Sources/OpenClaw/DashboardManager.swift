@@ -444,8 +444,19 @@ final class DashboardManager {
             preservingPendingCommands: true)
     }
 
-    func presentDashboard(userGesture: Bool = true) {
-        self.retireNavigation(for: self.mainTarget)
+    enum PresentationReason {
+        case launch, userAction, reopen
+    }
+
+    func presentDashboard(_ reason: PresentationReason = .userAction) {
+        if reason == .reopen {
+            let target = self.lastFocusedDashboardToReopen.flatMap { self.target(for: $0) } ?? self.mainTarget
+            guard self.navigationIntents[target]?.opensBackgroundSession != true else { return }
+        }
+        if reason != .reopen || self.navigationIntents[self.mainTarget]?.opensBackgroundSession != true {
+            self.retireNavigation(for: self.mainTarget)
+        }
+        let userGesture = reason != .launch
         if self.showConfiguredWindowIfPossible() {
             return
         }
@@ -590,10 +601,12 @@ final class DashboardManager {
 
     private func beginNavigation(
         for target: DashboardGatewayTarget,
-        source: DashboardWindowController?) -> UUID
+        source: DashboardWindowController?,
+        opensBackgroundSession: Bool = false) -> UUID
     {
         // Pending lookup intent is target-owned even before a native window exists.
-        let intent = NavigationIntent(windowID: source?.window.map(ObjectIdentifier.init))
+        let intent = NavigationIntent(
+            windowID: source?.window.map(ObjectIdentifier.init), opensBackgroundSession: opensBackgroundSession)
         self.navigationIntents[target] = intent
         source?.retirePendingSessionCommands()
         if target == self.mainTarget, source == nil {
@@ -1393,7 +1406,7 @@ extension DashboardManager {
                   self.target(for: controller) == target else { return nil }
             return controller
         }
-        let intent = self.beginNavigation(for: target, source: source)
+        let intent = self.beginNavigation(for: target, source: source, opensBackgroundSession: true)
         defer { self.finishNavigation(intent, for: target) }
         let sourceGeneration = source?.windowIntentGeneration
         let isCurrent = {

@@ -181,7 +181,7 @@ struct OpenClawApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenuController: StatusMenuController?
     private lazy var dockMenu = AppDockMenu(
-        openDashboard: { [weak self] in self?.openDashboardAction() },
+        openDashboard: { AppNavigationActions.openDashboard() },
         openGateway: { AppNavigationActions.openGateway($0) },
         openSettings: { AppNavigationActions.openSettings() })
     private var terminationCleanupTask: Task<Void, Never>?
@@ -214,7 +214,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DeviceCredentialAccess.close()
     }
 
-    var openDashboardAction: @MainActor () -> Void = { AppNavigationActions.openDashboard() }
     let updaterController: UpdaterProviding
 
     override init() {
@@ -314,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.pendingDashboardOpen = true
             return false
         }
-        self.openDashboardAction()
+        AppNavigationActions.openDashboard(.reopen)
         return false
     }
 
@@ -413,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.credentialsReady = true
                 if self.pendingDashboardOpen {
                     self.pendingDashboardOpen = false
-                    self.openDashboardAction()
+                    AppNavigationActions.openDashboard(.reopen)
                 }
                 let pendingURLs = self.pendingOpenURLs
                 self.pendingOpenURLs.removeAll()
@@ -600,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppNavigationActions.openChat()
         }
         if launchPlan.shouldAutoOpenDashboard(arguments: CommandLine.arguments) {
-            AppNavigationActions.openDashboard(userGesture: false)
+            AppNavigationActions.openDashboard(.launch)
         }
     }
 

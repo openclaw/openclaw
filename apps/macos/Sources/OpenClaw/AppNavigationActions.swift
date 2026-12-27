@@ -11,11 +11,11 @@ enum AppNavigationActions {
             : DashboardManager.shared.frontmostDashboardTarget
     }
 
-    static func openDashboard(userGesture: Bool = true) {
+    static func openDashboard(_ reason: DashboardManager.PresentationReason = .userAction) {
         if AppStateStore.shared.nativeExperienceEnabled {
             self.openGateway(self.selectedGatewayTarget ?? MacGatewaySelectionPreferences.shared.target)
         } else {
-            DashboardManager.shared.presentDashboard(userGesture: userGesture)
+            DashboardManager.shared.presentDashboard(reason)
         }
     }
 
