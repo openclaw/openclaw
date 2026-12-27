@@ -131,6 +131,35 @@ it.each([
   },
 );
 
+function makeStoringControl(gatewayUrl: string) {
+  return managed.make(
+    () => undefined,
+    (change) => {
+      replaceBrowserPreference(gatewayUrl, "main", change);
+    },
+  );
+}
+
+it("keeps a saved bare model id while another provider that may own it is pending", async () => {
+  const gatewayUrl = "ws://shared-model-id.example";
+  const saved = { model: "shared-model", thinkingLevel: "high" };
+  replaceBrowserPreference(gatewayUrl, "main", saved);
+  onTestFinished(() => localStorage.clear());
+  const { context, request } = contextWith([]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  request.mockResolvedValue({
+    models: [{ ...luna, id: "shared-model", provider: "local-b", thinkingLevels: levels(["low"]) }],
+    pendingProviders: ["local-a"],
+  });
+  const control = makeStoringControl(gatewayUrl);
+  control.load(context, "main", true, {
+    agent: effortAgent,
+    preference: loadNewSessionPreference(gatewayUrl, "main"),
+  });
+  await control.metadataRead;
+  expect(loadNewSessionPreference(gatewayUrl, "main")).toEqual(saved);
+});
+
 it.each([
   ["qualified", "openai/gpt-5.6-sol", { pendingProviders: ["openai"] }],
   ["bare legacy", "gpt-5.6-sol", { pendingProviders: ["openai"] }],
@@ -183,12 +212,7 @@ it("keeps the saved selection when a later catalog answer is incomplete", async 
   context.config.current.newSessionModelDefaults = "last-used";
   const complete = { models: [luna, { ...sol, thinkingLevels: levels(["low", "high"]) }] };
   request.mockResolvedValue(complete);
-  const control = managed.make(
-    () => undefined,
-    (change) => {
-      replaceBrowserPreference(gatewayUrl, "main", change);
-    },
-  );
+  const control = makeStoringControl(gatewayUrl);
   control.load(context, "main", true, {
     agent: effortAgent,
     preference: loadNewSessionPreference(gatewayUrl, "main"),
@@ -222,12 +246,7 @@ it.each([
       models: [luna, { ...sol, thinkingLevels: levels(["low", "high"], true) }],
       ...incomplete,
     });
-    const control = managed.make(
-      () => undefined,
-      (change) => {
-        replaceBrowserPreference(gatewayUrl, "main", change);
-      },
-    );
+    const control = makeStoringControl(gatewayUrl);
     control.load(context, "main", true, {
       agent: { id: "main", model: { primary: "openai/gpt-5.6-luna" } },
       preference: loadNewSessionPreference(gatewayUrl, "main"),
@@ -252,12 +271,7 @@ it("clears a saved selection when only an unrelated provider is still pending", 
   const { context, request } = contextWith([]);
   context.config.current.newSessionModelDefaults = "last-used";
   request.mockResolvedValue({ models: [luna], pendingProviders: ["anthropic"] });
-  const control = managed.make(
-    () => undefined,
-    (change) => {
-      replaceBrowserPreference(gatewayUrl, "main", change);
-    },
-  );
+  const control = makeStoringControl(gatewayUrl);
   control.load(context, "main", true, {
     agent: effortAgent,
     preference: loadNewSessionPreference(gatewayUrl, "main"),
