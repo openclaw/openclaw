@@ -930,6 +930,39 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["", "422 Unprocessable Entity: "])(
+    "reads the rejected field from the selected serialized diagnostic (%s)",
+    (prefix) => {
+      // Keep both attempts inside the SDK preview so the inner error is complete.
+      const message = 'Invalid request: "x". Supported values: y.';
+      const rejection = { error: { param: "mode", message } };
+      const previous = { status: 422, details: rejection };
+      const outage = { status: 503, details: { message: "upstream returned an empty response" } };
+      for (const [inner, retry] of [
+        [rejection, false],
+        [{ attempts: [outage, previous] }, false],
+        [{ attempts: [previous, outage] }, true],
+        [{ error: { message } }, true],
+      ] as const) {
+        const diagnostic = prefix + JSON.stringify(inner);
+        const last = { status: 503, details: { error: { message: diagnostic } } };
+        const body = {
+          type: "invalid_request_error",
+          message: "Invalid request",
+          attempts: [previous, last],
+        };
+        const error = new APIError(503, body, undefined, new Headers());
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(error)),
+        );
+        expect(signal.details?.[0]).not.toContain("[truncated]");
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+      }
+    },
+  );
+
   it.each([undefined, "invalid_request_error"])(
     "does not borrow an earlier rejection for a field on a later 503 (%s)",
     (errorType) => {

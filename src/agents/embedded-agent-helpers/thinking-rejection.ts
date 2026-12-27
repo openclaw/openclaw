@@ -355,10 +355,32 @@ const REJECTED_PARAMETER =
 // A rejection may sit under error.body.detail. Keep those diagnostic
 // paths, but do not let an unrelated trace confirm a field rejection.
 const REJECTION_DETAIL_KEYS = [...FAILOVER_DETAIL_KEYS, "received"];
-function rejectsField(diagnostic: Record<string, unknown>, namesField: boolean) {
+function rejectsField(
+  diagnostic: Record<string, unknown>,
+  namesField: boolean,
+  depth = 0,
+): boolean {
   const body = JSON.stringify(diagnostic, REJECTION_DETAIL_KEYS);
   const cleaned = withoutRejectedInput(body);
-  return (namesField && cleaned !== body) || REJECTED_PARAMETER.test(cleaned);
+  if ((namesField && cleaned !== body) || REJECTED_PARAMETER.test(cleaned)) {
+    return true;
+  }
+  if (cleaned === body || depth >= MAX_PROVIDER_ERROR_DEPTH) {
+    return false;
+  }
+  // A proxy can serialize the upstream failure inside its diagnostic. Select
+  // the inner attempt again so a superseded parameter cannot block recovery.
+  return ["message", "error", "detail", "body"].some((key) => {
+    const value = diagnostic[key];
+    if (typeof value !== "string" || !value.includes("{")) {
+      return false;
+    }
+    const text = extractErrorHttpStatus(value, "rejection")?.rest ?? value;
+    const inner = readValidationContent(text, "detail");
+    return parseApiErrorInfo(inner, "rejection", (record, field) =>
+      rejectsField(record, field, depth + 1),
+    )?.hasRejectionField;
+  });
 }
 
 function rejectedInputKind(raw: string, text: string) {
