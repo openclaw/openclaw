@@ -95,7 +95,9 @@ export async function runCliWithExitFinalization(params: {
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
       }
       if (standaloneExec && retained.pending?.()) {
-        await new Promise<void>((resolve) => drainProcessOutput(resolve));
+        await new Promise<void>((resolve) => {
+          drainProcessOutput(resolve);
+        });
         if (retained.pending()) {
           process.exit(resolveProcessExitCode(1));
         }
