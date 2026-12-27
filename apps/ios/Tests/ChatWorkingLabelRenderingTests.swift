@@ -57,6 +57,11 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         self.attach(window, name: "Working below the streaming answer")
 
+        for reason in ["toolUse", "stop"] {
+            let row = #"{"role":"assistant","content":"Ready","__openclaw":{"runId":"r"},"stopReason":"\#(reason)"}"#
+            try model.replaceMessages([JSONDecoder().decode(OpenClawChatMessage.self, from: Data(row.utf8))])
+            XCTAssertEqual(model.showsRunAsWorking, reason == "toolUse")
+        }
         try await send(#"{"runId":"r","sessionKey":"main","state":"aborted"}"#)
         XCTAssertFalse(model.hasBlockingRunActivity)
         try await checkSweeps(0, name: "Finished run")

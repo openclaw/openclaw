@@ -1113,6 +1113,8 @@ final class ChatReadingPosition {
         self.jumpClock = nil
         self.prependClock?.stop()
         self.prependClock = nil
+        self.sendClock?.stop()
+        self.sendClock = nil
         self.finishEntrance()
         self.policy = ChatReadingPolicy()
         self.lastLayoutInput = nil
@@ -1147,6 +1149,8 @@ final class ChatReadingPosition {
     func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, travels: Bool) {
         self.jumpClock?.stop()
         self.jumpClock = nil
+        self.sendClock?.stop()
+        self.sendClock = nil
         self.finishEntrance()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         self.policy.turnSent(id, rest: rest, follows: follows, glides: !reduceMotion)
@@ -1191,6 +1195,7 @@ final class ChatReadingPosition {
     /// One display frame of the send: the glide's offset, then the cell's remaining travel.
     private func sendFrame(_ elapsed: TimeInterval) -> Bool {
         guard let collection = self.scroller, let geometry = self.geometry(collection) else {
+            self.sendClock = nil
             self.finishEntrance()
             return false
         }
@@ -1227,8 +1232,6 @@ final class ChatReadingPosition {
     }
 
     private func finishEntrance() {
-        self.sendClock?.stop()
-        self.sendClock = nil
         if let layer = self.entrance?.layer { Self.translate(layer, by: .zero) }
         if let working = self.entrance?.working {
             CATransaction.begin()

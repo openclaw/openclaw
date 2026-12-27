@@ -858,7 +858,7 @@ extension OpenClawChatView {
         .onChange(of: self.viewModel.messageQueue.held.map(\.id)) { previous, held in
             self.queuedMessageJoinedTranscript(previous: previous, held: held)
         }
-        .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
+        .onChange(of: self.viewModel.showsRunAsWorking && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
         .onChange(of: self.viewModel.readerHistoryDeletionRevision) { _, _ in
@@ -995,7 +995,7 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
+            hasLive: self.viewModel.showsRunAsWorking || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers, forwarded: inputs.forwarded)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
@@ -1878,7 +1878,7 @@ extension OpenClawChatView {
     }
 
     private var showsWorkingIndicator: Bool {
-        self.viewModel.hasBlockingRunActivity &&
+        self.viewModel.showsRunAsWorking &&
             (!self.hasVisibleStreamingAssistantText || self.viewModel.liveUsageRunID != nil)
     }
 

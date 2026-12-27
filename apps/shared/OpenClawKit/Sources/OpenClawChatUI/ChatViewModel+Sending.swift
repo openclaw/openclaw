@@ -67,6 +67,19 @@ extension OpenClawChatViewModel {
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
+    var showsRunAsWorking: Bool {
+        guard self.hasBlockingRunActivity else { return false }
+        #if os(iOS)
+        if let run = self.liveUsageRunID, self.pendingToolCalls.isEmpty,
+           let last = self.messages.last, last.workRunID == run,
+           last.isCompletedReply, last.stopReason == "stop"
+        {
+            return false
+        }
+        #endif
+        return true
+    }
+
     /// Runs Stop can cancel by ID: this client's own sends, plus runs the Gateway advertises for
     /// this chat (a Talk consult starts its run outside the composer, so only the advertisement
     /// names it). Own runs come first; order is stable within each group.
