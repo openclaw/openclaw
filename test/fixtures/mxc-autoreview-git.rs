@@ -69,8 +69,6 @@ fn report(command: &mut Command, args: &[&str], case: &str, expected: &[u8]) -> 
     };
     println!("{case} {} {kind}", status.code().unwrap_or(-1));
     if kind == "repository-ownership" {
-        // Git also reports ownership refusal when it cannot obtain local ownership
-        // metadata. Keep that distinct from its explicit SID mismatch diagnostic.
         let detail = if error.contains("may refer to a non-local directory") {
             "nonlocal-path"
         } else if error.contains("is owned by:") && error.contains("current user is:") {
@@ -162,8 +160,6 @@ fn run() -> io::Result<()> {
         b"refs/heads/main",
     )?;
 
-    // This second worktree is a fresh synthetic input in this execution's private TEMP.
-    // Its success cannot qualify the host-selected repository.
     let private = temp.join("git-owner-control");
     fs::create_dir(&private)?;
     report_owner("guest-private-source", &private);

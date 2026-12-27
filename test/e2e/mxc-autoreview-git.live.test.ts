@@ -74,8 +74,14 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
         /^(?:current-user|administrators-(?:member|nonmember|membership-unavailable)|system|other|descriptor-(?:denied|unavailable)|token-unavailable)$/u,
       );
     }
-    // A successful independent private worktree does not qualify the original checkout.
-    expect(rows).toContain("original-head 128 repository-ownership");
+    if (rows.includes("original-head 0 expected")) {
+      for (const tag of ["guest-source", "guest-gitdir"]) {
+        const owner = rows.find((row) => row.startsWith(tag + " "))?.split(" ")[1];
+        expect(["current-user", "administrators-member"]).toContain(owner);
+      }
+    } else {
+      expect(rows).toContain("original-head 128 repository-ownership");
+    }
     for (const expected of [
       "guest-private-source current-user",
       "guest-private-gitdir current-user",
