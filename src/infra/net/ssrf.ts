@@ -50,6 +50,7 @@ export type SsrFPolicy = {
   dangerouslyAllowPrivateNetwork?: boolean;
   allowRfc2544BenchmarkRange?: boolean;
   allowIpv6UniqueLocalRange?: boolean;
+  allowWildcardHostnamePrivateNetwork?: boolean;
   allowedHostnames?: string[];
   allowedOrigins?: string[];
   hostnameAllowlist?: string[];
@@ -69,6 +70,7 @@ function normalizeSsrFPolicyForComparison(policy?: SsrFPolicy) {
     dangerouslyAllowPrivateNetwork: policy.dangerouslyAllowPrivateNetwork === true,
     allowRfc2544BenchmarkRange: policy.allowRfc2544BenchmarkRange === true,
     allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,
+    allowWildcardHostnamePrivateNetwork: policy.allowWildcardHostnamePrivateNetwork === true,
     allowedHostnames: normalizePolicyHostnames(policy.allowedHostnames).toSorted(),
     allowedOrigins: normalizeSsrFPolicyOrigins(policy.allowedOrigins),
     hostnameAllowlist: normalizeHostnameAllowlist(policy.hostnameAllowlist).toSorted(),
@@ -96,6 +98,7 @@ export function mergeSsrFPolicies(
       "dangerouslyAllowPrivateNetwork",
       "allowRfc2544BenchmarkRange",
       "allowIpv6UniqueLocalRange",
+      "allowWildcardHostnamePrivateNetwork",
     ] as const) {
       if (policy[key]) {
         merged[key] = true;
@@ -187,10 +190,28 @@ export function isPrivateNetworkAllowedByPolicy(policy?: SsrFPolicy): boolean {
   return policy?.dangerouslyAllowPrivateNetwork === true || policy?.allowPrivateNetwork === true;
 }
 
+function isExactAllowedHostname(hostname: string, policy?: SsrFPolicy): boolean {
+  return normalizePolicyHostnames(policy?.allowedHostnames).includes(hostname);
+}
+
+function isWildcardPrivateNetworkGrant(hostname: string, policy?: SsrFPolicy): boolean {
+  if (
+    policy?.allowWildcardHostnamePrivateNetwork !== true ||
+    isExactAllowedHostname(hostname, policy)
+  ) {
+    return false;
+  }
+  const wildcardHostnames = normalizeHostnameAllowlist(policy.allowedHostnames).filter((pattern) =>
+    pattern.startsWith("*."),
+  );
+  return wildcardHostnames.length > 0 && matchesHostnameAllowlist(hostname, wildcardHostnames);
+}
+
 function shouldSkipPrivateNetworkChecks(hostname: string, policy?: SsrFPolicy): boolean {
   return (
     isPrivateNetworkAllowedByPolicy(policy) ||
-    normalizePolicyHostnames(policy?.allowedHostnames).includes(hostname)
+    isExactAllowedHostname(hostname, policy) ||
+    isWildcardPrivateNetworkGrant(hostname, policy)
   );
 }
 
@@ -391,8 +412,10 @@ function assertAllowedTrustedHostnameResolvedAddressesOrThrow(
   hostname: string,
   policy?: SsrFPolicy,
 ): void {
-  const isLoopbackAllowed = isExplicitLoopbackHostname(hostname);
-  const isPodmanGatewayLinkLocalAllowed = hasTrustedHostPodmanGatewayLinkLocalExemption(policy);
+  const wildcardGrant = isWildcardPrivateNetworkGrant(hostname, policy);
+  const isLoopbackAllowed = isExplicitLoopbackHostname(hostname) && !wildcardGrant;
+  const isPodmanGatewayLinkLocalAllowed =
+    hasTrustedHostPodmanGatewayLinkLocalExemption(policy) && !wildcardGrant;
 
   for (const entry of results) {
     if (

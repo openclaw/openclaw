@@ -19,6 +19,7 @@ Browser settings live in `~/.openclaw/openclaw.json`:
     ssrfPolicy: {
       // dangerouslyAllowPrivateNetwork: true, // opt in only for trusted private-network access
       // allowedHostnames: ["localhost"],
+      // allowWildcardHostnamePrivateNetwork: true, // wildcard entries may reach private addresses
       // allowRfc2544BenchmarkRange: true, // trusted fake-IP proxy range
       // allowIpv6UniqueLocalRange: true, // trusted fake-IP proxy IPv6 range
     },
@@ -141,13 +142,14 @@ agent to send it.
 
 The SSRF policy decides which addresses the browser may open.
 
-| Key under `browser.ssrfPolicy`   | Effect                                                                                                                            |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `dangerouslyAllowPrivateNetwork` | Unset: allow public hosts, block private destinations. `true`: allow private destinations. `false`: strict mode, described below. |
-| `allowedHostnames`               | Allow these hosts while the rest of the private network stays blocked.                                                            |
-| `blockedHostnames`               | Always deny these hosts. See [Browser config](/gateway/config-browser-ui-desktop#browser).                                        |
-| `allowRfc2544BenchmarkRange`     | Allow the trusted fake-IP proxy range.                                                                                            |
-| `allowIpv6UniqueLocalRange`      | Allow the trusted fake-IP proxy IPv6 range.                                                                                       |
+| Key under `browser.ssrfPolicy`        | Effect                                                                                                                                                                                                                                                                                             |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dangerouslyAllowPrivateNetwork`      | Unset: allow public hosts, block private destinations. `true`: allow private destinations. `false`: strict mode, described below.                                                                                                                                                                  |
+| `allowedHostnames`                    | Allow these hosts while the rest of the private network stays blocked.                                                                                                                                                                                                                             |
+| `allowWildcardHostnamePrivateNetwork` | Let wildcard `allowedHostnames` entries such as `*.nexus.lan` reach private addresses. Unset or `false`, existing wildcard entries do not become private-network grants on upgrade. The apex is not covered by a wildcard, and loopback, link-local, and cloud-metadata destinations stay blocked. |
+| `blockedHostnames`                    | Always deny these hosts. See [Browser config](/gateway/config-browser-ui-desktop#browser).                                                                                                                                                                                                         |
+| `allowRfc2544BenchmarkRange`          | Allow the trusted fake-IP proxy range.                                                                                                                                                                                                                                                             |
+| `allowIpv6UniqueLocalRange`           | Allow the trusted fake-IP proxy IPv6 range.                                                                                                                                                                                                                                                        |
 
 Without a `browser.ssrfPolicy` block, unrestricted agents on the same host may open
 any loopback port in OpenClaw's own local Chrome. Any explicit policy, including

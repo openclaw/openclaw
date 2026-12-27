@@ -61,7 +61,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork":
     "Allows access to private-network address ranges from browser tooling. Default is disabled when unset; enable only for explicitly trusted private-network destinations.",
   "browser.ssrfPolicy.allowedHostnames":
-    "Exact hostnames or IP literals allowed by browser SSRF policy checks. Keep the list minimal.",
+    'Exact hostnames or IP literals allowed by browser SSRF policy checks. Wildcard entries such as "*.example.com" permit hostname navigation subject to destination checks unless allowWildcardHostnamePrivateNetwork is enabled. Keep the list minimal.',
+  "browser.ssrfPolicy.allowWildcardHostnamePrivateNetwork":
+    "Allows wildcard allowedHostnames entries to reach private-network addresses from browser tooling. Default is disabled when unset, so existing wildcard entries do not become private-network grants. Loopback, link-local, and cloud-metadata destinations stay blocked.",
   "browser.ssrfPolicy.blockedHostnames":
     'Hostname patterns denied before DNS and allow rules, even with private-network access enabled. Supports exact hosts and "*.example.com" for subdomains only; add "example.com" separately to block the apex. Empty or unset adds no denials.',
   "browser.ssrfPolicy.allowRfc2544BenchmarkRange":

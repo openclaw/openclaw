@@ -215,6 +215,73 @@ describe("SSRF policy and pinning", () => {
     expect(lookupFn).toHaveBeenCalledTimes(calls);
   });
 
+  it("lets opted-in wildcard allowedHostnames reach private addresses, not metadata", async () => {
+    const policy = {
+      allowedHostnames: ["*.nexus.lan"],
+      allowWildcardHostnamePrivateNetwork: true,
+    };
+    const lookupFn = async () => [{ address: "192.168.15.250", family: 4 }];
+    await expect(
+      resolvePinnedHostnameWithPolicy("observatory.nexus.lan", { lookupFn, policy }),
+    ).resolves.toMatchObject({ addresses: ["192.168.15.250"] });
+    await expect(
+      resolvePinnedHostnameWithPolicy("nexus.lan", { lookupFn, policy }),
+    ).rejects.toThrow(SsrFBlockedError);
+    await expect(
+      resolvePinnedHostnameWithPolicy("metadata.nexus.lan", {
+        lookupFn: async () => [{ address: "169.254.169.254", family: 4 }],
+        policy,
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+    await expect(
+      resolvePinnedHostnameWithPolicy("observatory.nexus.lan", {
+        lookupFn,
+        policy: { ...policy, blockedHostnames: ["observatory.nexus.lan"] },
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+    await expect(
+      resolvePinnedHostnameWithPolicy("app.localhost", {
+        lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
+        policy: {
+          allowedHostnames: ["*.localhost"],
+          allowWildcardHostnamePrivateNetwork: true,
+        },
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+  });
+
+  it("keeps wildcard allowedHostnames private-denying without the browser opt-in", async () => {
+    const lookupFn = async () => [{ address: "192.168.15.250", family: 4 }];
+    await expect(
+      resolvePinnedHostnameWithPolicy("observatory.nexus.lan", {
+        lookupFn,
+        policy: { allowedHostnames: ["*.nexus.lan"] },
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+    await expect(
+      resolvePinnedHostnameWithPolicy("files.slack.com", {
+        lookupFn: async () => [{ address: "10.23.45.67", family: 4 }],
+        policy: {
+          allowedHostnames: ["*.slack.com", "*.slack-edge.com", "*.slack-files.com"],
+          hostnameAllowlist: ["*.slack.com", "*.slack-edge.com", "*.slack-files.com"],
+        },
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+    expect(
+      mergeSsrFPolicies({ allowedHostnames: ["*.nexus.lan"] })?.allowWildcardHostnamePrivateNetwork,
+    ).toBeUndefined();
+    expect(
+      mergeSsrFPolicies({ allowWildcardHostnamePrivateNetwork: true })
+        ?.allowWildcardHostnamePrivateNetwork,
+    ).toBe(true);
+    expect(
+      isSameSsrFPolicy(
+        { allowedHostnames: ["*.nexus.lan"] },
+        { allowedHostnames: ["*.nexus.lan"], allowWildcardHostnamePrivateNetwork: true },
+      ),
+    ).toBe(false);
+  });
+
   it("fails loud when a pinned lookup is created without any addresses", () => {
     expect(() => createPinnedLookup({ hostname: "example.com", addresses: [] })).toThrow(
       "Pinned lookup requires at least one address for example.com",

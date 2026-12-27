@@ -42,6 +42,10 @@ export const SsrFPolicyConfigSchema = z.strictObject({
   blockedHostnames: z.array(z.string()).optional(),
 });
 
+export const BrowserSsrFPolicyConfigSchema = SsrFPolicyConfigSchema.extend({
+  allowWildcardHostnamePrivateNetwork: z.boolean().optional(),
+});
+
 const SecretsEnvProviderSchema = z.strictObject({
   source: z.literal("env"),
   allowlist: z.array(z.string().regex(ENV_SECRET_REF_ID_RE)).max(256).optional(),
