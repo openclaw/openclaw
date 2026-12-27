@@ -215,6 +215,13 @@ export function hasIndependentUsage(card: ModelProviderCard): boolean {
 }
 
 export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
+  // Read-only viewers get the source of a reading without permission to read individual accounts.
+  if (
+    card.profiles.length > 1 &&
+    (card.usage?.usageSource === "profile" || card.usage?.authProfileId)
+  ) {
+    return true;
+  }
   return (
     card.profiles.some((profile) =>
       accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),

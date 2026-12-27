@@ -250,6 +250,30 @@ describe("usage.status provider usage cache", () => {
     },
   );
 
+  it("points to the saved API key when the provider rejects it", async () => {
+    const descriptor = { provider: "deepseek", displayName: "DeepSeek" };
+    mocks.listDescriptors.mockReturnValue([{ ...descriptor, profileTypes: ["api_key"] }]);
+    publishStore({
+      version: 1,
+      profiles: { work: { type: "api_key", provider: descriptor.provider, key: "fixture" } },
+    });
+    mocks.loadSummary.mockResolvedValueOnce({
+      updatedAt: now,
+      providers: [
+        {
+          ...descriptor,
+          authProfileId: "work",
+          windows: [],
+          error: "HTTP 401",
+        },
+      ],
+    });
+    const [ok, result, error] = await accountUsage("work");
+    expect(ok).toBe(false);
+    expect(result).toBeUndefined();
+    expect(error.message).toContain("Replace the API key");
+  });
+
   it("leaves provider-only OAuth hooks on the existing usage path", async () => {
     mocks.listDescriptors.mockReturnValue([providerDescriptor]);
     expect((await accountUsage("openai:default"))[0]).toBe(false);
@@ -271,6 +295,7 @@ describe("usage.status provider usage cache", () => {
   it.each([
     ["Token expired", "Sign in to this account again"],
     ["sign-in expired", "Sign in to this account again"],
+    ["HTTP 401", "Sign in to this account again"],
     ["Timeout", "timed out"],
     ["No usage data", "no usage data"],
     [undefined, "no usage data"],

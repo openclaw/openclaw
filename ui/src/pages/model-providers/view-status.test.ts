@@ -68,12 +68,16 @@ it("preserves setup status when a probe has no model to check", () => {
   );
 });
 
-it.each(["openai", "google"])(
-  "labels one measured %s account when per-login limits are unavailable",
-  (provider) => {
+it.each([
+  ["openai", true],
+  ["google", true],
+  ["google", false],
+] as const)(
+  "labels one measured %s account when per-login limits are unavailable (admin %s)",
+  (provider, admin) => {
     const profile = {
       profileId: `${provider}:first`,
-      accountUsage: true as const,
+      ...(admin ? { accountUsage: true as const } : {}),
       type: "oauth" as const,
       status: "ok" as const,
     };
@@ -86,10 +90,12 @@ it.each(["openai", "google"])(
       usage: {
         provider,
         displayName: provider,
+        ...(admin ? {} : { usageSource: "profile" as const }),
         windows: [{ label: "Week", usedPercent: 100 }],
       },
     });
-    const view = (profiles: (typeof profile)[]) => props({ cards: [{ ...base, profiles }] });
+    const view = (profiles: (typeof profile)[]) =>
+      props({ canViewProfiles: admin, cards: [{ ...base, profiles }] });
     const container = mount(view([profile, { ...profile, profileId: `${provider}:second` }]));
     container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
     flush();

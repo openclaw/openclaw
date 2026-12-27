@@ -719,9 +719,33 @@ describe("minimax provider hooks", () => {
     ["minimax-portal", globalApi, cnApi, cnToken, "https://api.minimaxi.com"],
     ["minimax-portal", cnApi, globalApi, globalToken, "https://api.minimax.io"],
     ["minimax-portal", globalApi, globalApi, cnToken, undefined],
+    [
+      "minimax-portal-cn",
+      globalApi,
+      "https://proxy.example.invalid/v1",
+      cnToken,
+      "https://proxy.example.invalid",
+    ],
+    ["minimax-portal-cn", globalApi, globalApi, cnToken, undefined],
+    ["minimax-cn", undefined, globalApi, undefined, "https://api.minimaxi.com"],
+    [
+      "minimax-cn",
+      "https://proxy.example.invalid/v1",
+      globalApi,
+      undefined,
+      "https://proxy.example.invalid",
+    ],
+    [
+      "minimax-portal-cn",
+      globalApi,
+      cnApi,
+      cnToken,
+      "https://alias.example.invalid",
+      "https://alias.example.invalid/portal",
+    ],
   ] as const)(
     "uses the selected %s account route with API %s and portal %s",
-    async (provider, api, portal, tokenEndpoint, origin) => {
+    async (provider, api, portal, tokenEndpoint, origin, aliasBase?: string) => {
       const fetchFn = vi.fn(async (_input: string | URL | Request) =>
         Response.json({ data: { used_percent: 13 } }),
       );
@@ -732,6 +756,7 @@ describe("minimax provider hooks", () => {
             providers: {
               ...(api ? modelConfig(api, "minimax").models.providers : {}),
               ...(portal ? modelConfig(portal).models.providers : {}),
+              ...(aliasBase ? modelConfig(aliasBase, provider).models.providers : {}),
             },
           },
         },

@@ -183,21 +183,29 @@ function resolveMinimaxUsageOptions(
   if (!owner && ctx.requiredAuthProfileId) {
     return undefined;
   }
-  const configured = owner ? getProviderBaseUrl(ctx.config, owner) : undefined;
+  const cnOwner =
+    owner === "minimax-cn"
+      ? API_PROVIDER_ID
+      : owner === "minimax-portal-cn"
+        ? PORTAL_PROVIDER_ID
+        : undefined;
+  const configured =
+    (owner && getProviderBaseUrl(ctx.config, owner)) ??
+    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner));
   if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
     return undefined;
   }
   if (ctx.authProfileTokenEndpoint) {
     const region = resolveMiniMaxRefreshRegion(ctx.authProfileTokenEndpoint, configured);
-    return "error" in region
+    return "error" in region || (cnOwner && region.region !== "cn")
       ? undefined
       : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
   }
-  if (owner === API_PROVIDER_ID) {
+  if (cnOwner || owner === API_PROVIDER_ID) {
     // Setup records the region in these two reserved IDs but shares one provider URL.
-    const region = (["cn", "global"] as const).find(
-      (key) => API_KEY_PROFILE_IDS[key] === ctx.authProfileId,
-    );
+    const region = cnOwner
+      ? "cn"
+      : (["cn", "global"] as const).find((key) => API_KEY_PROFILE_IDS[key] === ctx.authProfileId);
     const configuredRegion = resolveMiniMaxRegionFromBaseUrl(configured);
     if (region && (!configured || (configuredRegion && configuredRegion !== region))) {
       return { baseUrl: getOAuthEndpoints(region).baseUrl };

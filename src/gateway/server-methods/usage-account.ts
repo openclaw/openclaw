@@ -11,12 +11,15 @@ import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler } from "./types.js";
 
-function accountUsageFailure(error?: string): string {
+function accountUsageFailure(error?: string, credentialType?: string): string {
   switch (error) {
+    case "HTTP 401":
     case "Token expired":
     case "sign-in expired":
     case "not signed in":
-      return "Sign in to this account again to see its usage.";
+      return credentialType === "api_key"
+        ? "Replace the API key for this account to see its usage."
+        : "Sign in to this account again to see its usage.";
     case "No usage data":
       return "The provider has no usage data for this account.";
     case "Timeout":
@@ -86,7 +89,7 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
     if (!snapshot?.authProfileId || snapshot.error) {
       // Timeout and auth failures can precede selection. Never return upstream text or unbound data.
       const reason = providers.length ? snapshot?.error : "No usage data";
-      respondError(respond, ErrorCodes.UNAVAILABLE, accountUsageFailure(reason));
+      respondError(respond, ErrorCodes.UNAVAILABLE, accountUsageFailure(reason, credential.type));
       return;
     }
     const { displayName, windows, summary, plan, billing, costHistory } = snapshot;
