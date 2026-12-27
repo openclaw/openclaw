@@ -1668,6 +1668,28 @@ test.for([
   },
 );
 
+test("an undelivered update does not reopen an answered request", async ({ signal }) => {
+  const wait = await startYieldedWait("answered", ["first", "second", "third"], signal);
+  wait.finalRoute
+    .mockResolvedValueOnce({ ok: true, delivered: true })
+    .mockResolvedValueOnce({ ok: true, delivered: false });
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    expectations.push(params.terminalReplyExpectation);
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  for (const command of ["first", "second", "third"]) {
+    await wait.exit(command);
+    await completion(signal);
+  }
+  await wait.settled();
+  expect(expectations).toEqual(["result-required", "optional", "optional"]);
+});
+
 test("a reply to a quiet notice leaves the awaited answer owed", async ({ signal }) => {
   const timers = vi.spyOn(globalThis, "setTimeout");
   const wait = await startYieldedWait("quiet-notice", ["only"], signal);
