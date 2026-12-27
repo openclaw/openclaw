@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.wearable.CapabilityInfo
+import com.google.android.gms.wearable.Node
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -524,9 +526,13 @@ class WearChatEventFlowTest {
   @Test
   fun phoneLossDuringLiveStartRestoresGuidanceOnlyAfterTheOriginalRosterReturns() = assertPendingLiveRevoked(failedRefresh = false, phoneLost = true)
 
+  @Test
+  fun ambiguousPhonesRediscoverTheOriginalChatWithoutReportingPhoneLoss() = assertPendingLiveRevoked(failedRefresh = false, ambiguous = true)
+
   private fun assertPendingLiveRevoked(
     failedRefresh: Boolean,
     phoneLost: Boolean = false,
+    ambiguous: Boolean = false,
   ) = withFlow { flow ->
     val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
     val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
@@ -552,6 +558,42 @@ class WearChatEventFlowTest {
     assertTrue(pending.isActive)
     assertEquals(earlier, flow.state.realtimeTalk.conversation)
 
+    if (ambiguous) {
+      fun phone(nodeId: String) =
+        object : Node {
+          override fun getId() = nodeId
+
+          override fun getDisplayName() = nodeId
+
+          override fun isNearby() = true
+        }
+
+      val original = flow.state.selectedSession
+      val reads = flow.historyRequests
+      val listener = Robolectric.buildService(WearProxyListenerService::class.java).create()
+      try {
+        listener.get().onCapabilityChanged(
+          object : CapabilityInfo {
+            override fun getName() = WearProtocol.PHONE_CAPABILITY
+
+            override fun getNodes(): Set<Node> = setOf(phone("phone-a"), phone("phone-b"))
+          },
+        )
+        flow.idle()
+        reply.resumeWith(Result.success(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true)))
+        flow.idle()
+        assertTrue(pending.isCancelled)
+        assertTrue(flow.historyRequests > reads)
+        assertEquals(original, flow.state.selectedSession)
+        assertFalse(client.isCapturing.value)
+        assertEquals(1, fixture.channelCloses.get())
+        assertEquals(earlier, flow.state.realtimeTalk.conversation)
+        assertEquals(RuntimeEnvironment.getApplication().getString(R.string.try_again), flow.state.realtimeTalk.statusText)
+      } finally {
+        listener.destroy()
+      }
+      return@withFlow
+    }
     if (phoneLost) {
       flow.changeReachablePhone(null)
     } else {

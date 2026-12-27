@@ -570,7 +570,7 @@ internal class WearViewModel(
       app.proxyClient.events.collect(::handleEvent)
     }
     viewModelScope.launch {
-      app.proxyClient.preferredPhoneChanges.collect { reloadForPreferredPhone(it.nodeId, it.unansweredTalkStart) }
+      app.proxyClient.preferredPhoneChanges.collect { reloadForPreferredPhone(it) }
     }
     viewModelScope.launch {
       realtimeTalkClient.channelFailure.collect { failure ->
@@ -1902,11 +1902,19 @@ internal class WearViewModel(
   private fun reloadForPreferredPhone(
     nodeId: String?,
     unansweredTalkStart: String? = null,
-  ) {
+  ) = reloadForPreferredPhone(WearPhoneChange(nodeId, unansweredTalkStart))
+
+  private fun reloadForPreferredPhone(change: WearPhoneChange) {
+    val (nodeId, unansweredTalkStart, ambiguous) = change
     val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
     val recovery =
       if (nodeId == null && starting != null && (unansweredTalkStart == null || unansweredTalkStart == starting)) {
-        val message = if (unansweredTalkStart == null) R.string.phone_unavailable else R.string.live_start_timeout
+        val message =
+          when {
+            ambiguous -> R.string.try_again
+            unansweredTalkStart != null -> R.string.live_start_timeout
+            else -> R.string.phone_unavailable
+          }
         mutableState.value.realtimeTalk.startFailure(starting, app.getString(message))
       } else {
         null

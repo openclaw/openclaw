@@ -10,14 +10,10 @@ import kotlinx.coroutines.runBlocking
 class WearProxyListenerService : WearableListenerService() {
   override fun onCapabilityChanged(capabilityInfo: CapabilityInfo) {
     if (capabilityInfo.name != WearProtocol.PHONE_CAPABILITY) return
-    val preferredNodeId =
-      selectReachablePhoneNodeId(
-        capabilityInfo.nodes.map { node ->
-          WearReachablePhoneNode(id = node.id, isNearby = node.isNearby)
-        },
-      )
+    val phones = capabilityInfo.nodes.map { WearReachablePhoneNode(id = it.id, isNearby = it.isNearby) }
+    val preferredNodeId = selectReachablePhoneNodeId(phones)
     val proxyClient = (application as? WearApplication)?.proxyClient ?: return
-    proxyClient.updatePreferredPhoneNodeId(preferredNodeId)
+    proxyClient.updatePreferredPhoneNodeId(preferredNodeId, ambiguous = preferredNodeId == null && phones.isNotEmpty())
   }
 
   override fun onMessageReceived(messageEvent: MessageEvent) {

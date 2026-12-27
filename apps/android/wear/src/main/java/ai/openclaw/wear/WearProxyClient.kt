@@ -76,6 +76,7 @@ internal class WearProxyException(
 internal data class WearPhoneChange(
   val nodeId: String?,
   val unansweredTalkStart: String? = null,
+  val ambiguous: Boolean = false,
 )
 
 internal class WearProxyClient(
@@ -236,7 +237,10 @@ internal class WearProxyClient(
     }
 
   /** Adopt a unique connected phone, or require rediscovery after an ambiguous capability callback. */
-  fun updatePreferredPhoneNodeId(nodeId: String?) {
+  fun updatePreferredPhoneNodeId(
+    nodeId: String?,
+    ambiguous: Boolean = false,
+  ) {
     val changed =
       synchronized(preferredPhoneLock) {
         val changed = registeredPhone?.nodeId != nodeId
@@ -244,7 +248,7 @@ internal class WearProxyClient(
         registeredPhone = nodeId?.let { PreferredPhoneRegistration(it, preferredPhoneGeneration) }
         changed
       }
-    if (changed) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(nodeId))
+    if (changed) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(nodeId, ambiguous = ambiguous))
   }
 
   private suspend fun resolvePreferredPhone(): PreferredPhoneRegistration {
