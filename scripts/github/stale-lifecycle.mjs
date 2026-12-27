@@ -762,25 +762,21 @@ function overlappingReviewStart(snapshot, marker, handoff) {
 function reminderStart(snapshot, ci, handoff) {
   const marker = reviewMarker(snapshot);
   const reviewStart = overlappingReviewStart(snapshot, marker, handoff);
-  let approvalStart = ci.task ? ci.since : 0;
-  for (const interval of [
+  let since = reviewStart ?? Infinity;
+  const intervals = [
     ...(ci.approvalIntervals ?? []),
     { since: ci.approvalSince, through: ci.released },
-  ]) {
-    if (
-      interval.since > 0 &&
-      interval.through >= reviewStart &&
-      (!approvalStart || interval.since < approvalStart)
-    ) {
-      approvalStart = interval.since;
+    { since: ci.since, through: Infinity },
+  ].filter((interval) => interval.since > 0 && interval.through >= interval.since);
+  for (const interval of intervals.toSorted((a, b) => b.since - a.since)) {
+    if (interval.through >= since && interval.since < since) {
+      since = reviewAtApproval(snapshot, marker, handoff, interval.since);
     }
   }
-  if (!approvalStart) {
-    return reviewStart;
-  }
-  if (handoff.task && reviewStart <= approvalStart) {
-    return reviewStart;
-  }
+  return since;
+}
+
+function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (!handoff.task && (!handoff.released || handoff.released < approvalStart)) {
     return approvalStart;
   }

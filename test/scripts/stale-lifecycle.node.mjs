@@ -1940,6 +1940,9 @@ describe("Barnacle maintainer handoffs", () => {
     replacement.conclusion = "skipped";
     h.run.conclusion = "action_required";
     assert.partialDeepStrictEqual((await scan())[0], { since: start, task: "authorize CI" });
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(READY, new Date(NOW).toISOString(), "unlabeled"));
+    assert.partialDeepStrictEqual((await scan())[0], { since: start, task: "authorize CI" });
     h.state.workflowRuns.at(-1).created_at = new Date(NOW - 2 * DAY).toISOString();
     assert.deepEqual(await scan(), []);
   });
@@ -1972,6 +1975,15 @@ describe("Barnacle maintainer handoffs", () => {
     marker.updated_at = earlier;
     h.state.timeline.at(-1).created_at = earlier;
     assert.equal((await scan())[0]?.since, start);
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(READY, cancelled, "unlabeled"));
+    const due = Date.parse(cancelled) + 7 * DAY;
+    const decision = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await decision(NOW)).eligibleAt, new Date(due).toISOString());
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await decision(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await decision(due + 7 * DAY)).action, "close");
     assert.deepEqual(h.writes, []);
   });
 
@@ -1982,6 +1994,11 @@ describe("Barnacle maintainer handoffs", () => {
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
     assert.equal((await scan()).task, "authorize CI");
     assert.deepEqual(h.reads, []);
+    const approval = { ...h.run };
+    h.options.github.rest.actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.deepEqual([run_id, attempt_number], [approval.id, 1]);
+      return { data: approval };
+    };
     const list = h.options.github.rest.actions.listJobsForWorkflowRunAttempt;
     h.options.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
       const response = await list(params);

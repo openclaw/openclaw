@@ -606,7 +606,7 @@ async function observedCiHandoff(io, pr, workflowRuns) {
       continue;
     }
     const result = execution?.released ? execution : ci;
-    if (!checkApproval || !ci.approvalIntervals?.length) {
+    if ((!checkApproval && !ci.task) || !ci.approvalIntervals?.length) {
       return result;
     }
     const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
@@ -703,7 +703,12 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
     if (inspectTerminal && !unexecuted) {
       return {};
     }
-    if (inspectTerminal || (checkApproval && (!starts.length || !approvalSince))) {
+    const earlierAttempt = unexecuted && attempt < attempts;
+    if (
+      inspectTerminal ||
+      earlierAttempt ||
+      (checkApproval && (!starts.length || !approvalSince))
+    ) {
       const data =
         inspectTerminal && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
       const terminal =
@@ -726,7 +731,7 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
               : time(data.run_started_at);
           if (through > approvalSince) {
             approvalIntervals.push({ since: approvalSince, through });
-            releasedAt ||= through;
+            releasedAt = through;
           } else if (inspectTerminal) {
             return {};
           }
@@ -737,7 +742,11 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
       }
     }
     if (starts.length) {
-      return { released: Math.min(...starts), approvalSince, approvalIntervals };
+      return {
+        released: releasedAt && !approvalSince ? releasedAt : Math.min(...starts),
+        approvalSince,
+        approvalIntervals,
+      };
     }
   }
   if (releasedAt) {
