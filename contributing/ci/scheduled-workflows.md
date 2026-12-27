@@ -985,9 +985,11 @@ an earlier warning can still be visible while the item is protected.
   Ambiguous timing preserves the issue.
 - **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
   review for that PR and head. `status: 👀 ready for maintainer look` goes to
-  review; `status: ⏳ waiting on maintainer` requires a blocked review;
-  `status: needs maintainer proof decision` also accepts a blocked review with
-  or without a separate decision hold. A superseding author status, new head or
+  review. A blocked review needs a [matching ownership signal](https://github.com/openclaw/clawsweeper/blob/6159c98091a694950986e33371621c8d07b00cc9/docs/pr-review-comments.md#L1090-L1095)
+  for `status: ⏳ waiting on maintainer` or `status: needs maintainer proof decision`
+  from the same review. The earlier explicit maintainer-decision hold still
+  works. A generic block preserves the PR without assigning a maintainer task.
+  A superseding author status, new head or
   later request for changes from a verified repository writer can return work
   to the contributor. Only each writer's latest decision on the current head
   counts; a later approval supersedes that writer's request. Other human

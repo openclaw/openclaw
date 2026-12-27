@@ -144,6 +144,27 @@ function labelTime(snapshot, names, event) {
   return latest;
 }
 
+function blockedOwnership(line, version, decision) {
+  if (!line?.includes(" handoff=")) {
+    return decision ? "legacy" : null;
+  }
+  const verdict =
+    /^<!-- clawsweeper-verdict:needs-human item=([1-9]\d*) sha=([0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(\S+) lease_owner=([\w./:@-]+) lease_comment_id=([1-9]\d*) source_revision=\S+ handoff=(waiting_on_maintainer|needs_maintainer_proof_decision) hold=(?:blocked|proof|maintainer_decision) findings=\d+ -->$/.exec(
+      line,
+    );
+  if (
+    !verdict ||
+    verdict[1] !== version[1] ||
+    verdict[2] !== version[3] ||
+    verdict[3] !== version[2] ||
+    verdict[4] !== version[4] ||
+    verdict[5] !== version[5]
+  ) {
+    return null;
+  }
+  return verdict[6] === "waiting_on_maintainer" ? WAITING : DECISION;
+}
+
 function reviewMarker(snapshot) {
   const latest = snapshot.comments
     .filter(
@@ -163,8 +184,8 @@ function reviewMarker(snapshot) {
     .trimEnd()
     .split(/\r?\n/)
     .filter((line) => line.trim())
-    .slice(-3);
-  const [stateLine, versionLine, itemLine] = tail;
+    .slice(-4);
+  const [stateLine, versionLine, itemLine] = tail.slice(-3);
   if (itemLine !== `<!-- clawsweeper-review item=${snapshot.pr.number} -->`) {
     return null;
   }
@@ -189,7 +210,13 @@ function reviewMarker(snapshot) {
   ) {
     return null;
   }
+  const ownership =
+    state[1] === "blocked" ? blockedOwnership(tail.at(-4), version, state[4]) : null;
+  if (state[1] === "blocked" && !ownership) {
+    return null;
+  }
   return {
+    ownership,
     state: state[1],
     head: state[3],
     decision: Boolean(state[4]),
@@ -297,18 +324,18 @@ function previousReviews(marker) {
   return reviews;
 }
 
-function currentHeadWait(marker, since, headAt) {
-  if ((headAt && headAt <= since) || marker.at <= since) {
-    return since;
-  }
-  let first = marker.at;
+function currentHeadWait(marker, since, end = Infinity) {
+  let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
   for (const review of previousReviews(marker)) {
-    if (review.at < Math.max(since, headAt ?? 0) || review.returned) {
+    if (review.at > end) {
+      continue;
+    }
+    if (review.returned || review.at < since) {
       break;
     }
     first = review.at;
   }
-  return first;
+  return Math.max(since, first);
 }
 
 function contributorReturn(snapshot, marker, applied, removed = Infinity) {
@@ -365,6 +392,9 @@ function labelHandoff(snapshot, witnesses) {
   if (!marker?.at) {
     return unknown;
   }
+  if (marker.ownership && marker.ownership !== "legacy" && marker.ownership !== status) {
+    return unknown;
+  }
   const handoffAt = Math.max(since, marker.at);
   if (marker.head !== pr.head.sha) {
     const headAt = witnesses[0]?.at;
@@ -392,7 +422,7 @@ function labelHandoff(snapshot, witnesses) {
     return unknown;
   }
   return {
-    since: currentHeadWait(marker, since, witnesses[0]?.at),
+    since: currentHeadWait(marker, since),
     task:
       status === DECISION ? "proof decision" : marker.decision ? "maintainer decision" : "review",
   };
@@ -438,7 +468,7 @@ function reminderStart(snapshot, ci, handoff) {
     ) {
       return ci.since;
     }
-    return since;
+    return currentHeadWait(marker, since, ci.since);
   }
   const prior = labelHandoff(
     {

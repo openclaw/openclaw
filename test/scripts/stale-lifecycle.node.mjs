@@ -361,7 +361,14 @@ function handOff(seed, label, at = "2026-09-01T00:00:00Z") {
   seed.timeline.push(statusEvent(label, at));
   if (seed.pr.head) {
     const state = label === READY ? "ready" : "blocked";
+    const handoff =
+      label === DECISION ? "needs_maintainer_proof_decision" : "waiting_on_maintainer";
     const body = [
+      ...(state === "blocked"
+        ? [
+            `<!-- clawsweeper-verdict:needs-human item=${seed.pr.number} sha=${HEAD} confidence=high updated_at=${OLD} reviewed_at=${at} lease_owner=fixture lease_comment_id=77 source_revision=${"c".repeat(64)} handoff=${handoff} hold=blocked findings=0 -->`,
+          ]
+        : []),
       `<!-- clawsweeper-review-state:${state} item=${seed.pr.number} sha=${HEAD} v=1 -->`,
       `<!-- clawsweeper-review-version item=${seed.pr.number} reviewed_at=${at} sha=${HEAD} source_revision=${"c".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
       `<!-- clawsweeper-review item=${seed.pr.number} -->`,
@@ -541,12 +548,23 @@ describe("Barnacle maintainer handoffs", () => {
     const seed = handOff(snapshot(), DECISION);
     const marker = seed.comments.at(-1);
     const original = marker.body;
+    const untyped = original.split("\n\n").slice(1).join("\n\n");
     assert.equal(evaluateItem(seed, NOW).task, "proof decision");
     marker.body = original.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
     assert.equal(evaluateItem(seed, NOW).task, "proof decision");
     for (const body of [
+      untyped,
+      untyped.split("\n")[0],
       original.replace("item=10", "item=11"),
-      original.split("\n")[0],
+      original.replace("needs_maintainer_proof_decision", "waiting_on_maintainer"),
+      original.replace("lease_owner=fixture", "lease_owner=another"),
+      original.replace("lease_comment_id=77", "lease_comment_id=78"),
+      original.replace("reviewed_at=2026-09", "reviewed_at=2026-08"),
+      original.replace(
+        "handoff=needs_maintainer_proof_decision hold=blocked",
+        "hold=review_failed",
+      ),
+      original.replace("hold=blocked", "hold=normalization_failed"),
       original.replace("review-version item=10", "review-version item=11"),
       original.replace("review item=10", "review item=11"),
       original.replace(HEAD, "b".repeat(40)),
@@ -554,9 +572,9 @@ describe("Barnacle maintainer handoffs", () => {
       original.replace("lease_comment_id=77", "lease_comment_id=0"),
       original.replace("reviewed_at=2026", "reviewed_at=invalid"),
       original + "\nquoted review",
-      original.replace("blocked", "ready"),
-      original
-        .replace("blocked", "needs-changes")
+      original.replace("state:blocked", "state:ready"),
+      untyped
+        .replace("state:blocked", "state:needs-changes")
         .replace("reviewed_at=2026-09", "reviewed_at=2026-08"),
     ]) {
       marker.body = body;
@@ -566,12 +584,29 @@ describe("Barnacle maintainer handoffs", () => {
     marker.performed_via_github_app.id = 1;
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
     marker.performed_via_github_app.id = 3306130;
-    marker.body = original;
+    marker.body = untyped.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
+    assert.equal(evaluateItem(seed, NOW).task, "proof decision");
     seed.pr.labels = [WAITING];
     seed.timeline = [statusEvent(WAITING, WARNING)];
+    marker.body = original.replace("needs_maintainer_proof_decision", "waiting_on_maintainer");
     assert.equal(evaluateItem(seed, NOW).task, "review");
-    marker.body = original.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
+    marker.body = untyped.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
     assert.equal(evaluateItem(seed, NOW).task, "maintainer decision");
+  });
+
+  it("preserves a generic replacement block without assigning the previous proof task", async () => {
+    const h = harness(handOff(snapshot(), DECISION));
+    const scan = () => runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal((await scan()).maintainerQueue[0]?.task, "proof decision");
+    const latest = h.state.comments.at(-1);
+    latest.updated_at = RECENT;
+    latest.body = latest.body
+      .replaceAll("2026-09-01T00:00:00Z", RECENT)
+      .replace("handoff=needs_maintainer_proof_decision hold=blocked", "hold=review_failed");
+    const result = await scan();
+    assert.deepEqual(result.maintainerQueue, []);
+    assert.equal(result.decisions[0].reason, "unknown-maintainer-handoff");
+    assert.deepEqual(h.writes, []);
   });
 
   function requestedChanges(at = RECENT) {
@@ -677,7 +712,7 @@ describe("Barnacle maintainer handoffs", () => {
     marker.updated_at = "2026-09-12T00:00:00Z";
     marker.body = marker.body
       .replace("state:blocked", "state:needs-changes")
-      .replace("2026-09-01T00:00:00Z", marker.updated_at);
+      .replaceAll("2026-09-01T00:00:00Z", marker.updated_at);
     assert.equal((await scan(deadline - 1)).reason, "warning-grace");
     assert.equal((await scan(deadline)).action, "close");
     h.state.pr.labels = [DECISION];
@@ -730,6 +765,20 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
     assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
     h.state.workflowRuns = [];
+    assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
+    assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
+    h.state.reviews.push({
+      id: 12,
+      node_id: "review-12",
+      author: { id: 5, __typename: "User" },
+      state: "COMMENTED",
+      commit: { oid: HEAD },
+      submittedAt: "2026-09-10T00:00:00Z",
+    });
+    assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-09-09T00:00:00Z" }];
+    h.state.pr.labels = [];
+    h.state.timeline.push(statusEvent(READY, refresh, "unlabeled"));
     assert.deepEqual(await scan("2026-09-12T23:59:59Z"), []);
     assert.equal((await scan("2026-09-13T00:00:00Z"))[0]?.since, first);
   });
@@ -917,7 +966,7 @@ describe("Barnacle maintainer handoffs", () => {
     seed.timeline.push(statusEvent(author, "2026-09-04T00:00:00Z"));
     const review = seed.comments.at(-1);
     review.updated_at = "2026-09-10T00:00:00Z";
-    review.body = review.body.replace("reviewed_at=2026-09-01", "reviewed_at=2026-09-10");
+    review.body = review.body.replaceAll("reviewed_at=2026-09-01", "reviewed_at=2026-09-10");
     assert.equal(evaluateItem(seed, NOW).reason, "maintainer-handoff");
     seed.timeline.at(-1).created_at = RECENT;
     assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
