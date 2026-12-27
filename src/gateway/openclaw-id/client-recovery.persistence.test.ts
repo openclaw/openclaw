@@ -3812,10 +3812,13 @@ async function checkMemberAndNodeGrants(
       );
       const closeConnections = vi.fn();
       const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      // A command that never stops must not hold up the removal or the membership changes after it.
+      const cancelProfileWork = vi.fn((_profileId: string) => new Promise<void>(() => {}));
       service.bindEffects(async () => ({
         captureConnections,
         closeConnections,
         cancelRuns,
+        cancelProfileWork,
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
       await service.reconcileRuntimePolicy();
@@ -3850,6 +3853,10 @@ async function checkMemberAndNodeGrants(
       expect(session.isCurrent()).toBe(false);
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
+      if (action === "endMember") {
+        await vi.waitFor(() => expect(cancelProfileWork).toHaveBeenCalledOnce());
+        await vi.waitFor(() => membership.list(owner, guard));
+      }
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",

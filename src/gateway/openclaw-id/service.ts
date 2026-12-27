@@ -57,6 +57,8 @@ import {
 } from "./tunnel-principal.js";
 import type { TunnelRuntime } from "./tunnel-runtime.js";
 
+const WORK_STOP_WARN_MS = 30_000;
+
 export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 
 export type OpenClawIdEffects = {
@@ -272,6 +274,18 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
+  /** The access change is already saved, so stopping work never delays or fails it. */
+  const stopProfileWork = (profileId: string) => {
+    const warn = (reason: string) =>
+      params.log.warn(`openclaw-id: work of someone who lost access may still run: ${reason}`);
+    const overdue = setTimeout(() => warn("it has not stopped yet"), WORK_STOP_WARN_MS);
+    overdue.unref?.();
+    void Promise.resolve(getEffects())
+      .then((effects) => effects?.cancelProfileWork?.(profileId))
+      .catch((error: unknown) => warn(String(error)))
+      .finally(() => clearTimeout(overdue));
+  };
+
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
     const lifetime = authorityLifetime.signal;
     await selectProtocol();
@@ -281,9 +295,7 @@ export function createOpenClawIdService(params: {
     if (authority) {
       return authority;
     }
-    const onReduced = async (profileId: string) => {
-      await (await getEffects())?.cancelProfileWork?.(profileId);
-    };
+    const onReduced = async (profileId: string) => stopProfileWork(profileId);
     const active = () => !lifetime.aborted && enabled();
     const scheduler = () => (closed ? undefined : params.resetScheduler?.());
     loadingAuthority ??=
