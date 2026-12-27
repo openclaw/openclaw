@@ -661,6 +661,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ],
   ["ui.command.result", "ui-command", "operator.read", "2026.10", PROFILE_DEPENDENT],
   ["mcp.events.list", "mcp-events", "operator.read", "2026.10", PROFILE_DEPENDENT],
+  ["mcp.reloadRuntimes", "mcp-app", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["projects.checkoutOptions", "projects", "operator.read", "2026.10"],
   ["chat.predict", "chat", "operator.write", "2026.10", OWN_SESSION_WRITE],
   ["tools.github.read", "tools-github", "operator.sessions.read", "2026.10", UNADVERTISED],

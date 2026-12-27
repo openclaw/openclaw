@@ -33,7 +33,7 @@ openclaw mcp doctor <name> --probe
 
 With Gateway hot reload enabled, the next turn uses the new definition.
 
-The first tool discovery can take up to 10 seconds (or the server's `requestTimeoutMs`). If a server is unavailable, the turn gets a notice with a recovery step, and OpenClaw keeps retrying in the background. To retry immediately, run `openclaw mcp reload` in the process that owns the connection. A CLI reload does not reset a separate Gateway.
+The first tool discovery can take up to 10 seconds (or the server's `requestTimeoutMs`). If a server is unavailable, the turn gets a notice with a recovery step, and OpenClaw keeps retrying in the background. To retry immediately, run `openclaw mcp reload` as a Gateway administrator. On success, the Gateway retires cached connections and opens fresh ones on demand. Calls already using a connection can finish.
 
 After an OAuth failure, OpenClaw hides that server's tools until you sign in again. For sign-in instructions, run `openclaw mcp status --verbose` or `openclaw mcp doctor <name>`.
 
@@ -164,7 +164,7 @@ With the [MCP Apps host](/cli/mcp/apps) enabled, a server can also ask you to fi
 
 ### Changes do not reach an active agent
 
-`openclaw mcp reload` affects only the current CLI process. Reload or restart the Gateway or agent that owns the connection.
+Run `openclaw mcp reload` to refresh the configured Gateway's connections. A confirmed reload uses the Gateway's published configuration, not pending edits on disk. If the Gateway is unreachable or denies the request, only local cleanup is confirmed.
 
 ## Related
 

@@ -236,6 +236,7 @@ describe("authenticated WebSocket request cancellation", () => {
     ["plugins.reload", { plugins: [{ pluginId: "demo" }] }, false],
     ["plugins.reload", { plugins: [{ pluginId: "demo" }], waitForDrain: true }, true],
     ["sessions.usage", { range: "all" }, true],
+    ["mcp.reloadRuntimes", {}, true],
   ] as const)(
     "binds request-owned %s work to disconnect (%j, cancelled=%s)",
     async (method, params, cancelled) => {

@@ -14,6 +14,7 @@ import {
 } from "./agent-bundle-mcp-request-context.js";
 import type { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { loadBundleMcpRuntimeModules } from "./agent-bundle-mcp-runtime-modules.js";
+import { createMcpLeaseCounter } from "./agent-bundle-mcp-runtime-owner.js";
 import { createSessionMcpRuntimeParts } from "./agent-bundle-mcp-runtime-parts.js";
 import {
   projectServerCatalogFailure,
@@ -92,7 +93,6 @@ function createServerMcpRuntime(
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const createdAt = Date.now();
   let lastUsedAt = createdAt;
-  let activeLeases = 0;
   let retiredCatalog: McpToolCatalog | undefined;
   const lifecycleAbortController = new AbortController();
   const startup = createMcpStartupBackoff({
@@ -145,6 +145,7 @@ function createServerMcpRuntime(
     : undefined;
   let nativeViewCount = 0;
   const nativeChildren = new Set<ServerMcpRuntime>();
+  const leases = createMcpLeaseCounter(nativeChildren);
   let disposal: Promise<void> | undefined;
   const disposals = createMcpSessionDisposals();
 
@@ -791,21 +792,12 @@ function createServerMcpRuntime(
     },
     get activeLeases() {
       return (
-        activeLeases +
+        leases.count +
         [...nativeChildren].reduce((sum, child) => sum + (child.activeLeases ?? 0), 0)
       );
     },
-    acquireLease() {
-      activeLeases += 1;
-      let released = false;
-      return () => {
-        if (released) {
-          return;
-        }
-        released = true;
-        activeLeases -= 1;
-      };
-    },
+    waitForLeases: leases.waitForLeases,
+    acquireLease: leases.acquire,
     getCatalog,
     get retiredCatalog() {
       return retiredCatalog;

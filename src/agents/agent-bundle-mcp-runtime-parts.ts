@@ -1,7 +1,10 @@
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
-import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
+import {
+  MCP_CLEANUP_UNCONFIRMED,
+  type CreateSessionMcpRuntime,
+} from "./agent-bundle-mcp-runtime-shared.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import {
   hashMcpResolvedConnections,
@@ -233,6 +236,9 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         }
       }
       await disposeParts(retired);
+      if (cleanupFailure) {
+        throw new Error(MCP_CLEANUP_UNCONFIRMED);
+      }
     },
   });
   return runtime;

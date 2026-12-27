@@ -97,6 +97,7 @@ export type SessionMcpRuntime = {
   createdAt: number;
   lastUsedAt: number;
   activeLeases?: number;
+  waitForLeases?: () => Promise<void>;
   acquireLease?: () => () => void;
   readonly retiredCatalog?: McpToolCatalog;
   getCatalog: () => Promise<McpToolCatalog>;

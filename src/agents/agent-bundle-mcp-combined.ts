@@ -8,6 +8,7 @@ import type {
 } from "./agent-bundle-mcp-catalog.types.js";
 import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
+import { createMcpLeaseCounter } from "./agent-bundle-mcp-runtime-owner.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { acquireNativeMcpServer, nativeMcpRuntimeBindings } from "./native-mcp-runtime.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
@@ -77,7 +78,7 @@ export function createCombinedSessionMcpRuntime(params: {
     return params.parts[0]!;
   }
   const parts = params.parts;
-  let activeLeases = 0;
+  const leases = createMcpLeaseCounter(parts);
   let disposal: Promise<void> | undefined;
   let cleanupFailure: PromiseRejectedResult | undefined;
   let lastUsedAt = Math.max(Date.now(), ...parts.map((part) => part.lastUsedAt));
@@ -179,24 +180,13 @@ export function createCombinedSessionMcpRuntime(params: {
     },
     get activeLeases() {
       return Math.max(
-        activeLeases,
+        leases.count,
         parts.reduce((sum, part) => sum + (part.activeLeases ?? 0), 0),
       );
     },
+    waitForLeases: leases.waitForLeases,
     acquireLease() {
-      activeLeases += 1;
-      const releases = parts.map((part) => part.acquireLease?.());
-      let released = false;
-      return () => {
-        if (released) {
-          return;
-        }
-        released = true;
-        activeLeases -= 1;
-        for (const release of releases) {
-          release?.();
-        }
-      };
+      return leases.acquire(parts.map((part) => part.acquireLease?.()));
     },
     getCatalog: loadCatalog,
     peekCatalog() {

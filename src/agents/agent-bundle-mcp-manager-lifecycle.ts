@@ -16,6 +16,7 @@ import {
 } from "./agent-bundle-mcp-manager-catalog.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
 import {
+  MCP_CLEANUP_UNCONFIRMED,
   SessionMcpRuntimeCapacityError,
   SESSION_MCP_MAX_LIVE_RUNTIMES,
   SESSION_MCP_RUNTIME_SWEEP_INTERVAL_MS,
@@ -32,10 +33,23 @@ export type SessionMcpConfigPublication = SessionMcpConfigReload & { pluginGener
 
 type RuntimeDisposalReceipt = {
   sessionId: string;
-  pending: Set<Promise<void>>;
+  pending: Map<Promise<void>, SessionMcpRuntime | undefined>;
   failure?: PromiseRejectedResult;
   agentId?: string;
 };
+
+// Lease-preserving operations join actual cleanup, not a caller's still-open view.
+export function pendingMcpCleanup(receipts: RuntimeDisposalReceipt[]) {
+  const cleanup = new Set<Promise<void>>();
+  for (const { pending } of receipts) {
+    for (const [closing, detached] of pending) {
+      if (!detached?.activeLeases) {
+        cleanup.add(closing);
+      }
+    }
+  }
+  return cleanup;
+}
 
 type SessionMcpRuntimeManagerStore = SessionMcpCatalogStore & {
   storeClaims: ReturnType<typeof createSessionMcpStoreClaims>;
@@ -180,26 +194,34 @@ export function createSessionMcpRuntimeManagerLifecycle(
   const disposeRuntime = async (
     runtimeKey: string,
     runtime: SessionMcpRuntime,
-    releaseSlot = true,
+    mode: "close" | "replace" | "refresh" = "close",
   ) => {
     const receipt: RuntimeDisposalReceipt = store.pendingDisposals.get(runtimeKey) ?? {
       sessionId: runtime.sessionId,
-      pending: new Set(),
+      pending: new Map(),
     };
     receipt.agentId ??= runtimeAgentId(runtime);
     store.pendingDisposals.set(runtimeKey, receipt);
     const closing = Promise.resolve().then(async () => {
+      if (mode === "refresh") {
+        while (runtime.activeLeases) {
+          if (!runtime.waitForLeases) {
+            throw new Error("MCP runtime does not expose lease settlement");
+          }
+          await runtime.waitForLeases();
+        }
+      }
       await runtime.dispose();
       if (!runtime.joinCleanup) {
         throw new Error("MCP runtime does not expose cleanup ownership");
       }
       await runtime.joinCleanup();
     });
-    receipt.pending.add(closing);
+    receipt.pending.set(closing, mode === "refresh" ? runtime : undefined);
     try {
       await closing;
       const slot = store.runtimeSlots.get(runtime);
-      if (releaseSlot && slot) {
+      if (mode !== "replace" && slot) {
         store.liveRuntimeSlots.delete(slot);
         store.runtimeSlots.delete(runtime);
       }
@@ -234,10 +256,10 @@ export function createSessionMcpRuntimeManagerLifecycle(
     for (const runtimeKey of runtimeKeys) {
       const pending = store.pendingDisposals.get(runtimeKey) ?? {
         sessionId: parseRuntimeCacheSessionId(runtimeKey),
-        pending: new Set(),
+        pending: new Map(),
       };
       store.pendingDisposals.set(runtimeKey, pending);
-      pending.pending.add(disposal);
+      pending.pending.set(disposal, undefined);
     }
     return disposal;
   };
@@ -302,6 +324,9 @@ export function createSessionMcpRuntimeManagerLifecycle(
     let total = 0;
     for (const runtimeKey of runtimeKeysForSessionId(sessionId)) {
       total += store.runtimesBySessionId.get(runtimeKey)?.activeLeases ?? 0;
+      for (const detached of store.pendingDisposals.get(runtimeKey)?.pending.values() ?? []) {
+        total += detached?.activeLeases ?? 0;
+      }
     }
     return total;
   };
@@ -420,12 +445,59 @@ export function createSessionMcpRuntimeManagerLifecycle(
     ensureIdleSweepTimer();
   };
 
-  const disposeRuntimeKeyNow = async (runtimeKey: string): Promise<void> => {
+  const detachRuntime = (runtimeKey: string) => {
     const runtime = store.runtimesBySessionId.get(runtimeKey);
     store.runtimesBySessionId.delete(runtimeKey);
     store.connectionMetaByRuntimeKey.delete(runtimeKey);
+    return runtime;
+  };
+
+  const disposeRuntimeKeyNow = async (runtimeKey: string): Promise<void> => {
+    const runtime = detachRuntime(runtimeKey);
     if (runtime) {
       await disposeRuntime(runtimeKey, runtime);
+    }
+  };
+
+  const refreshConnections = async () => {
+    catalogs.clear();
+    const keys = new Set([...store.runtimesBySessionId.keys(), ...store.runtimeWorkChains.keys()]);
+    const receipts = [...store.pendingDisposals.values()];
+    const retire = (key: string) => {
+      const runtime = detachRuntime(key);
+      if (!runtime) {
+        return;
+      }
+      const closing = disposeRuntime(key, runtime, "refresh");
+      if (runtime.activeLeases) {
+        void closing.then(pruneSessionBookkeeping, pruneSessionBookkeeping);
+        return;
+      }
+      return closing;
+    };
+    const cleanup = Promise.all([
+      ...pendingMcpCleanup(receipts),
+      ...Array.from(keys, (key) =>
+        store.runtimeWorkChains.has(key)
+          ? runExclusiveOnRuntimeKeys([key], async () => ({ closing: retire(key) })).then(
+              ({ closing }) => closing,
+            )
+          : retire(key),
+      ),
+    ]);
+    const confirmed = await raceWithTimeout(
+      cleanup.then(
+        () => true,
+        () => false,
+      ),
+      CAPACITY_CLEANUP_WAIT_MS,
+      () => false,
+      { ref: false },
+    );
+    ensureIdleSweepTimer();
+    pruneSessionBookkeeping();
+    if (!confirmed || receipts.some((receipt) => receipt.failure)) {
+      throw new Error(MCP_CLEANUP_UNCONFIRMED);
     }
   };
 
@@ -457,7 +529,7 @@ export function createSessionMcpRuntimeManagerLifecycle(
       ),
     ];
     const previousDisposals = new Set(
-      runtimeKeys.flatMap((key) => [...(store.pendingDisposals.get(key)?.pending ?? [])]),
+      runtimeKeys.flatMap((key) => [...(store.pendingDisposals.get(key)?.pending.keys() ?? [])]),
     );
     const priorDisposal = store.disposalInFlight;
     const queued = runExclusiveOnRuntimeKeys(runtimeKeys, async () => {
@@ -541,6 +613,13 @@ export function createSessionMcpRuntimeManagerLifecycle(
         }
         catalogs.deleteSession(sessionId);
       }
+      for (const key of runtimeKeys) {
+        for (const [closing, detached] of store.pendingDisposals.get(key)?.pending ?? []) {
+          if (detached) {
+            previousDisposals.add(closing);
+          }
+        }
+      }
       const outcomes = await Promise.allSettled([
         ...previousDisposals,
         ...runtimeKeys.map(async (runtimeKey) => {
@@ -595,6 +674,7 @@ export function createSessionMcpRuntimeManagerLifecycle(
     disposeRuntime,
     ensureIdleSweepTimer,
     disposeRuntimeKeyNow,
+    refreshConnections,
     disposeManagedRuntimes,
     catalogs,
   };
