@@ -461,6 +461,42 @@ describe("gateway-status command", () => {
     });
   });
 
+  it.each([
+    { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
+    {
+      name: "local port",
+      config: localGatewayConfig(),
+      opts: { port: "19080" },
+      expected: "gateway run --port 19080",
+    },
+    {
+      name: "explicit URL",
+      config: localGatewayConfig(),
+      opts: { url: "ws://gateway-host:28789", token: "explicit-token" },
+      expected: null,
+    },
+    {
+      name: "remote mode",
+      config: makeRemoteGatewayConfig("wss://remote.example:18789"),
+      opts: { port: "19080" },
+      expected: null,
+    },
+    { name: "unset mode", config: {}, opts: { port: "19080" }, expected: null },
+  ])("scopes startup guidance after refusal: $name", async ({ config, opts, expected }) => {
+    readBestEffortConfig.mockResolvedValueOnce(config);
+    probeGateway.mockImplementation(async ({ url }) => ({
+      ...createUnreachableGatewayProbe(url, "connection refused"),
+      connectSocketCode: "ECONNREFUSED",
+    }));
+    await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
+    const text = capture.runtimeLogs.join("\n");
+    if (expected) {
+      expect(text).toContain(expected + "`.");
+    } else {
+      expect(text).not.toContain("Start it with");
+    }
+  });
+
   it("does not replace an unresolved local token SecretRef with OPENCLAW_GATEWAY_TOKEN", async () => {
     await withEnvAsync(
       {

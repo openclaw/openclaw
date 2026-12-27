@@ -121,6 +121,11 @@ export async function resolveGatewayProbeSnapshot(params: {
     ok: false,
     url: gatewayConnection.url,
     connectLatencyMs: null,
+    ...(readiness?.waitOutcome === "stopped-free" &&
+    readiness.runtime.status === "stopped" &&
+    readiness.portUsage.status === "free"
+      ? { stoppedFree: true }
+      : {}),
     ...(readiness?.operatorScopeWarning ? { gatewayReached: true as const } : {}),
     error:
       readiness?.waitOutcome === "still-starting"

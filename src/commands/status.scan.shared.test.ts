@@ -156,6 +156,7 @@ describe("resolveGatewayProbeSnapshot", () => {
   });
 
   it.each([
+    { waitOutcome: "stopped-free", startupPhase: undefined, error: "stopped" },
     { waitOutcome: "still-starting", startupPhase: "plugins", error: null },
     { waitOutcome: "timeout", startupPhase: undefined, error: "connection refused" },
   ])(
@@ -166,6 +167,8 @@ describe("resolveGatewayProbeSnapshot", () => {
         healthy: false,
         elapsedMs: 60_000,
         waitOutcome,
+        runtime: { status: "stopped" },
+        portUsage: { status: "free" },
         startupPhase,
         probeError: error,
       });
@@ -173,6 +176,7 @@ describe("resolveGatewayProbeSnapshot", () => {
 
       expect(result.gatewayProbe).toMatchObject({ ok: false, error });
       expect(result.gatewayProbe?.startupPhase).toBe(startupPhase);
+      expect(Boolean(result.gatewayProbe?.stoppedFree)).toBe(waitOutcome === "stopped-free");
       expect(result.localGatewayHealthy).toBe(false);
       expect(mocks.probeGateway).not.toHaveBeenCalled();
       expect(mocks.callGateway).not.toHaveBeenCalled();

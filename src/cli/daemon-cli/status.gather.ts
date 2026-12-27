@@ -430,6 +430,7 @@ async function gatherDaemonStatusImpl(
           url: probeUrl,
           ...(probeUrlOverride ? { urlOverride: probeUrlOverride } : {}),
           localPortOverride,
+          localStartupEligible: daemonCfg.gateway?.mode === "local",
           token: daemonProbeAuth?.token,
           password: daemonProbeAuth?.password,
           config: {

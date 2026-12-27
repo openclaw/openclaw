@@ -374,6 +374,87 @@ describe("printDaemonStatus", () => {
     expect(transcript).toMatchSnapshot();
   });
 
+  const refusedRpc: NonNullable<DaemonStatus["rpc"]> = {
+    ok: false,
+    kind: "connect",
+    connectSocketCode: "ECONNREFUSED",
+    localTarget: true,
+    error: "connect ECONNREFUSED 127.0.0.1:18789",
+  };
+
+  it("defers startup to an external supervisor", () => {
+    withEnv({ OPENCLAW_SUPERVISOR_MODE: "external" }, () => {
+      printDaemonStatus({ gateway, service: { targetRole: "diagnostic-only" }, rpc: refusedRpc });
+      expect(output(runtime.error)).toContain("Use that supervisor");
+      expect(output(runtime.error)).not.toMatch(/gateway (run|start)\b/);
+    });
+  });
+
+  it.each<{ name: string; fixture: StatusFixture; expected: string }>([
+    {
+      name: "diagnostic-only service",
+      fixture: { gateway, service: { targetRole: "diagnostic-only" } },
+      expected: "gateway run",
+    },
+    {
+      name: "installed target",
+      fixture: { gateway, service: { targetRole: "target", runtime: { status: "stopped" } } },
+      expected: "gateway start",
+    },
+    {
+      name: "CLI port",
+      fixture: { gateway: { ...gateway, portSource: "cli", port: 19001 } },
+      expected: "gateway run --port 19001",
+    },
+    {
+      name: "service port",
+      fixture: { gateway: { ...gateway, portSource: "service args", port: 19001 } },
+      expected: "gateway run --port 19001",
+    },
+  ])("offers only the matching startup command for $name", ({ fixture, expected }) => {
+    withEnv({ OPENCLAW_PROFILE: "work" }, () => {
+      printDaemonStatus({ ...fixture, rpc: refusedRpc });
+      expect(output(runtime.error)).toContain(
+        `Start it with \`openclaw --profile work ${expected}\`.`,
+      );
+      expect(output(runtime.error)).not.toContain(
+        expected === "gateway start" ? "gateway run" : "gateway start",
+      );
+    });
+  });
+
+  it.each<{
+    name: string;
+    rpc: NonNullable<DaemonStatus["rpc"]>;
+    config?: DaemonStatus["config"];
+    service?: StatusFixture["service"];
+  }>([
+    { name: "remote target", rpc: { ...refusedRpc, localTarget: false } },
+    { name: "dispatched request", rpc: { ...refusedRpc, requestDispatched: true } },
+    { name: "close without socket code", rpc: { ...refusedRpc, connectSocketCode: undefined } },
+    {
+      name: "cli/service config mismatch",
+      rpc: refusedRpc,
+      config: {
+        cli: { path: "/tmp/cli/openclaw.json", exists: true, valid: true },
+        daemon: { path: "/tmp/daemon/openclaw.json", exists: true, valid: true },
+        mismatch: true,
+      },
+    },
+    {
+      name: "running target service before its listener opens",
+      rpc: refusedRpc,
+      service: runningService,
+    },
+  ])("does not add a start hint for $name", ({ rpc, config, service: serviceOverride }) => {
+    printDaemonStatus({ gateway, rpc, config, service: serviceOverride });
+    expect(output(runtime.error)).not.toContain("Start it with");
+    if (serviceOverride) {
+      expect(output(runtime.error)).not.toContain("Start it with `openclaw gateway run`");
+      expect(output(runtime.log)).toContain("Readiness is not confirmed.");
+    }
+  });
+
   it.each([false, true])(
     "renders real port diagnostics and listening addresses (RPC ok=%s)",
     (rpcOk) => {

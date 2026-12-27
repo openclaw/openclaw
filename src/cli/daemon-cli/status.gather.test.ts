@@ -577,6 +577,7 @@ describe("gatherDaemonStatus", () => {
         gatewayEdgeAuthValueForTarget({ config: input.config, targetUrl: input.url }),
       ).toBeUndefined();
       expect(input.config.gateway?.mode).toBe("local");
+      expect(input.localStartupEligible).toBe(false);
       expect(input.config.gateway?.remote).toEqual({
         url: remoteUrl,
         edgeAuth,
@@ -588,6 +589,18 @@ describe("gatherDaemonStatus", () => {
       expect(daemonLoadedConfig).toEqual(originalConfig);
     },
   );
+
+  it.each([
+    {
+      name: "a remote profile with no remote.url",
+      config: { gateway: { mode: "remote" as const } },
+    },
+    { name: "an unset gateway mode", config: { gateway: {} } },
+  ])("keeps startup eligibility false for $name", async ({ config }) => {
+    daemonLoadedConfig = config;
+    await gatherStatus({ probe: true });
+    expect(probeInput().localStartupEligible).toBe(false);
+  });
 
   it.each(
     [
@@ -860,6 +873,7 @@ describe("gatherDaemonStatus", () => {
         url: "wss://127.0.0.1:19002",
         token: "local-token",
         tlsFingerprint: "sha256:11:22:33:44",
+        localStartupEligible: false,
       }),
     );
   });

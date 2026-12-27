@@ -36,6 +36,7 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
+import { formatLocalGatewayStartHint } from "../gateway-start-hint.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -386,6 +387,27 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const lines = (rpc.error ?? "unknown").split(/\r?\n/).filter(Boolean);
       for (const line of lines.slice(0, 12)) {
         defaultRuntime.error(`  ${errorText(terminalText`${line}`)}`);
+      }
+      if (
+        rpc.localTarget &&
+        rpc.connectSocketCode === "ECONNREFUSED" &&
+        !rpc.requestDispatched &&
+        !rpc.gatewayReached &&
+        !targetServiceRunning &&
+        !status.config?.mismatch &&
+        status.gateway
+      ) {
+        const { port, portSource } = status.gateway;
+        const stoppedService =
+          service.targetRole === "target" &&
+          serviceLoaded &&
+          runtimeStatus === "stopped" &&
+          !service.runtime?.missingUnit &&
+          portSource !== "cli";
+        const checkPort = portSource !== "env/config" || status.portCli ? port : undefined;
+        defaultRuntime.error(
+          `  ${infoText(formatLocalGatewayStartHint(checkPort, stoppedService))}`,
+        );
       }
     }
     if (rpc.authWarning) {

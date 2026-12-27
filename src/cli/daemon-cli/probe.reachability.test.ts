@@ -198,6 +198,39 @@ describe("Gateway reachability over real sockets", () => {
     },
   );
 
+  async function closedLoopbackUrl() {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    const address = wss.address();
+    assert(address && typeof address !== "string");
+    const url = `ws://127.0.0.1:${address.port}`;
+    await closeMinimalGatewayServer(wss);
+    return url;
+  }
+
+  it.each([false, true])(
+    "distinguishes explicit URLs on connection refusal (RPC=%s)",
+    async (requireRpc) => {
+      await createState();
+      const url = await closedLoopbackUrl();
+      for (const urlOverride of [undefined, url]) {
+        const rpc = await probeGatewayStatus({
+          url,
+          urlOverride,
+          token: "synthetic-token",
+          config: { gateway: { mode: "local" } },
+          timeoutMs: 2_000,
+          requireRpc,
+        });
+        expect(rpc).toMatchObject({
+          ok: false,
+          connectSocketCode: "ECONNREFUSED",
+          localTarget: !urlOverride,
+        });
+      }
+    },
+  );
+
   it("preserves the accepted handshake when a subsequent status RPC fails", async () => {
     await createState();
     const url = await createListener((ws) => serveStatus(ws, [], "synthetic status failure"));
