@@ -554,6 +554,55 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it("rejects a missing rename source in a host-only subtree before support checks", async () => {
+  await seedLocal("hooks/host.txt", "host");
+  let error: unknown;
+  try {
+    await rename("hooks/missing.txt", "moved.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox path is host-only in OpenShell mirror mode; cannot rename files: /sandbox/hooks/missing.txt",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+  expect(backend.renameRemotePath).not.toHaveBeenCalled();
+});
+
+it("sanitizes missing rename support errors with sandbox paths", async () => {
+  let error: unknown;
+  try {
+    await rename("missing.txt", "moved.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot rename files: /sandbox/missing.txt (ENOENT)",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+  const causeMessage = (error as { cause?: Error }).cause?.message ?? "";
+  expect(causeMessage).toContain("/sandbox/missing.txt");
+  expect(causeMessage).not.toContain(workspaceDir);
+});
+
+it("sanitizes non-directory rename destination parents with sandbox paths", async () => {
+  await seedLocal("source.txt", "source");
+  await seedLocal("destination-file", "file");
+  let error: unknown;
+  try {
+    await rename("source.txt", "destination-file/child.txt");
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot rename files: /sandbox/destination-file/child.txt (not-file)",
+  );
+  expect((error as Error).message).not.toContain(workspaceDir);
+});
+
 it.runIf(process.platform !== "win32")(
   "keeps hardlinked ordinary files visible and statable",
   async () => {
@@ -603,10 +652,12 @@ it("creates under missing ordinary parents without alias failures", async () => 
 });
 
 it.runIf(process.platform === "linux")(
-  "evaluates an alias-like create under a missing parent with ancestor evidence",
+  "refuses an alias-like create under a missing parent without destination-local evidence",
   async () => {
     await seedLocal("visible.txt", "visible");
-    await write("new-project/.g\u200cit/notes.txt", "dot", true);
-    expect(await readLocal("new-project/.g\u200cit/notes.txt")).toBe("dot");
+    await expect(write("new-project/.g\u200cit/notes.txt", "dot", true)).rejects.toThrow(
+      /creation alias lookup was inconclusive/u,
+    );
+    await expectPathMissing(local("new-project"));
   },
 );

@@ -234,9 +234,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     } catch (err) {
       throw toSandboxMutationError(err, "rename files", to.containerPath);
     }
-    await assertRenameSupported(from, to);
     await this.assertNotMirrorExcluded(from, "rename files", true);
     await this.assertNotMirrorExcluded(to, "rename files", true, true);
+    await assertRenameSupported(from, to);
     await this.backend.renameRemotePath(from.containerPath, to.containerPath, params.signal);
     const root = await fsRoot(from.mountHostRoot);
     const fromRelativePath = relativeToRoot(from, from.hostPath);
@@ -283,7 +283,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     target: ResolvedMountPath,
     action: string,
     includeDescendants = false,
-    allowAliasProbe = false,
+    refuseAmbiguousAlias = false,
   ): Promise<void> {
     const parts = this.mirrorHostRelativeParts(target);
     try {
@@ -292,7 +292,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           target.mountHostRoot,
           parts,
           target.mirrorDepthOffset,
-          allowAliasProbe,
+          refuseAmbiguousAlias,
         )) ||
         (includeDescendants &&
           (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
@@ -522,7 +522,12 @@ async function assertRenameSupported(
   from: ResolvedMountPath,
   to: ResolvedMountPath,
 ): Promise<void> {
-  const stats = await fsPromises.lstat(from.hostPath);
+  let stats: Awaited<ReturnType<typeof fsPromises.lstat>>;
+  try {
+    stats = await fsPromises.lstat(from.hostPath);
+  } catch (err) {
+    throw toSandboxMutationError(err, "rename files", from.containerPath);
+  }
   if (stats.isSymbolicLink()) {
     throw new Error("Sandbox symlink rename sources are not supported by the local mirror bridge");
   }
@@ -534,10 +539,19 @@ async function assertRenameSupported(
   if (from.mountHostRoot !== to.mountHostRoot) {
     throw new Error("OpenShell cross-root mirror renames require pinned fs-safe support");
   }
-  const destinationParentStats = await nearestExistingDirectoryStats({
-    root: from.mountHostRoot,
-    targetPath: path.dirname(to.hostPath),
-  });
+  let destinationParentStats: Awaited<ReturnType<typeof fsPromises.lstat>>;
+  try {
+    destinationParentStats = await nearestExistingDirectoryStats({
+      root: from.mountHostRoot,
+      targetPath: path.dirname(to.hostPath),
+      displayPath: path.posix.dirname(to.containerPath),
+    });
+  } catch (err) {
+    if (hasNativeFsPath(err)) {
+      throw toSandboxMutationError(err, "rename files", to.containerPath);
+    }
+    throw err;
+  }
   if (stats.dev !== destinationParentStats.dev) {
     throw new Error("OpenShell cross-device mirror renames require pinned fs-safe support");
   }
@@ -546,6 +560,7 @@ async function assertRenameSupported(
 async function nearestExistingDirectoryStats(params: {
   root: string;
   targetPath: string;
+  displayPath: string;
 }): Promise<Awaited<ReturnType<typeof fsPromises.lstat>>> {
   const rootPath = path.resolve(params.root);
   let cursor = path.resolve(params.targetPath);
@@ -553,7 +568,9 @@ async function nearestExistingDirectoryStats(params: {
     const stats = await lstatIfExists(cursor, "ENOENT");
     if (stats) {
       if (!stats.isDirectory()) {
-        throw new Error(`Sandbox rename destination parent is not a directory: ${cursor}`);
+        throw new Error(
+          `Sandbox rename destination parent is not a directory: ${params.displayPath}`,
+        );
       }
       return stats;
     }

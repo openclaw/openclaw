@@ -623,19 +623,13 @@ describe("mirror path exclusions", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "uses destination lookup evidence for missing alias-like names",
+    "refuses missing alias-like names without destination-local evidence",
     async () => {
       await writeFiles(source, { "visible.txt": "visible" });
-      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
-      await fs.mkdir(path.join(source, "hookſ"));
-      const candidate = await fs.lstat(path.join(source, "hookſ"));
-      const protectedEntry = await fs.lstat(path.join(source, "hooks")).catch(() => undefined);
-      const aliases = Boolean(
-        protectedEntry &&
-        candidate.dev === protectedEntry.dev &&
-        candidate.ino === protectedEntry.ino,
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
       );
-      expect(aliases).toBe(false);
+      await expectPathMissing(path.join(source, "hookſ"));
     },
   );
 
@@ -649,19 +643,22 @@ describe("mirror path exclusions", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "treats separately listed hardlinked case variants as distinct entries",
+    "reports ambiguity for an alias-like name below a missing parent",
     async () => {
-      await writeFiles(source, { NOTE: "inode" });
-      await fs.link(path.join(source, "NOTE"), path.join(source, "note"));
-      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
+      await expect(
+        isMirrorHostOnlyPath(source, ["new-project", ".g\u200cit"], 0, true),
+      ).rejects.toThrow(/creation alias lookup was inconclusive/u);
+      await expectPathMissing(path.join(source, "new-project"));
     },
   );
 
   it.runIf(process.platform === "linux")(
-    "allows a distinct literal name alongside non-ASCII siblings",
+    "refuses missing alias-like names alongside non-ASCII siblings",
     async () => {
       await writeFiles(source, { é: "non-ascii" });
-      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
     },
   );
 

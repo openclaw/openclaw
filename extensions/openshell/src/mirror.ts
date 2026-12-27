@@ -39,56 +39,6 @@ function mirrorAliasFold(name: string): string {
   return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
 }
 
-function mirrorCaseVariants(name: string): string[] {
-  const lower = name.toLowerCase();
-  const upper = name.toUpperCase();
-  return [...new Set([lower, upper])].filter((variant) => variant !== name);
-}
-
-async function observeMirrorDirectoryCase(directory: string): Promise<boolean | undefined> {
-  let names: string[];
-  try {
-    names = await fs.readdir(directory);
-  } catch {
-    return undefined;
-  }
-  const listed = new Set(names);
-  for (const entry of names) {
-    const variants = mirrorCaseVariants(entry);
-    if (variants.length === 0) {
-      continue;
-    }
-    const originalStats = await statShadowEntry(path.join(directory, entry));
-    if (!originalStats) {
-      continue;
-    }
-    for (const variant of variants) {
-      if (listed.has(variant)) {
-        return false;
-      }
-      let alternateStats: Awaited<ReturnType<typeof statShadowEntry>>;
-      try {
-        alternateStats = await statShadowEntry(path.join(directory, variant));
-      } catch {
-        return undefined;
-      }
-      if (!alternateStats) {
-        return false;
-      }
-      return sameFileIdentity(originalStats, alternateStats);
-    }
-  }
-  return undefined;
-}
-
-async function mirrorAliasCaseObservation(existingDirectory: string): Promise<boolean> {
-  const observed = await observeMirrorDirectoryCase(existingDirectory);
-  if (observed !== undefined) {
-    return observed;
-  }
-  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
-}
-
 function hasKnownMirrorIdentity(
   left: { dev: bigint | number; ino: bigint | number },
   right: { dev: bigint | number; ino: bigint | number },
@@ -171,13 +121,12 @@ export async function isMirrorHostOnlyPath(
   hostRoot: string,
   parts: readonly string[],
   depthOffset = 0,
-  allowAliasProbe = false,
+  refuseAmbiguousAlias = false,
 ): Promise<boolean> {
   if (parts.some((part) => !part || part === "." || part === "..")) {
     return true;
   }
   let parentDirectory = hostRoot;
-  let existingDirectory = hostRoot;
   if (await isMirrorOwnedRecoveryDirectory(parentDirectory)) {
     return true;
   }
@@ -191,15 +140,10 @@ export async function isMirrorHostOnlyPath(
         parentDirectory,
         part,
         depthOffset + index,
-        allowAliasProbe,
-        existingDirectory,
+        refuseAmbiguousAlias,
       )
     ) {
       return true;
-    }
-    const candidateStats = await statShadowEntry(candidatePath);
-    if (candidateStats?.isDirectory()) {
-      existingDirectory = candidatePath;
     }
     parentDirectory = candidatePath;
   }
@@ -236,15 +180,14 @@ export async function isMirrorHostOnlyChild(
   if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
     return true;
   }
-  return await matchesMirrorExcludedComponent(parentDirectory, name, depth, false, parentDirectory);
+  return await matchesMirrorExcludedComponent(parentDirectory, name, depth, false);
 }
 
 async function matchesMirrorExcludedComponent(
   parentDirectory: string,
   name: string,
   depth: number,
-  allowAliasProbe = false,
-  existingDirectory = parentDirectory,
+  refuseAmbiguousAlias = false,
 ): Promise<boolean> {
   const excludeDirs =
     depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
@@ -255,15 +198,12 @@ async function matchesMirrorExcludedComponent(
   const candidatePath = path.join(parentDirectory, name);
   const candidateStats = await statShadowEntry(candidatePath);
   if (!candidateStats) {
-    if (!allowAliasProbe) {
+    if (!refuseAmbiguousAlias) {
       return false;
     }
     const foldedName = mirrorAliasFold(name);
     for (const excluded of excludeDirs) {
-      if (mirrorAliasFold(excluded) !== foldedName) {
-        continue;
-      }
-      if (await mirrorAliasCaseObservation(existingDirectory)) {
+      if (mirrorAliasFold(excluded) === foldedName) {
         throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
       }
     }
