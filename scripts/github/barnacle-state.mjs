@@ -542,11 +542,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       approvalSince ||= time(earlier.created_at);
       continue;
     }
-    if (
-      approvalSince &&
-      (unexecuted?.has(earlier) ||
-        (earlier.status === "completed" && earlier.conclusion === "skipped"))
-    ) {
+    if (approvalSince && time(earlier.created_at) > approvalSince) {
       approvalIntervals.push({ since: approvalSince, through: time(earlier.created_at) });
     }
     approvalSince = 0;

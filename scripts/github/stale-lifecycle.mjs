@@ -418,10 +418,16 @@ function assignedBySweeper(snapshot, status, at) {
   );
 }
 
+function latestForcePush(snapshot) {
+  return snapshot.timeline.findLast((entry) => entry.event === "head_ref_force_pushed");
+}
+
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
+  const pushed = time(latestForcePush(snapshot)?.created_at);
   let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
-  const { reviews } = marker;
-  const outgoing = marker.at > end && typedOutgoing(snapshot, marker, status, since, end);
+  const reviews = marker.reviews.filter((review) => review.at > pushed);
+  const outgoing =
+    marker.at > end && marker.prior > pushed && typedOutgoing(snapshot, marker, status, since, end);
   if (outgoing) {
     first = marker.prior;
   }
@@ -434,6 +440,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     );
     if (
       start <= end &&
+      marker.assignmentStart > pushed &&
       marker.assignmentStart >= time(snapshot.pr.created_at) &&
       returned < start &&
       (!marker.previousHeadAt || marker.assignmentStart > marker.previousHeadAt) &&
@@ -708,7 +715,7 @@ function labelHandoff(snapshot, witnesses) {
     const handback = outgoing ? contributorReturn(snapshot, marker, status, since) : Infinity;
     return Number.isFinite(handback) ? { released: Math.max(released, handback) } : unknown;
   }
-  const replaced = snapshot.timeline.findLast((entry) => entry.event === "head_ref_force_pushed");
+  const replaced = latestForcePush(snapshot);
   const pushed = time(replaced?.created_at);
   if (pushed > handoffAt) {
     const restored =
@@ -743,6 +750,7 @@ function overlappingReviewStart(snapshot, marker, handoff) {
     !removed ||
     applied >= before ||
     removed <= handoff.since ||
+    marker.prior <= time(latestForcePush(snapshot)?.created_at) ||
     !typedOutgoing(snapshot, marker, status, applied, removed) ||
     !Number.isFinite(labelTime(snapshot, AUTHOR_STATUSES, "labeled")) ||
     contributorReturn(snapshot, marker, status, applied, before) < before

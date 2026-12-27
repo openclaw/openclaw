@@ -1226,6 +1226,15 @@ describe("Barnacle maintainer handoffs", () => {
       task: "review",
       priority: "remind",
     });
+    h.state.timeline.push({
+      event: "head_ref_force_pushed",
+      actor: bot,
+      created_at: "2026-10-03T00:00:00Z",
+      commit_id: HEAD,
+    });
+    assert.deepEqual(await scan(due), []);
+    assert.equal((await scan(Date.parse(confirmed) + 7 * DAY))[0]?.since, confirmed);
+    h.state.timeline.pop();
     h.state.timeline.unshift(statusEvent(READY, "2026-10-01T10:00:30Z", "unlabeled"));
     assert.deepEqual(await scan(due), []);
     h.state.timeline.shift();
@@ -1884,8 +1893,15 @@ describe("Barnacle maintainer handoffs", () => {
       conclusion: "skipped",
     });
     assert.deepEqual(await scan(), []);
-    h.state.workflowRuns.at(-1).created_at = new Date(NOW - DAY / 2).toISOString();
-    assert.equal((await scan())[0]?.since, start);
+    const replacement = h.state.workflowRuns.at(-1);
+    for (const conclusion of ["skipped", "cancelled", "failure"]) {
+      replacement.conclusion = conclusion;
+      replacement.created_at = new Date(NOW - 2 * DAY).toISOString();
+      assert.deepEqual(await scan(), []);
+      replacement.created_at = new Date(NOW - DAY / 2).toISOString();
+      assert.equal((await scan())[0]?.since, start);
+    }
+    replacement.conclusion = "skipped";
     h.run.conclusion = "action_required";
     assert.partialDeepStrictEqual((await scan())[0], { since: start, task: "authorize CI" });
     h.state.workflowRuns.at(-1).created_at = new Date(NOW - 2 * DAY).toISOString();
