@@ -735,11 +735,13 @@ function reminderStart(snapshot, ci, handoff) {
       : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
     const assigned = Math.max(since, reviewed ?? 0);
     const author = AUTHOR_STATUSES.filter((name) => labels.includes(name));
-    const authorAt = labelTime({ timeline }, author, "labeled");
+    const authorAt = labelTime({ timeline }, AUTHOR_STATUSES, "labeled");
     if (
       !since ||
       applied.actor?.id !== CLAWSWEEPER ||
-      (author.length && (!authorAt || authorAt >= assigned)) ||
+      !Number.isFinite(authorAt) ||
+      (author.length && !authorAt) ||
+      (authorAt && authorAt >= assigned) ||
       (snapshot.changeRequestedAt > assigned && snapshot.changeRequestedAt <= approvalStart)
     ) {
       return approvalStart;

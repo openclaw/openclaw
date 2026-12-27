@@ -603,18 +603,17 @@ async function observedCiHandoff(io, pr, workflowRuns) {
     if (!ci.forkRun) {
       return ci;
     }
-    const execution = await forkRunOutcome(io, ci.forkRun, checkApproval);
+    const execution = await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0);
     if (!execution.unexecuted) {
       if (!execution.released) {
         return ci;
       }
-      const approvalSince = Math.min(
-        ...[ci.approvalSince, execution.approvalSince].filter((date) => date > 0),
-      );
       return {
         ...execution,
-        approvalSince: Number.isFinite(approvalSince) ? approvalSince : 0,
-        approvalIntervals: ci.approvalIntervals,
+        approvalIntervals: [
+          ...(ci.approvalIntervals ?? []),
+          ...(execution.approvalIntervals ?? []),
+        ],
       };
     }
     unexecuted.add(ci.forkRun);
@@ -638,7 +637,8 @@ async function workflowAttempt(io, run, attempt) {
   }
 }
 
-async function forkRunOutcome(io, run, checkApproval) {
+async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
+  let approvalSince = initialApprovalSince;
   const attempts = run.run_attempt ?? 1;
   if (
     !Number.isSafeInteger(run.id) ||
@@ -649,7 +649,7 @@ async function forkRunOutcome(io, run, checkApproval) {
     return {};
   }
   const cancelled = run.status === "completed" && run.conclusion === "cancelled";
-  let approvalSince = 0;
+  const approvalIntervals = [];
   let cancelledAt = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let jobs;
@@ -688,46 +688,54 @@ async function forkRunOutcome(io, run, checkApproval) {
       )
       .map((job) => time(job.started_at));
     const inspectCancellation = cancelled && !starts.length;
-    if (
-      inspectCancellation &&
-      jobs.some(
-        (job) =>
-          job.status !== "completed" ||
-          !["cancelled", "skipped"].includes(job.conclusion) ||
-          job.steps?.some((step) => time(step.started_at)),
-      )
-    ) {
+    const unexecuted = jobs.every(
+      (job) =>
+        job.status === "completed" &&
+        ["cancelled", "skipped"].includes(job.conclusion) &&
+        !job.steps?.some((step) => time(step.started_at)),
+    );
+    if (inspectCancellation && !unexecuted) {
       return {};
     }
-    if (
-      inspectCancellation ||
-      (checkApproval && !approvalSince && (attempt < attempts || starts.length))
-    ) {
+    if (inspectCancellation || (checkApproval && (!starts.length || !approvalSince))) {
       const data =
         inspectCancellation && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
+      const terminal =
+        data?.status === "completed" && ["cancelled", "skipped"].includes(data.conclusion);
       if (data?.status === "action_required" || data?.conclusion === "action_required") {
         approvalSince ||= time(data.created_at);
         if (inspectCancellation && !approvalSince) {
           return {};
         }
-      } else if (inspectCancellation) {
-        if (data?.status !== "completed" || !["cancelled", "skipped"].includes(data.conclusion)) {
+      } else if (inspectCancellation && !terminal) {
+        return {};
+      } else if (!starts.length && terminal) {
+        if (!unexecuted) {
           return {};
         }
-        if (approvalSince && !cancelledAt) {
-          cancelledAt = time(data.run_started_at);
-          if (cancelledAt <= approvalSince) {
+        if (approvalSince) {
+          const through =
+            attempt === 1 && time(run.created_at) > approvalSince
+              ? time(run.created_at)
+              : time(data.run_started_at);
+          if (through > approvalSince) {
+            approvalIntervals.push({ since: approvalSince, through });
+            cancelledAt ||= through;
+          } else if (inspectCancellation) {
             return {};
           }
+          approvalSince = 0;
         }
+      } else if (!starts.length && !data) {
+        approvalSince = 0;
       }
     }
     if (starts.length) {
-      return { released: Math.min(...starts), approvalSince };
+      return { released: Math.min(...starts), approvalSince, approvalIntervals };
     }
   }
   if (cancelledAt) {
-    return { released: cancelledAt, approvalSince };
+    return { released: cancelledAt, approvalIntervals };
   }
   return cancelled ? { unexecuted: true } : {};
 }

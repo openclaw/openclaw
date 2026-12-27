@@ -716,6 +716,12 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).maintainerQueue[0]?.since, new Date(WARNING).toISOString());
     author.created_at = "2026-09-29T00:00:00Z";
     assert.equal((await scan()).maintainerQueue[0]?.since, "2026-09-30T00:00:00.000Z");
+    h.state.pr.labels.pop();
+    const cleared = statusEvent(author.label.name, "2026-09-29T12:00:00Z", "unlabeled");
+    h.state.timeline.push(cleared);
+    assert.equal((await scan()).maintainerQueue[0]?.since, "2026-09-30T00:00:00.000Z");
+    h.state.timeline.pop();
+    h.state.pr.labels.push(author.label.name);
     author.created_at = "2026-07-31T00:00:00Z";
     h.state.workflowRuns.unshift({
       ...h.state.workflowRuns[0],
@@ -1771,6 +1777,37 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(await scan(), []);
     h.state.workflowRuns.at(-1).created_at = new Date(NOW - DAY / 2).toISOString();
     assert.equal((await scan())[0]?.since, start);
+  });
+
+  it("bounds approval at a cancelled attempt before a later execution", async () => {
+    const h = forkRun(RECENT);
+    const start = new Date(NOW - 10 * DAY).toISOString();
+    const cancelled = new Date(NOW - 2 * DAY).toISOString();
+    const review = new Date(NOW - DAY).toISOString();
+    Object.assign(h.run, { run_attempt: 3, created_at: start });
+    h.job.run_attempt = 3;
+    handOff(h.state, READY, review);
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.attempt_number < 3 ? { data: { jobs: [], total_count: 0 } } : list(params);
+    actions.getWorkflowRunAttempt = async ({ attempt_number }) => ({
+      data: {
+        ...h.run,
+        run_attempt: attempt_number,
+        conclusion: attempt_number === 1 ? "action_required" : "cancelled",
+        run_started_at: cancelled,
+      },
+    });
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.deepEqual(await scan(), []);
+    const marker = h.state.comments.at(-1);
+    const earlier = new Date(NOW - 3 * DAY).toISOString();
+    marker.body = marker.body.replaceAll(review, earlier);
+    marker.updated_at = earlier;
+    h.state.timeline.at(-1).created_at = earlier;
+    assert.equal((await scan())[0]?.since, start);
+    assert.deepEqual(h.writes, []);
   });
 
   it("finds the first executing attempt after approval and ignores later retries", async () => {
