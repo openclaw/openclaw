@@ -74,7 +74,9 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         scheme: "http" | "https",
       ) => (statusCode?: number) => void)
     | undefined;
-  let resolve: ((trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined) | undefined;
+  let resolve:
+    | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
+    | undefined;
   await startOtelService({
     traces: true,
     configure(ctx) {
@@ -102,8 +104,13 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     });
   const message = { channel: "web", trace: request };
   emit({ type: "message.dispatch.started", ...message, source: "http" });
+  const overlapping = { runId: "active", trace: createChildDiagnosticTraceContext(request) };
+  emit({ type: "run.started", ...overlapping });
+  emit({ type: "run.completed", ...overlapping, ...completed });
   exec();
   await waitForDiagnosticEventsDrained();
+  const query = createChildDiagnosticTraceContext(request);
+  expect(resolve?.(query, "postgres")?.spanId).toBe(live?.spanId);
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   expect(
     spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.exec")?.parentSpanContext?.spanId,
@@ -140,9 +147,12 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     attributes: { "http.request.method": "_OTHER", "http.response.status_code": 404 },
     status: { code: SpanStatusCode.UNSET },
   });
-  const child = spanNamed(spans, "openclaw.run")!;
-  expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
-  expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
+  const children = spans.filter((span) => span.name === "openclaw.run");
+  expect(children).toHaveLength(2);
+  for (const child of children) {
+    expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
+    expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
   const probe = createDiagnosticTraceContext({ httpRequest: true });
   const forwarded = createDiagnosticTraceContext({
     httpRequest: true,
@@ -170,9 +180,11 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
   expect(resolve?.(probe)).toBeUndefined();
   expect(resolve?.(request)).toBeUndefined();
-  expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
+  expect(resolve?.(query, "postgres")).toBeUndefined();
+  expect(resolve?.(run.trace)?.spanId).toBe(children[1]!.spanContext().spanId);
   exec();
   const scopes = [
+    createChildDiagnosticTraceContext(request),
     structuredClone(createChildDiagnosticTraceContext(copiedParent!)),
     structuredClone(createChildDiagnosticTraceContext(probe)),
     probe,

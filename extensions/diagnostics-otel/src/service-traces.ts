@@ -140,6 +140,27 @@ export function createDiagnosticsTraceRuntime(
     }
     return activeTrustedSpanAliases.get(trustedSpanAliasKey(spanId, owner))?.span;
   };
+  const exportedSpanContextForDiagnosticTraceContext = (
+    traceContext: DiagnosticTraceContext,
+    target: "span" | "parent" = "span",
+    owner?: string,
+  ): SpanContext | undefined => {
+    const spanId = target === "parent" ? traceContext.parentSpanId : traceContext.spanId;
+    if (!spanId) {
+      return undefined;
+    }
+    const http =
+      target === "parent" ? traceContext.parentKind === "http" : traceContext.httpRequest;
+    const active =
+      activeExportedSpan(spanId, http) ??
+      (http ? undefined : activeTrustedSpanAlias(spanId, owner));
+    const span =
+      active?.spanContext() ??
+      (http
+        ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
+        : retainedTrustedSpanContext(traceContext, spanId, owner));
+    return span && isSpanContextValid(span) ? span : undefined;
+  };
   const httpParentContext = (request: DiagnosticTraceContext) => {
     const http = exportedSpanContextForDiagnosticTraceContext(request);
     return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
@@ -163,7 +184,7 @@ export function createDiagnosticsTraceRuntime(
     metadata: DiagnosticEventMetadata,
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
-    if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.localParent) {
+    if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.parentKind) {
       return undefined;
     }
     return contextForTraceContext({
@@ -186,12 +207,11 @@ export function createDiagnosticsTraceRuntime(
         (evt.type === "tool.execution.started" || evt.type === "model.call.started");
       return traceContext && !preloadedStart ? ROOT_CONTEXT : undefined;
     }
-    const owner = trustedSpanAliasOwner(evt);
-    const activeParentSpan =
-      activeExportedSpan(parentSpanId) ?? activeTrustedSpanAlias(parentSpanId, owner);
-    const spanContext =
-      activeParentSpan?.spanContext() ??
-      retainedTrustedSpanContext(traceContext, parentSpanId, owner);
+    const spanContext = exportedSpanContextForDiagnosticTraceContext(
+      traceContext,
+      "parent",
+      trustedSpanAliasOwner(evt),
+    );
     if (!spanContext) {
       return null;
     }
@@ -210,34 +230,13 @@ export function createDiagnosticsTraceRuntime(
       return httpParentContext(traceContext);
     }
     const owner = trustedSpanAliasOwner(evt);
-    const resolveSpan = (spanId: string | undefined) => {
-      if (!spanId) {
-        return undefined;
-      }
-      const active = activeExportedSpan(spanId) ?? activeTrustedSpanAlias(spanId, owner);
-      return active?.spanContext() ?? retainedTrustedSpanContext(traceContext, spanId, owner);
-    };
-    const span = resolveSpan(traceContext.spanId) ?? resolveSpan(traceContext.parentSpanId);
+    const span =
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
     if (!span) {
       return traceContext.parentSpanId ? null : parentless;
     }
     return trace.setSpanContext(otelContextApi.active(), span);
-  };
-  const exportedSpanContextForDiagnosticTraceContext = (
-    traceContext: DiagnosticTraceContext,
-  ): SpanContext | undefined => {
-    if (!traceContext.spanId) {
-      return undefined;
-    }
-    const activeSpan = activeExportedSpan(traceContext.spanId, traceContext.httpRequest);
-    const spanContext =
-      activeSpan?.spanContext() ??
-      (traceContext.httpRequest
-        ? retainedHttpContexts.get(
-            retainedTrustedSpanContextKey(traceContext.traceId, traceContext.spanId),
-          )
-        : retainedTrustedSpanContext(traceContext, traceContext.spanId));
-    return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
   const resolvedParentContext = (
     evt: DiagnosticEventPayload,

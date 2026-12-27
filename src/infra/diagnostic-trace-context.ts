@@ -17,7 +17,7 @@ export type DiagnosticTraceContext = {
   readonly traceId: string;
   readonly spanId?: string;
   readonly parentSpanId?: string;
-  readonly localParent?: true;
+  readonly parentKind?: "local" | "http";
   readonly httpRequest?: true;
   readonly traceFlags?: string;
 };
@@ -73,7 +73,9 @@ export function normalizeDiagnosticTraceContext(
       traceId: candidate.traceId,
       ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
       ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
-      ...(candidate.localParent === true ? { localParent: true } : {}),
+      ...(candidate.parentKind === "local" || candidate.parentKind === "http"
+        ? { parentKind: candidate.parentKind }
+        : {}),
       ...(candidate.httpRequest === true ? { httpRequest: true } : {}),
       ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
     },
@@ -152,8 +154,8 @@ export function createDiagnosticTraceContext(
       traceId,
       spanId,
       ...(input.httpRequest ? { httpRequest: true } : {}),
-      ...(input.localParent && parentSpanId && parentSpanId !== spanId
-        ? { localParent: true }
+      ...(input.parentKind && parentSpanId && parentSpanId !== spanId
+        ? { parentKind: input.parentKind }
         : {}),
       ...(parentSpanId && parentSpanId !== spanId ? { parentSpanId } : {}),
       traceFlags:
@@ -172,13 +174,20 @@ export function createChildDiagnosticTraceContext(
   const parentSpanId =
     normalizeTraceField(input.parentSpanId, isValidDiagnosticSpanId) ??
     normalizeTraceField(parent.spanId, isValidDiagnosticSpanId);
+  let parentKind = input.parentKind;
+  if (parentSpanId === parent.spanId) {
+    if (parent.httpRequest) {
+      parentKind = "http";
+    } else if (isLocalDiagnosticSpan(parent)) {
+      parentKind = "local";
+    }
+  }
   return createDiagnosticTraceContext({
     traceId: parent.traceId,
     spanId: input.spanId,
     parentSpanId,
     httpRequest: input.httpRequest,
-    localParent:
-      parentSpanId === parent.spanId && isLocalDiagnosticSpan(parent) ? true : input.localParent,
+    parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
 }
@@ -201,7 +210,7 @@ export function freezeDiagnosticTraceContext(
       traceId: context.traceId,
       ...(context.spanId ? { spanId: context.spanId } : {}),
       ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
-      ...(context.localParent ? { localParent: true as const } : {}),
+      ...(context.parentKind ? { parentKind: context.parentKind } : {}),
       ...(context.httpRequest ? { httpRequest: true as const } : {}),
       ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
     }),

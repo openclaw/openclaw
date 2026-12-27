@@ -699,10 +699,10 @@ export function createDiagnosticsOtelService(
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
                 (retained && trace.getSpanContext(retained)) ??
                 (purpose === "postgres" && !traceContext.httpRequest && traceContext.parentSpanId
-                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
-                      traceId: traceContext.traceId,
-                      spanId: traceContext.parentSpanId,
-                    })
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(
+                      traceContext,
+                      "parent",
+                    )
                   : undefined);
               return spanContext
                 ? {

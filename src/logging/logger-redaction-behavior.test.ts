@@ -219,12 +219,13 @@ it("captures trace fields before message serialization invokes caller code", asy
 it("writes active request trace context as top-level JSONL fields", async () => {
   const parent = createDiagnosticTraceContext({ traceId: TRACE_ID });
   runWithDiagnosticTraceContext(
-    createChildDiagnosticTraceContext(parent, { spanId: SPAN_ID }),
+    createChildDiagnosticTraceContext(parent, { spanId: SPAN_ID, httpRequest: true }),
     () => getLogger().info({ route: "/api/health" }, "request completed"),
   );
   const [record] = await readRecords();
   expect(record).toMatchObject({ traceId: TRACE_ID, spanId: SPAN_ID, parentSpanId: parent.spanId });
-  expect(record).not.toHaveProperty("localParent");
+  expect(record).not.toHaveProperty("parentKind");
+  expect(record).not.toHaveProperty("httpRequest");
 });
 
 it("keeps bounded file-log messages UTF-16 safe", async () => {
