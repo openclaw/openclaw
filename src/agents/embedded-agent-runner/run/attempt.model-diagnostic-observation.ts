@@ -324,7 +324,9 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    observeOutputMessageContent(state, value, elapsed);
+    if (!timing?.pendingText) {
+      observeOutputMessageContent(state, value, elapsed);
+    }
   } else {
     observeModelCallTerminalMessage(state, value);
     if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
@@ -434,6 +436,7 @@ export function createModelObserver(params: {
       );
       if (
         !output ||
+        (isRecord(chunk) && getAssistantEventTimes(chunk)?.pendingText) ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
           (isRedactedThinkingEvent(chunk) ||

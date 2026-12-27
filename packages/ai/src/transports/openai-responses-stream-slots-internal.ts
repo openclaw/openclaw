@@ -65,6 +65,7 @@ type Snapshot = {
   timestamp: number;
   kind: "initial" | "subsequent";
   confirmed: boolean;
+  survives?: () => boolean;
   part?: SnapshotPart;
   compactable?: boolean;
 };
@@ -138,6 +139,7 @@ export function createResponsesOutputTracker(
   let providerToolObserved = false;
   let visibleTextEmitted = false;
   let observedOutput = false;
+  let observedLiveOutput = false;
   let snapshot: Snapshot | undefined;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
@@ -152,6 +154,26 @@ export function createResponsesOutputTracker(
     if (options?.requestObservation) {
       options.requestObservation.snapshot = next && { kind: next.kind, timestamp: next.timestamp };
     }
+  };
+  const observeProjectedEnd = (index: number, text: string) => {
+    const project = options?.projectSnapshotText;
+    if (!project || !options?.requestObservation || hasConfirmedSnapshot || !text.trim()) {
+      return false;
+    }
+    const candidate: Snapshot = {
+      timestamp: Date.now(),
+      kind: observedLiveOutput ? "subsequent" : "initial",
+      confirmed: false,
+      survives: () => {
+        const block = message.content[index];
+        return block?.type === "text" && retainedSource(text, text, block.text, 0, project);
+      },
+    };
+    (candidates ??= new Set()).add(candidate);
+    if (!snapshot && !observedLiveOutput) {
+      selectSnapshot(candidate);
+    }
+    return true;
   };
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
@@ -212,7 +234,10 @@ export function createResponsesOutputTracker(
     ) {
       if (
         hasConfirmedSnapshot ||
-        (update && (!update.text || !sameIdentity(item.id, update.itemId)))
+        (update &&
+          (typeof update.text !== "string" ||
+            !update.text ||
+            !sameIdentity(item.id, update.itemId)))
       ) {
         return;
       }
@@ -303,6 +328,7 @@ export function createResponsesOutputTracker(
       item: ResponsesOutputIdentityItem,
       completed: ResponsesOutputIdentityItem,
       content: readonly unknown[] | string,
+      contentIndex?: number,
     ) {
       const entries = byItem.get(item);
       if (!entries || !candidates) {
@@ -331,13 +357,26 @@ export function createResponsesOutputTracker(
               ? parts[0]
               : undefined));
         if (
-          sameMessage &&
-          seed &&
-          sameIdentity(seed.itemId, completed.id) &&
-          part?.text &&
-          part.refusal === seed.refusal &&
-          retainedSource(seed.text, part.text, raw, offsets[part.index] ?? 0, project)
+          !sameMessage ||
+          !seed ||
+          !sameIdentity(seed.itemId, completed.id) ||
+          !part?.text ||
+          part.refusal !== seed.refusal ||
+          !part.text.includes(seed.text)
         ) {
+          candidates.delete(candidate);
+          continue;
+        }
+        if (project && contentIndex !== undefined) {
+          const partStart = offsets[part.index] ?? 0;
+          candidate.survives = () => {
+            const block = message.content[contentIndex];
+            const finalText = block?.type === "text" ? block.text : raw;
+            return retainedSource(seed.text, part.text, finalText, partStart, project);
+          };
+          continue;
+        }
+        if (retainedSource(seed.text, part.text, raw, offsets[part.index] ?? 0, project)) {
           candidate.confirmed = true;
           hasConfirmedSnapshot = true;
         } else {
@@ -348,12 +387,29 @@ export function createResponsesOutputTracker(
     },
     settleSnapshots() {
       if (candidates) {
-        selectSnapshot([...candidates].find((candidate) => candidate.confirmed));
+        selectSnapshot(
+          [...candidates].find(
+            (candidate) =>
+              candidate.confirmed ||
+              ((candidate.part || candidate.kind === "initial") && candidate.survives?.()),
+          ),
+        );
       }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {
         push(event) {
+          const projectedEnd =
+            event.type === "text_end" && observeProjectedEnd(event.contentIndex, event.content);
+          const projectedReplay =
+            event.type === "text_delta" &&
+            event.buffered === true &&
+            options?.projectSnapshotText !== undefined &&
+            options.requestObservation !== undefined;
+          observedLiveOutput ||=
+            (event.type === "text_delta" && !event.buffered && event.delta.length > 0) ||
+            (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
+            (event.type === "toolcall_delta" && event.delta.length > 0);
           visibleTextEmitted ||=
             (event.type === "text_delta" && event.delta.length > 0) ||
             (event.type === "text_end" && event.content.length > 0);
@@ -364,8 +420,13 @@ export function createResponsesOutputTracker(
             (event.type === "toolcall_delta" && event.delta.length > 0) ||
             event.type === "toolcall_end";
           const outgoing = detachPartialSnapshot(event);
-          if (snapshot) {
-            recordAssistantEventSnapshot(outgoing, snapshot.timestamp, !snapshot.confirmed);
+          if (snapshot || projectedEnd || projectedReplay) {
+            recordAssistantEventSnapshot(
+              outgoing,
+              snapshot?.timestamp,
+              !snapshot?.confirmed,
+              projectedEnd || projectedReplay,
+            );
           }
           sink.push(outgoing);
         },

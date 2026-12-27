@@ -128,6 +128,90 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
       ["output_item.done", "response.completed"].flatMap((boundary) => {
         const rows = [
           ...shared,
+          ...(kind === "text" && seed === "output_item.added"
+            ? [
+                {
+                  outcome: "missing content part",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  bound: 100,
+                  frame: { type: "response.content_part.done" },
+                },
+                {
+                  outcome: "null content part",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  bound: 100,
+                  frame: { type: "response.content_part.done", part: null },
+                },
+                {
+                  outcome: "non-string completed text",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  bound: 100,
+                  frame: { type: "response.output_text.done", text: { value: "answer" } },
+                },
+                {
+                  outcome: "non-string refusal",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  bound: 100,
+                  frame: { type: "response.refusal.done", refusal: 123 },
+                },
+              ]
+            : []),
+          ...(kind === "text" && boundary === "output_item.done"
+            ? [
+                {
+                  outcome: "terminal suffix hides completed draft",
+                  raw: "draft",
+                  id: "m",
+                  terminal: "draftfinal",
+                  visible: "final",
+                  bound: 160,
+                  transforms: [{ from: /draft(?=final)/, to: "" }],
+                },
+                {
+                  outcome: "terminal suffix reveals earlier live reasoning",
+                  raw: "draft",
+                  id: "m",
+                  terminal: "draftfinal",
+                  visible: "final",
+                  live: true,
+                  transforms: [{ from: /draft(?=final)/, to: "" }],
+                },
+                {
+                  outcome: "terminal suffix keeps completed draft",
+                  raw: "draft",
+                  id: "m",
+                  terminal: "draftfinal",
+                  visible: "draftfinal",
+                  bound: 20,
+                },
+                {
+                  outcome: "terminal suffix hides entire reply",
+                  raw: "draft",
+                  id: "m",
+                  terminal: "draftfinal",
+                  visible: "",
+                  transforms: [{ from: /draftfinal/, to: "" }],
+                },
+                {
+                  outcome: "terminal suffix removes item-only text",
+                  raw: "draft",
+                  id: "m",
+                  initial: "",
+                  terminal: "draftfinal",
+                  visible: "final",
+                  bound: 160,
+                  transforms: [{ from: /draft(?=final)/, to: "" }],
+                },
+              ]
+            : []),
           ...(seed === "output_text.done"
             ? [
                 {
@@ -152,7 +236,9 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           boundary,
           outcome: row.outcome,
           raw: row.raw,
-          initial: "initial" in row ? row.initial : "draft",
+          initial: "initial" in row ? (row.initial ?? "draft") : "draft",
+          frame: "frame" in row ? row.frame : undefined,
+          terminal: "terminal" in row ? row.terminal : undefined,
           legacy: "legacy" in row,
           otherIndex: "otherIndex" in row,
           finalId: row.id,
@@ -161,8 +247,8 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           refusal: "refusal" in row,
           later: "later" in row,
           live: "live" in row,
-          transforms: "transforms" in row ? [...row.transforms] : [],
-          delivered: signatureOnly ? "" : "visible" in row ? row.visible : row.raw,
+          transforms: "transforms" in row ? [...(row.transforms ?? [])] : [],
+          delivered: signatureOnly ? "" : "visible" in row ? (row.visible ?? row.raw) : row.raw,
           bound: !signatureOnly && "bound" in row ? row.bound : undefined,
         }));
       }),
@@ -177,6 +263,8 @@ it.each(matrix)(
     boundary,
     raw,
     initial,
+    frame,
+    terminal,
     legacy,
     otherIndex,
     finalId,
@@ -228,6 +316,9 @@ it.each(matrix)(
         output_index: 0,
         item: item("m", partDone ? "" : initial),
       };
+      if (frame) {
+        yield { ...frame, item_id: "m", output_index: 0, content_index: 0 };
+      }
       if (partDone) {
         yield {
           type: text ? "response.output_text.done" : "response.reasoning_text.done",
@@ -267,9 +358,16 @@ it.each(matrix)(
       if (itemDone) {
         yield { type: "response.output_item.done", output_index: 0, item: final };
       }
+      if (terminal) {
+        now = start + 160;
+      }
       yield {
         type: "response.completed",
-        response: { id: "resp", status: "completed", output: raw ? [final] : [] },
+        response: {
+          id: "resp",
+          status: "completed",
+          output: terminal ? [item(finalId, terminal)] : raw ? [final] : [],
+        },
       };
     }
     const produce: StreamFn = async (_model, _context, options) => {
@@ -326,7 +424,7 @@ it.each(matrix)(
     }).toEqual({
       bound,
       first: live ? 60 : undefined,
-      generation: live ? 40 : undefined,
+      generation: live ? (terminal ? 100 : 40) : undefined,
     });
   },
 );

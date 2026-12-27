@@ -400,7 +400,7 @@ export async function processResponsesStream<TApi extends Api>(
             text,
             refusal:
               event.type === "response.refusal.done" ||
-              (event.type === "response.content_part.done" && event.part.type === "refusal"),
+              (event.type === "response.content_part.done" && isRefusalPart(event.part)),
             completed: true,
           });
         }
@@ -638,7 +638,6 @@ export async function processResponsesStream<TApi extends Api>(
           const content = item.content ??
             outputSlot.item.content ?? [{ type: "text", text: streamedText }];
           const rendered = renderResponsesMessageText(content);
-          outputs.completeSnapshot(outputSlot.item, item, content);
           const phase = item.phase ?? undefined;
           const collapse =
             outputSlot.pendingText !== null
@@ -656,6 +655,12 @@ export async function processResponsesStream<TApi extends Api>(
             const extended = extendResponsesMessageText(
               rendered,
               outputSlot.collapseCandidate.rendered,
+            );
+            outputs.completeSnapshot(
+              outputSlot.item,
+              item,
+              content,
+              outputSlot.collapseCandidate.index,
             );
             outputSlot.collapseCandidate.rendered = extended;
             outputSlot.collapseCandidate.block.text = extended.text;
@@ -696,6 +701,7 @@ export async function processResponsesStream<TApi extends Api>(
             if (contentIndex === undefined) {
               throw new Error("Responses stream finalized text without a content index");
             }
+            outputs.completeSnapshot(outputSlot.item, item, content, contentIndex);
             lastTextBlock = { block: outputSlot.block, index: contentIndex, phase, rendered };
             terminal.recordCompletedText(contentIndex, rendered);
             outputs.set(
