@@ -7,9 +7,11 @@ import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearRpcMethod
 import android.content.Context
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
@@ -28,7 +30,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal fun interface WearNodeResolver {
@@ -78,7 +79,7 @@ internal data class WearPhoneChange(
   val unansweredTalkStart: String? = null,
   val cause: Cause = if (unansweredTalkStart == null) Cause.Availability else Cause.Timeout,
 ) {
-  enum class Cause { Availability, Uncertain, Timeout }
+  enum class Cause { Availability, Uncertain, Timeout, SendFailure }
 
   companion object {
     val Uncertain = WearPhoneChange(null, cause = Cause.Uncertain)
@@ -149,7 +150,14 @@ internal class WearProxyClient(
             )
           } catch (error: Throwable) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
-            invalidatePreferredPhone(attemptedPhone, WearPhoneChange(null))
+            val change =
+              when {
+                error.reportsMissingWearPhone() -> WearPhoneChange(null)
+                method == WearRpcMethod.TalkStart -> WearPhoneChange(null, talkStart, WearPhoneChange.Cause.SendFailure)
+                else -> WearPhoneChange.Uncertain
+              }
+            invalidatePreferredPhone(attemptedPhone, change)
+            if (change.cause == WearPhoneChange.Cause.SendFailure) throw WearProxyException("live_connection_failed", "Unable to send Watch Live request")
             throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
           }
           val envelope = response.await()
@@ -541,9 +549,15 @@ internal class WearEventResyncBuffer {
   }
 }
 
-internal suspend fun <T> Task<T>.awaitWearTask(): T =
+internal fun Throwable?.reportsMissingWearPhone(): Boolean =
+  when ((this as? ApiException)?.statusCode) {
+    WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, WearableStatusCodes.INVALID_TARGET_NODE -> true
+    else -> false
+  }
+
+internal suspend fun <T> Task<T>.awaitWearTask(onUndelivered: (T) -> Unit = {}): T =
   suspendCancellableCoroutine { continuation ->
-    addOnSuccessListener { value -> if (continuation.isActive) continuation.resume(value) }
+    addOnSuccessListener { value -> continuation.resume(value) { _, unclaimed, _ -> onUndelivered(unclaimed) } }
     addOnFailureListener { error -> if (continuation.isActive) continuation.resumeWithException(error) }
     addOnCanceledListener { continuation.cancel() }
   }

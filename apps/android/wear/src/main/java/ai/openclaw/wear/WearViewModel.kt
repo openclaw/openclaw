@@ -147,6 +147,11 @@ internal data class WearCopyEditor(
   val original: WearSendAttempt,
 )
 
+internal data class WearLegacyTalkNotice(
+  val phoneNodeId: String,
+  val message: String,
+)
+
 internal data class WearUiState(
   val loading: Boolean = true,
   val connected: Boolean = false,
@@ -166,6 +171,7 @@ internal data class WearUiState(
   // Navigation preference only. Chat events, input and drafts use selectedSession, never this hint.
   val sessionToRestore: WearSession? = null,
   val talkStartToRestore: WearRealtimeTalkSnapshot? = null,
+  val legacyTalkNotice: WearLegacyTalkNotice? = null,
   val sessionSearchQuery: String? = null,
   val sessionSearchResults: List<WearSession> = emptyList(),
   val sessionSearchHasMore: Boolean = false,
@@ -231,14 +237,19 @@ internal fun WearUiState.resetForPhoneChange(
   nodeId: String?,
   unansweredStart: WearRealtimeTalkSnapshot? = null,
 ): WearUiState {
-  val restore =
-    (selectedSession ?: sessionToRestore)?.takeIf { session ->
-      session.gatewayRoute != null && (nodeId == null || session.phoneNodeId == nodeId)
+  val target = selectedSession ?: sessionToRestore
+  val restore = target?.takeIf { it.gatewayRoute != null && (nodeId == null || it.phoneNodeId == nodeId) }
+  val notice =
+    if (unansweredStart != null && target != null && target.gatewayRoute == null) {
+      WearLegacyTalkNotice(target.phoneNodeId, unansweredStart.statusText)
+    } else {
+      legacyTalkNotice
     }
   return WearUiState(
     draftNotice = draftNotice,
     sessionToRestore = restore,
     talkStartToRestore = (unansweredStart ?: recoverableTalkStart())?.takeIf { restore != null },
+    legacyTalkNotice = notice?.takeIf { nodeId == null || it.phoneNodeId == nodeId },
   )
 }
 
@@ -247,12 +258,19 @@ internal fun WearUiState.retainTalkStartFor(
   phoneNodeId: String,
   connected: Boolean = true,
 ): WearUiState {
+  val notice = legacyTalkNotice?.takeIf { it.phoneNodeId == phoneNodeId }
+  if (connected && notice != null && session?.phoneNodeId == phoneNodeId && session.gatewayRoute == null) {
+    return clearTalk().copy(talkStartFailed = true, realtimeTalk = WearRealtimeTalkSnapshot().startFailure(null, notice.message))
+  }
   val target = selectedSession ?: sessionToRestore
   val recovery = recoverableTalkStart()
   if (connected && target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)) {
     return if (recovery == null) this else copy(realtimeTalk = recovery, talkStartFailed = true, talkStartToRestore = null)
   }
-  return clearTalk(recovery?.takeIf { !connected && target?.gatewayRoute != null && target.phoneNodeId == phoneNodeId })
+  return clearTalk(
+    recovery?.takeIf { !connected && target?.gatewayRoute != null && target.phoneNodeId == phoneNodeId },
+    notice?.takeUnless { connected },
+  )
 }
 
 private fun WearUiState.clearReplyState(): WearUiState =
@@ -282,11 +300,15 @@ private fun WearUiState.withoutSessionRoster(): WearUiState =
     sessionToRestore = selectedSession ?: sessionToRestore,
   )
 
-private fun WearUiState.clearTalk(restore: WearRealtimeTalkSnapshot? = null): WearUiState =
+private fun WearUiState.clearTalk(
+  restore: WearRealtimeTalkSnapshot? = null,
+  notice: WearLegacyTalkNotice? = null,
+): WearUiState =
   copy(
     realtimeTalk = WearRealtimeTalkSnapshot(),
     realtimePlaybackFailure = null,
     talkStartToRestore = restore,
+    legacyTalkNotice = notice,
     talkStartFailed = false,
     talkBusy = false,
     talkStopping = false,
@@ -294,7 +316,7 @@ private fun WearUiState.clearTalk(restore: WearRealtimeTalkSnapshot? = null): We
 
 private fun WearUiState.disconnected(): WearUiState {
   val restore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null }
-  return withoutSessionRoster().clearReplyState().clearTalk(restore)
+  return withoutSessionRoster().clearReplyState().clearTalk(restore, legacyTalkNotice)
 }
 
 private fun WearUiState.clearConversationContext(): WearUiState =
@@ -816,7 +838,8 @@ internal class WearViewModel(
         "talk_phone_active" -> app.getString(R.string.live_phone_active)
         "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
         "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
-        "channel_open_failed" -> app.getString(R.string.live_connection_failed)
+        "live_connection_failed" -> app.getString(R.string.live_connection_failed)
+        "gateway_offline" -> app.getString(R.string.live_gateway_offline)
         "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
         "gateway_changed" -> app.getString(R.string.live_gateway_changed)
         "phone_ambiguous" -> app.getString(R.string.try_again)
@@ -1352,7 +1375,6 @@ internal class WearViewModel(
   private fun loadSessions(
     expectedNodeId: String? = null,
     retryChangedGateway: Boolean = true,
-    timedOutLegacyPhone: String? = null,
   ) {
     val requestedSession = pendingNotificationSession
     sessionSearchJob?.cancel()
@@ -1517,12 +1539,7 @@ internal class WearViewModel(
             )
           loadJob = null
           mutableState.update {
-            val scoped =
-              if (timedOutLegacyPhone == sessionList.phoneNodeId && status.connected && selectedSession != null && selectedSession.gatewayRoute == null) {
-                it.copy(talkStartFailed = true, realtimeTalk = WearRealtimeTalkSnapshot().startFailure(null, app.getString(R.string.live_start_timeout)))
-              } else {
-                it.retainTalkStartFor(selectedSession, sessionList.phoneNodeId, status.connected)
-              }
+            val scoped = it.retainTalkStartFor(selectedSession, sessionList.phoneNodeId, status.connected)
             (if (selectionChanged || !status.connected) scoped.clearReplyState() else scoped).clearSessionSearch().copy(
               loading = false,
               connected = status.connected,
@@ -1919,19 +1936,17 @@ internal class WearViewModel(
     val (nodeId, unansweredTalkStart, cause) = change
     val current = mutableState.value
     val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
-    val timedOutLegacyPhone =
-      current.selectedSession
-        ?.takeIf { it.gatewayRoute == null && unansweredTalkStart != null && unansweredTalkStart == (starting ?: current.displayedTalkStartFailure()?.attemptId) }
-        ?.phoneNodeId
+    val interrupted = starting ?: current.displayedTalkStartFailure()?.attemptId?.takeIf { it == unansweredTalkStart }
     val recovery =
-      if (nodeId == null && starting != null && (unansweredTalkStart == null || unansweredTalkStart == starting)) {
+      if (nodeId == null && interrupted != null && (unansweredTalkStart == null || unansweredTalkStart == interrupted)) {
         val message =
           when (cause) {
             WearPhoneChange.Cause.Availability -> R.string.phone_unavailable
             WearPhoneChange.Cause.Uncertain -> R.string.try_again
-            WearPhoneChange.Cause.Timeout -> if (unansweredTalkStart == starting) R.string.live_start_timeout else R.string.try_again
+            WearPhoneChange.Cause.Timeout -> if (unansweredTalkStart == interrupted) R.string.live_start_timeout else R.string.try_again
+            WearPhoneChange.Cause.SendFailure -> R.string.live_connection_failed
           }
-        current.realtimeTalk.startFailure(starting, app.getString(message))
+        current.realtimeTalk.startFailure(interrupted, app.getString(message))
       } else {
         null
       }
@@ -1941,7 +1956,7 @@ internal class WearViewModel(
     resyncEventBuffer.begin()
     eventSourceTracker.adopt(nodeId)
     resetForPhoneRouteChange(nodeId, recovery)
-    loadSessions(nodeId, timedOutLegacyPhone = timedOutLegacyPhone)
+    loadSessions(nodeId)
   }
 
   private fun markDisconnectedContext(nodeId: String?) {
@@ -2623,6 +2638,7 @@ internal fun Throwable.toWearConversationFailure(): WearConversationFailure =
     "not_found", "selection_not_found" -> WearConversationFailure.NOT_FOUND
     "action_rejected", "rejected", "talk_phone_active", "talk_provider_missing", "talk_start_timeout" -> WearConversationFailure.ACTION_REJECTED
     "gateway_changed" -> WearConversationFailure.NOT_FOUND
+    "gateway_offline" -> WearConversationFailure.GATEWAY_OFFLINE
     else -> WearConversationFailure.INTERNAL_ERROR
   }
 

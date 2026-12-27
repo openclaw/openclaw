@@ -5,6 +5,7 @@ import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -45,8 +46,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.wearable.CapabilityInfo
 import com.google.android.gms.wearable.Node
+import com.google.android.gms.wearable.WearableStatusCodes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -522,7 +527,12 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun legacyLiveTimeoutReturnsOnlyTheNoticeToTheSamePhone() =
+  fun legacyLiveTimeoutReturnsOnlyTheNoticeToTheSamePhone() = assertLegacyLiveTimeout(offline = false)
+
+  @Test
+  fun legacyLiveTimeoutSurvivesFailedAndOfflineRediscovery() = assertLegacyLiveTimeout(offline = true)
+
+  private fun assertLegacyLiveTimeout(offline: Boolean) =
     withFlow { flow ->
       flow.gatewayRoute = null
       flow.vm.refresh()
@@ -535,8 +545,25 @@ class WearChatEventFlowTest {
           realtimeTalk = WearRealtimeTalkSnapshot(attemptId = "start-a", status = WearRealtimeTalkStatus.ERROR, conversation = listOf(earlier)),
         )
       flow.setPhoneAgent("other")
+      flow.statusFails = offline
       flow.vm.callTalkTestMethod("reloadForPreferredPhone", null, "start-a")
       flow.idle()
+      if (offline) {
+        assertNull(flow.state.selectedSession)
+        assertTrue(
+          flow.state.realtimeTalk.conversation
+            .isEmpty(),
+        )
+        flow.statusFails = false
+        flow.gatewayConnected = false
+        flow.vm.refresh()
+        flow.idle()
+        assertFalse(flow.state.connected)
+        assertFalse(flow.state.talkStartFailed)
+        flow.gatewayConnected = true
+        flow.vm.refresh()
+        flow.idle()
+      }
       assertEquals("agent:other:phone", flow.state.selectedSession?.key)
       assertTrue(flow.state.talkStartFailed)
       assertEquals(RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout), flow.state.realtimeTalk.statusText)
@@ -605,8 +632,51 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun earlierStatusTimeoutDuringLiveStartRestoresRetryInsteadOfPhoneLoss() =
+  fun canceledStartSendRestoresConnectionRetryWithoutLosingThePhone() = assertFailedStartSend(CancellationException("Canceled transport task"), R.string.live_connection_failed)
+
+  @Test
+  fun disconnectedStartSendReportsPhoneLossAfterRediscovery() =
+    assertFailedStartSend(
+      ApiException(Status(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED)),
+      R.string.phone_unavailable,
+    )
+
+  private fun assertFailedStartSend(
+    failure: Throwable,
+    message: Int,
+  ) = withFlow { flow ->
+    val app = RuntimeEnvironment.getApplication() as WearApplication
+    val original = checkNotNull(flow.state.selectedSession)
+    val reads = flow.historyRequests
+    val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+    val fixture = WearTalkTestFixture(app, client) { error("Start must use the message transport") }
+    client.setTalkTestField("repository", app.gatewayRepository)
+    flow.talkSendFailure = failure
+    flow.vm.startRealtimeTalk()
+    flow.idle()
+    assertEquals(1, flow.rpcs.count { it == WearRpcMethod.TalkStart })
+    assertEquals(1, fixture.channelCloses.get())
+    assertTrue(flow.historyRequests > reads)
+    assertEquals(original, flow.state.selectedSession)
+    assertTrue(flow.state.talkStartFailed)
+    assertEquals(app.getString(message), flow.state.realtimeTalk.statusText)
+    assertFalse(flow.state.talkBusy)
+    assertFalse(client.isCapturing.value)
+  }
+
+  @Test
+  fun earlierStatusTimeoutDuringLiveStartRestoresRetryInsteadOfPhoneLoss() = assertInterruptedStartRetry(legacy = false)
+
+  @Test
+  fun earlierStatusTimeoutOnLegacyPhonePreservesOnlyRetryGuidance() = assertInterruptedStartRetry(legacy = true)
+
+  private fun assertInterruptedStartRetry(legacy: Boolean) =
     withFlow { flow ->
+      if (legacy) {
+        flow.gatewayRoute = null
+        flow.vm.refresh()
+        flow.idle()
+      }
       val app = RuntimeEnvironment.getApplication() as WearApplication
       val original = checkNotNull(flow.state.selectedSession)
       val reads = flow.historyRequests
@@ -629,6 +699,13 @@ class WearChatEventFlowTest {
       assertTrue(flow.historyRequests > reads)
       assertEquals(original, flow.state.selectedSession)
       assertEquals(app.getString(R.string.try_again), flow.state.realtimeTalk.statusText)
+      if (legacy) {
+        assertNull(flow.state.realtimeTalk.attemptId)
+        assertTrue(
+          flow.state.realtimeTalk.conversation
+            .isEmpty(),
+        )
+      }
     }
 
   private fun assertPendingLiveRevoked(
@@ -4535,6 +4612,7 @@ class WearChatEventFlowTest {
     var historyRequests = 0
     val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
+    var talkSendFailure: Throwable? = null
     var sendFails = false
     var dropSendAck = false
     var failedSendRunId: String? = null
@@ -4927,6 +5005,15 @@ class WearChatEventFlowTest {
         }
       val result =
         when (request.method) {
+          WearRpcMethod.TalkStart -> {
+            throw checkNotNull(talkSendFailure)
+          }
+
+          WearRpcMethod.TalkStop -> {
+            val attemptId = checkNotNull(request.params["attemptId"]).jsonPrimitive.content
+            WearRealtimeTalkCodec.encode(WearRealtimeTalkSnapshot(attemptId = attemptId))
+          }
+
           WearRpcMethod.ProxyStatus -> {
             val snapshot =
               buildJsonObject {

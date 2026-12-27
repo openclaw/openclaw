@@ -14,6 +14,7 @@
     <string name="live_start_timeout" tools:ignore="MissingTranslation">Live timed out. Try again.</string>
     <string name="live_connection_failed" tools:ignore="MissingTranslation">Live didn’t connect. Try again.</string>
     <string name="live_start_failed" tools:ignore="MissingTranslation">Live failed. Try again.</string>
+    <string name="live_gateway_offline" tools:ignore="MissingTranslation">Reconnect the Gateway.</string>
     <string name="live_gateway_changed" tools:ignore="MissingTranslation">Switch back to this chat’s Gateway.</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation">Microphone permission required</string>
     <string name="open_settings" tools:ignore="MissingTranslation">Open Settings</string>

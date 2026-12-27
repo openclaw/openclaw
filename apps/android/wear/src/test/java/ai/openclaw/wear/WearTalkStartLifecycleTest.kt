@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Status
 import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.WearableStatusCodes
@@ -80,6 +81,30 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
+  fun pauseClosesAChannelThatOpensAfterCancellation() =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val pending = TaskCompletionSource<ChannelClient.Channel>()
+      val fixture = WearTalkTestFixture(controller.get(), client) { error("Canceled start reached the phone") }
+      fixture.channelOpenResult = pending.task
+      try {
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(vm.state.value.talkBusy)
+        controller.pause()
+        idle()
+        pending.setResult(fixture.channel)
+        idle()
+        assertEquals(1, fixture.channelCloses.get())
+        assertFalse(fixture.rpcEntered.isCompleted)
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+      } finally {
+        client.shutdown()
+      }
+    }
+
+  @Test
   fun lateStartResultCannotCaptureWhilePaused() = checkLateStartResult(returnBeforeResult = false)
 
   @Test
@@ -139,6 +164,9 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun changedGatewayKeepsCaptureOffAndExplainsHowToReturn() = assertRefusedStart("gateway_changed", "Phone fallback", "Switch back to this chat’s Gateway.")
+
+  @Test
+  fun disconnectedGatewayAsksToReconnectInsteadOfSwitching() = assertRefusedStart("gateway_offline", "Phone fallback", "Reconnect the Gateway.")
 
   @Test
   fun slowGatewayUsesTheWatchLocale() = assertRefusedStart("talk_start_timeout", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout))

@@ -108,6 +108,8 @@ class WearVoiceLayoutTest {
       ),
       Scenario("phone-unavailable", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable)),
       Scenario("start-timeout", status = WearRealtimeTalkStatus.ERROR, remoteError = "Live timed out. Try again."),
+      Scenario("connection-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "Live didn’t connect. Try again."),
+      Scenario("gateway-offline", status = WearRealtimeTalkStatus.ERROR, remoteError = RuntimeEnvironment.getApplication().getString(R.string.live_gateway_offline)),
       Scenario("start-error", status = WearRealtimeTalkStatus.ERROR, remoteError = ""),
       Scenario("recorder-error", status = WearRealtimeTalkStatus.ERROR, remoteError = "", audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
     )

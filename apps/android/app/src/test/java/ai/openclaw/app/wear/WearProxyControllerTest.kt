@@ -803,6 +803,15 @@ class WearProxyControllerTest {
           },
         )
 
+      val offline =
+        WearProxyController(
+          requestGateway = { _, _, _ -> error("No active connection") },
+          isGatewayConnected = { false },
+          gatewayStatusText = { "Offline" },
+          startRealtimeTalk = { _, _, _, _, _ -> error("No relay while offline") },
+        )
+      val disconnected = offline.handle(startOn("gateway-a"), sourceNodeId = "watch-a")
+      assertEquals("gateway_offline", disconnected.error?.code)
       val changed = controller.handle(startOn("gateway-b"), sourceNodeId = "watch-a")
       assertEquals("gateway_changed", changed.error?.code)
       assertEquals(null, startArgs)

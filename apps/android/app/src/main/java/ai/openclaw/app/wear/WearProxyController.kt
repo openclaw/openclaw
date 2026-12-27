@@ -135,6 +135,9 @@ internal class WearProxyController(
   ): JsonElement {
     if (sourceNodeId.isBlank()) throw WearProxyInvalidRequest("Missing Watch node")
     params.requireOnly("sessionKey", "attemptId", "language", "attemptScopedAudio", "gatewayRoute")
+    if (!isGatewayConnected() || (gatewayRoute == null && "gatewayRoute" in params)) {
+      throw WearProxyGatewayException("gateway_offline", "No connected Gateway")
+    }
     requireCurrentGateway(params)
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val attemptId = params.stringParam("attemptId", MAX_ATTEMPT_ID_CHARS)

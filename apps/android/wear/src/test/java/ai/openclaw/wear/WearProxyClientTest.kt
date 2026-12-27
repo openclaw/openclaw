@@ -447,8 +447,12 @@ class WearProxyClientTest {
         runCatching {
           client.request(WearRpcMethod.TalkStart, buildJsonObject { put("attemptId", JsonPrimitive("start")) }, "phone-a", requirePreferredNode = true)
         }.exceptionOrNull()
-      assertEquals("phone_unavailable", (failure as WearProxyException).code)
-      assertEquals(WearPhoneChange(null), changed.await())
+      assertEquals("live_connection_failed", (failure as WearProxyException).code)
+      val change = changed.await()
+      assertEquals(null, change.nodeId)
+      assertEquals("start", change.unansweredTalkStart)
+      assertFalse(change.cause == WearPhoneChange.Cause.Timeout)
+      assertFalse(change.cause == WearPhoneChange.Cause.Availability)
     }
 
   @Test
