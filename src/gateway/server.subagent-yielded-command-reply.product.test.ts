@@ -8,6 +8,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
 import { killAllControlledSubagentRuns } from "../agents/subagents/registry/subagent-control-kill.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { testing } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -21,6 +22,20 @@ const scenarios = [
   { name: "a service", yields: true, service: true, last: "" },
   { name: "a cancelled task", yields: true, cancel: true, last: "" },
   { name: "a stopped command", yields: true, stop: true, last: "" },
+  { name: "a follow-up that waits too", yields: true, followup: true, last: "" },
+  {
+    name: "a follow-up that answers",
+    yields: true,
+    followup: true,
+    status: "Still running.",
+    last: "",
+  },
+  {
+    name: "an early reply, then a follow-up",
+    yields: true,
+    lateFollowup: true,
+    last: "Nothing new.",
+  },
 ].map(
   (scenario: {
     name: string;
@@ -29,6 +44,9 @@ const scenarios = [
     service?: boolean;
     cancel?: boolean;
     stop?: boolean;
+    followup?: boolean;
+    status?: string;
+    lateFollowup?: boolean;
   }) => {
     const nonce = randomUUID();
     return Object.assign(scenario, {
@@ -41,6 +59,7 @@ const scenarios = [
       earlySent: false,
       lastTurnBody: "",
       parentReport: "",
+      childKey: "",
     });
   },
 );
@@ -100,7 +119,17 @@ it.skipIf(process.platform === "win32")(
                 });
                 return undefined;
               }
-              if (parent.parentCalls === 2) {
+              const asksAgain = parent.followup || parent.lateFollowup;
+              if (asksAgain && parent.parentCalls === 3) {
+                writeToolCall(response, "sessions_send", {
+                  sessionKey: parent.childKey,
+                  mode: "followup",
+                  timeoutSeconds: 0,
+                  message: "How is it going?",
+                });
+                return undefined;
+              }
+              if (parent.parentCalls === 2 || (asksAgain && parent.parentCalls === 4)) {
                 writeToolCall(response, "sessions_yield", {});
                 return undefined;
               }
@@ -109,6 +138,17 @@ it.skipIf(process.platform === "win32")(
             }
             assert(child, "only fixture conversations may call this provider");
             child.childCalls++;
+            if (child.status && child.childCalls === 3) {
+              return child.status;
+            }
+            if (child.followup && (child.childCalls === 2 || child.childCalls === 3)) {
+              writeToolCall(response, "sessions_yield", {});
+              return undefined;
+            }
+            if (child.lateFollowup && child.childCalls === 5) {
+              writeToolCall(response, "sessions_yield", {});
+              return undefined;
+            }
             if (child.childCalls <= 2) {
               writeToolCall(response, "exec", {
                 command: waitFor(child.nonce, child.childCalls === 1 ? "FIRST" : "SECOND"),
@@ -159,6 +199,47 @@ it.skipIf(process.platform === "win32")(
               const child = () =>
                 [...subagentRuns.values()].find((entry) => entry.task.includes(scenario.task));
               await settle(() => expect(child()?.pauseReason).toBe("sessions_yield"));
+              scenario.childKey = child()!.childSessionKey;
+              const childRuns = () =>
+                [...subagentRuns.values()].filter(
+                  (entry) => entry.childSessionKey === scenario.childKey,
+                );
+              const waits = () =>
+                childRuns().filter((entry) => entry.pauseReason === "sessions_yield").length;
+              const askAgain = async () => {
+                await fixture.client.request("chat.send", {
+                  sessionKey,
+                  message: "Ask it for its status.",
+                  idempotencyKey: randomUUID(),
+                });
+                const open = scenario.status ? 1 : 2;
+                await settle(() => {
+                  expect(childRuns().map((entry) => entry.execution.status)).toEqual([
+                    "terminal",
+                    "terminal",
+                  ]);
+                  expect(waits()).toBe(open);
+                });
+                await testing.sweepOnceForTests();
+                expect(waits(), "a sweep closed a wait whose command still runs").toBe(open);
+              };
+              const settleWaits = () =>
+                settle(async () => {
+                  await testing.sweepOnceForTests();
+                  expect(waits()).toBe(0);
+                });
+              if (scenario.followup) {
+                await askAgain();
+                writeFileSync(release(nonce, "FIRST"), "");
+                await settle(() => expect(scenario.parentReport).toContain(scenario.early));
+                await settleWaits();
+                if (scenario.status) {
+                  expect(scenario.parentReport).toContain(scenario.status);
+                } else {
+                  expect(scenario.parentCalls).toBe(5);
+                }
+                return;
+              }
               await settle(() => expect(running(nonce, "SECOND")).toBe(true));
               writeFileSync(release(nonce, "FIRST"), "");
               await settle(() => expect(scenario.earlySent).toBe(true));
@@ -170,6 +251,14 @@ it.skipIf(process.platform === "win32")(
               await settle(() => expect(child()?.completion?.resultText).toBe(scenario.early));
               expect(running(nonce, "SECOND"), "the plain reply stopped the command").toBe(true);
               expect(scenario.parentReport).toBe("");
+              if (scenario.lateFollowup) {
+                await askAgain();
+                writeFileSync(release(nonce, "SECOND"), "");
+                await settle(() => expect(scenario.parentReport).toContain(scenario.last));
+                await settleWaits();
+                await settle(() => expect(scenario.parentReport).toContain(scenario.early));
+                return;
+              }
               if (scenario.cancel) {
                 await killAllControlledSubagentRuns({
                   cfg: getRuntimeConfig(),
