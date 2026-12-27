@@ -92,8 +92,7 @@ describe("routed transcript prewarm", () => {
     const fresh = snapshots.waitForPrewarmedChatSnapshot(key, false);
     const reload = snapshots.waitForPrewarmedChatSnapshot(key, true);
     const fallback = snapshots.waitForPrewarmedChatSnapshot(key);
-    await warming;
-    await fresh;
+    await Promise.all([warming, fresh]);
     expect(snapshots.waitForPrewarmedChatSnapshot(key, false)).toBeUndefined();
     const admission = snapshots.waitForPrewarmedChatSnapshot(key);
     expect(Boolean(admission)).toBe(scenario.loads > 0);

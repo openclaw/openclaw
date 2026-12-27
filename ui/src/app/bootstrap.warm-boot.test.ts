@@ -373,27 +373,25 @@ describe("warm boot profile validation", () => {
     const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
     let profile = "profile-a";
     const { client, publish } = captureRecoveryAccount(() => ({ profile }));
-    let resolved: string | undefined;
-    Object.defineProperties(client, {
-      recoveryScopeReady: { get: () => resolved !== undefined },
-      recoveryScope: { get: () => resolved ?? "" },
-    });
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get");
+    const recovery = vi.spyOn(client, "recoveryScope", "get");
+    const connect = (account?: string, id = "profile-a") => {
+      profile = id;
+      ready.mockReturnValue(account !== undefined);
+      recovery.mockReturnValue(account ?? "");
+      publish("connected");
+    };
     const runtime = bootstrapApplication();
-    publish("connected");
-    resolved = "account-a";
-    publish("connected");
+    connect();
+    connect("account-a");
     expect(runtime.warmBoot).toBe(true);
     publish("reconnecting");
-    resolved = undefined;
-    profile = "provisional-profile";
-    publish("connected");
+    connect(undefined, "provisional-profile");
     publish("reconnecting");
     expect(runtime.warmBoot).toBe(true);
     expect(clear).not.toHaveBeenCalled();
-    profile = "profile-a";
-    publish("connected");
-    resolved = "account-b";
-    publish("connected");
+    connect();
+    connect("account-b");
     expect(runtime.warmBoot).toBe(false);
     const previousScope = `scope:${JSON.stringify([scope, "account-a"])}\u0000`;
     expect(clear).toHaveBeenCalledExactlyOnceWith(previousScope, "cache-eviction");

@@ -8,8 +8,10 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../../api/gateway-socket.test-support.ts";
-import { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
+import { createGatewayCredentials } from "../../app/gateway-store.credentials.ts";
+import { createApplicationGateway } from "../../app/gateway-store.ts";
+import { loadSettings } from "../../app/settings.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -68,6 +70,7 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
   const hello = sessionMutationGatewayHello();
   const request = makeRequestMock({
     connect: { ...hello, auth: { ...hello.auth, method: "token", recoveryScope: "account" } },
+    "users.self": { profile: { id: "account", emails: [] } },
     "agents.list": makeBootRoster(),
     "sessions.list": sessionsResult([row], 1),
     "sessions.describe": { session: row },
@@ -141,15 +144,18 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
   });
 
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
-  onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
   pane.connectedClient = null;
-  expect(
-    early.adopt({
-      ...options,
-      onEvent: (event) => emitGatewayEvent(event.event, event.payload),
-    }),
-  ).toBe(early.client);
+  const gateway = createApplicationGateway(
+    { ...loadSettings(), gatewayUrl: options.url, token: options.token, sessionKey: key },
+    "",
+    "",
+    { earlyGateway: { transport: early, credentials: createGatewayCredentials(true) } },
+  );
+  onTestFinished(() => gateway.stop());
+  onTestFinished(gateway.subscribeEvents((event) => emitGatewayEvent(event.event, event.payload)));
+  gateway.start();
+  expect(gateway.snapshot.client).toBe(early.client);
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();
@@ -171,17 +177,16 @@ it("keeps the buffered final once and pipelines the cursor on token reconnect", 
   ).toHaveLength(1);
   expect(wsInstances).toHaveLength(1);
   expect(pane.state.chatHistoryCursor?.cursor).toBe("saved-cursor");
+  onTestFinished(gateway.subscribe((snapshot) => pane.applyGatewaySnapshot(snapshot)));
   socket.emitClose(1006, "disconnected");
-  const snapshot = pane.context.gateway.snapshot;
-  const next = new GatewayBrowserClient({ ...options, offlineRecoveryScope: "account" });
-  onTestFinished(() => next.stop());
-  for (const client of [early.client, next]) {
-    if (client === next) {
-      next.inheritReconnectState(early.client);
-      next.start();
+  await vi.advanceTimersByTimeAsync(2_000);
+  for (const replace of [false, true]) {
+    if (replace) {
+      expect(Object.keys(localStorage)).not.toContainEqual(expect.stringMatching(/bootRecord/));
+      gateway.connect();
     }
-    pane.applyGatewaySnapshot({ ...snapshot, client, phase: "reconnecting", hello: null });
-    await vi.advanceTimersByTimeAsync(2_000);
+    expect(gateway.snapshot.client === early.client).toBe(!replace);
+    expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account");
     const retry = getLatestWebSocket();
     retry.emitOpen();
     const capabilities = ["chat-cursor-subscribe-pipeline-v1"];

@@ -172,7 +172,7 @@ describe("Control UI document shell", () => {
     }
   });
 
-  it.each([
+  it.for([
     { name: "fresh Navigation API", navigation: "push", hold: false },
     { name: "fresh timing entry", timing: "navigate", hold: false },
     { name: "fresh legacy navigation", legacy: 0, hold: false },
@@ -185,36 +185,31 @@ describe("Control UI document shell", () => {
     { name: "conflicting legacy traversal", timing: "navigate", legacy: 2, hold: true },
     { name: "fresh replace", navigation: "replace", timing: "navigate", legacy: 0, hold: false },
     { name: "timing exception on reload", navigation: "reload", throws: true, hold: true },
-  ])(
-    "preserves cached chat startup for $name",
-    ({ navigation, timing, legacy, hold, settings, throws }) => {
-      const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved");
-      try {
-        const scope = "wss://gateway.example.test";
-        const activation = navigation && { navigationType: navigation };
-        Object.defineProperty(win, "navigation", { value: activation && { activation } });
-        if (settings) {
-          win.localStorage.setItem("openclaw.control.settings.v1:" + scope, settings);
+  ])("preserves cached chat startup for $name", (test, { onTestFinished }) => {
+    const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved");
+    onTestFinished(() => win.frameElement?.remove());
+    const scope = "wss://gateway.example.test";
+    const { navigation, timing, legacy, hold, settings, throws } = test;
+    const activation = navigation && { navigationType: navigation };
+    Object.defineProperty(win, "navigation", { value: activation && { activation } });
+    if (settings) {
+      win.localStorage.setItem("openclaw.control.settings.v1:" + scope, settings);
+    }
+    Object.assign(win.performance, {
+      navigation: legacy === undefined ? undefined : { type: legacy },
+      getEntriesByType() {
+        if (throws) {
+          throw new Error("Navigation timing unavailable");
         }
-        Object.assign(win.performance, {
-          navigation: legacy === undefined ? undefined : { type: legacy },
-          getEntriesByType() {
-            if (throws) {
-              throw new Error("Navigation timing unavailable");
-            }
-            return timing ? [{ type: timing }] : [];
-          },
-        });
-        win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
-        installShell(win, "__zod_globalConfig");
-        const root = win.document.documentElement;
-        expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(hold);
-        expect(root.getAttribute("data-openclaw-warm-frame")).toBe(hold ? "holding" : null);
-      } finally {
-        win.frameElement?.remove();
-      }
-    },
-  );
+        return timing ? [{ type: timing }] : [];
+      },
+    });
+    win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
+    installShell(win, "__zod_globalConfig");
+    const root = win.document.documentElement;
+    expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(hold);
+    expect(root.getAttribute("data-openclaw-warm-frame")).toBe(hold ? "holding" : null);
+  });
 
   it.each(["load", "error"])("activates the nonblocking entry stylesheet on %s", (eventType) => {
     const win = createIsolatedWindow();

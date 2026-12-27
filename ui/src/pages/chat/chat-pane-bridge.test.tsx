@@ -14,7 +14,7 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
 import "./chat-pane.tsx";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
-import * as detailsLoader from "./components/chat-details-desktop-loader.ts";
+import * as desktop from "./components/chat-details-desktop-loader.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -262,12 +262,9 @@ it.each([
     });
     const fixture = mountedFixture("snapshot-admission");
     const details = outcome === "dashboard-link" ? createDeferred<never>() : undefined;
-    if (details) {
-      const load = vi
-        .spyOn(detailsLoader, "loadChatDetailsDesktopComposition")
-        .mockReturnValue(details.promise);
-      onTestFinished(() => load.mockRestore());
-    }
+    using load = details
+      ? vi.spyOn(desktop, "loadChatDetailsDesktopComposition").mockReturnValue(details.promise)
+      : undefined;
     const gateway = fixture.context.gateway;
     gateway.snapshot.phase = "connecting";
     Object.defineProperty(gateway.snapshot.client, "offlineRecoveryScope", { value: "account-a" });
@@ -348,7 +345,7 @@ it.each([
       flush();
       if (details) {
         expect(view.pane.routeFace).toBe("dashboard");
-        expect(detailsLoader.loadChatDetailsDesktopComposition).toHaveBeenCalledOnce();
+        expect(load).toHaveBeenCalledOnce();
         expect(view.pane.querySelector(".lazy-view-state--route")).not.toBeNull();
         expect(view.pane.querySelector("textarea")).toBe(bootComposer);
         expect(bootComposer.value).toBe("Keep the pending draft");

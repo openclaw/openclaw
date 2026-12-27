@@ -517,30 +517,22 @@ describe("chat pane connection lifecycle", () => {
   it.each([false, true])("holds external cursors until hello (switch: %s)", async (switched) => {
     const { client, pane, state, sessions, request } = reconnectPane({ messages: [] });
     let scope = "original-account";
-    Object.defineProperties(client, {
-      recoveryScope: { get: () => scope },
-      offlineRecoveryScope: { get: () => scope },
-    });
+    vi.spyOn(client, "recoveryScope", "get").mockImplementation(() => scope);
+    vi.spyOn(client, "offlineRecoveryScope", "get").mockImplementation(() => scope);
     const connected = pane.context.gateway.snapshot;
     const subscribe = vi.spyOn(sessions, "subscribeMessages");
     pane.sessionKey = state.sessionKey;
     pane.applyGatewaySnapshot({ ...connected, phase: "connecting", hello: null });
     const messages = [{ role: "assistant", content: "Saved conversation" }];
-    applyChatCacheSnapshot(state, {
-      messages,
-      sessionId: "saved-session",
-      pagination: { hasMore: false },
-      deltaCursor: "saved-cursor",
-    });
+    const saved = { messages, sessionId: "saved-session", deltaCursor: "saved-cursor" };
+    applyChatCacheSnapshot(state, { ...saved, pagination: { hasMore: false } });
     await client.connectSent;
     expect(state.chatMessages).toEqual(messages);
     expect(subscribe).not.toHaveBeenCalled();
     scope = switched ? "replacement-account" : scope;
     const hello = sessionMutationGatewayHello(["operator.read", "operator.write"]);
-    pane.applyGatewaySnapshot({
-      ...connected,
-      hello: { ...hello, auth: { ...hello.auth, recoveryScope: scope } },
-    });
+    const auth = { ...hello.auth, recoveryScope: scope };
+    pane.applyGatewaySnapshot({ ...connected, hello: { ...hello, auth } });
     await chatHistoryRequests(state).subscriptionReady;
     expect(requestCalls(request, "sessions.messages.subscribe")).toHaveLength(1);
     const history = subscribe.mock.calls[0]?.[1]?.initialHistory;
