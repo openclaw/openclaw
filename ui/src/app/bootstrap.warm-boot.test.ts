@@ -453,7 +453,7 @@ describe("warm boot profile validation", () => {
   );
 
   it.each([false, true])(
-    "keeps same-account tabs signed in on profile refresh (legacy: %s)",
+    "keeps the chat and peer sign-in on a same-account profile refresh (legacy: %s)",
     (legacy) => {
       window.history.replaceState({}, "", "/chat");
       const record = seedBootRecord({
@@ -467,8 +467,9 @@ describe("warm boot profile validation", () => {
         scope: "shared-scope",
         profile,
       }));
-      bootstrapApplication();
+      const runtime = bootstrapApplication();
       publish("connected");
+      expect(runtime.warmBoot).toBe(true);
       publish("reconnecting");
       profile = "profile-b";
       const key = BOOT_RECORD_PREFIX + scope;
@@ -479,10 +480,8 @@ describe("warm boot profile validation", () => {
       publish("connected");
       publish("connected");
       expect(localStorage.getItem(key)).toBe(peer);
-      expect(clearSnapshots).toHaveBeenCalledTimes(1);
-      expect(clearSnapshots).toHaveBeenCalledWith(
-        `scope:${JSON.stringify([scope, "shared-scope"])}\u0000`,
-      );
+      expect(clearSnapshots).not.toHaveBeenCalled();
+      expect(runtime.warmBoot).toBe(true);
       expect(retireClient).not.toHaveBeenCalled();
       localStorage.removeItem(key);
       window.dispatchEvent(new StorageEvent("storage", { key, oldValue: peer, newValue: null }));

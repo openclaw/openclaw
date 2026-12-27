@@ -29,17 +29,11 @@ export function subscribeWarmBootConnection(
   onRejected: () => void,
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
-  let pendingBoot = Boolean(record);
-  let confirmedProfileId = record?.profileId ?? undefined;
-  let profileScope = record?.recoveryScope;
-  let retainedScope = profileScope;
+  let pendingBoot = record;
+  let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
-  let retiringOwner: typeof admittedOwner;
   const stopRetirement = subscribeBootRecordChanges(
     ({ scope, external, replacement, retiredOwner }) => {
-      if (!external && sameBootRecordOwner(retiringOwner, retiredOwner)) {
-        return;
-      }
       if (scope === undefined || scope === gatewayCredentialScope(gateway.connection.gatewayUrl)) {
         const snapshot = gateway.snapshot;
         const liveScope = snapshot.hello?.auth?.recoveryScope;
@@ -61,7 +55,7 @@ export function subscribeWarmBootConnection(
         ) {
           return;
         }
-        pendingBoot = false;
+        pendingBoot = null;
         admittedOwner = undefined;
         if (
           external ||
@@ -87,9 +81,7 @@ export function subscribeWarmBootConnection(
         onRejected();
       }
       connectionRevision = gateway.connectionRevision;
-      pendingBoot = false;
-      confirmedProfileId = undefined;
-      profileScope = undefined;
+      pendingBoot = null;
       retainedScope = undefined;
       admittedOwner = undefined;
     }
@@ -102,42 +94,33 @@ export function subscribeWarmBootConnection(
       if (admittedOwner) {
         clearBootRecords(gatewayCredentialScope(gateway.connection.gatewayUrl), admittedOwner);
       }
-      pendingBoot = false;
+      pendingBoot = null;
     }
     if (!canConfirmBootOwner(snapshot)) {
       return;
     }
-    const liveScope =
+    const previousScope = retainedScope;
+    retainedScope =
       snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
+    const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
+    const legacyProfile = pendingBoot?.recoveryScope ? undefined : pendingBoot?.profileId;
     const profileId = snapshot.selfUser?.id;
-    const scopeMismatch = retainedScope !== undefined && liveScope !== retainedScope;
-    const profileMismatch =
-      confirmedProfileId !== undefined &&
-      profileId !== undefined &&
-      confirmedProfileId !== profileId;
-    const previousScope = scopeMismatch ? retainedScope : profileScope;
-    const rejectedBoot = pendingBoot && scopeMismatch;
-    pendingBoot = false;
-    retainedScope = liveScope;
-    if (scopeMismatch || profileId !== undefined) {
-      confirmedProfileId = profileId;
-      profileScope = liveScope;
+    if (!scopeMismatch && legacyProfile && profileId === undefined) {
+      return;
     }
-    if (profileMismatch || scopeMismatch) {
+    const owner = pendingBoot && admittedOwner;
+    pendingBoot = null;
+    if (scopeMismatch || (legacyProfile && legacyProfile !== profileId)) {
+      admittedOwner = undefined;
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-      if (previousScope && !rejectedBoot) {
+      if (scopeMismatch && !owner?.recoveryScope) {
         retirePendingBootRecord(scope, { recoveryScope: previousScope });
         void clearWarmBootSnapshots(scope, previousScope);
-        if (!scopeMismatch) {
-          return;
-        }
-      } else if (admittedOwner) {
-        retiringOwner = admittedOwner;
-        void clearWarmBootState(scope, admittedOwner);
-        retiringOwner = undefined;
       }
-      admittedOwner = undefined;
+      if (owner) {
+        void clearWarmBootState(scope, owner);
+      }
     }
   });
   return () => {
@@ -156,14 +139,10 @@ export function subscribeBootRecordPersistence(
   };
   let lastInputs: RecordInputs | undefined;
   const connectionRevision = gateway.connectionRevision;
-  let routingDefaults = initialRecord
-    ? {
-        gatewayScope: initialRecord.scope,
-        recoveryScope: initialRecord.recoveryScope,
-        sessionCap: initialRecord.sessionCap,
-        agents: initialRecord.agents,
-      }
-    : null;
+  let routingDefaults: Pick<
+    BootRecord,
+    "scope" | "recoveryScope" | "sessionCap" | "agents"
+  > | null = initialRecord;
   const persistLiveBootRecord = () => {
     if (!canConfirmBootOwner(gateway.snapshot)) {
       lastInputs = undefined;
@@ -178,7 +157,7 @@ export function subscribeBootRecordPersistence(
     const agentsList = agents.state.agentsList;
     if (agentsList) {
       routingDefaults = {
-        gatewayScope: scope,
+        scope,
         recoveryScope: gateway.snapshot.hello?.auth?.recoveryScope,
         sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
@@ -235,7 +214,7 @@ export function subscribeBootRecordPersistence(
       gateway.snapshot.phase !== "connected" &&
       account &&
       routingDefaults?.recoveryScope === account &&
-      routingDefaults.gatewayScope === gatewayCredentialScope(gateway.connection.gatewayUrl)
+      routingDefaults.scope === gatewayCredentialScope(gateway.connection.gatewayUrl)
       ? routingDefaults.agents
       : null;
   };
