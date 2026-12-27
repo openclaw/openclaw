@@ -60,6 +60,10 @@ pub(super) fn updater_builder(app: &AppHandle) -> tauri_plugin_updater::Result<U
     let builder = app
         .updater_builder()
         .version_comparator(|current, candidate| release_is_newer(&current, &candidate.version));
+    let builder = match openclaw_gateway_client::configured_timeout("desktop.updater.check") {
+        Some(timeout) => builder.timeout(timeout),
+        None => builder,
+    };
     #[cfg(target_os = "linux")]
     let builder = Ok(builder);
     #[cfg(target_os = "macos")]

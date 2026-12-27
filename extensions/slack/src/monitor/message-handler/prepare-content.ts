@@ -1,6 +1,7 @@
 import type { WebClient as SlackWebClient } from "@slack/web-api";
 import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   formatChannelMediaLimitExceeded,
@@ -67,6 +68,7 @@ function collectUniqueSlackMentionIds(texts: Array<string | undefined>): string[
 type ResolveUserName = (userId: string) => Promise<{ name?: string }>;
 
 export async function resolveSlackMessageContent(params: {
+  cfg?: OpenClawConfig;
   message: SlackMessageEvent;
   isThreadReply: boolean;
   threadStarter: SlackThreadStarter | null;
@@ -89,6 +91,7 @@ export async function resolveSlackMessageContent(params: {
     ownFiles?.length || params.message.attachments?.length
       ? await loadSlackMediaModule().then(({ resolveSlackAttachmentContent }) =>
           resolveSlackAttachmentContent({
+            cfg: params.cfg,
             files: ownFiles,
             attachments: params.message.attachments,
             client: params.client,

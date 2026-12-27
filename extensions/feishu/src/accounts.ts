@@ -207,6 +207,7 @@ function buildResolvedFeishuAccount(params: {
     verificationToken: eventSecrets.verificationToken,
     domain: baseCreds?.domain ?? "feishu",
     config: merged,
+    ...(params.cfg.timeouts ? { timeoutConfig: { timeouts: params.cfg.timeouts } } : {}),
   };
 }
 

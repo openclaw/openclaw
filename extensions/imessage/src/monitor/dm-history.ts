@@ -2,7 +2,8 @@ import {
   formatInboundEnvelope,
   type resolveEnvelopeFormatOptions,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs, parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { IMessageRpcClient } from "../client.js";
@@ -80,6 +81,7 @@ function historyEntryFromMessage(message: IMessagePayload, fallbackSender: strin
 }
 
 export async function resolveIMessageDmHistoryContext(params: {
+  cfg?: OpenClawConfig;
   client: IMessageRpcClient;
   message: IMessagePayload;
   senderNormalized: string;
@@ -104,7 +106,13 @@ export async function resolveIMessageDmHistoryContext(params: {
         limit: maxMessages + 1,
         attachments: false,
       },
-      { timeoutMs: DM_HISTORY_RPC_TIMEOUT_MS },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "plugin.imessage.dm-history",
+          DM_HISTORY_RPC_TIMEOUT_MS,
+          params.cfg,
+        ),
+      },
     );
   } catch (err) {
     logVerbose(`imessage: DM history fetch failed for chat_id=${chatId}: ${String(err)}`);

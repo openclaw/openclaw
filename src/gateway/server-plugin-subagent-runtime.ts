@@ -16,6 +16,7 @@ import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { resolveConversationAccessAllowed } from "../plugins/hook-policy-decisions.js";
@@ -319,7 +320,10 @@ export function createGatewaySubagentRuntime(
                   throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
                 }
                 assertOperatorModelAllowed(execution.operatorAuthority, model);
-                const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
+                const timeoutMs = resolveTimerTimeoutMs(
+                  params.timeoutMs,
+                  resolveTimeoutMs("gateway.server-plugin-subagent", 30_000),
+                );
                 const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
                 const sessionEntry = target.entry;
                 const { runSessionSideFork } = await import("../agents/session-side-fork.js");
@@ -466,7 +470,10 @@ export function createGatewaySubagentRuntime(
               pluginId,
               selection.profileId,
             );
-            const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
+            const timeoutMs = resolveTimerTimeoutMs(
+              params.timeoutMs,
+              resolveTimeoutMs("gateway.server-plugin-subagent", 30_000),
+            );
             const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
             const fallbackResult = await execution.run(() =>
               runWithModelFallback({

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -291,7 +292,13 @@ export function buildAzureSpeechProvider(): SpeechProviderPlugin {
           method: "GET",
           headers: { "Ocp-Apim-Subscription-Key": apiKey },
         },
-        timeoutMs: timeoutMs ?? DEFAULT_AZURE_SPEECH_VOICE_LIST_TIMEOUT_MS,
+        timeoutMs:
+          timeoutMs ??
+          resolveTimeoutMs(
+            "plugin.azure-speech.voice-list",
+            DEFAULT_AZURE_SPEECH_VOICE_LIST_TIMEOUT_MS,
+            req.cfg,
+          ),
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(url),
         auditContext: "azure-speech.voices",
       });

@@ -4,7 +4,7 @@ import type {
 } from "openclaw/plugin-sdk/directory-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDiscordAccount } from "./accounts.js";
-import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS } from "./api.js";
+import { resolveDiscordDirectoryLookupTimeoutMs } from "./api.js";
 import { rememberDiscordDirectoryUser } from "./directory-cache.js";
 import { listDiscordGuildChannels, listGuilds, searchDiscordGuildMembers } from "./guilds.js";
 import { normalizeDiscordDisplaySlug } from "./monitor/allow-list.js";
@@ -37,7 +37,8 @@ async function listDiscordDirectoryLive(
   }
   const { token, query, accountId } = access;
   const channelQuery = normalizeDiscordDisplaySlug(query);
-  const guilds = await listGuilds(token, fetch, { timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS });
+  const timeoutMs = resolveDiscordDirectoryLookupTimeoutMs(params.cfg);
+  const guilds = await listGuilds(token, fetch, { timeoutMs });
   const rows: ChannelDirectoryEntry[] = [];
   const seenUserIds = new Set<string>();
   const limit =
@@ -47,7 +48,7 @@ async function listDiscordDirectoryLive(
       continue;
     }
     if (kind === "group") {
-      const channels = await listDiscordGuildChannels(token, fetch, guild.id);
+      const channels = await listDiscordGuildChannels(token, fetch, guild.id, timeoutMs);
       for (const channel of channels) {
         const name = channel.name?.trim();
         if (!name) {
@@ -76,6 +77,7 @@ async function listDiscordDirectoryLive(
         guild.id,
         query,
         Math.min(limit, 100),
+        timeoutMs,
       );
       for (const member of members) {
         const user = member.user;

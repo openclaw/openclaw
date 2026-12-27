@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
@@ -348,7 +349,10 @@ export class OnePasswordBroker {
         title: `1Password: ${input.slug}`,
         description: `Agent ${context.agentId} requests ${input.slug}. Reason: ${input.reason}`,
         severity: "warning",
-        timeoutMs: APPROVAL_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          APPROVAL_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.onepassword.approval", APPROVAL_TIMEOUT_MS),
+        ),
         allowedDecisions:
           context.agentId === "unknown"
             ? ["allow-once", "deny"]

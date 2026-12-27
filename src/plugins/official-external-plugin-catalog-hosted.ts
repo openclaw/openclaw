@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
 import {
@@ -78,7 +79,10 @@ async function readHostedCatalogResponseText(response: Response): Promise<string
     response,
     DEFAULT_HOSTED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_MAX_BYTES,
     {
-      chunkTimeoutMs: DEFAULT_HOSTED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CHUNK_TIMEOUT_MS,
+      chunkTimeoutMs: resolveTimeoutMs(
+        "plugins.hosted-official-external-plugin-catalog-chunk",
+        DEFAULT_HOSTED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CHUNK_TIMEOUT_MS,
+      ),
       onOverflow: ({ maxBytes }) => new Error(`hosted catalog feed exceeds ${maxBytes} bytes`),
       onIdleTimeout: ({ chunkTimeoutMs }) =>
         new Error(`hosted catalog feed read timed out after ${chunkTimeoutMs}ms`),
@@ -409,7 +413,10 @@ export async function loadHostedOfficialExternalPluginCatalogEntries(params?: {
       init: { method: "GET", headers },
       requireHttps: true,
       maxRedirects: 2,
-      timeoutMs: DEFAULT_HOSTED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugins.hosted-official-external-plugin-catalog",
+        DEFAULT_HOSTED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_TIMEOUT_MS,
+      ),
       policy: { hostnameAllowlist: source.hostnameAllowlist },
       auditContext: "official-external-plugin-catalog-feed",
     });

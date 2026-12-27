@@ -247,6 +247,7 @@ export async function sendMessageMSTeams(
 
     try {
       const siteId = await resolveMSTeamsSharePointSiteId({
+        cfg,
         siteId: sharePointSiteId,
         accountId: ctx.accountId,
         app: ctx.app,
@@ -256,6 +257,7 @@ export async function sendMessageMSTeams(
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       });
       const uploaded = await uploadAndShareSharePoint({
+        cfg,
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         buffer: media.buffer,
         filename: fileName,
@@ -267,6 +269,7 @@ export async function sendMessageMSTeams(
       });
 
       const driveItem = await getDriveItemProperties({
+        cfg,
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         siteId,
         itemId: uploaded.itemId,
@@ -305,7 +308,7 @@ async function sendTextWithMedia(
   ctx: MSTeamsProactiveContext,
   text: string,
   mediaUrl: string | undefined,
-  options: MSTeamsSendOptions,
+  options: MSTeamsSendOptions & Pick<SendMSTeamsMessageParams, "cfg">,
 ): Promise<SendMSTeamsMessageResult> {
   const {
     app,
@@ -325,6 +328,7 @@ async function sendTextWithMedia(
   const acceptedKinds: MessageReceiptPartKind[] = [];
   try {
     platformMessageIds = await sendMSTeamsMessages({
+      cfg: options.cfg,
       accountId: ctx.accountId,
       assertDirectAdapterHandoff: options.assertDirectAdapterHandoff,
       onPlatformSendDispatch: options.onPlatformSendDispatch,

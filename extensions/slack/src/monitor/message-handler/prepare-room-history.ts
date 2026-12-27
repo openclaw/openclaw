@@ -4,6 +4,7 @@ import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { DEFAULT_GROUP_HISTORY_LIMIT, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -22,8 +23,6 @@ import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
 const SLACK_HISTORY_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
-const SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS = 1_000;
-const SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS = 3_000;
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
 
 export async function resolveSlackRoomHistory(params: {
@@ -190,8 +189,8 @@ export function createSlackHistoryMediaResolver(params: {
       client: eventScope?.client ?? ctx.app.client,
       token: ctx.botToken,
       maxBytes: Math.min(ctx.mediaLimit.maxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
-      readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
-      totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
+      readIdleTimeoutMs: resolveTimeoutMs("plugin.slack.history-media.read-idle", 1_000, ctx.cfg),
+      totalTimeoutMs: resolveTimeoutMs("plugin.slack.history-media.total", 3_000, ctx.cfg),
       assertCurrent,
       abortSignal,
     });

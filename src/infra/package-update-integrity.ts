@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { ignoreMissingPath } from "./errno.js";
 import { hasErrnoCode } from "./errors.js";
@@ -246,12 +247,14 @@ function packageTreeStatMismatchError(
 }
 
 export function createPackageIntegrityReader(
-  timeoutMs = UPDATE_RUNNER_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
   { warnings }: { warnings?: string[] } = {},
 ) {
   const now = () => performance.now();
   const startedAtMonotonicMs = now();
-  const budget = Number.isFinite(timeoutMs) ? Math.max(1, timeoutMs) : UPDATE_RUNNER_TIMEOUT_MS;
+  const budget = Number.isFinite(timeoutMs)
+    ? Math.max(1, timeoutMs)
+    : resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS);
   const deadlineAtMonotonicMs = startedAtMonotonicMs + budget;
   async function read<T>(operation: () => Promise<T>, closeLate?: (value: T) => Promise<void>) {
     let pending: Promise<T> | undefined;

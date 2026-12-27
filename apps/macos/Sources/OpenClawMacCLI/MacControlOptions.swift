@@ -41,7 +41,10 @@ struct MacControlOptions {
         guard !(flags.contains("--launch") && flags.contains("--no-launch")) else {
             throw self.usage("Choose --launch or --no-launch.")
         }
-        options.timeoutMs = operation == "gateway.add" || operation == "gateway.reconnect" ? 310_000 : 15000
+        let connecting = operation == "gateway.add" || operation == "gateway.reconnect"
+        options.timeoutMs = connecting
+            ? context.timeoutOverride("macos.cli.gatewayConnect") ?? 310_000
+            : context.timeoutOverride("macos.cli.control") ?? 15000
         if let timeout = values["--timeout"] {
             guard let milliseconds = Int(timeout), (1...3_600_000).contains(milliseconds) else {
                 throw self.usage("--timeout must be an integer from 1 to 3600000 milliseconds.")

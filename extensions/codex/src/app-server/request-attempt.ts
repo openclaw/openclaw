@@ -168,7 +168,7 @@ export function createCodexRequestAttempt(params: {
                 params.cancellationError("timed out", mayHaveWritten),
                 "timed-out",
               ),
-            Math.max(100, timeoutMs),
+            Math.max(1, timeoutMs),
           );
           timer.unref?.();
         }

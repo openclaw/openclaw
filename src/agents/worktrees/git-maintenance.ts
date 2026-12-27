@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { enqueueGitRefMutation, requireGitCommandOutput } from "../../infra/git-exec.js";
@@ -38,7 +39,8 @@ import type { ManagedWorktreeGcResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 const operation: GitProcessOperation = "worktree.maintenance";
-const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
+const getWorktreeGitMaintenanceTimeoutMs = () =>
+  resolveTimeoutMs("agents.worktree-git-maintenance", 30 * 60 * 1000);
 const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
 const PACK_GROUPS = ["promisor", "ordinary"] as const;
@@ -79,7 +81,9 @@ async function repairWorktreeObjects(
   const options = () => {
     params.signal?.throwIfAborted();
     params.commitGuard?.();
-    const remaining = OBJECT_REPAIR_TIMEOUT_MS - (performance.now() - started);
+    const remaining =
+      resolveTimeoutMs("agents.object-repair", OBJECT_REPAIR_TIMEOUT_MS) -
+      (performance.now() - started);
     if (remaining <= 0) {
       throw new Error(
         `Worktree object repair exceeded its five-minute budget (${fetched.size} objects fetched); retry to continue from the next worktree`,
@@ -211,7 +215,7 @@ async function maintainWorktreePacks(
     signal: params.signal,
     beforeRun: assertCurrent,
     startRun,
-    timeoutMs: WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS,
+    timeoutMs: getWorktreeGitMaintenanceTimeoutMs(),
     killProcessTree: true,
     lowerPriority: true,
     env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
@@ -291,7 +295,7 @@ async function consolidatePacks(
   let objectFormat: string | undefined;
   const verify = async (selected: string[]) => {
     objectFormat ??= await git.requireGit(repoRoot, ["rev-parse", "--show-object-format"], options);
-    const verifyDeadline = performance.now() + WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS;
+    const verifyDeadline = performance.now() + getWorktreeGitMaintenanceTimeoutMs();
     for (let offset = 0; offset < selected.length; offset += 128) {
       const timeoutMs = Math.ceil(verifyDeadline - performance.now());
       if (timeoutMs <= 0) {
@@ -319,7 +323,9 @@ async function consolidatePacks(
           repoRoot,
           { context, signal: options.signal, waitMs: 0, operation: "worktree.maintenance.retire" },
           async (lease) => {
-            const deadline = performance.now() + PACK_RETIREMENT_BUDGET_MS;
+            const deadline =
+              performance.now() +
+              resolveTimeoutMs("agents.pack-retirement-budget", PACK_RETIREMENT_BUDGET_MS);
             for (let offset = 0; offset < selected.length; offset++) {
               const name = selected[offset]!;
               if (performance.now() >= deadline) {
@@ -756,7 +762,7 @@ export function createWorktreeGitMaintenance(
               signal: lease.signal,
               beforeRun: ownedParams.commitGuard,
               startRun,
-              timeoutMs: WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS,
+              timeoutMs: getWorktreeGitMaintenanceTimeoutMs(),
               killProcessTree: true,
               lowerPriority: true,
               env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },

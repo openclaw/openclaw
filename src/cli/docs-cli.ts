@@ -2,6 +2,7 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -25,7 +26,10 @@ async function fetchDocsSearch(query: string, signal?: AbortSignal): Promise<Doc
   const url = new URL(SEARCH_API);
   url.searchParams.set("q", query);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs("cli.docs-cli.search", SEARCH_TIMEOUT_MS),
+  );
   try {
     const response = await fetch(url, {
       headers: { Accept: "application/json" },

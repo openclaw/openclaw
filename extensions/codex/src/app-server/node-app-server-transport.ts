@@ -154,7 +154,10 @@ export function createCodexWorkerClientFactory(params: {
         await channel.closed.catch(() => undefined);
       },
     };
-    const client = CodexAppServerClient.fromTransport(transport);
+    const client = CodexAppServerClient.fromTransport(
+      transport,
+      options?.config && { timeouts: options.config.timeouts },
+    );
     ensureCodexAppServerClientRuntime(client, { config: options?.config });
     trackIsolatedCodexAppServerClient(client);
     const unsubscribe = channel.onMessage(async (frame) => {

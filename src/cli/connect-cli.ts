@@ -12,6 +12,7 @@ import {
 } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, mutateConfigFileWithRetry } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
@@ -93,7 +94,7 @@ async function fetchJoinPayload(
       auditContext: "openclaw-connect-join",
       maxRedirects: 0,
       requireHttps: target.protocol === "https:",
-      timeoutMs: JOIN_FETCH_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("cli.join-fetch", JOIN_FETCH_TIMEOUT_MS),
       signal,
       ...(cloudflareAccess
         ? {

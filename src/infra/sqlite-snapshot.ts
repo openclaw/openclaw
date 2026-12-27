@@ -3,6 +3,7 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getPublishFileExclusiveFailureDetails,
   isHardlinkFallbackError,
@@ -39,6 +40,7 @@ import {
   sameFileStatFingerprint,
   type SqliteFileContent,
 } from "./sqlite-snapshot-file.js";
+import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "./sqlite-snapshot-policy.js";
 import {
   assertRegularSourceFile,
   assertTargetAbsent,
@@ -606,7 +608,9 @@ async function verifyAndPublishSqliteSnapshot(
         });
         try {
           configureSqliteSnapshotReadCache(source);
-          source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
+          source.exec(
+            `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF; BEGIN;`,
+          );
           try {
             const autoVacuum =
               options.preserveRowIds === true && !options.transform && !options.validate
@@ -678,7 +682,9 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
-              published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
+              published.exec(
+                `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF;`,
+              );
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);
               options.onStage?.("published-integrity", "done", publishedBytes);

@@ -6,6 +6,7 @@ import {
   type DeviceMailRequest,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 
 export async function relayDeviceMail(params: {
@@ -64,7 +65,10 @@ export async function relayDeviceMail(params: {
       : AbortSignal.timeout(DEVICE_MAIL_RELAY_TIMEOUT_MS),
   });
   const body = (
-    await readResponseWithLimit(response, 1_048_576, { signal: params.signal, timeoutMs: 5_000 })
+    await readResponseWithLimit(response, 1_048_576, {
+      signal: params.signal,
+      timeoutMs: resolveTimeoutMs("gateway.device-mail-relay.relay-device-mail", 5_000),
+    })
   ).toString("utf8");
   return { status: response.status, body };
 }

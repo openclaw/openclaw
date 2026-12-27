@@ -1,6 +1,7 @@
 import { Routes } from "discord-api-types/v10";
 import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { resolveChannelModelOverride } from "openclaw/plugin-sdk/model-session-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { generateConversationLabel } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -269,7 +270,11 @@ export async function maybeCreateDiscordAutoThread(
                 userMessage,
                 prompt: DISCORD_THREAD_TITLE_SYSTEM_PROMPT,
                 ...(modelRef ? { modelRef } : {}),
-                timeoutMs: DEFAULT_THREAD_TITLE_TIMEOUT_MS,
+                timeoutMs: resolveTimeoutMs(
+                  "plugin.discord.thread-title",
+                  resolveTimeoutMs("session-title", DEFAULT_THREAD_TITLE_TIMEOUT_MS, cfg),
+                  cfg,
+                ),
                 maxLength: MAX_THREAD_TITLE_SOURCE_CHARS,
               });
               generated = label ? normalizeGeneratedThreadTitle(label) : null;

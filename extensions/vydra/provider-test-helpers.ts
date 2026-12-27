@@ -29,8 +29,8 @@ export function binaryResponse(data: string, contentType: string): Response {
   });
 }
 
-export function stubFetch(...responses: Response[]): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn();
+export function stubFetch(...responses: Response[]) {
+  const fetchMock = vi.fn<(url: string | URL | Request, init: RequestInit) => Promise<Response>>();
   for (const response of responses) {
     fetchMock.mockResolvedValueOnce(response);
   }

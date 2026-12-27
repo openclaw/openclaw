@@ -13,6 +13,7 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { readConnectErrorDetailCode } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { readMissingScopeError } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OperatorScope } from "../../gateway/method-scopes.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { parseNodeList, parsePairingList } from "../../shared/node-list-parse.js";
@@ -34,7 +35,7 @@ const STORED_DEVICE_AUTH_FALLBACK_DETAIL_CODES = new Set([
   "PAIRING_REQUIRED",
 ]);
 const NODE_PAIR_APPROVAL_GATEWAY_METHODS = new Set<string>(["node.pair.list", "node.pair.approve"]);
-const DEFAULT_NODES_RPC_TIMEOUT_MS = 10_000;
+const getDefaultNodesRpcTimeoutMs = () => resolveTimeoutMs("cli.rpc.nodes-rpc", 10_000);
 
 function resolveNodesTransportTimeoutMs(
   opts: NodesRpcOpts,
@@ -42,7 +43,7 @@ function resolveNodesTransportTimeoutMs(
 ): number | null {
   const transportTimeoutMs = parseTimeoutMsWithFallback(
     opts.timeout,
-    DEFAULT_NODES_RPC_TIMEOUT_MS,
+    getDefaultNodesRpcTimeoutMs(),
     {
       invalidType: "error",
     },
@@ -57,7 +58,7 @@ function resolveNodesTransportTimeoutMs(
   ) {
     return transportTimeoutMs;
   }
-  return Math.max(transportTimeoutMs, invokeTimeoutMs + DEFAULT_NODES_RPC_TIMEOUT_MS);
+  return Math.max(transportTimeoutMs, invokeTimeoutMs + getDefaultNodesRpcTimeoutMs());
 }
 
 function isDiagnosticsAuthFallbackError(value: unknown): value is Error {
@@ -98,7 +99,11 @@ export const nodesCallOpts = (cmd: Command, defaults?: { timeoutMs?: number }) =
   cmd
     .option("--url <url>", "Gateway WebSocket URL (defaults to gateway.remote.url when configured)")
     .option("--token <token>", "Gateway token (if required)")
-    .option("--timeout <ms>", "Timeout in ms", String(defaults?.timeoutMs ?? 10_000))
+    .option(
+      "--timeout <ms>",
+      "Timeout in ms",
+      String(defaults?.timeoutMs ?? resolveTimeoutMs("cli.rpc.nodes-call-opts", 10_000)),
+    )
     .option("--json", "Output JSON", false);
 
 export const callNodesGatewayCli = async (

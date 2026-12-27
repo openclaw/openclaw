@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { setProcessRuntimeWorkerResolver } from "./runtime-worker-process-generation.js";
 
@@ -62,7 +63,11 @@ export async function withRuntimeWorkerGeneration<T>(
         const termination = Promise.allSettled(
           terminate.map((close) => Promise.resolve().then(close)),
         );
-        const observed = await raceWithTimeout(termination, 10_000, () => undefined);
+        const observed = await raceWithTimeout(
+          termination,
+          resolveTimeoutMs("infra.runtime-worker-generation", 10_000),
+          () => undefined,
+        );
         if (!observed) {
           retainedDirectory?.(
             "retained updater worker termination is still pending after settlement; waiting for native retirement before releasing the runtime",

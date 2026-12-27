@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApiError } from "grammy/types";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
-import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createSubsystemLogger,
   logVerbose,
@@ -22,7 +22,6 @@ type ApiThrottlerTransformer = ReturnType<typeof apiThrottler>;
 type TelegramApiCall = Parameters<ApiThrottlerTransformer>[0];
 type TelegramApiSignal = Parameters<ApiThrottlerTransformer>[3];
 
-const TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS = 5 * 60_000;
 const FLOOD_PAUSE_WITHOUT_RETRY_AFTER_MS = 1_000;
 const floodLog = createSubsystemLogger("telegram/flood");
 const telegramThrottlerReleasedError = new Error(
@@ -185,6 +184,7 @@ function callThroughFloodGate(
       return prev(method, payload, signal);
     }
     const startedAtMs = Date.now();
+    const floodBudgetMs = resolveTimeoutMs("plugin.telegram.outbound-flood-wait", 5 * 60_000);
     let flooded: ApiError | undefined;
     for (;;) {
       const waitMs = gate.remainingMs();
@@ -192,7 +192,7 @@ function callThroughFloodGate(
         if (replaceable) {
           return flooded ?? skippedFloodResponse(waitMs, "flood wait active", true);
         }
-        if (Date.now() - startedAtMs + waitMs > TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS) {
+        if (Date.now() - startedAtMs + waitMs > floodBudgetMs) {
           return (
             flooded ?? skippedFloodResponse(waitMs, "flood wait exceeds delivery budget", false)
           );

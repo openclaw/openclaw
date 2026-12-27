@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FetchLike, OAuthTokens } from "@modelcontextprotocol/client";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import {
@@ -87,7 +88,7 @@ export function createMcpOAuthRefreshBoundary(
           await check();
           const signal = AbortSignal.any([
             options.lease.signal,
-            AbortSignal.timeout(30_000),
+            AbortSignal.timeout(resolveTimeoutMs("agents.mcp-oauth-refresh-boundary", 30_000)),
             ...(init?.signal ? [init.signal] : []),
           ]);
           signal.throwIfAborted();

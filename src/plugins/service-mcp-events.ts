@@ -16,6 +16,7 @@ import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { collectExplicitDenylist } from "../agents/tool-policy.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
@@ -510,7 +511,10 @@ export function createPluginServiceMcpEvents(params: {
               }
               registerSecretValueForRedaction(delivery.secret);
               registerSecretValueForRedaction(delivery.secret.slice("whsec_".length));
-              expiresAt = Date.now() + ttlMs + CLEANUP_GRACE_MS;
+              expiresAt =
+                Date.now() +
+                ttlMs +
+                resolveTimeoutMs("plugins.service-mcp-events.cleanup-grace", CLEANUP_GRACE_MS);
               cleanup = {
                 identity,
                 selector: route.selector,

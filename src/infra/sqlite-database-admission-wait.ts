@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { wrapSqliteWorkerError } from "./sqlite-worker-error.js";
 
@@ -38,7 +39,10 @@ const SETTLEMENT_GRACE_MS = 10_000;
 
 export function withSqliteDatabaseAdmissionSettlement<T>(run: () => T): T {
   return withSqliteDatabaseAdmissionWait(
-    { settlesCancellation: true, deadlineAtMs: Date.now() + SETTLEMENT_GRACE_MS },
+    {
+      settlesCancellation: true,
+      deadlineAtMs: Date.now() + resolveTimeoutMs("infra.settlement-grace", SETTLEMENT_GRACE_MS),
+    },
     run,
   );
 }

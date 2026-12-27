@@ -34,9 +34,8 @@ import {
 import { assertCrabboxResourceReceipt } from "./crabbox-worker-resource-receipt.js";
 import { runCrabboxSetupEgress } from "./crabbox-worker-setup-egress.js";
 import {
-  CRABBOX_LIFECYCLE_TIMEOUT_MS,
-  CRABBOX_MACHINE0_READY_WAIT_TIMEOUT,
-  CRABBOX_SETUP_TIMEOUT_MS,
+  resolveCrabboxMachine0ReadyWaitMs,
+  resolveCrabboxSetupTimeoutMs,
   resolveCrabboxLifecycleTimeoutMs,
   resolveCrabboxReadyPollIntervalMs,
 } from "./crabbox-worker-timeouts.js";
@@ -95,6 +94,7 @@ export async function inspectWithContext(
   },
 ): Promise<ParsedInspect | undefined> {
   const action = params.waitForReady ? "status" : "inspect";
+  const timeoutMs = params.timeoutMs ?? resolveCrabboxLifecycleTimeoutMs(params.provider);
   const result = await runCrabboxCommandWithCoordinatorRetry({
     action,
     args: [
@@ -106,13 +106,17 @@ export async function inspectWithContext(
       "--id",
       params.id,
       ...(params.waitForReady
-        ? ["--wait", "--wait-timeout", CRABBOX_MACHINE0_READY_WAIT_TIMEOUT]
+        ? [
+            "--wait",
+            "--wait-timeout",
+            `${Math.max(1, Math.floor(Math.min(timeoutMs, resolveCrabboxMachine0ReadyWaitMs())))}ms`,
+          ]
         : []),
       "--json",
     ],
     binary: params.binary,
     signal: params.signal,
-    timeoutMs: params.timeoutMs ?? resolveCrabboxLifecycleTimeoutMs(params.provider),
+    timeoutMs,
   });
   if (result.termination === "exit" && result.code === 0) {
     let inspect: ParsedInspect;
@@ -312,9 +316,11 @@ export async function waitForProvisionReady(
         throw new Error("Crabbox retained compute needs explicit lifecycle recovery");
       }
       params.signal?.throwIfAborted();
-      const remaining = remainingProvisionTimeout(params.deadline, CRABBOX_LIFECYCLE_TIMEOUT_MS);
       await delay(
-        Math.min(resolveCrabboxReadyPollIntervalMs(params.provider), remaining),
+        remainingProvisionTimeout(
+          params.deadline,
+          resolveCrabboxReadyPollIntervalMs(params.provider),
+        ),
         undefined,
         { signal: params.signal },
       );
@@ -375,7 +381,7 @@ export async function runProvisionSetup(
             },
             timeoutMs: remainingProvisionTimeout(
               params.deadline,
-              params.timeoutMs ?? CRABBOX_SETUP_TIMEOUT_MS,
+              params.timeoutMs ?? resolveCrabboxSetupTimeoutMs(),
             ),
           })
         : await withCrabboxWorkerEnvProfile(params.forwardedEnv, (names, profilePath, childEnv) =>
@@ -388,7 +394,7 @@ export async function runProvisionSetup(
               signal: params.signal,
               timeoutMs: remainingProvisionTimeout(
                 params.deadline,
-                params.timeoutMs ?? CRABBOX_SETUP_TIMEOUT_MS,
+                params.timeoutMs ?? resolveCrabboxSetupTimeoutMs(),
               ),
             }),
           );

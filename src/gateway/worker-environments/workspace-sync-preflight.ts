@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { workspaceInventoryError } from "./workspace-inventory-error.js";
 import {
@@ -20,7 +21,10 @@ export async function preflightWorkerWorkspace(params: {
   localPath: string;
   signal?: AbortSignal;
 }): Promise<void> {
-  const timeoutMs = 10 * 60_000;
+  const timeoutMs = resolveTimeoutMs(
+    "gateway.workspace-sync-preflight.preflight-worker-workspace",
+    10 * 60_000,
+  );
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
   const temporaryDirectory = await fs.mkdtemp(

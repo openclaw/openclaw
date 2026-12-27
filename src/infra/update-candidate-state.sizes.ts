@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -120,7 +121,7 @@ export async function readUpdateStateDatabaseSizes(
             env: { XDG_CACHE_HOME: options.stagingRoot },
             signal: options.signal,
             timeoutMs: remainingMs,
-            killGraceMs: 500,
+            killGraceMs: resolveTimeoutMs("infra.update-candidate-state-sizes.kill-grace", 500),
             killProcessTree: true,
             maxOutputBytes: { stdout: 1024 * 1024, stderr: 20_000 },
             outputCapture: { stdout: "head", stderr: "discard" },

@@ -2,13 +2,15 @@ import { createHash, createPrivateKey, randomBytes, X509Certificate } from "node
 import fs from "node:fs";
 import path from "node:path";
 import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { type FileLockOptions, withFileLock } from "../infra/file-lock.js";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { runExec } from "../process/exec.js";
 
 const DEBUG_PROXY_CA_GENERATION_TIMEOUT_MS = 30_000;
-const LOCAL_PROXY_CERT_GENERATION_TIMEOUT_MS = 30_000;
+const getLocalProxyCertGenerationTimeoutMs = () =>
+  resolveTimeoutMs("proxy-capture.local-proxy-cert-generation", 30_000);
 const LOCAL_PROXY_DIR_MODE = 0o700;
 const LOCAL_PROXY_PRIVATE_KEY_MODE = 0o600;
 
@@ -119,7 +121,13 @@ async function ensureLocalProxyCa(
             "-out",
             stagedCertPath,
           ],
-          { logOutput: false, timeoutMs: DEBUG_PROXY_CA_GENERATION_TIMEOUT_MS },
+          {
+            logOutput: false,
+            timeoutMs: resolveTimeoutMs(
+              "proxy-capture.debug-proxy-ca-generation",
+              DEBUG_PROXY_CA_GENERATION_TIMEOUT_MS,
+            ),
+          },
         );
         if (!isValidDebugProxyCaPair(stagedCertPath, stagedKeyPath)) {
           throw new Error(`openssl generated invalid ${options.purpose} certificate material`);
@@ -181,7 +189,7 @@ async function generateLocalProxyLeafQueued(params: {
   if (!fs.existsSync(leafKeyPath)) {
     await runExec(openssl, ["genrsa", "-out", leafKeyPath, "2048"], {
       logOutput: false,
-      timeoutMs: LOCAL_PROXY_CERT_GENERATION_TIMEOUT_MS,
+      timeoutMs: getLocalProxyCertGenerationTimeoutMs(),
     });
     fs.chmodSync(leafKeyPath, LOCAL_PROXY_PRIVATE_KEY_MODE);
   }
@@ -215,7 +223,7 @@ async function generateLocalProxyLeafQueued(params: {
         "-out",
         csrPath,
       ],
-      { logOutput: false, timeoutMs: LOCAL_PROXY_CERT_GENERATION_TIMEOUT_MS },
+      { logOutput: false, timeoutMs: getLocalProxyCertGenerationTimeoutMs() },
     );
     await runExec(
       openssl,
@@ -238,7 +246,7 @@ async function generateLocalProxyLeafQueued(params: {
         "-extfile",
         extPath,
       ],
-      { logOutput: false, timeoutMs: LOCAL_PROXY_CERT_GENERATION_TIMEOUT_MS },
+      { logOutput: false, timeoutMs: getLocalProxyCertGenerationTimeoutMs() },
     );
     if (!isValidLeafPair({ certPath, keyPath: leafKeyPath, hostname: params.hostname })) {
       throw new Error("openssl generated invalid local proxy leaf certificate material");

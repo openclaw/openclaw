@@ -1,5 +1,6 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 import { generateUUID } from "./uuid.ts";
 
 export const WIDGET_LOAD_NOTICE_MS = 10_000;
@@ -185,18 +186,21 @@ export class WidgetSandboxHost {
         this.options.onPending?.();
       }
     }, WIDGET_LOAD_NOTICE_MS);
-    this.readyTimer = window.setTimeout(() => {
-      this.readyTimer = null;
-      if (this.active && !this.proxyReady && this.frame.isConnected) {
-        this.retrySandboxFrame();
-      } else if (this.active && this.renderId && this.frame.isConnected) {
-        this.options.onError(
-          new WidgetRenderTimeoutError(
-            "Widget content did not finish loading. Reload the dashboard to try again.",
-          ),
-        );
-      }
-    }, WIDGET_LOAD_TIMEOUT_MS);
+    this.readyTimer = window.setTimeout(
+      () => {
+        this.readyTimer = null;
+        if (this.active && !this.proxyReady && this.frame.isConnected) {
+          this.retrySandboxFrame();
+        } else if (this.active && this.renderId && this.frame.isConnected) {
+          this.options.onError(
+            new WidgetRenderTimeoutError(
+              "Widget content did not finish loading. Reload the dashboard to try again.",
+            ),
+          );
+        }
+      },
+      resolveUiTimeoutMs("ui.widget.render", WIDGET_LOAD_TIMEOUT_MS),
+    );
   }
 
   private retrySandboxFrame(): void {
@@ -259,7 +263,7 @@ export class WidgetSandboxHost {
       }, WIDGET_LOAD_NOTICE_MS),
       timeout: window.setTimeout(
         () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")),
-        WIDGET_LOAD_TIMEOUT_MS,
+        resolveUiTimeoutMs("ui.widget.document", WIDGET_LOAD_TIMEOUT_MS),
       ),
     };
     this.activeLoad = load;

@@ -461,6 +461,7 @@ export async function prepareCodexNativeMcpFormResourceContext(params: {
           }
           const outcome = await requestPluginApprovalOutcome({
             hostCapabilities: params.attempt.hostCapabilities,
+            config: params.attempt.config,
             signal: request.signal ?? params.request.signal,
             title: "Run MCP form preview?",
             description,

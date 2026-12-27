@@ -1,3 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+
 export const DISCORD_ACTIVITY_ROUTE_PREFIX = "/discord/activity";
 
 const DISCORD_ACTIVITY_TOKEN_REQUEST_TIMEOUT_MS = 35_000;
@@ -17,10 +20,11 @@ h1{font-size:18px;margin:0 0 8px;color:#f2f3f5}p{margin:0;color:#b5bac1;line-hei
 </style></head><body><div id="app"><main><h1>Opening widget</h1><p>Connecting to Discord…</p></main></div>
 <script type="module" src="./shell.js"></script></body></html>`;
 
-export const DISCORD_ACTIVITY_SHELL_JS = `import { DiscordSDK } from "./vendor/embedded-app-sdk.mjs";
+export function renderDiscordActivityShellJs(cfg: OpenClawConfig): string {
+  return `import { DiscordSDK } from "./vendor/embedded-app-sdk.mjs";
 
-const tokenRequestTimeoutMs = ${DISCORD_ACTIVITY_TOKEN_REQUEST_TIMEOUT_MS};
-const widgetRequestTimeoutMs = ${DISCORD_ACTIVITY_WIDGET_REQUEST_TIMEOUT_MS};
+const tokenRequestTimeoutMs = ${resolveTimeoutMs("plugin.discord.activity-token-request", DISCORD_ACTIVITY_TOKEN_REQUEST_TIMEOUT_MS, cfg)};
+const widgetRequestTimeoutMs = ${resolveTimeoutMs("plugin.discord.activity-widget-request", DISCORD_ACTIVITY_WIDGET_REQUEST_TIMEOUT_MS, cfg)};
 const app = document.querySelector("#app");
 function show(message, detail) {
   app.className = "";
@@ -129,3 +133,4 @@ run().catch((error) => {
   }
 });
 `;
+}

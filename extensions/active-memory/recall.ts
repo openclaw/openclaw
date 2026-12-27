@@ -1,5 +1,6 @@
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   rethrowIncognitoSessionError,
@@ -260,7 +261,10 @@ async function resolveActiveRecall(
   const TIMEOUT_SENTINEL = Symbol("timeout");
   let transcriptSources: readonly ActiveMemoryTranscriptSource[] = [];
   let recallTimedOut = false;
-  const watchdogTimeoutMs = params.config.timeoutMs + params.config.setupGraceTimeoutMs;
+  const watchdogTimeoutMs = Math.min(
+    MAX_TIMER_TIMEOUT_MS,
+    params.config.timeoutMs + params.config.setupGraceTimeoutMs,
+  );
   const timeoutId = setTimeout(() => {
     if (params.abortSignal?.aborted) {
       return;
@@ -332,6 +336,7 @@ async function resolveActiveRecall(
       }
       const elapsedMs = Date.now() - startedAt;
       const result = await buildTimeoutRecallResult({
+        runtimeConfig: params.runtimeConfig,
         elapsedMs,
         maxSummaryChars: params.config.maxSummaryChars,
         transcriptSources,
@@ -391,6 +396,7 @@ async function resolveActiveRecall(
       }
       const partialTimeoutData = readPartialTimeoutData(error);
       const result = await buildTimeoutRecallResult({
+        runtimeConfig: params.runtimeConfig,
         elapsedMs: Date.now() - startedAt,
         maxSummaryChars: params.config.maxSummaryChars,
         transcriptSources,

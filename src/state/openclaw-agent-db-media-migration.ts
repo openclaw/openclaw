@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { SqliteIntegrityOperation } from "../infra/sqlite-integrity.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { configureSqlitePreSchemaPragmas } from "../infra/sqlite-wal.js";
@@ -38,7 +39,7 @@ export function* migrateOpenClawAgentDatabaseToMediaPrerequisiteSchemaSteps(
     integrityCheck: options.integrityCheck,
   });
   configureSqlitePreSchemaPragmas(db, {
-    busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+    busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
   });
   ensureOpenClawAgentSchema(
     db,

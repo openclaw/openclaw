@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildMeetingConfigAudioCommands,
   resolveMeetingChromeConfig,
@@ -6,6 +7,7 @@ import {
 import {
   addTimerTimeoutGraceMs,
   resolvePositiveTimerTimeoutMs,
+  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "openclaw/plugin-sdk/realtime-voice";
 import {
@@ -34,11 +36,18 @@ type DeepOptionalUndefined<T> = T extends readonly unknown[]
 
 export type GoogleMeetConfig = DeepOptionalUndefined<ReturnType<typeof resolveGoogleMeetConfig>>;
 
-export function resolveGoogleMeetGatewayOperationTimeoutMs(config: GoogleMeetConfig): number {
-  return Math.max(
-    60_000,
-    addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1,
-    addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
+export function resolveGoogleMeetGatewayOperationTimeoutMs(
+  config: GoogleMeetConfig,
+  cfg?: OpenClawConfig,
+): number {
+  return resolveTimeoutMs(
+    "plugin.google-meet.gateway.operation",
+    Math.max(
+      60_000,
+      addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1,
+      addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
+    ),
+    cfg,
   );
 }
 

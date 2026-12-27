@@ -1,5 +1,5 @@
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
@@ -82,8 +82,8 @@ async function checkTabReachability(
 ) {
   const timeoutMs = getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp
     ? (clampPositiveTimerTimeoutMs(ctx.state().resolved.actionTimeoutMs) ??
-      DEFAULT_TAB_REACHABILITY_TIMEOUT_MS)
-    : DEFAULT_TAB_REACHABILITY_TIMEOUT_MS;
+      resolveTimeoutMs("plugin.browser.tab.reachability", DEFAULT_TAB_REACHABILITY_TIMEOUT_MS))
+    : resolveTimeoutMs("plugin.browser.tab.reachability", DEFAULT_TAB_REACHABILITY_TIMEOUT_MS);
   return await profileCtx.isReachable(timeoutMs, { signal });
 }
 

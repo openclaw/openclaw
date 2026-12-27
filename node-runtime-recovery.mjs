@@ -16,6 +16,7 @@ import {
 } from "./gateway-shutdown-budget.mjs";
 import {
   nodeRuntimePathEntries,
+  resolveTimeoutMs,
   resolveSystemdUserUnitDir,
   withNodeRuntimePath,
 } from "./node-runtime-env.mjs";
@@ -442,7 +443,7 @@ export function isUsableNode(
     const result = spawnSync(resolved, [fileURLToPath(script.url), "node"], {
       encoding: "utf8",
       env: probeEnv,
-      timeout: 5_000,
+      timeout: resolveTimeoutMs("launcher.runtime-probe", 5_000, env),
       killSignal: "SIGKILL",
       maxBuffer: 65_536,
       windowsHide: true,

@@ -1,8 +1,10 @@
+import { resolveSafeTimeoutDelayMs } from "@openclaw/gateway-client/browser";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isThinTitleOpening } from "../../../../src/shared/session-title-opening.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { isTarget, routeKey } from "./catalog-target.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import type { DraftSubmissionFlow } from "./draft-submission-flow.ts";
@@ -106,7 +108,9 @@ export function createNewSessionTitle(
           message: truncateUtf16Safe(preparing.message, 1_000),
           ...(preparing.model ? { model: preparing.model } : {}),
         },
-        { timeoutMs: 20_000 },
+        {
+          timeoutMs: resolveSafeTimeoutDelayMs(resolveUiTimeoutMs("session-title", 15_000) + 5_000),
+        },
       );
       if (current === preparing) {
         title = result.title;

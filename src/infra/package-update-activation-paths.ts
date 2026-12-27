@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveExecutablePath } from "./executable-path.js";
 import type { ImmutableRecoveryRuntimeReference } from "./package-update-activation-immutable-recovery-schema.js";
 import type { PackageActivationRuntime } from "./package-update-activation-runtime.types.js";
@@ -112,7 +113,10 @@ export function privatePackageActivationIdentity(
       process.platform === "linux"
         ? spawnSync("/usr/bin/getfacl", ["-cp", "--", file], {
             encoding: "utf8",
-            timeout: 1000,
+            timeout: resolveTimeoutMs(
+              "infra.package-update-activation-paths.private-package-activation-identity",
+              1000,
+            ),
             maxBuffer: 64 * 1024,
           })
         : undefined;

@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -75,9 +76,9 @@ function runRetiredCheckoutWorker(
       runCommandWithTimeout(process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv], {
         timeoutMs:
           mode === "backlog"
-            ? 5_000
+            ? resolveTimeoutMs("agents.removal-git", 5_000)
             : mode === "preflight"
-              ? WORKTREE_CHECKOUT_TIMEOUT_MS
+              ? resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS)
               : 30 * 60_000,
         killProcessTree: true,
         signal,
@@ -312,7 +313,12 @@ export async function removeManagedCheckout(
           lowerPriority: true,
           ...(budget === "recovery"
             ? { waitForExit: true }
-            : { timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS }),
+            : {
+                timeoutMs: resolveTimeoutMs(
+                  "agents.worktree-checkout",
+                  WORKTREE_CHECKOUT_TIMEOUT_MS,
+                ),
+              }),
         };
         const remove = async () => {
           const result = await git.run(

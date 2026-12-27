@@ -1,10 +1,10 @@
-import "./meetings.css";
 import type {
   TranscriptsExportParams,
   TranscriptsExportResult,
   TranscriptsGetResult,
   TranscriptsListResult,
 } from "@openclaw/gateway-protocol";
+import "./meetings.css";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLoadingBoundary } from "@solidjs/signals";
 import {
@@ -30,6 +30,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
 import {
   transcriptListParams,
@@ -466,7 +467,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           { selector },
           {
             signal: operation.abort.signal,
-            timeoutMs: 120000,
+            timeoutMs: resolveUiTimeoutMs("ui.meetings.summarize", 120_000),
           },
         );
         if (!current()) {

@@ -1,4 +1,5 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
 import { readSqliteDatabaseRowTokenForPath } from "../infra/sqlite-database-admission.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
@@ -286,7 +287,9 @@ export function createPlacementStandingGrantRuntime(params: {
     if (expectedGrant && expectedGrant !== grant) {
       return { outcome: "no-grant" };
     }
-    const deadline = performance.now() + 1_000;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("gateway.operator-approval-placement-grants.validate-async", 1_000);
     let requiredReceipt = expectedReceipt;
     let receipt = readReceipt(grant);
     for (;;) {

@@ -7,6 +7,7 @@ import {
   acquireFileLockSync,
   type FileLockHandle,
 } from "@openclaw/fs-safe/file-lock";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 
 export const ARTIFACT_CACHE_VERSION = 6;
 export type BuildCachePath = {
@@ -327,13 +328,16 @@ function buildArtifactLockOptions(timeoutMs: number) {
   };
 }
 
-export function acquireBuildArtifactLock(target: string, timeoutMs = 600_000) {
+export function acquireBuildArtifactLock(
+  target: string,
+  timeoutMs = resolveTimeoutMs("build.artifacts.lock", 600_000),
+) {
   return acquireFileLockSync(target, buildArtifactLockOptions(timeoutMs));
 }
 
 export function acquireBuildArtifactLockAsync(
   target: string,
-  timeoutMs = 600_000,
+  timeoutMs = resolveTimeoutMs("build.artifacts.lock", 600_000),
 ): Promise<FileLockHandle> {
   return acquireFileLock(target, buildArtifactLockOptions(timeoutMs));
 }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildQaTarget } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { createQaPollingErrorState } from "../../qa-transport.js";
@@ -75,7 +76,7 @@ export async function waitForMatrixQaObserverEvent(params: {
       return await params.observer.waitForOptionalRoomEvent({
         predicate: params.predicate,
         roomId: params.roomId,
-        timeoutMs: 1_000,
+        timeoutMs: resolveTimeoutMs("plugin.qa-lab.matrix.observer.event", 1_000),
       });
     } catch (error) {
       if (!expectedInterruptionAtStart && !params.isExpectedInterruption()) {
@@ -360,12 +361,14 @@ export async function createMatrixQaTransportAdapter(
     prepareFlow: scenarioEnvironment.prepareFlow,
     waitReady: async ({ gateway, timeoutMs, pollIntervalMs }) => {
       gatewayClient = gateway;
+      const readyTimeoutMs =
+        timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.matrix.adapter.ready", 60_000);
       await waitForMatrixAccountReady({
         gateway,
         accountId,
-        deadline: Date.now() + (timeoutMs ?? 60_000),
+        deadline: Date.now() + readyTimeoutMs,
         fixedPolling: {
-          requestTimeoutMs: timeoutMs ?? 60_000,
+          requestTimeoutMs: readyTimeoutMs,
           intervalMs: pollIntervalMs ?? 500,
         },
       });
@@ -376,7 +379,7 @@ export async function createMatrixQaTransportAdapter(
       replyChannel: "matrix",
       replyTo: provisioning.roomId,
     }),
-    async handleAction({ action, args }) {
+    async handleAction({ action, args, cfg }) {
       if (!gatewayClient) {
         throw new Error("Matrix live QA adapter is not connected to its Gateway");
       }
@@ -406,7 +409,7 @@ export async function createMatrixQaTransportAdapter(
           params: normalizedArgs,
           idempotencyKey: randomUUID(),
         },
-        { timeoutMs: 60_000 },
+        { timeoutMs: resolveTimeoutMs("plugin.qa-lab.matrix.message.action", 60_000, cfg) },
       );
     },
     createReportNotes: () => ["Uses the Matrix live adapter."],

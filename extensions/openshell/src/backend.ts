@@ -35,7 +35,11 @@ import {
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenShellFsBridgeContext, OpenShellSandboxBackend } from "./backend.types.js";
 import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext } from "./cli.js";
-import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
+import {
+  resolveOpenShellCreateTimeoutMs,
+  resolveOpenShellPluginConfig,
+  type ResolvedOpenShellPluginConfig,
+} from "./config.js";
 import {
   hasTrustedOpenShellCreationSource,
   withOpenShellCreationSource,
@@ -768,7 +772,10 @@ class OpenShellSandboxBackendImpl {
           args: createArgs,
           cwd: source.cwd,
           env: source.env,
-          timeoutMs: Math.max(this.params.execContext.config.timeoutMs, 300_000),
+          timeoutMs: resolveOpenShellCreateTimeoutMs(
+            this.params.config,
+            this.params.execContext.config,
+          ),
         });
         if (created.code !== 0) {
           throw new Error(created.stderr.trim() || "openshell sandbox create failed");
@@ -1059,7 +1066,7 @@ function resolveOpenShellPluginConfigFromConfig(
   if (!pluginConfig) {
     return fallback;
   }
-  return resolveOpenShellPluginConfig(pluginConfig);
+  return resolveOpenShellPluginConfig(pluginConfig, config);
 }
 
 function buildOpenShellSandboxName(scopeKey: string): string {

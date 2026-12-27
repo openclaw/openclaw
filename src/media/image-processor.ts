@@ -4,6 +4,7 @@ import {
   type ImageInput,
   type Rastermill,
 } from "rastermill";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import {
@@ -20,7 +21,9 @@ import type {
 const pool = new WorkerTaskPool<ImageProcessorRequest, ImageProcessorReply>({
   workerUrl: resolveRuntimeProcessEntrypointUrl("imageProcessor"),
   maxWorkers: 2,
-  burstIdleTimeoutMs: 5_000,
+  get burstIdleTimeoutMs() {
+    return resolveTimeoutMs("media.image-processor.burst-idle", 5_000);
+  },
   sharedCompute: true,
 });
 
@@ -37,7 +40,7 @@ async function runImageTask(
       input: Uint8Array.from(input instanceof ArrayBuffer ? new Uint8Array(input) : input),
     }),
     {
-      timeoutMs: 180_000,
+      timeoutMs: resolveTimeoutMs("media.image-processor.image-task", 180_000),
       signal,
       inputBytes: input.byteLength,
       transferList: (request) => [request.input.buffer],

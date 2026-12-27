@@ -4,6 +4,7 @@ import type {
   ControlUiChannelSettingsView,
 } from "../../../src/plugin-sdk/control-ui.js";
 import { i18n } from "../i18n/lib/translate.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { loadControlUiPluginAssets } from "./control-ui-loader.ts";
 import { ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 import type { ControlUiSettingsDistribution } from "./control-ui-settings-distribution.ts";
@@ -126,20 +127,30 @@ it.each(["owner", "placement", "duplicate", "channel"])(
   },
 );
 
-it("localizes packaged settings timeouts without changing cleanup", async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const f = fixture([memoryView()]);
-  const translate = vi.spyOn(i18n, "t");
-  onTestFinished(() => translate.mockRestore());
-  vi.mocked(loadControlUiPluginAssets).mockImplementation(() => new Promise(() => {}));
-  const pending = expect(f.load()).rejects.toThrow(
-    "This part of the plugin took too long to load. Reload the page to try again.",
-  );
-  await vi.waitFor(() => expect(loadControlUiPluginAssets).toHaveBeenCalled());
-  await vi.advanceTimersByTimeAsync(15_000);
-  await pending;
-  expect(translate).toHaveBeenCalledWith("pluginUi.settingsTimedOut", undefined);
-});
+it.each([undefined, 2_000, 45_000])(
+  "localizes packaged settings timeouts at %s without changing cleanup",
+  async (budget) => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.plugin.settings-load" ? budget : undefined)),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const f = fixture([memoryView()]);
+    const translate = vi.spyOn(i18n, "t");
+    onTestFinished(() => translate.mockRestore());
+    vi.mocked(loadControlUiPluginAssets).mockImplementation(() => new Promise(() => {}));
+    const pending = expect(f.load()).rejects.toThrow(
+      "This part of the plugin took too long to load. Reload the page to try again.",
+    );
+    await vi.waitFor(() => expect(loadControlUiPluginAssets).toHaveBeenCalled());
+    if (budget === 45_000) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(translate).not.toHaveBeenCalledWith("pluginUi.settingsTimedOut", undefined);
+    }
+    await vi.advanceTimersByTimeAsync(budget === 45_000 ? 30_000 : (budget ?? 15_000));
+    await pending;
+    expect(translate).toHaveBeenCalledWith("pluginUi.settingsTimedOut", undefined);
+  },
+);

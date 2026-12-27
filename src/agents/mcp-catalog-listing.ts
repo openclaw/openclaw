@@ -4,6 +4,7 @@ import {
   clampPositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 
@@ -205,5 +206,7 @@ export function getCatalogListTimeoutMs(rawServer: unknown, requestTimeoutMs: nu
   const configured = ["requestTimeoutMs", "timeout"].some(
     (key) => asPositiveFiniteNumber(record?.[key]) !== undefined,
   );
-  return configured ? requestTimeoutMs : BUNDLE_MCP_CATALOG_LIST_TIMEOUT_MS;
+  return configured
+    ? requestTimeoutMs
+    : resolveTimeoutMs("agents.bundle-mcp-catalog-list", BUNDLE_MCP_CATALOG_LIST_TIMEOUT_MS);
 }

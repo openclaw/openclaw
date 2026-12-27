@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import type { WebClient as SlackWebClient } from "@slack/web-api";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeHostname } from "openclaw/plugin-sdk/host-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -99,13 +101,12 @@ const SLACK_GOV_MEDIA_SSRF_POLICY = {
   hostnameAllowlist: ["files.slack-gov.com"],
   allowRfc2544BenchmarkRange: true,
 };
-export const SLACK_MEDIA_READ_IDLE_TIMEOUT_MS = 60_000;
-const SLACK_MEDIA_TOTAL_TIMEOUT_MS = 120_000;
 type SlackMediaDownloadParams = {
   url: string;
   token: string;
   maxBytes: number;
   govSlack: boolean;
+  cfg?: OpenClawConfig;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -119,7 +120,8 @@ async function saveSlackMedia(
   },
 ): ReturnType<typeof saveRemoteMedia> {
   const url = assertSlackFileUrl(params.url, params.govSlack).href;
-  const totalTimeoutMs = params.totalTimeoutMs ?? SLACK_MEDIA_TOTAL_TIMEOUT_MS;
+  const totalTimeoutMs =
+    params.totalTimeoutMs ?? resolveTimeoutMs("plugin.slack.media.download", 120_000, params.cfg);
   const timeoutAbortController = totalTimeoutMs ? new AbortController() : undefined;
   const abortSignals = [params.abortSignal, timeoutAbortController?.signal].filter(
     (signal): signal is AbortSignal => Boolean(signal),
@@ -142,7 +144,9 @@ async function saveSlackMedia(
       : {}),
     maxBytes: params.maxBytes,
     ssrfPolicy: params.govSlack ? SLACK_GOV_MEDIA_SSRF_POLICY : SLACK_MEDIA_SSRF_POLICY,
-    readIdleTimeoutMs: params.readIdleTimeoutMs ?? SLACK_MEDIA_READ_IDLE_TIMEOUT_MS,
+    readIdleTimeoutMs:
+      params.readIdleTimeoutMs ??
+      resolveTimeoutMs("plugin.slack.media.read-idle", 60_000, params.cfg),
   });
 
   if (!totalTimeoutMs) {
@@ -253,6 +257,7 @@ export async function resolveSlackMedia(params: {
   token: string;
   maxBytes: number;
   overLimitReason?: string;
+  cfg?: OpenClawConfig;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -347,6 +352,7 @@ export async function resolveSlackAttachmentContent(params: {
   token: string;
   maxBytes: number;
   overLimitReason?: string;
+  cfg?: OpenClawConfig;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;

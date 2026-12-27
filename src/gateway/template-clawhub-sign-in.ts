@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TemplatesDraftsSignInResult } from "../../packages/gateway-protocol/src/schema/template-drafts.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ClawHubRequestError, fetchClawHubJson } from "../infra/clawhub-client.js";
 import { pollClawHubDeviceSignIn, startClawHubDeviceSignIn } from "../infra/clawhub-device-auth.js";
 import { savePersonalTemplateClawHubToken } from "../secrets/store/secret-store-clawhub-template.js";
@@ -103,7 +104,10 @@ export function createTemplateClawHubSignIn(dependencies = defaultDependencies) 
           id: randomUUID(),
           target: [target.sourceSessionKey, target.draftId],
           start: Promise.resolve().then(() =>
-            dependencies.start({ baseUrl: target.baseUrl, timeoutMs: 10_000 }),
+            dependencies.start({
+              baseUrl: target.baseUrl,
+              timeoutMs: resolveTimeoutMs("gateway.template-clawhub-sign-in", 10_000),
+            }),
           ),
           expiresAt: now + 15 * 60_000,
           nextPollAt: now,
@@ -157,7 +161,7 @@ export function createTemplateClawHubSignIn(dependencies = defaultDependencies) 
       const exchange = (async (): Promise<TemplatesDraftsSignInResult> => {
         const result = await dependencies.poll(device.deviceCode, {
           baseUrl: target.baseUrl,
-          timeoutMs: 10_000,
+          timeoutMs: resolveTimeoutMs("gateway.template-clawhub-sign-in", 10_000),
         });
         const current = () => {
           target.assertCurrent();

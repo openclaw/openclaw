@@ -2,6 +2,7 @@ import { runCommandWithRuntime } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { callGatewayFromCli, type GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
@@ -33,7 +34,12 @@ type BrowserRequestParams = {
 };
 
 export function withBrowserActionTimeoutSlack(timeoutMs: number | undefined): number {
-  return addTimerTimeoutGraceMs(timeoutMs ?? 20_000, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
+  return (
+    addTimerTimeoutGraceMs(
+      timeoutMs ?? resolveTimeoutMs("plugin.browser.response-body", 20_000),
+      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
+    ) ?? 1
+  );
 }
 
 export async function runBrowserCliCommand(

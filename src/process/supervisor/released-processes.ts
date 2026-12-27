@@ -1,4 +1,5 @@
 import { readProcessIdentity, isSupported } from "@openclaw/proc-safe/identity";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
@@ -119,13 +120,19 @@ async function terminate(entry: Pick<AdoptedProcess, "pid" | "startTime">): Prom
   if ("result" in term && term.result === "gone") {
     return { status: "stopped" };
   }
-  if ("result" in term && (await waitForExit(entry, GRACEFUL_CANCEL_TIMEOUT_MS))) {
+  if (
+    "result" in term &&
+    (await waitForExit(
+      entry,
+      resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+    ))
+  ) {
     return { status: "stopped" };
   }
   const kill = await signal("SIGKILL");
   if (
     ("result" in kill && kill.result === "gone") ||
-    (await waitForExit(entry, KILL_CONFIRM_TIMEOUT_MS))
+    (await waitForExit(entry, resolveTimeoutMs("process.kill-confirm", KILL_CONFIRM_TIMEOUT_MS)))
   ) {
     return { status: "stopped" };
   }

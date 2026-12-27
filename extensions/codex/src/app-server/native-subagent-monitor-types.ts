@@ -40,7 +40,7 @@ export type NativeSubagentMonitorRuntime = {
 
 export type NativeSubagentMonitorClient = Pick<
   CodexAppServerClient,
-  "request" | "addNotificationHandler" | "addCloseHandler"
+  "request" | "timeoutConfig" | "addNotificationHandler" | "addCloseHandler"
 >;
 
 export type NativeModelSource = NonNullable<
@@ -92,6 +92,7 @@ export type NativeModelInputRequest = {
 };
 export type NativeModelToolInputRequest = Omit<NativeModelInputRequest, "targetThreadId"> & {
   target: string;
+  config?: EmbeddedRunAttemptParamsV2["config"];
   signal?: AbortSignal;
   readQualification: (threadId: string) => CodexInferenceThreadQualification | undefined;
   assertCurrent: () => void;

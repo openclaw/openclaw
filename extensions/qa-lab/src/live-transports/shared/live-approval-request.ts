@@ -1,4 +1,6 @@
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaGatewayChild } from "../../gateway-child.js";
 import {
   formatApprovalResultValue,
@@ -34,6 +36,7 @@ export async function requestLiveQaApproval(params: {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   channel: "slack" | "whatsapp";
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   gateway: Pick<QaGatewayChild, "call">;
   sutAccountId: string;
   timeoutMs: number;
@@ -47,7 +50,14 @@ export async function requestLiveQaApproval(params: {
     turnSourceTo: params.turnSourceTo,
     twoPhase: true,
   };
-  const options = { expectFinal: false, timeoutMs: params.timeoutMs + 5_000 };
+  const options = {
+    expectFinal: false,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.qa-lab.approval.request-rpc",
+      params.timeoutMs + 5_000,
+      params.cfg,
+    ),
+  };
   if (params.approvalKind === "exec") {
     const result = await params.gateway.call(
       "exec.approval.request",

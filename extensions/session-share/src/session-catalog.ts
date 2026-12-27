@@ -1,4 +1,5 @@
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
@@ -61,7 +62,6 @@ type NodeSnapshot = {
 
 const REFRESH_MS = 30_000;
 const MAX_STALENESS_MS = 60_000;
-const REFRESH_BUDGET_MS = 300_000;
 const MAX_SNAPSHOTS = 32;
 const MAX_REFRESHES = 4;
 const MAX_SNAPSHOT_ROWS = 10_000;
@@ -193,7 +193,9 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
           }
           const snapshot = await observeCatalogRefresh(
             async () => {
-              const deadline = performance.now() + REFRESH_BUDGET_MS;
+              const deadline =
+                performance.now() +
+                resolveTimeoutMs("plugin.session-share.catalog-refresh", 300_000, api.config);
               const sessions: SessionShareSession[] = [];
               let commands = selectNodeCommands(entry.node);
               let includeLinks =
@@ -219,7 +221,10 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
                 if (!current(entry) || !owner.invokeNode) {
                   throw new Error("Session Share catalog owner retired");
                 }
-                const timeoutMs = Math.min(REFRESH_MS, Math.ceil(deadline - performance.now()));
+                const timeoutMs = Math.min(
+                  resolveTimeoutMs("plugin.session-share.catalog-page", 30_000, api.config),
+                  Math.ceil(deadline - performance.now()),
+                );
                 if (timeoutMs <= 0) {
                   throw new Error("Session Share catalog refresh timed out");
                 }
@@ -624,7 +629,7 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
       const raw = await api.runtime.nodes.invoke({
         nodeId,
         command: commands.read,
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("plugin.session-share.transcript-page", 30_000, api.config),
         scopes: ["operator.write"],
         params: {
           threadId: request.threadId,

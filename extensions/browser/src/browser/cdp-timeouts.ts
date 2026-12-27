@@ -1,4 +1,5 @@
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampTimerTimeoutMs,
   resolveTimerTimeoutMs,
@@ -45,11 +46,11 @@ export function resolveCdpReachabilityTimeouts(params: {
   const normalized = clampTimerTimeoutMs(params.timeoutMs);
   const remoteHttpTimeoutMs = resolveTimerTimeoutMs(
     params.remoteHttpTimeoutMs,
-    CDP_HTTP_REQUEST_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   );
   const remoteHandshakeTimeoutMs = resolveTimerTimeoutMs(
     params.remoteHandshakeTimeoutMs,
-    CDP_WS_HANDSHAKE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.cdp.ws-handshake", CDP_WS_HANDSHAKE_TIMEOUT_MS),
   );
   if (
     usesFastLoopbackCdpProbeClass({
@@ -57,10 +58,21 @@ export function resolveCdpReachabilityTimeouts(params: {
       attachOnly: params.attachOnly,
     })
   ) {
-    const httpTimeoutMs = normalized ?? PROFILE_HTTP_REACHABILITY_TIMEOUT_MS;
+    const httpTimeoutMs =
+      normalized ??
+      resolveTimeoutMs("plugin.browser.cdp.loopback-probe", PROFILE_HTTP_REACHABILITY_TIMEOUT_MS);
     const wsTimeoutMs = Math.max(
-      PROFILE_WS_REACHABILITY_MIN_TIMEOUT_MS,
-      Math.min(PROFILE_WS_REACHABILITY_MAX_TIMEOUT_MS, httpTimeoutMs * 2),
+      resolveTimeoutMs(
+        "plugin.browser.cdp.loopback-ws-probe-min",
+        PROFILE_WS_REACHABILITY_MIN_TIMEOUT_MS,
+      ),
+      Math.min(
+        resolveTimeoutMs(
+          "plugin.browser.cdp.loopback-ws-probe-max",
+          PROFILE_WS_REACHABILITY_MAX_TIMEOUT_MS,
+        ),
+        httpTimeoutMs * 2,
+      ),
     );
     return { httpTimeoutMs, wsTimeoutMs };
   }

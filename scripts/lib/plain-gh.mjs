@@ -444,3 +444,19 @@ export function workflowRunsApiArgs(repo, sha, event, perPage) {
 export function execGhApiRead(endpoint, options = {}) {
   return execGhRead(["api", endpoint, "--method", "GET"], options);
 }
+
+export function resolveTimeoutMs(key, fallbackMs) {
+  if (!process.env.OPENCLAW_TIMEOUTS) {
+    return fallbackMs;
+  }
+  try {
+    const values = JSON.parse(process.env.OPENCLAW_TIMEOUTS);
+    const value =
+      values && typeof values === "object" && !Array.isArray(values) && Object.hasOwn(values, key)
+        ? values[key]
+        : undefined;
+    return Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000 ? value : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
+}

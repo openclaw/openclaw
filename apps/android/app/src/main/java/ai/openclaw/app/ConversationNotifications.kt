@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.isHomeSession
 import ai.openclaw.app.ui.sessionPresentationTitle
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -58,8 +59,8 @@ private const val conversationNotificationId = 1
 private const val conversationNotificationTagPrefix = "openclaw.chat."
 private const val conversationShortcutPrefix = "openclaw-chat-"
 private const val conversationGroup = "openclaw.chat"
-private const val replyTimeoutMs = 5_000L
-private const val replyRecoveryTimeoutMs = 1_000L
+private val replyTimeoutMs get() = OperationTimeout.NotificationReply.millis
+private val replyRecoveryTimeoutMs get() = OperationTimeout.NotificationReplyRecovery.millis
 private const val maxTargetPartLength = 2_048
 private const val maxReplyLength = 16_000
 private const val maxPendingConversationLaunches = 32

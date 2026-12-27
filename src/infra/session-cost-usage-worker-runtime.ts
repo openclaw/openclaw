@@ -27,6 +27,7 @@ import {
 import { listDurableSqliteTargetPathsForSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { MAX_PLUGIN_STORE_KEY_BYTES } from "../plugin-state/plugin-store-validation.js";
@@ -64,7 +65,7 @@ import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import { withSqliteWorkerCleanupFailure } from "./sqlite-worker-broker-reply.js";
 import { readDatabasePathIdentity } from "./sqlite-worker-identity.js";
 
-const USAGE_COST_WORKER_TIMEOUT_MS = 5 * 60_000;
+const getUsageCostWorkerTimeoutMs = () => resolveTimeoutMs("infra.usage-cost-worker", 5 * 60_000);
 const logger = createSubsystemLogger("usage-cost-cache");
 
 export type PreparedUsageCostWorker = {
@@ -433,7 +434,7 @@ async function runPreparedUsageCostWorker(
           signal,
           beforeDispatch: assertCurrent,
           inputBytes,
-          timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS,
+          timeoutMs: getUsageCostWorkerTimeoutMs(),
           onRequest: async (value, context) => {
             try {
               const assertRequestCurrent = () => {
@@ -518,7 +519,7 @@ async function runPreparedUsageCostWorker(
                   throw new Error("Unknown usage worker host request");
               }
               assertRequestCurrent();
-              return { input: output, timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS };
+              return { input: output, timeoutMs: getUsageCostWorkerTimeoutMs() };
             } catch (error) {
               const failure = toErrorObject(error, "Usage host effect failed");
               hostErrors.add(failure);

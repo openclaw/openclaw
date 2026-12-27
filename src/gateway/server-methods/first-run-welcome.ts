@@ -12,6 +12,7 @@ import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sq
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
 import {
   firstRunWelcomeCopy,
@@ -229,7 +230,11 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
       respond(...response);
       return;
     }
-    const result = await waitForAgentJob({ runId, source: "chat", timeoutMs: 120_000 });
+    const result = await waitForAgentJob({
+      runId,
+      source: "chat",
+      timeoutMs: resolveTimeoutMs("gateway.first-run-welcome", 120_000),
+    });
     if (result?.status !== "ok" || result.terminalReply?.disposition !== "visible") {
       respond(
         false,

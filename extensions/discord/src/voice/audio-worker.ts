@@ -1,5 +1,6 @@
 import { PassThrough, type Readable } from "node:stream";
 import type { DiscordGatewayAdapterLibraryMethods, VoiceConnection } from "@discordjs/voice";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   serializeDiscordAudioError,
   type DiscordAudioCommand,
@@ -65,10 +66,18 @@ export class DiscordAudioWorker {
   ) {
     this.player = options.realtime
       ? this.sdk.createAudioPlayer({
-          behaviors: { maxMissedFrames: DISCORD_REALTIME_PLAYBACK_IDLE_MS / 20 },
+          behaviors: {
+            maxMissedFrames: Math.ceil(
+              resolveTimeoutMs(
+                "plugin.discord.voice-playback-starvation",
+                DISCORD_REALTIME_PLAYBACK_IDLE_MS,
+                options,
+              ) / 20,
+            ),
+          },
         })
       : this.sdk.createAudioPlayer();
-    this.roomPlayer = new DiscordRealtimePlayer(this.player);
+    this.roomPlayer = new DiscordRealtimePlayer(this.player, { timeouts: options.timeouts });
     this.player.on("stateChange", (_old, state) =>
       this.post({ type: "player", status: state.status }),
     );
@@ -369,7 +378,10 @@ export class DiscordAudioWorker {
     clearTimeout(capture.timer);
     capture.timer = setTimeout(
       () => this.stopCapture(capture),
-      this.options.captureSilenceGraceMs + (speaking ? this.sdk.SpeakingMap.DELAY : 0),
+      Math.min(
+        MAX_TIMER_TIMEOUT_MS,
+        this.options.captureSilenceGraceMs + (speaking ? this.sdk.SpeakingMap.DELAY : 0),
+      ),
     );
   }
 
@@ -524,7 +536,16 @@ export class DiscordAudioWorker {
       await this.sdk.entersState(
         this.player,
         this.sdk.AudioPlayerStatus.Playing,
-        AbortSignal.any([AbortSignal.timeout(PLAYBACK_READY_TIMEOUT_MS), abort.signal]),
+        AbortSignal.any([
+          AbortSignal.timeout(
+            resolveTimeoutMs(
+              "plugin.discord.voice-playback-ready",
+              PLAYBACK_READY_TIMEOUT_MS,
+              this.options,
+            ),
+          ),
+          abort.signal,
+        ]),
       );
       playbackStarted = true;
       await this.sdk.entersState(this.player, this.sdk.AudioPlayerStatus.Idle, abort.signal);

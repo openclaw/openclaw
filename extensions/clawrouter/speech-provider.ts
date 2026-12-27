@@ -207,7 +207,8 @@ export function buildClawRouterSpeechProvider(
     }
     const offers = await fetchClawRouterCapabilityOffers({
       context: http,
-      timeoutMs: remaining,
+      cfg: req.cfg,
+      remainingOperationMs: remaining,
       signal: req.signal,
       requireFreshProxyCatalog: gradium,
     });

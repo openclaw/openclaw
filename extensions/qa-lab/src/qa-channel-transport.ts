@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaBusState } from "./bus-state.js";
 import { getQaProvider } from "./providers/index.js";
 import {
@@ -49,7 +50,10 @@ export function createQaChannelGatewayConfig(params: {
               },
             }
           : {}),
-        pollTimeoutMs: 250,
+        pollTimeoutMs: Math.max(
+          100,
+          Math.min(30_000, resolveTimeoutMs("plugin.qa-lab.bus-long-poll", 250)),
+        ),
       },
     },
     messages: {

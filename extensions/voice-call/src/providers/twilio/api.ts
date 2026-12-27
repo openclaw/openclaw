@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asNullableObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isProviderStatusTerminal, normalizeProviderStatus } from "../shared/call-status.js";
@@ -37,6 +38,7 @@ function formatTwilioErrorReference(
 
 export function createTwilioApi(params: {
   baseUrl: string;
+  cfg?: OpenClawConfig;
   accountSid: string;
   authToken: string;
 }) {
@@ -46,6 +48,7 @@ export function createTwilioApi(params: {
     params.baseUrl,
     `Basic ${Buffer.from(`${params.accountSid}:${params.authToken}`).toString("base64")}`,
     {
+      cfg: params.cfg,
       contentType: "application/x-www-form-urlencoded",
       malformedJsonMessage: "Twilio API returned malformed JSON.",
       createError: (status, text) => new TwilioApiError(status, text),

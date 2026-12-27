@@ -7,6 +7,7 @@ import {
   type MusicGenerationProvider,
   type MusicGenerationRequest,
 } from "openclaw/plugin-sdk/music-generation";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -116,11 +117,13 @@ export function buildFalMusicGenerationProvider(): MusicGenerationProvider {
       const body = buildFalMusicRequestBody(req, model);
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveFalHttpRequestConfig({ req, capability: "audio" });
+      const timeoutMs =
+        req.timeoutMs ?? resolveTimeoutMs("plugin.fal.music-request", DEFAULT_TIMEOUT_MS, req.cfg);
       const payload = await postJsonResponse<unknown>({
         url: `${baseUrl}/${model}`,
         headers,
         body,
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        timeoutMs,
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
@@ -133,7 +136,7 @@ export function buildFalMusicGenerationProvider(): MusicGenerationProvider {
       }
       const track = await downloadGeneratedMusicAsset({
         candidate,
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        timeoutMs,
         fetchFn: fetch,
         provider: "fal",
         requestFailedMessage: "fal generated music download failed",

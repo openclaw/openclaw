@@ -3,6 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { root as openRoot } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -99,7 +100,7 @@ async function botApi(token: string, method: string) {
     const guarded = await fetchWithSsrFGuard({
       url: `https://api.telegram.org/bot${token}/${method}`,
       init: { method: "POST" },
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("plugin.qa-lab.telegram.private-bot-api", 30_000),
       maxRedirects: 0,
       auditContext: "qa-lab-telegram-private-production-bot-api",
     });
@@ -135,7 +136,8 @@ async function readAcknowledgement(params: {
   sentText: string;
   token: string;
 }) {
-  const deadline = Date.now() + 10 * 60_000;
+  const deadline =
+    Date.now() + resolveTimeoutMs("plugin.qa-lab.telegram.private-app-reply", 600_000);
   while (Date.now() < deadline) {
     try {
       const stat = await fsp.lstat(params.acknowledgementPath);
@@ -162,7 +164,7 @@ async function readAcknowledgement(params: {
         throw error;
       }
     }
-    await sleep(250);
+    await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
   }
   throw new Error("Timed out waiting for Telegram.app send and native reply proof.");
 }

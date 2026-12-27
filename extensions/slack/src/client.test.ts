@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSlackMonitorDispatchers } from "./client-options.js";
 import {
   createSlackTokenCacheKey,
+  createSlackReadClient,
+  createSlackLookupClient,
+  createSlackStartupAuthClient,
   getSlackWriteClient,
   resolveSlackWebClientOptions,
   SLACK_WRITE_RETRY_OPTIONS,
@@ -64,6 +67,52 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("slack web client config", () => {
+  it.each([
+    [undefined, undefined, 30_000],
+    [125, undefined, 125],
+    [75_000, undefined, 75_000],
+    [-10, undefined, 30_000],
+    [75_000, 0, 0],
+  ] as const)(
+    "passes read and lookup budgets to WebClient (setting %s, call %s)",
+    (configured, timeout, expected) => {
+      const cfg = {
+        timeouts:
+          configured === undefined ? undefined : { "plugin.slack.web-api.read": configured },
+      };
+      for (const create of [createSlackReadClient, createSlackLookupClient]) {
+        create("token", { cfg, timeout });
+        const options = mockWebClient.mock.lastCall?.[1];
+        expect(options?.timeout).toBe(expected);
+        expect(options).not.toHaveProperty("cfg");
+      }
+    },
+  );
+
+  it("shares the configured startup budget between the SDK retry loop and a long Retry-After", async () => {
+    vi.useFakeTimers();
+    try {
+      createSlackStartupAuthClient(
+        "token",
+        { fetch: async () => new Response(null, { status: 429, headers: { "retry-after": "4" } }) },
+        {
+          timeouts: {
+            "plugin.slack.startup-auth.request": 67_000,
+            "plugin.slack.startup-auth.retry-budget": 11,
+          },
+        },
+      );
+      const options = mockWebClient.mock.lastCall?.[1];
+      expect(options).toMatchObject({ timeout: 67_000, retryConfig: { maxRetryTime: 11 } });
+      const rejected = expect(
+        requireFetch(options!)("https://slack.example.test/", {}),
+      ).rejects.toThrow("retry budget exhausted");
+      await vi.advanceTimersByTimeAsync(11);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it.each([
     ["token", "xoxb-one", {}, "xoxb-two", {}],
     [

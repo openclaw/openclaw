@@ -1,3 +1,4 @@
+import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import type { CronPayload } from "./types.js";
 
 export const DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS = 300;
@@ -15,7 +16,10 @@ function clampPositiveInteger(value: unknown, fallback: number, maximum: number)
 function normalizeScriptTimeoutSeconds(value: number | undefined): number {
   return clampPositiveInteger(
     value,
-    DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
+    Math.min(
+      MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
+      resolveTimeoutSeconds("cron.script", DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS),
+    ),
     MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
   );
 }

@@ -1,6 +1,26 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { createDraftTitleFixture } from "./draft-title.test-support.ts";
+
+it.each([
+  [undefined, 20_000],
+  [250, 5_250],
+  [90_000, 95_000],
+  [2_147_483_647, 2_147_483_647],
+])("keeps transport grace around a %s ms title-model deadline", async (configured, expected) => {
+  const { edit, request } = fixture();
+  edit();
+  const unbind = bindUiTimeouts((key) => (key === "session-title" ? configured : undefined));
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(request).toHaveBeenCalledWith("sessions.title.prepare", expect.any(Object), {
+      timeoutMs: expected,
+    });
+  } finally {
+    unbind();
+  }
+});
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {

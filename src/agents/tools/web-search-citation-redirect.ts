@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withStrictWebToolsEndpoint } from "./web-guarded-fetch.js";
 
 const REDIRECT_TIMEOUT_MS = 5000;
@@ -12,7 +13,7 @@ export async function resolveCitationRedirectUrl(
       {
         url,
         init: { method: "HEAD" },
-        timeoutMs: REDIRECT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.web-search-citation-redirect", REDIRECT_TIMEOUT_MS),
         signal,
       },
       async ({ finalUrl }) => finalUrl || url,

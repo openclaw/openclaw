@@ -7,7 +7,15 @@
 
 SERVER="${OPENCLAW_SERVER:-openclaw-host}"
 
-STATUS=$(ssh -o ConnectTimeout=5 "$SERVER" '$HOME/openclaw/scripts/claude-auth-status.sh simple' 2>&1)
+timeout_ms() {
+  local value=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+connect_ms="$(timeout_ms termux.ssh-connect 5000)"
+STATUS=$(ssh -o "ConnectTimeout=$(((connect_ms + 999) / 1000))" "$SERVER" '$HOME/openclaw/scripts/claude-auth-status.sh simple' 2>&1)
 
 case "$STATUS" in
     OK)

@@ -195,13 +195,21 @@ it("reads ISO-bounded channel history through the lookup client and preserves ta
     has_more: false,
   });
   createSlackLookupClientMock.mockReturnValueOnce(client);
+  const cfg = {
+    timeouts: { "plugin.slack.web-api.read": 475 },
+    channels: { slack: { enabled: true, botToken: token } },
+  };
   const result = await readSlackMessages("C1", {
     token,
-    cfg: { channels: { slack: { enabled: true, botToken: token } } },
+    cfg,
     before: "2024-04-05T12:34:56+03:00",
     after: "2024-04-05T12:34:56.789+03:00",
   });
-  expect(createSlackLookupClientMock).toHaveBeenCalledWith(token, { teamId: undefined }, undefined);
+  expect(createSlackLookupClientMock).toHaveBeenCalledWith(
+    token,
+    { cfg, teamId: undefined },
+    undefined,
+  );
   expect(client.conversations.history.mock.calls[0]?.[0]).toMatchObject({
     latest: "1712309696",
     oldest: "1712309696.789",

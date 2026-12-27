@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { createCrabboxXfceSessionEnvironment } from "./crabbox-worker-desktop-setup.js";
@@ -9,9 +10,9 @@ import {
 } from "./crabbox-worker-offline-archives.js";
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 import { CRABBOX_RUNTIME_DELTA_SOURCE } from "./crabbox-worker-runtime-delta.js";
-import { CRABBOX_RUNTIME_PRUNING_SOURCE } from "./crabbox-worker-runtime-pruning.js";
+import { createCrabboxRuntimePruningSource } from "./crabbox-worker-runtime-pruning.js";
 import {
-  CRABBOX_RUNTIME_VERIFICATION_SOURCE,
+  createCrabboxRuntimeVerificationSource,
   type CrabboxRuntimeInstallationIdentity,
 } from "./crabbox-worker-runtime-verification.js";
 import {
@@ -19,7 +20,7 @@ import {
   createCrabboxWorkerStateDirScript,
   wrapCrabboxNodeScript,
 } from "./crabbox-worker-script.js";
-import { CRABBOX_SETUP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxSetupTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 const CLOUD_SETUP_CODE_ENV = "CRABBOX_WORKER_SETUP_CODE";
 const CLOUD_BOOTSTRAP_TOKEN_ENV = "CRABBOX_WORKER_BOOTSTRAP_TOKEN";
@@ -40,7 +41,6 @@ if [ -x /usr/sbin/update-ca-certificates ]; then
   }
 fi
 `;
-const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 export type CrabboxWorkerNodeEnrollment = Awaited<
   ReturnType<
@@ -165,6 +165,9 @@ function createCrabboxNodeSetup(
       ? (({ token: _token, ...artifact }) => artifact)(params.workerBundle)
       : params.workerBundle;
   const desktopTarget = params.desktop ? (params.target ?? "linux") : undefined;
+  const downloadIdleMs = resolveTimeoutMs("plugin.crabbox.bootstrap-download-idle", 15_000);
+  const crontabMs = resolveTimeoutMs("plugin.crabbox.prefetch-crontab", 10_000);
+  const taskkillMs = resolveTimeoutMs("plugin.crabbox.windows-taskkill", 10_000);
   const desktopEnvironment =
     desktopTarget === "linux"
       ? [
@@ -288,7 +291,7 @@ setPhase("preparation");
       runWindowsDesktopPowerShell(desktopSetup);
       return;
     }
-    const result = spawnSync("bash", ["-s"], { input: desktopSetup, env: nodeEnv, stdio: ["pipe", "inherit", "inherit"], timeout: ${CRABBOX_SETUP_TIMEOUT_MS}, killSignal: "SIGKILL" });
+    const result = spawnSync("bash", ["-s"], { input: desktopSetup, env: nodeEnv, stdio: ["pipe", "inherit", "inherit"], timeout: ${resolveCrabboxSetupTimeoutMs()}, killSignal: "SIGKILL" });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error("Cloud worker desktop setup failed" + (result.signal ? " (" + result.signal + ")" : " with exit code " + result.status));
   };
@@ -304,9 +307,13 @@ setPhase("preparation");
       const nodeDir = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
       fs.writeFileSync(path.join(runtimeRoot, ".prefetch"), runtimeDir + "\\n" + nodeDir + "\\n");
       fs.writeFileSync(script, '#!/bin/sh\\ncd "$(dirname "$0")" || exit 0\\ndate +%s.%N > .prefetch.log\\nwhile IFS= read -r dir; do find "$dir" -type f -print0; done < .prefetch | xargs -0 -n 64 -P 64 cat > /dev/null 2>&1\\ndate +%s.%N >> .prefetch.log\\n', { mode: 0o700 });
-      const current = spawnSync("crontab", ["-l"], { encoding: "utf8", timeout: 10000 });
-      const kept = (current.status === 0 ? current.stdout : "").split("\\n").filter((line) => line && !line.includes(script));
-      spawnSync("crontab", ["-"], { input: [...kept, "@reboot /bin/sh " + script].join("\\n") + "\\n", timeout: 10000 });
+      const current = spawnSync("crontab", ["-l"], { encoding: "utf8", timeout: ${crontabMs}, env: { ...process.env, LC_ALL: "C" } });
+      if (current.error || current.signal) return;
+      if (current.status !== 0 && !(current.status === 1 && !current.stdout && current.stderr.trim() === "no crontab for " + os.userInfo().username)) return;
+      const entry = "@reboot /bin/sh " + script;
+      if (current.stdout.split("\\n").includes(entry)) return;
+      const separator = current.stdout && !current.stdout.endsWith("\\n") ? "\\n" : "";
+      spawnSync("crontab", ["-"], { input: current.stdout + separator + entry + "\\n", timeout: ${crontabMs} });
     } catch { /* Prefetch is optional; failed setup keeps the ordinary cold-start path. */ }
   };
   const launcher = path.join(process.env.ProgramFiles || "C:\\\\Program Files", "Crabbox", "bin", "Start-CrabboxDetachedProcess.ps1");
@@ -315,12 +322,12 @@ setPhase("preparation");
   }
   if (desktopEnvironment) {
     // Inspect XFCE only after stripping forwarded credentials from every child environment.
-    const desktop = spawnSync("bash", ["-c", desktopEnvironment, "bash", process.execPath], { env: nodeEnv, encoding: "utf8", timeout: 60000 });
+    const desktop = spawnSync("bash", ["-c", desktopEnvironment, "bash", process.execPath], { env: nodeEnv, encoding: "utf8", timeout: ${resolveTimeoutMs("plugin.crabbox.desktop-session-environment", 60_000)} });
     if (desktop.status !== 0) throw new Error(desktop.stderr?.trim() || "Cloud worker XFCE session is unavailable");
     delete nodeEnv.XDG_RUNTIME_DIR;
     Object.assign(nodeEnv, JSON.parse(desktop.stdout));
   }
-  ${CRABBOX_RUNTIME_VERIFICATION_SOURCE}
+  ${createCrabboxRuntimeVerificationSource()}
   const runTar = (args, packedArchive) => new Promise((resolve, reject) => {
     const child = spawn(process.platform === "win32" ? "tar.exe" : "tar", args, { env: nodeEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const output = []; let bytes = 0; let failure;
@@ -328,7 +335,7 @@ setPhase("preparation");
       if (!child.pid) return;
       try {
         if (process.platform === "win32") {
-          const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
+          const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: ${taskkillMs} });
           if (result.error) failure ||= result.error;
         }
         else process.kill(-child.pid, "SIGKILL");
@@ -336,7 +343,7 @@ setPhase("preparation");
     };
     const stop = () => { failure ||= downloadAbort.signal.reason; kill(); };
     const cancel = () => downloadAbort.abort(new Error("Cloud worker runtime extraction cancelled"));
-    const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, 600000);
+    const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, ${resolveTimeoutMs("plugin.crabbox.runtime-archive-extraction", 600_000)});
     process.once("SIGTERM", cancel); process.once("SIGINT", cancel);
     downloadAbort.signal.addEventListener("abort", stop, { once: true });
     const hash = packedArchive ? crypto.createHash("sha512") : undefined;
@@ -403,7 +410,7 @@ setPhase("preparation");
     request.once("response", (response) => response.on("error", () => {}));
     // Observe transport progress without changing when the pinned request may send credentials.
     request.once("socket", (socket) => {
-      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled for 15 seconds without progress"), { code: "ETIMEDOUT" })));
+      socket.setTimeout(${downloadIdleMs}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled for ${downloadIdleMs / 1000} seconds without progress"), { code: "ETIMEDOUT" })));
       socket.once("connect", () => { reportPhase(url.protocol === "https:" ? "download TLS" : "download HTTP response"); });
       socket.once("secureConnect", () => { if (!pin) reportPhase("download HTTP response"); });
     });
@@ -562,7 +569,7 @@ setPhase("preparation");
       // The drive root does not inherit the worker profile's private permissions.
       const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
       const secureState = "$ErrorActionPreference = 'Stop'; $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls.exe " + quote(stateDir) + " /inheritance:r /grant:r ('*' + $sid + ':(OI)(CI)F') /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null; exit $LASTEXITCODE";
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", secureState], { env: nodeEnv, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", secureState], { env: nodeEnv, encoding: "utf8", windowsHide: true, timeout: ${resolveTimeoutMs("plugin.crabbox.windows-secure-state", 10_000)} });
       if (result.error || result.status !== 0) throw subprocessError("Cloud worker state directory permissions could not be secured", result);
     }
   }
@@ -587,7 +594,7 @@ setPhase("preparation");
     retainedDigests?.length
       ? `if (!existingRuntime && pruneLocked) {
     const retained = new Set(${JSON.stringify(retainedDigests)});
-    ${CRABBOX_RUNTIME_PRUNING_SOURCE}
+    ${createCrabboxRuntimePruningSource()}
     lockRuntime(["-s"]);
   }`
       : ""
@@ -651,7 +658,7 @@ setPhase("preparation");
                 // Kill the owned npm group, including lifecycle scripts, then join close below.
                 try {
                   if (process.platform === "win32") {
-                    const stopped = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
+                    const stopped = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: ${taskkillMs} });
                     if (stopped.error) error = stopped.error;
                   } else process.kill(-child.pid, "SIGKILL");
                 } catch (cause) { if (cause.code !== "ESRCH") error = cause; }
@@ -659,7 +666,7 @@ setPhase("preparation");
               const timeout = setTimeout(() => {
                 error = new Error("Cloud worker bootstrap package installation timed out");
                 stopInstall();
-              }, 600000);
+              }, ${resolveTimeoutMs("plugin.crabbox.bootstrap-package-install", 600_000)});
               const cancelInstall = () => downloadAbort.abort(new Error("Cloud worker bootstrap installation cancelled"));
               process.once("SIGTERM", cancelInstall);
               process.once("SIGINT", cancelInstall);
@@ -735,7 +742,7 @@ setPhase("preparation");
   const pluginIds = [...new Set([...bootstrap.enabledPluginIds, ...${JSON.stringify(params.desktop ? ["cua-computer"] : [])}])];
   if (pluginIds.length > 0) {
     // One CLI process retains the combined per-plugin time and output allowances.
-    const enabled = spawnSync(process.execPath, [cli, "plugins", "enable", ...pluginIds], { env: nodeEnv, encoding: "utf8", timeout: 60000 * pluginIds.length, maxBuffer: 1024 * 1024 * pluginIds.length });
+    const enabled = spawnSync(process.execPath, [cli, "plugins", "enable", ...pluginIds], { env: nodeEnv, encoding: "utf8", timeout: Math.min(2 ** 31 - 1, ${resolveTimeoutMs("plugin.crabbox.enable-worker-plugin", 60_000)} * pluginIds.length), maxBuffer: 1024 * 1024 * pluginIds.length });
     if (enabled.status !== 0) throw subprocessError("Cloud worker bootstrap could not enable plugins " + pluginIds.join(", "), enabled);
   }
   // Publishing this pointer earlier makes fresh state look like a legacy installation.

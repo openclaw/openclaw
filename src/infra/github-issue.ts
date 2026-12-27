@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
 export type PreparedGithubIssue = ReturnType<typeof prepareGithubIssue>;
@@ -325,14 +326,17 @@ async function runGithubCli(
     });
     child.on("close", settle);
     child.stdin.on("error", () => {});
-    const timeout = setTimeout(() => {
-      errorCode = "ETIMEDOUT";
-      child.kill("SIGKILL");
-      child.stdin.destroy();
-      child.stdout.destroy();
-      child.unref();
-      settle(null);
-    }, GITHUB_ISSUE_CREATE_TIMEOUT_MS).unref();
+    const timeout = setTimeout(
+      () => {
+        errorCode = "ETIMEDOUT";
+        child.kill("SIGKILL");
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.unref();
+        settle(null);
+      },
+      resolveTimeoutMs("infra.github-issue-create", GITHUB_ISSUE_CREATE_TIMEOUT_MS),
+    ).unref();
     child.stdin.end(options.input);
   });
 }

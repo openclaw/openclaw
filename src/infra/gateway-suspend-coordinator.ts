@@ -7,6 +7,7 @@ import type {
   GatewaySuspendResumeResult as GatewaySuspendResumeWireResult,
   GatewaySuspendStatusResult as GatewaySuspendStatusWireResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
@@ -217,7 +218,12 @@ export function prepareGatewaySuspend(params: {
     ignoreTerminalSessions: terminalPolicy === "terminate",
   };
   const nowMs = (params.nowMs ?? Date.now)();
-  const ttlMs = drain ? GATEWAY_SUSPEND_DRAIN_BUDGET_MS : GATEWAY_SUSPEND_TTL_MS;
+  const ttlMs = drain
+    ? resolveTimeoutMs(
+        "infra.gateway-suspend-coordinator.gateway-suspend-drain-budget",
+        GATEWAY_SUSPEND_DRAIN_BUDGET_MS,
+      )
+    : GATEWAY_SUSPEND_TTL_MS;
   const deadlineAtMs = performance.now() + ttlMs;
   const existing = currentSuspension();
   if (existing) {

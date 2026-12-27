@@ -8,6 +8,7 @@ import {
 } from "../../lib/chat/row-display-facts.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import * as json from "../../lib/snapshot-json.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   consumePrewarmedChatSnapshot,
   discardPrewarmedChatSnapshot,
@@ -95,7 +96,7 @@ export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | 
   return Promise.race([
     entry.ready,
     new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, 100);
+      timeout = setTimeout(resolve, resolveUiTimeoutMs("ui.chat.snapshot-prewarm", 100));
     }),
   ])
     .finally(() => clearTimeout(timeout))

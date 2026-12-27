@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretProviderConfig, SecretRef, SecretRefSource } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -185,7 +186,7 @@ async function resolveProviderRefs({
         const filePath = resolveUserPath(providerConfig.path);
         const timeoutMs = normalizePositiveTimerMs(
           providerConfig.timeoutMs,
-          DEFAULT_FILE_TIMEOUT_MS,
+          resolveTimeoutMs("secrets.resolve.file", DEFAULT_FILE_TIMEOUT_MS),
         );
         const maxBytes = normalizePositiveInt(providerConfig.maxBytes, DEFAULT_FILE_MAX_BYTES);
         try {
@@ -330,7 +331,10 @@ async function resolveProviderRefs({
         childEnv[key] = value;
       }
 
-      const timeoutMs = normalizePositiveTimerMs(providerConfig.timeoutMs, DEFAULT_EXEC_TIMEOUT_MS);
+      const timeoutMs = normalizePositiveTimerMs(
+        providerConfig.timeoutMs,
+        resolveTimeoutMs("secrets.resolve.exec", DEFAULT_EXEC_TIMEOUT_MS),
+      );
       const noOutputTimeoutMs = normalizePositiveTimerMs(
         providerConfig.noOutputTimeoutMs,
         timeoutMs,

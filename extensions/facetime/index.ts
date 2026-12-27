@@ -66,6 +66,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
         config,
         configErrors: validation.errors,
         pluginRoot,
+        fullConfig: api.config,
         runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
       });
     };
@@ -135,6 +136,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
           config,
           nativePackageReady,
           pluginRoot,
+          fullConfig: api.config,
           runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
         });
       }
@@ -146,6 +148,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
           config,
           nativePackageReady: await inspectFaceTimeNativePackage(),
           pluginRoot,
+          fullConfig: api.config,
           runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
           runtimeError: formatErrorMessage(runtimeError),
         });
@@ -155,6 +158,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
     registerGateway("facetime.driverStatus", "operator.read", async () => ({
       status: await inspectFaceTimeDriver({
         pluginRoot,
+        fullConfig: api.config,
         runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
       }),
     }));
@@ -174,6 +178,7 @@ const faceTimePlugin: OpenClawPluginDefinition = definePluginEntry({
         await stopRuntime();
         await uninstallFaceTimeDriver({
           pluginRoot,
+          fullConfig: api.config,
           runCommandWithTimeout: api.runtime.system.runCommandWithTimeout,
         });
         return {

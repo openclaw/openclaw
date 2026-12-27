@@ -18,13 +18,17 @@ vi.mock("./client-adapter.js", () => ({
 let sendReactionSignal: typeof import("./send-reactions.js").sendReactionSignal;
 let removeReactionSignal: typeof import("./send-reactions.js").removeReactionSignal;
 
-const SIGNAL_TEST_CFG = { channels: { signal: { accounts: { default: {} } } } };
+const SIGNAL_TEST_CFG = {
+  channels: { signal: { accounts: { default: {} } } },
+  timeouts: { "plugin.signal.rpc": 2_400 },
+};
 const uuid = "123E4567-E89B-12D3-A456-426614174000";
 
 function expectRpc(params: Record<string, unknown>) {
   const expected = { emoji: "✅", targetTimestamp: 123, account: "+15550001111", ...params };
   expect(rpcMock.mock.calls[0]?.[1]).toStrictEqual(expected);
   expect(rpcMock).toHaveBeenCalledWith("sendReaction", expected, {
+    cfg: SIGNAL_TEST_CFG,
     baseUrl: "http://signal.local",
     timeoutMs: undefined,
     transportKind: "managed-native",

@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   CodexAppServerUnsafeSubscriptionError,
   closeCodexStartupClientBestEffort,
   shouldRetireCodexStartupClient,
@@ -533,7 +533,7 @@ export async function startCodexAttemptThread(params: {
                 enterStartupStage("subscription-cleanup");
                 const unsubscribed = await unsubscribeCodexThreadBestEffort(activeStartupClient, {
                   threadId: startupThread.threadId,
-                  timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+                  timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
                 });
                 if (!unsubscribed) {
                   throw new CodexAppServerUnsafeSubscriptionError(
@@ -598,6 +598,7 @@ export async function startCodexAttemptThread(params: {
                   startupAttemptError,
                   params.spawnedBy,
                   startupAbandonController.signal,
+                  params.config,
                 );
                 if (startupClientForAbandonedRequestCleanup === startupClient) {
                   startupClientForAbandonedRequestCleanup = undefined;
@@ -653,6 +654,7 @@ export async function startCodexAttemptThread(params: {
         error,
         params.spawnedBy,
         startupAbandonController.signal,
+        params.config,
       )
     ) {
       releaseSharedClientLease?.();

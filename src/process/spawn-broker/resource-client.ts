@@ -2,6 +2,7 @@ import { connect, type Socket } from "node:net";
 import type { MessagePort } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { decodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
@@ -162,7 +163,10 @@ export function attachBrokerNativeResource(
         lose(new Error("Spawn broker readiness deadline exceeded"));
         return;
       }
-      if (now - opened >= SPAWN_BROKER_STARTUP_TIMEOUT_MS) {
+      if (
+        now - opened >=
+        resolveTimeoutMs("process.spawn-broker-startup", SPAWN_BROKER_STARTUP_TIMEOUT_MS)
+      ) {
         if (replaced) {
           lose(new Error("Native resource attach window expired before dispatch"));
         } else {

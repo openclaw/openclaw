@@ -199,7 +199,11 @@ struct OpenClawWatchApp: App {
             }
 
             self.inboxStore.beginExecApprovalReviewLoading()
-            for attempt in 0..<5 {
+            let deadline = NativeTimeouts.overrideMilliseconds("ios.watch.approvalReadback")
+                .map { Date().addingTimeInterval(Double($0) / 1000) }
+            var attempt = 0
+            while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 5) {
+                attempt += 1
                 if Task.isCancelled {
                     return
                 }
@@ -217,11 +221,20 @@ struct OpenClawWatchApp: App {
                     return
                 }
 
-                if let token = await receiver.requestExecApprovalSnapshot(
-                    gatewayStableID: gatewayStableID,
-                    heldApprovals: self.inboxStore.execApprovalSnapshotRequestItems(
-                        gatewayStableID: gatewayStableID))
-                {
+                let held = self.inboxStore.execApprovalSnapshotRequestItems(gatewayStableID: gatewayStableID)
+                let read: @Sendable () async -> WatchExecApprovalSnapshotRequestToken? = {
+                    await receiver.requestExecApprovalSnapshot(gatewayStableID: gatewayStableID, heldApprovals: held)
+                }
+                let token: WatchExecApprovalSnapshotRequestToken? = if let deadline {
+                    try? await AsyncTimeout.withTimeout(
+                        seconds: max(0, deadline.timeIntervalSinceNow),
+                        onTimeout: { CancellationError() },
+                        operation: read)
+                } else {
+                    await read()
+                }
+                guard !Task.isCancelled else { return }
+                if let token {
                     let currentGatewayStableID = self.inboxStore.execApprovalReviewGatewayStableID
                     if token.matchesGatewayStableID(currentGatewayStableID) {
                         requestTokens.append(token)
@@ -233,8 +246,8 @@ struct OpenClawWatchApp: App {
                     self.inboxStore.markExecApprovalReviewLoaded()
                     return
                 }
-                if attempt < 4 {
-                    try? await Task.sleep(nanoseconds: 700_000_000)
+                if deadline != nil || attempt < 5 {
+                    try? await Task.sleep(for: .seconds(max(0, min(0.7, deadline?.timeIntervalSinceNow ?? 0.7))))
                 }
             }
             if self.inboxStore.execApprovals.isEmpty {

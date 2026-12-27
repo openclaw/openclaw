@@ -685,6 +685,7 @@ export async function prepareCodexAttemptTurnRequest(
             ) === "write"))
       ) {
         state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          config: params.config,
           client: turnClient,
           cwd: turnStartParams.cwd,
           sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
@@ -697,7 +698,7 @@ export async function prepareCodexAttemptTurnRequest(
         try {
           resourceState.startupClientUnsafe = !(await interruptCodexTurnAndWaitBestEffort(
             turnClient,
-            { threadId, turnId: acceptedTurnId ?? "" },
+            { threadId, turnId: acceptedTurnId ?? "", config: params.config },
           ));
           if (resourceState.startupClientUnsafe) {
             await retireUnsafeCodexTurnClientBestEffort(turnClient, "startup interrupt");

@@ -8,6 +8,7 @@ import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-ha
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
@@ -56,7 +57,7 @@ import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
-const CRON_WEBHOOK_TIMEOUT_MS = 10_000;
+const getCronWebhookTimeoutMs = () => resolveTimeoutMs("gateway.cron-webhook", 10_000);
 
 type CronLogger = {
   warn: (obj: unknown, msg?: string) => void;
@@ -331,13 +332,15 @@ async function postCronWebhookStrict(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const remainingMs =
-    params.deadlineAtMs === undefined ? CRON_WEBHOOK_TIMEOUT_MS : params.deadlineAtMs - Date.now();
+    params.deadlineAtMs === undefined
+      ? getCronWebhookTimeoutMs()
+      : params.deadlineAtMs - Date.now();
   if (remainingMs <= 0) {
     const error = new Error("cron webhook delivery deadline exceeded");
     error.name = "TimeoutError";
     throw error;
   }
-  const requestTimeoutMs = Math.min(CRON_WEBHOOK_TIMEOUT_MS, remainingMs);
+  const requestTimeoutMs = Math.min(getCronWebhookTimeoutMs(), remainingMs);
   const requestDeadlineAtMs = Date.now() + requestTimeoutMs;
   assertSecretOwnerAvailable("capability", "cron-webhook");
   let receivedResponse = false;
@@ -624,7 +627,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           onDeliveryState,
         });
       })(),
-      CRON_WEBHOOK_TIMEOUT_MS,
+      getCronWebhookTimeoutMs(),
       {
         createError: () => {
           abortController.abort(deliveryTimeoutError);

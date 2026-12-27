@@ -10,6 +10,7 @@ import {
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -441,8 +442,11 @@ export function buildGuardedModelFetch(
         response.status === 400
           ? await readResponseTextLimited(response.clone(), 16 * 1024, {
               signal: localServiceSignal
-                ? AbortSignal.any([localServiceSignal, AbortSignal.timeout(1_000)])
-                : AbortSignal.timeout(1_000),
+                ? AbortSignal.any([
+                    localServiceSignal,
+                    AbortSignal.timeout(resolveTimeoutMs("agents.provider-transport-fetch", 1_000)),
+                  ])
+                : AbortSignal.timeout(resolveTimeoutMs("agents.provider-transport-fetch", 1_000)),
             })
               .then((body) =>
                 formatProviderErrorPayload(

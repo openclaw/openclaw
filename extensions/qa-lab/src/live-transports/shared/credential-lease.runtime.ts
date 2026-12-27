@@ -3,7 +3,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  MAX_TIMER_TIMEOUT_MS,
+  resolveTimeoutMs,
+  resolveTimerTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { readProviderTextResponse } from "openclaw/plugin-sdk/provider-http";
 import { z } from "zod";
 import { resolveQaConvexCredentialEnv } from "../../qa-credentials-bootstrap.runtime.js";
@@ -18,9 +22,7 @@ import {
 } from "../../qa-credentials-common.runtime.js";
 import { createQaLeaseHealth } from "./credential-lease-health.js";
 
-const DEFAULT_ACQUIRE_TIMEOUT_MS = 90_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
-const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 const DEFAULT_LEASE_TTL_MS = 20 * 60 * 1_000;
 const DEFAULT_CHUNKED_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_CHUNKED_PAYLOAD_MAX_CHUNKS = 4096;
@@ -183,12 +185,15 @@ function resolveConvexCredentialBrokerConfig(params: {
     acquireTimeoutMs: parsePositiveIntegerEnv(
       params.env,
       "OPENCLAW_QA_CREDENTIAL_ACQUIRE_TIMEOUT_MS",
-      DEFAULT_ACQUIRE_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.qa-lab.credential-lease.acquire", 90_000),
     ),
-    httpTimeoutMs: parsePositiveIntegerEnv(
-      params.env,
-      "OPENCLAW_QA_CREDENTIAL_HTTP_TIMEOUT_MS",
-      DEFAULT_HTTP_TIMEOUT_MS,
+    httpTimeoutMs: Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      parsePositiveIntegerEnv(
+        params.env,
+        "OPENCLAW_QA_CREDENTIAL_HTTP_TIMEOUT_MS",
+        resolveTimeoutMs("plugin.qa-lab.credential-lease.http", 15_000),
+      ),
     ),
     payloadMaxBytes: parsePositiveIntegerEnv(
       params.env,
@@ -266,7 +271,7 @@ async function postConvexBroker(
   body: Record<string, unknown>,
 ): Promise<unknown> {
   const url = config[`${endpoint}Url`];
-  const timeoutMs = resolveTimerTimeoutMs(config.httpTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS);
+  const timeoutMs = config.httpTimeoutMs;
   const response = await fetchImpl(url, {
     method: "POST",
     headers: {

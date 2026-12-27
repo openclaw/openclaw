@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { assertManagedGatewayArtifactPublication } from "../src/cli/update-cli/update-command-service-revalidation.js";
 import { resolvePathViaExistingAncestorSync } from "../src/infra/boundary-path.js";
 import { sha256File } from "../src/infra/crypto-digest.js";
@@ -34,8 +35,6 @@ import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { inspectOwnedSourceUpdateArtifacts } from "./lib/source-update-artifact-preflight.mts";
 import { preserveNativeCleanupFailure, runSourceUpdateBuild } from "./lib/source-update-build.mts";
-
-const PROBE_TIMEOUT_MS = 120_000;
 
 const sourceInputExclusions = [".artifacts", "node_modules", "dist", "dist-runtime"];
 
@@ -296,6 +295,7 @@ async function runReferenceSourceUpdate(
   pnpmDirectory: string,
   targetSha: string,
 ): Promise<number> {
+  const probeTimeoutMs = resolveTimeoutMs("update.gateway-build.inspect", 120_000);
   if (!/^[0-9a-f]{40}$/u.test(targetSha)) {
     throw new Error("Source update requires the pinned fetched commit.");
   }
@@ -361,7 +361,7 @@ async function runReferenceSourceUpdate(
       const git = async (args: string[]) => {
         const result = await runCommand(["git", "-C", root, ...args], {
           cwd: root,
-          timeoutMs: PROBE_TIMEOUT_MS,
+          timeoutMs: probeTimeoutMs,
           terminateOnOutputLimit: true,
         });
         if (result.code !== 0 || result.signal || result.killed || result.outputLimitExceeded) {
@@ -398,7 +398,7 @@ async function runReferenceSourceUpdate(
         cwd,
         env: commandEnv,
         runCommand,
-        timeoutMs: PROBE_TIMEOUT_MS,
+        timeoutMs: probeTimeoutMs,
         stepIndex: 0,
         totalSteps: 0,
         results: steps,
@@ -447,7 +447,7 @@ async function runReferenceSourceUpdate(
               {
                 root,
                 runCommand,
-                timeoutMs: PROBE_TIMEOUT_MS,
+                timeoutMs: probeTimeoutMs,
                 onWarning: (warning) =>
                   console.error(`[update-gateway] ${warning.stderrTail ?? warning.name}`),
               },
@@ -471,7 +471,7 @@ async function runReferenceSourceUpdate(
                   sourceRuntimePrepared,
                   needsCheckoutMain: false,
                   runCommand: inspectCommand,
-                  timeoutMs: PROBE_TIMEOUT_MS,
+                  timeoutMs: probeTimeoutMs,
                   defaultCommandEnv: env,
                   steps,
                   step: inspectionStep,
@@ -482,7 +482,7 @@ async function runReferenceSourceUpdate(
                       ["git", "-C", candidate, "rev-parse", "HEAD"],
                       {
                         cwd: candidate,
-                        timeoutMs: PROBE_TIMEOUT_MS,
+                        timeoutMs: probeTimeoutMs,
                         terminateOnOutputLimit: true,
                       },
                     );
@@ -502,7 +502,7 @@ async function runReferenceSourceUpdate(
                     const admission = await runUpdateCandidateAdmission({
                       candidateRoot: candidate,
                       env,
-                      timeoutMs: PROBE_TIMEOUT_MS,
+                      timeoutMs: probeTimeoutMs,
                       context: {
                         protocol: 1,
                         installation: {
@@ -523,7 +523,7 @@ async function runReferenceSourceUpdate(
                           noRestart: false,
                           acceptCapabilities: false,
                           json: true,
-                          timeoutMs: PROBE_TIMEOUT_MS,
+                          timeoutMs: probeTimeoutMs,
                         },
                         run: { id: runId },
                         supervisor: {
@@ -553,7 +553,7 @@ async function runReferenceSourceUpdate(
                       root,
                       candidate,
                       inspectCommand,
-                      PROBE_TIMEOUT_MS,
+                      probeTimeoutMs,
                       cleanupRoot,
                       assertRuntimeDestination,
                     );
@@ -570,7 +570,7 @@ async function runReferenceSourceUpdate(
                       ...inspectionStep("source-update-pack", [], inspectionRoot),
                       timeoutMs: undefined,
                     },
-                    probeTimeoutMs: PROBE_TIMEOUT_MS,
+                    probeTimeoutMs,
                   });
                   if (preparedTransfer?.status === "ok") {
                     transfer = preparedTransfer;
@@ -634,7 +634,7 @@ async function runReferenceSourceUpdate(
                 assertManagedGatewayArtifactPublication({
                   roots: [root],
                   env,
-                  timeoutMs: PROBE_TIMEOUT_MS,
+                  timeoutMs: probeTimeoutMs,
                   assertCurrent,
                   updateInstallKind: "git",
                   shouldRestart: true,

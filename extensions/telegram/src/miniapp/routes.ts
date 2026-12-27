@@ -7,6 +7,7 @@ import {
   BOOTSTRAP_HANDOFF_OPERATOR_SCOPES,
   issueDeviceBootstrapToken,
 } from "openclaw/plugin-sdk/device-bootstrap";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -50,7 +51,7 @@ export function registerTelegramMiniAppRoutes(
     handler: async (req, res) => {
       const url = new URL(req.url ?? "", "http://openclaw.local");
       if (url.pathname === TELEGRAM_MINIAPP_PATH_PREFIX || url.pathname === PORTAL_PATH) {
-        await handlePage(req, res, url);
+        await handlePage(req, res, url, api.config);
       } else if (url.pathname === AUTH_PATH) {
         await handleAuth(api, launchTickets, req, res);
       } else {
@@ -61,7 +62,12 @@ export function registerTelegramMiniAppRoutes(
   });
 }
 
-async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+async function handlePage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  cfg: OpenClawConfig,
+): Promise<void> {
   if (req.method !== "GET") {
     return sendResponse(res, 405, "Method not allowed");
   }
@@ -71,7 +77,7 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL): 
   sendResponse(
     res,
     200,
-    renderTelegramMiniAppPage({ accountId, scriptNonce: nonce, portal }),
+    renderTelegramMiniAppPage({ accountId, scriptNonce: nonce, portal, cfg }),
     "text/html",
     {
       "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}' https://telegram.org; connect-src 'self';${portal ? " frame-src https:;" : ""} style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`,
@@ -174,7 +180,7 @@ async function handleAuth(
       if (req.headers.origin !== origin) {
         return sendResponse(res, 403, "Open this link in Telegram.");
       }
-      const portalUrl = await resolvePortalLaunch(api, launch, origin);
+      const portalUrl = await resolvePortalLaunch(api, launch, origin, cfg);
       assertCurrent();
       if (!portalUrl) {
         return sendResponse(res, 404, "Portal unavailable.");
@@ -212,6 +218,7 @@ async function resolvePortalLaunch(
   api: OpenClawPluginApi,
   launch: { portalId: string; issuedAtMs: number },
   gatewayOrigin: string,
+  cfg: OpenClawConfig,
 ): Promise<string | undefined> {
   const result = await api.runtime.gateway
     .request<{
@@ -223,7 +230,14 @@ async function resolvePortalLaunch(
         tokenQuery?: string;
         exposure?: { kind: string };
       }[];
-    }>("portal.list", {}, { scopes: ["operator.write"], timeoutMs: 5000 })
+    }>(
+      "portal.list",
+      {},
+      {
+        scopes: ["operator.write"],
+        timeoutMs: resolveTimeoutMs("plugin.telegram.miniapp-portal-list", 5_000, cfg),
+      },
+    )
     .catch(() => undefined);
   const portal = result?.portals.find((entry) => entry.id === launch.portalId);
   if (

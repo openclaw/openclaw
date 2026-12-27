@@ -1,10 +1,15 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   captureChannelReadAuthority,
   captureEffectAuthority,
   resolveFetch,
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  MAX_TIMER_TIMEOUT_MS,
+  resolveTimeoutMs,
+  resolveTimerTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
@@ -29,6 +34,14 @@ const DISCORD_API_429_FALLBACK_RETRY_AFTER_SECONDS = 60;
 const DISCORD_API_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const DISCORD_API_RESPONSE_BODY_LIMIT_BYTES = 4 * 1024 * 1024;
 export const DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS = 10_000;
+
+export function resolveDiscordDirectoryLookupTimeoutMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs(
+    "plugin.discord.directory-lookup",
+    DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+    cfg,
+  );
+}
 
 type DiscordApiErrorPayload = {
   message?: string;
@@ -181,9 +194,10 @@ export async function requestDiscord<T>(
         };
         const res = endpoint ? await effect.run(request) : await effect.initiate(request);
         if (!res.ok) {
-          const text = await readResponseTextLimited(res, DISCORD_API_ERROR_BODY_LIMIT_BYTES).catch(
-            () => "",
-          );
+          const text = await readResponseTextLimited(res, DISCORD_API_ERROR_BODY_LIMIT_BYTES, {
+            chunkTimeoutMs: options?.timeoutMs,
+            signal: requestSignal.signal,
+          }).catch(() => "");
           const errorPayload = parseDiscordApiErrorPayload(text);
           const bodyRetryAfter = parseDiscordRetryAfterBodySeconds(errorPayload?.retry_after);
           const untrustedDetail = formatDiscordApiErrorTextUntrusted(

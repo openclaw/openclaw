@@ -1,6 +1,7 @@
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -162,7 +163,7 @@ export async function retireLegacySessionCostUsageCache(params: {
           retireLegacySessionCostUsageCacheInDatabase(db);
         },
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           databaseLabel: path,
           operationLabel: "session-cost-usage.legacy.retire",
           withCommit: (commit) => {

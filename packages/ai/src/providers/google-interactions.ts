@@ -1,5 +1,8 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import {
+  asNonNegativeInteger,
+  resolvePackageTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asRecord,
@@ -433,7 +436,8 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       const timeoutMs = options?.perUserQuota
-        ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ?? 3_600_000)
+        ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ??
+          resolvePackageTimeoutMs("ai.google-plan-request", 3_600_000))
         : options?.timeoutMs;
       const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, timeoutMs, {
         sanitizeSse: true,

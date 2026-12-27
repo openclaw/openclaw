@@ -204,7 +204,15 @@ describe("Matrix encrypted startup ownership", () => {
           assertCurrent();
         });
       }
-      const startup = client.start({ abortSignal: abort.signal, readyTimeoutMs: 1000 });
+      client = makeClient({
+        ...optionsFor(undefined, "openclaw-matrix-startup-budget"),
+        cfg: { timeouts: { "plugin.matrix.startup": 80_000 } },
+      });
+      const configuredOnly = phase === "replay" && reason === "deadline";
+      const startup = client.start({
+        abortSignal: abort.signal,
+        readyTimeoutMs: configuredOnly ? undefined : 1000,
+      });
       const startupSettled = Promise.allSettled([startup]);
       let shutdown: Promise<void> | undefined;
       try {
@@ -217,7 +225,13 @@ describe("Matrix encrypted startup ownership", () => {
         if (reason === "startup abort") {
           abort.abort();
         } else if (reason === "deadline") {
-          await vi.advanceTimersByTimeAsync(1000);
+          if (configuredOnly) {
+            await vi.advanceTimersByTimeAsync(79_999);
+            expect(replaySignal?.aborted).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+          } else {
+            await vi.advanceTimersByTimeAsync(1000);
+          }
         } else {
           shutdown = client.stopWithoutPersist();
         }

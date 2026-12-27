@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
 import { stateEngineSchema } from "../state/openclaw-state-db-engine.js";
 import { readEngineAnchorIdentity } from "./database-engine/physical-store-inspection.js";
@@ -170,7 +171,13 @@ export async function inspectPostgresGatewayRecovery(
           version: await stateVersion(client, anchor),
           ...(await readLease(client, anchor)),
         })),
-      { connectionTimeoutMillis: 10_000, query_timeout: 10_000 },
+      {
+        connectionTimeoutMillis: resolveTimeoutMs(
+          "infra.gateway-lock-recovery-postgres.connection",
+          10_000,
+        ),
+        query_timeout: resolveTimeoutMs("infra.gateway-lock-recovery-postgres.query", 10_000),
+      },
     );
     if (
       JSON.stringify(readDatabasePathIdentitySync(databasePath)) !== JSON.stringify(identity) ||
@@ -260,6 +267,12 @@ export async function recoverPostgresGatewayLease(
         },
         assertCurrent,
       ),
-    { connectionTimeoutMillis: 10_000, query_timeout: 10_000 },
+    {
+      connectionTimeoutMillis: resolveTimeoutMs(
+        "infra.gateway-lock-recovery-postgres.connection",
+        10_000,
+      ),
+      query_timeout: resolveTimeoutMs("infra.gateway-lock-recovery-postgres.query", 10_000),
+    },
   );
 }

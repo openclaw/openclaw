@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
@@ -78,8 +79,9 @@ export async function recoverForegroundGatewayForService(
     const deadline =
       performance.now() +
       Math.min(
-        GATEWAY_SERVICE_STOP_TIMEOUT_MS,
-        args.deadline?.remainingMs() ?? GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+        resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
+        args.deadline?.remainingMs() ??
+          resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
       );
     while (isPidAlive(owner.pid)) {
       assertCurrent();

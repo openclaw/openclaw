@@ -27,6 +27,7 @@ import {
   sessionModelContextMemoryOwner,
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
@@ -1150,7 +1151,7 @@ async function processCandidate(
         model,
         workspaceDir: prepared.workspaceDir,
         requester,
-        timeoutMs: PING_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.prompt-cache-keep-warm.ping", PING_TIMEOUT_MS),
         cachePrewarm: true,
         sourceTarget: target,
         abortSignal: signal,

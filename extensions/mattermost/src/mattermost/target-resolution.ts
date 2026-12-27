@@ -110,6 +110,7 @@ export async function resolveMattermostOpaqueTarget(
       return null;
     }
     client = createMattermostClient({
+      cfg: params.cfg,
       baseUrl,
       botToken: token,
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,

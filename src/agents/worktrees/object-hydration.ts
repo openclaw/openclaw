@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -84,7 +85,7 @@ export async function hydrateCommitObjects(
             ...transport,
             env: appendGitConfig(transport.env ?? {}, [["fetch.negotiationAlgorithm", "noop"]]),
             input: Buffer.from(`${missing.join("\n")}\n`),
-            timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
           },
         ),
       remote,

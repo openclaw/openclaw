@@ -355,6 +355,7 @@ async function discoverForSetup(
         })
       : undefined;
     const discovery = await discoverLlamaServer({
+      config: ctx.config,
       server,
       baseUrl: provider?.baseUrl ?? server.defaultOrigin,
       requireAppListener: server.id === LLAMA_APP_SERVER.id && (!provider || availabilityOnly),
@@ -601,6 +602,7 @@ export async function runLlamaServerSetup(
 
   const discover = (requireAppListener = false) =>
     discoverLlamaServer({
+      config: ctx.config,
       server,
       baseUrl: endpoint.inferenceBaseUrl,
       apiKey,
@@ -704,6 +706,7 @@ async function validateNonInteractiveDiscovery(
     persistence = { kind: "remove" };
   }
   const discovery = await discoverLlamaServer({
+    config: ctx.config,
     server,
     baseUrl,
     apiKey,

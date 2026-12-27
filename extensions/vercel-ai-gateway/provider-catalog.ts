@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 import {
@@ -49,7 +50,7 @@ export function buildStaticVercelAiGatewayProvider(): ModelProviderConfig {
 }
 
 export async function buildVercelAiGatewayProvider(
-  options: { discoveryMode?: "strict"; discoveryApiKey?: string } = {},
+  options: { config?: OpenClawConfig; discoveryMode?: "strict"; discoveryApiKey?: string } = {},
 ): Promise<ModelProviderConfig> {
   return {
     baseUrl: VERCEL_AI_GATEWAY_BASE_URL,

@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
@@ -125,7 +126,10 @@ export function registerVideoCapabilityCommands(capability: Command): void {
               const download = await fetchWithTimeoutGuarded(
                 downloadUrl,
                 { method: "GET", signal },
-                GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS,
+                resolveTimeoutMs(
+                  "cli.generated-video-download",
+                  GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS,
+                ),
                 fetch,
                 {
                   ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),

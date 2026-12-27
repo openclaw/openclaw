@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import type { registerNativeHookRelayForBundledRuntime } from "openclaw/plugin-sdk/native-hook-relay-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
@@ -155,6 +156,11 @@ export async function runCodexAppServerSideQuestion(
     "bindingStore" | "runtime" | "pluginConfig" | "runtimeModelId" | "nativeHookRelay"
   >,
 ): Promise<AgentHarnessSideQuestionResult> {
+  const completionTimeoutMs = resolveTimeoutMs(
+    "plugin.codex.side-question.completion",
+    SIDE_QUESTION_COMPLETION_TIMEOUT_MS,
+    params.cfg,
+  );
   const bindingIdentity = sessionBindingIdentity({
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
@@ -613,7 +619,7 @@ export async function runCodexAppServerSideQuestion(
           call,
           config: params.cfg,
           toolBridge,
-          parentTimeoutMs: SIDE_QUESTION_COMPLETION_TIMEOUT_MS,
+          parentTimeoutMs: completionTimeoutMs,
         });
         setExecutionTimeoutMs?.(timeoutMs);
         const toolStartedAt = Date.now();
@@ -669,7 +675,7 @@ export async function runCodexAppServerSideQuestion(
           denyToolCalls,
           appServer,
           options: options.nativeHookRelay,
-          completionTimeoutMs: SIDE_QUESTION_COMPLETION_TIMEOUT_MS,
+          completionTimeoutMs,
           sideParams: params,
           agentId: sessionAgentId,
         },
@@ -968,7 +974,7 @@ export async function runCodexAppServerSideQuestion(
           signal: runAbortController.signal,
           abortError: () => sandboxDisconnectError ?? new Error("Codex /btw was aborted."),
           timeout: {
-            ms: SIDE_QUESTION_COMPLETION_TIMEOUT_MS,
+            ms: completionTimeoutMs,
             error: new CodexSideQuestionTimeoutError(
               "Codex /btw timed out waiting for the side thread to finish.",
             ),
@@ -1010,6 +1016,7 @@ export async function runCodexAppServerSideQuestion(
       }
       await Promise.allSettled(activeDynamicToolCalls);
       await cleanupCodexSideQuestion(childClient ?? client, {
+        config: params.cfg,
         threadId: childThreadId,
         turnId,
         interrupt: !(collector?.completed || collector?.route.completed),

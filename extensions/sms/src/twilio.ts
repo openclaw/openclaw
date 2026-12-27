@@ -1,11 +1,13 @@
 import { createHmac } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as querystring from "node:querystring";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   formatErrorMessage,
   PlatformMessageNotDispatchedError,
 } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readResponseTextPrefix,
   readResponseWithLimit,
@@ -204,7 +206,10 @@ export function resolveTwilioMessageSid(form: Record<string, string>): string {
 export async function readTwilioWebhookForm(req: IncomingMessage): Promise<Record<string, string>> {
   const body = await readRequestBodyWithLimit(req, {
     maxBytes: WEBHOOK_BODY_LIMIT_BYTES,
-    timeoutMs: WEBHOOK_BODY_TIMEOUT_MS,
+    timeoutMs: Math.min(
+      WEBHOOK_BODY_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.sms.webhook-read", WEBHOOK_BODY_TIMEOUT_MS),
+    ),
     destroyOnLimit: false,
   });
   const parsed = querystring.parse(body);
@@ -255,6 +260,7 @@ function assertTwilioRequestCredentialsAvailable(account: ResolvedSmsAccount): v
 }
 
 async function requestTwilioApi(params: {
+  cfg?: OpenClawConfig;
   path: string;
   api: "accounts" | "messaging";
   query?: URLSearchParams;
@@ -297,7 +303,9 @@ async function requestTwilioApi(params: {
       ],
     },
     requireHttps: true,
-    timeoutMs: params.timeoutMs ?? TWILIO_API_TIMEOUT_MS,
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs("plugin.sms.twilio-request", TWILIO_API_TIMEOUT_MS, params.cfg),
   });
   let ok: boolean;
   let status: number;
@@ -411,6 +419,7 @@ export async function listTwilioMessages(params: {
 }
 
 export async function sendSmsViaTwilio(params: {
+  cfg?: OpenClawConfig;
   account: ResolvedSmsAccount;
   to: string;
   text?: string;
@@ -460,6 +469,7 @@ export async function sendSmsViaTwilio(params: {
   } satisfies RequestInit;
   await params.onPlatformSendDispatch?.();
   const text = await requestTwilioApi({
+    cfg: params.cfg,
     account: params.account,
     path: "/Messages.json",
     api: "accounts",

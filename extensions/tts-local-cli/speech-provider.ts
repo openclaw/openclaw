@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   SpeechProviderConfig,
   SpeechProviderPlugin,
@@ -35,7 +36,7 @@ function resolveCliProviderConfig(rawConfig: Record<string, unknown>): SpeechPro
   return asOptionalRecord(providers?.["tts-local-cli"]) ?? asOptionalRecord(providers?.cli) ?? {};
 }
 
-function getConfig(cfg: SpeechProviderConfig, timeoutMs: number = DEFAULT_TIMEOUT_MS) {
+function getConfig(cfg: SpeechProviderConfig, timeoutMs: number) {
   const command = typeof cfg.command === "string" ? cfg.command.trim() : "";
   if (!command) {
     return null;
@@ -320,13 +321,15 @@ async function synthesizeCli(
 
 export function buildCliSpeechProvider(): SpeechProviderPlugin {
   const isConfigured: NonNullable<SpeechProviderPlugin["isConfigured"]> = (ctx) =>
-    getConfig(ctx.providerConfig) !== null;
+    getConfig(ctx.providerConfig, ctx.timeoutMs) !== null;
   return {
     id: "tts-local-cli",
     aliases: ["cli"],
     label: "Local CLI",
     autoSelectOrder: 1000,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.tts-local-cli.synthesis", DEFAULT_TIMEOUT_MS);
+    },
 
     resolveConfig(ctx): SpeechProviderConfig {
       return resolveCliProviderConfig(ctx.rawConfig);

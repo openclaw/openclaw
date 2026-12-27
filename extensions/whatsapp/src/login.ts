@@ -24,7 +24,7 @@ export async function loginWeb(
 ) {
   const cfg = await captureRuntimeConfigAsyncReader()();
   const account = resolveWhatsAppAccount({ cfg, accountId });
-  const socketTiming = resolveWhatsAppSocketTiming();
+  const socketTiming = resolveWhatsAppSocketTiming(undefined, cfg);
   const restoredFromBackup = await restoreCredsFromBackupIfNeeded(account.authDir, {
     beforeCredentialPersistence: options?.beforeCredentialPersistence,
   });
@@ -90,6 +90,7 @@ export async function loginWeb(
   };
   let sock = await createWaSocket(false, verbose, {
     authDir: account.authDir,
+    cfg,
     ...socketTiming,
     onQr,
     ...credentialPersistenceOptions,
@@ -103,6 +104,7 @@ export async function loginWeb(
       verbose,
       runtime,
       waitForConnection,
+      cfg,
       socketTiming,
       onQr,
       ...credentialPersistenceOptions,

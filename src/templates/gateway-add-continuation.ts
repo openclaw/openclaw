@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core";
 import { resolveStateDir } from "../config/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
@@ -142,7 +143,7 @@ export async function refuseAdmittedTemplateAgent(
         scope: "core:agent-deletion",
         key: agentId,
         leaseMs: 60_000,
-        waitMs: 5_000,
+        waitMs: resolveTimeoutMs("templates.gateway-add-continuation.wait", 5_000),
         heartbeat: "worker",
         signal,
         leaseLabel: "Template add rollback",

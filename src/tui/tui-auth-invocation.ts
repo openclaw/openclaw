@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
@@ -43,7 +44,7 @@ export async function resolveCodexCliBin(): Promise<string | null> {
     const result = await runCommandWithTimeout(["which", "codex"], {
       killSignal: "SIGKILL",
       maxOutputBytes: 64 * 1024,
-      timeoutMs: CODEX_CLI_LOOKUP_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("tui.codex-cli-lookup", CODEX_CLI_LOOKUP_TIMEOUT_MS),
     });
     if (result.code !== 0 || result.termination !== "exit") {
       return null;

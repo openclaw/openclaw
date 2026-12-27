@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { requestGitWorkerCommand } from "../../infra/git-worker-context.js";
 import {
@@ -53,7 +54,14 @@ function fingerprint(file: string) {
 async function readGit(root: string, args: string[], maxOutputBytes: number) {
   const result = await requestGitWorkerCommand({
     type: "git.buffer",
-    input: { cwd: root, args, options: { maxOutputBytes, timeoutMs: 10 * 60_000 } },
+    input: {
+      cwd: root,
+      args,
+      options: {
+        maxOutputBytes,
+        timeoutMs: resolveTimeoutMs("gateway.workspace-manifest-script", 10 * 60_000),
+      },
+    },
   });
   if (result.termination !== "exit" || result.code !== 0) {
     throw new Error("Worker workspace Git inventory failed");

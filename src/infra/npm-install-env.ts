@@ -5,6 +5,7 @@ import path from "node:path";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSafeChildProcessInvocation } from "../process/windows-command.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { tryProcessCwd } from "./safe-cwd.js";
@@ -164,7 +165,7 @@ function readNpmGlobalConfigPath(env: NodeJS.ProcessEnv, scope: NpmConfigScope):
       args: ["config", "get", "globalconfig"],
       cwd: scope.npmConfigCwd?.trim() || tryProcessCwd() || undefined,
       env: createNpmConfigPathProbeEnv(env, scope),
-      timeoutMs: 2_000,
+      timeoutMs: resolveTimeoutMs("infra.npm-install-env.npm-global-config-path", 2_000),
     }).trim();
     const resolved = raw && raw !== "null" && raw !== "undefined" ? raw : null;
     NPM_GLOBAL_CONFIG_PATH_CACHE.set(cacheKey, resolved);
@@ -257,7 +258,7 @@ export function findExplicitNpmConfigKeys(
       args: ["config", "list", "--location=project", "--json=false", "--long=false"],
       cwd,
       env: probeEnv,
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("infra.npm-install-env.find-explicit-npm-config-keys", 5_000),
     });
     const installConfig = raw.split(/^; "publishConfig" from /mu, 1)[0] ?? raw;
     for (const key of remaining) {
@@ -331,7 +332,9 @@ export function createNpmProjectInstallEnv(
     npm_config_fetch_retries: "5",
     npm_config_fetch_retry_maxtimeout: "120000",
     npm_config_fetch_retry_mintimeout: "10000",
-    npm_config_fetch_timeout: String(UPDATE_NETWORK_TIMEOUT_MS),
+    npm_config_fetch_timeout: String(
+      resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS),
+    ),
   })) {
     if (
       !Object.entries(nextEnv).some(

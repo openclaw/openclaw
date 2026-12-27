@@ -3,6 +3,7 @@ import tls from "node:tls";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
@@ -12,7 +13,7 @@ import {
   sanitizeIrcOutboundText,
   sanitizeIrcTarget,
 } from "./protocol.js";
-import type { IrcNickServConfig } from "./types.js";
+import type { CoreConfig, IrcNickServConfig } from "./types.js";
 
 const IRC_ERROR_CODES = new Set(["432", "463", "464", "465"]);
 const IRC_NICK_COLLISION_CODES = new Set(["433", "436"]);
@@ -20,7 +21,6 @@ const IRC_MAX_LINE_BYTES = 512;
 const IRC_MAX_RELAY_USER_BYTES = 11;
 const IRC_MAX_RELAY_HOST_BYTES = 63;
 const IRC_MAX_INBOUND_LINE_LENGTH = 16 * 1024;
-const IRC_LIVENESS_TIMEOUT_MS = 4 * 60_000;
 
 function takeIrcPrivmsgChunk(text: string, maxChars: number, maxBytes: number): string {
   let end = 0;
@@ -55,6 +55,7 @@ export type IrcClientOptions = {
   password?: string;
   nickserv?: IrcNickServOptions;
   channels?: string[];
+  cfg?: CoreConfig;
   connectTimeoutMs?: number;
   messageChunkMaxChars?: number;
   abortSignal?: AbortSignal;
@@ -114,7 +115,9 @@ function buildIrcNickServCommands(options?: IrcNickServOptions): string[] {
 }
 
 export async function connectIrcClient(options: IrcClientOptions) {
-  const timeoutMs = options.connectTimeoutMs ?? 15000;
+  const timeoutMs =
+    options.connectTimeoutMs ?? resolveTimeoutMs("plugin.irc.connect", 15_000, options.cfg);
+  const livenessMs = resolveTimeoutMs("plugin.irc.liveness", 4 * 60_000, options.cfg);
   const messageChunkMaxChars = Math.max(1, Math.floor(options.messageChunkMaxChars ?? 350));
 
   if (!options.host.trim()) {
@@ -253,18 +256,23 @@ export async function connectIrcClient(options: IrcClientOptions) {
   };
 
   let lastReceivedAt = performance.now();
-  const livenessTimer = setInterval(() => {
-    if (!ready || closed) {
-      return;
-    }
-    const silentMs = performance.now() - lastReceivedAt;
-    if (silentMs >= IRC_LIVENESS_TIMEOUT_MS) {
-      fail(new Error(`IRC server sent nothing for ${Math.round(silentMs / 1000)}s; reconnecting`));
-      socket.destroy();
-    } else if (silentMs >= IRC_LIVENESS_TIMEOUT_MS / 2) {
-      sendRaw("PING :openclaw");
-    }
-  }, 30_000);
+  const livenessTimer = setInterval(
+    () => {
+      if (!ready || closed) {
+        return;
+      }
+      const silentMs = performance.now() - lastReceivedAt;
+      if (silentMs >= livenessMs) {
+        fail(
+          new Error(`IRC server sent nothing for ${Math.round(silentMs / 1000)}s; reconnecting`),
+        );
+        socket.destroy();
+      } else if (silentMs >= livenessMs / 2) {
+        sendRaw("PING :openclaw");
+      }
+    },
+    Math.min(30_000, Math.max(1, Math.ceil(livenessMs / 2))),
+  );
   livenessTimer.unref();
 
   const quit = (reason?: string) => {

@@ -5,6 +5,7 @@ import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.wear.shared.OperationTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -259,7 +260,7 @@ internal class SystemAgentChatController(
               put("sessionId", JsonPrimitive(current.sessionId))
               message?.let { put("message", JsonPrimitive(it)) }
             }
-          val response = lease.request(GatewayMethod.OpenclawChat.rawValue, payload.toString(), 190_000)
+          val response = lease.request(GatewayMethod.OpenclawChat.rawValue, payload.toString(), OperationTimeout.SystemAgentChat.millis)
           if (!canApplyResponse()) return@launch
           val result = json.parseToJsonElement(response).jsonObject
           val reply = result["reply"]?.jsonPrimitive?.contentOrNull ?: ""

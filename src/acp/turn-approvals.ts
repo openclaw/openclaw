@@ -5,7 +5,7 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
 import type { GatewayApprovalBroker } from "../agents/harness/gateway-approval-broker.js";
-import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "../infra/plugin-approvals.js";
+import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
 
 const APPROVAL_TRANSPORT_SLACK_MS = 10_000;
 const ACP_GRANT_SCOPE_ID = "acp-turn-approvals";
@@ -133,8 +133,9 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
             }
             return toOutcome(request.canAllow, decision, terminalReason);
           };
+          const approvalTimeoutMs = resolvePluginApprovalTimeoutMs();
           let wait = attempt.beginWait(
-            Date.now() + DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + APPROVAL_TRANSPORT_SLACK_MS,
+            Date.now() + approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
           );
           try {
             broker ??= createBroker(params, attempt.ownerPluginId, assertActive);
@@ -155,8 +156,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
                 : request.canAllow
                   ? ["allow-once", "deny"]
                   : ["deny"],
-              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-              transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + APPROVAL_TRANSPORT_SLACK_MS,
+              timeoutMs: approvalTimeoutMs,
+              transportTimeoutMs: approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
               signal,
             });
             if (requested && Object.hasOwn(requested, "decision")) {
@@ -173,8 +174,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
             }
             const result = await gateway.waitForApproval({
               approvalId: requested.id,
-              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-              transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + APPROVAL_TRANSPORT_SLACK_MS,
+              timeoutMs: approvalTimeoutMs,
+              transportTimeoutMs: approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
               signal,
             });
             assertActive();

@@ -301,8 +301,8 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
               : [];
           }),
         buildChannelSummary: ({ snapshot }) => buildTokenChannelStatusSummary(snapshot),
-        probeAccount: async ({ account, timeoutMs }) =>
-          await (await loadZaloChannelRuntime()).probeZaloAccount({ account, timeoutMs }),
+        probeAccount: async ({ account, timeoutMs, cfg }) =>
+          await (await loadZaloChannelRuntime()).probeZaloAccount({ account, timeoutMs, cfg }),
         resolveAccountSnapshot: ({ account }) => {
           const configured = isZaloAccountConfigured(account);
           return {

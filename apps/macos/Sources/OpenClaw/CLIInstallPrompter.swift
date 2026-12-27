@@ -309,12 +309,24 @@ final class CLIInstallPrompter {
     }
 
     private func waitForManagedGatewayRestart(previousPID: Int32?) async -> Bool {
-        for _ in 0..<20 {
-            let currentPID = await GatewayLaunchAgentManager.runningGatewayPID()
+        let deadline = AppTimeouts.overrideMilliseconds("macos.service.restartVerification")
+            .map { ContinuousClock.now + .milliseconds($0) }
+        let probe = AppTimeouts.seconds("macos.service.status", default: 15)
+        var attempt = 0
+        while !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? (attempt < 20) {
+            attempt += 1
+            let remaining = deadline.map { instant in
+                let value = ContinuousClock.now.duration(to: instant).components
+                return Double(value.seconds) + Double(value.attoseconds) / 1e18
+            }
+            if let remaining, remaining <= 0 { return false }
+            let currentPID = await GatewayLaunchAgentManager
+                .runningGatewayPID(timeout: remaining.map { min(probe, $0) })
             if Self.didManagedGatewayRestart(previousPID: previousPID, currentPID: currentPID) {
                 return true
             }
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            let wake = ContinuousClock.now + .milliseconds(150)
+            try? await Task.sleep(until: min(deadline ?? wake, wake), clock: .continuous)
         }
         return false
     }

@@ -1,6 +1,7 @@
 import { closeSync, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -359,7 +360,7 @@ export async function executeWorkspaceFilesystemOperation(
             mode: "child",
             argv: ["git", "init"],
             cwd: dir,
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("agents.workspace-filesystem", 10_000),
             beforeSpawn: () => {
               try {
                 assertCurrent();

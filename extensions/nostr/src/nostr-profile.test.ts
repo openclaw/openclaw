@@ -42,13 +42,34 @@ describe("publishProfile", () => {
 
   it("uses current time when lastPublishedAt is in the past", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1705320000000);
-    const publishSpy = vi.spyOn(pool, "publish").mockReturnValue([Promise.resolve("saved")]);
-    await publish(["wss://relay.example"], 1705320000 - 3600);
-    expect(publishSpy).toHaveBeenCalledWith(
-      ["wss://relay.example"],
-      expect.objectContaining({ created_at: 1705320000 }),
-    );
+    const target = await relay({});
+    await publish([target.url], 1705320000 - 3600);
+    expect(target.events[0]?.created_at).toBe(1705320000);
   });
+
+  it.each([750, 12_000])(
+    "passes a %i ms profile budget through connection and acknowledgement",
+    async (ms) => {
+      const target = await relay({});
+      const connection = await pool.ensureRelay(target.url);
+      const ensure = vi.spyOn(pool, "ensureRelay");
+      const previous = connection.publishTimeout;
+      const nativePublish = connection.publish.bind(connection);
+      const observed: number[] = [];
+      vi.spyOn(connection, "publish").mockImplementation((event) => {
+        observed.push(connection.publishTimeout);
+        return nativePublish(event);
+      });
+      await expect(
+        publishProfile(pool, TEST_HEX_PRIVATE_KEY_BYTES, [target.url], profile, undefined, {
+          timeouts: { "plugin.nostr.profile-publish": ms },
+        }),
+      ).resolves.toMatchObject({ successes: [target.url] });
+      expect(ensure).toHaveBeenCalledWith(new URL(target.url).href, { connectionTimeout: ms });
+      expect(observed).toEqual([ms]);
+      expect(connection.publishTimeout).toBe(previous);
+    },
+  );
 
   it("fans out before acknowledgements and classifies OK by its boolean, not its reason", async () => {
     const first = await relay({ reason: PREFIX_ACK_REASON, holdAcknowledgements: true });

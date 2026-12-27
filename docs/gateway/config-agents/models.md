@@ -102,10 +102,13 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 
 If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
 
-| Key                                               | Type             | Default   | Effect                              |
-| ------------------------------------------------- | ---------------- | --------- | ----------------------------------- |
-| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt. |
-| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.             |
+| Key                                               | Type             | Default   | Effect                                                                   |
+| ------------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------ |
+| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds for session title generation, shared across model attempts. |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                      |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                  |
+
+By default, worktree creation waits up to 30 seconds for a title, and opening a discussion waits up to 10 seconds. When you set `timeouts.session-title`, both wait for that budget plus 5 seconds, up to the platform timer limit. If the wait ends first, the session can still receive its title later.
 
 ### Defaults for each run
 

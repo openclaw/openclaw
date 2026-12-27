@@ -13,6 +13,7 @@ import {
   validRange as validSemverRange,
 } from "semver";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { SpawnResult } from "../process/exec.js";
 import { resolveUserPath, tryParseJson } from "../utils.js";
 import { resolveArchiveKind } from "./archive.js";
@@ -167,7 +168,11 @@ export async function resolveNpmSpecMetadata(params: {
   const res = await runNpmMetadataCommand(
     ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
     {
-      timeoutMs: Math.max(params.timeoutMs ?? 60_000, 60_000),
+      timeoutMs: Math.max(
+        params.timeoutMs ??
+          resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000),
+        60_000,
+      ),
       signal: params.signal,
     },
   );
@@ -371,7 +376,9 @@ export async function resolveNpmPackArchiveMetadata(params: {
   const archivePath = archivePathResult.path;
   const archiveStat = await fs.stat(archivePath).catch(() => null);
   const archiveMetadataTimeoutMs =
-    archiveStat && archiveStat.size > 100 * 1024 * 1024 ? 300_000 : 60_000;
+    archiveStat && archiveStat.size > 100 * 1024 * 1024
+      ? resolveTimeoutMs("infra.install-source-utils.archive-metadata", 300_000)
+      : resolveTimeoutMs("infra.install-source-utils.archive-metadata", 60_000);
   const res = await runNpmMetadataCommand(
     ["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"],
     {

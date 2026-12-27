@@ -2,6 +2,7 @@ import path from "node:path";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   listSkillFiles,
   readSkillFile,
@@ -36,7 +37,6 @@ type DietSkillTarget = { config: OpenClawConfig; agentId: string; skillName: str
 
 const MAX_SIZE_RATIO = 0.8;
 const DAY_MS = 24 * 60 * 60_000;
-const COMPLETION_TIMEOUT_MS = 5 * 60_000;
 const ANSWER_TOKEN_BUDGET = 16_384;
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
 const REFERENCE_PATH = /^references\/[a-z0-9][a-z0-9-]{0,62}\.md$/;
@@ -528,7 +528,7 @@ async function createSkillDietCompletion(
         systemPrompt,
         prompt,
         thinkLevel: "medium",
-        timeoutMs: COMPLETION_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.skill-workshop.diet-completion", 5 * 60_000, config),
         abortSignal,
         assertCurrent: assertLive,
         answerTokenBudget: ANSWER_TOKEN_BUDGET,

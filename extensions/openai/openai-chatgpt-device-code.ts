@@ -3,7 +3,10 @@ import {
   shouldUseEnvHttpProxyForUrl,
   withTrustedEnvProxyGuardedFetchMode,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { positiveSecondsToSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  positiveSecondsToSafeMilliseconds,
+} from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import {
   inspectTlsCertificateError,
@@ -72,7 +75,7 @@ function resolveNextDeviceCodePollDelayMs(intervalMs: number, deadlineMs: number
 
 function resolveDeviceCodePollRequestTimeoutMs(deadlineMs: number): number {
   return Math.min(
-    OPENAI_CODEX_DEVICE_REQUEST_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.openai.device-login-request", OPENAI_CODEX_DEVICE_REQUEST_TIMEOUT_MS),
     Math.max(0, deadlineMs - performance.now()),
   );
 }
@@ -160,7 +163,10 @@ export async function loginOpenAICodexDeviceCode(params: {
         headers: resolveOpenAICodexDeviceCodeHeaders("application/json"),
         body: JSON.stringify({ client_id: OPENAI_CODEX_CLIENT_ID }),
       },
-      timeoutMs: OPENAI_CODEX_DEVICE_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.openai.device-login-request",
+        OPENAI_CODEX_DEVICE_REQUEST_TIMEOUT_MS,
+      ),
       ...(signal ? { signal } : {}),
       assertCurrent,
     });
@@ -204,7 +210,11 @@ export async function loginOpenAICodexDeviceCode(params: {
 
   params.onProgress?.("Waiting for device authorization…");
   const pollOpenAICodexDeviceCode = async () => {
-    const deadline = performance.now() + OPENAI_CODEX_DEVICE_CODE_TIMEOUT_MS;
+    const waitMs = Math.min(
+      OPENAI_CODEX_DEVICE_CODE_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.openai.device-login-wait", OPENAI_CODEX_DEVICE_CODE_TIMEOUT_MS),
+    );
+    const deadline = performance.now() + waitMs;
 
     while (performance.now() < deadline) {
       signal?.throwIfAborted();

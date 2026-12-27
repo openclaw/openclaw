@@ -54,7 +54,7 @@ export class StorageBase {
     protected readonly hook: PublicationHook = () => {},
     git?: GitHistory,
   ) {
-    this.git = git ?? new GitHistory(config.root);
+    this.git = git ?? new GitHistory(config.root, undefined, config);
     this.real = new RealVault(
       config,
       store,

@@ -103,7 +103,10 @@ async function setup(
 describe("/acpx agent sessions", () => {
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
-    const lastPage = await controls.list(chat, AbortSignal.timeout(1000));
+    const lastPage = await controls.list(chat, {
+      signal: AbortSignal.timeout(1000),
+      timeoutMs: 1000,
+    });
     const nativeControls = createAcpNativeSessionControls({
       agent: "antigravity",
       label: "Google Antigravity",
@@ -119,11 +122,12 @@ describe("/acpx agent sessions", () => {
     controls.list.mockImplementation((...args) => nativeControls.list(...args));
     let deadline: AbortSignal | undefined;
     const cursors = [undefined, "older", "oldest"].values();
-    vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal, cwd }) => {
+    vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal, cwd, timeoutMs }) => {
+      expect(timeoutMs).toBe(185_000);
       expect(cwd).toBe(chat.cwd);
       expect(cursor).toBe(cursors.next().value);
       expect(signal).toBeInstanceOf(AbortSignal);
-      expect(signal).toBe(controls.list.mock.lastCall?.[1]);
+      expect(signal).toBe(controls.list.mock.lastCall?.[1].signal);
       deadline ??= signal;
       expect(signal).toBe(deadline);
       if (cursor === "older") {
@@ -137,7 +141,9 @@ describe("/acpx agent sessions", () => {
         nextCursor: "older",
       };
     });
-    const text = await run("threads PaRsEr");
+    const text = await run("threads PaRsEr", {
+      config: { timeouts: { "plugin.acpx.runtime-operation": 185_000 } },
+    });
     expect(text).toContain("Google Antigravity sessions:");
     expect(text).toContain("- s-1 - Fix the parser (/ws, 2026-12-14)\n  Resume: /acpx resume s-1");
     expect(text).not.toContain("s-2");
@@ -146,7 +152,7 @@ describe("/acpx agent sessions", () => {
 
   it("keeps found matches and reports when a continuation fails", async () => {
     const { controls, run } = await setup();
-    const page = await controls.list(chat, AbortSignal.timeout(1000));
+    const page = await controls.list(chat, { signal: AbortSignal.timeout(1000), timeoutMs: 1000 });
     controls.list
       .mockResolvedValueOnce({ ...page, nextCursor: "older" })
       .mockRejectedValueOnce(new Error("Agent unavailable"));
@@ -192,7 +198,10 @@ describe("/acpx agent sessions", () => {
   it("forks first and binds the fork", async () => {
     const { controls, run } = await setup();
     const text = await run("resume s-1 --fork");
-    expect(controls.fork).toHaveBeenCalledWith(chat, "s-1", expect.any(AbortSignal));
+    expect(controls.fork).toHaveBeenCalledWith(chat, "s-1", {
+      signal: expect.any(AbortSignal),
+      timeoutMs: 120_000,
+    });
     expect(controls.bind).toHaveBeenCalledWith(chat, "s-1-fork");
     expect(text).toContain("Forked Google Antigravity session s-1 into s-1-fork");
   });

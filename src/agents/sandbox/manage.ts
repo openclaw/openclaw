@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
 import {
@@ -157,7 +158,10 @@ export async function removeSandboxRuntimeGeneration(params: {
     const named = await execContainer(
       engine,
       ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
-      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+      {
+        allowFailure: true,
+        signal: AbortSignal.timeout(resolveTimeoutMs("agents.manage.assert-absent", 30_000)),
+      },
     );
     await revalidateGeneration();
     assertCurrent();

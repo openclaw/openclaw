@@ -31,7 +31,7 @@ export default definePluginEntry({
     if (api.registrationMode !== "full") {
       return;
     }
-    const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig);
+    const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig, api.config);
     const workspace = pluginConfig.worker?.agentWorkspace;
     if (workspace) {
       api.on("before_prompt_build", (_event, context) => {

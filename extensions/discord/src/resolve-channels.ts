@@ -1,4 +1,5 @@
-import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS, DiscordApiError, fetchDiscord } from "./api.js";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { DiscordApiError, fetchDiscord, resolveDiscordDirectoryLookupTimeoutMs } from "./api.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { listDiscordGuildChannels, listGuilds, type DiscordGuildChannel } from "./guilds.js";
 import { normalizeDiscordDisplaySlug, normalizeDiscordSlug } from "./monitor/allow-list.js";
@@ -32,8 +33,9 @@ async function listGuildChannels(
   token: string,
   fetcher: typeof fetch,
   guildId: string,
+  timeoutMs: number,
 ): Promise<DiscordChannelSummary[]> {
-  const raw = await listDiscordGuildChannels(token, fetcher, guildId);
+  const raw = await listDiscordGuildChannels(token, fetcher, guildId, timeoutMs);
   return raw
     .map((channel) => {
       const archived = channel.thread_metadata?.archived;
@@ -58,11 +60,12 @@ async function fetchChannel(
   token: string,
   fetcher: typeof fetch,
   channelId: string,
+  timeoutMs: number,
 ): Promise<FetchChannelResult> {
   let raw: DiscordGuildChannel;
   try {
     raw = await fetchDiscord<DiscordGuildChannel>(`/channels/${channelId}`, token, fetcher, {
-      timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+      timeoutMs,
     });
   } catch (err) {
     if (err instanceof DiscordApiError && err.status === 403) {
@@ -115,6 +118,7 @@ function resolvedChannelResult(
 }
 
 export async function resolveDiscordChannelAllowlist(params: {
+  cfg?: OpenClawConfig;
   token: string;
   entries: string[];
   fetcher?: typeof fetch;
@@ -127,11 +131,12 @@ export async function resolveDiscordChannelAllowlist(params: {
     }));
   }
   const fetcher = params.fetcher ?? fetch;
+  const timeoutMs = resolveDiscordDirectoryLookupTimeoutMs(params.cfg);
   const guilds = await listGuilds(token, fetcher, {
     allPages: params.entries.some((input) =>
       Boolean(parseDiscordAllowlistInput(input, "channel").guild),
     ),
-    timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+    timeoutMs,
   });
   const channelsByGuild = new Map<string, Promise<DiscordChannelSummary[]>>();
   const getChannels = (guildId: string) => {
@@ -139,7 +144,7 @@ export async function resolveDiscordChannelAllowlist(params: {
     if (existing) {
       return existing;
     }
-    const promise = listGuildChannels(token, fetcher, guildId);
+    const promise = listGuildChannels(token, fetcher, guildId, timeoutMs);
     channelsByGuild.set(guildId, promise);
     return promise;
   };
@@ -192,7 +197,7 @@ export async function resolveDiscordChannelAllowlist(params: {
 
     if (parsed.id) {
       const channelId = parsed.id;
-      const result = await fetchChannel(token, fetcher, channelId);
+      const result = await fetchChannel(token, fetcher, channelId, timeoutMs);
       if (result.status === "found") {
         const channel = result.channel;
         const guild = guilds.find((entry) => entry.id === channel.guildId);

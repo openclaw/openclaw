@@ -135,6 +135,38 @@ describe("minimax video generation provider", () => {
     },
   );
 
+  it.each<[string, Record<string, number>, number | undefined, number]>([
+    ["unset", {}, undefined, 120_000],
+    ["short total", { "plugin.minimax.video-generation": 700 }, undefined, 700],
+    ["long total", { "plugin.minimax.video-generation": 1_900_000 }, undefined, 1_900_000],
+    [
+      "request limit",
+      { "plugin.minimax.video-generation": 1_900_000, "plugin.minimax.video-request": 80_000 },
+      undefined,
+      80_000,
+    ],
+    ["per call", { "plugin.minimax.video-request": 80_000 }, 1_300_000, 1_300_000],
+    ["invalid total", { "plugin.minimax.video-generation": -2 }, undefined, 120_000],
+  ])(
+    "passes the %s budget through video submission, polling, metadata, and download",
+    async (_label, timeouts, timeoutMs, expectedMs) => {
+      using clock = vi.spyOn(performance, "now");
+      clock.mockReturnValue(0);
+      mockVideoTask("task-deadline", { file_id: "file-deadline" });
+      download.mockResolvedValueOnce(
+        Response.json({ file: { download_url: "https://example.test/out.mp4" } }),
+      );
+      mockDownload();
+      await generateVideo({ cfg: { timeouts }, timeoutMs });
+      expect(mockCallArg(post).timeoutMs).toBe(expectedMs);
+      expect(guarded.mock.calls.map((call) => call[2])).toEqual([
+        expectedMs,
+        expectedMs,
+        expectedMs,
+      ]);
+    },
+  );
+
   it("creates a task, polls status, and downloads the generated video", async () => {
     mockVideoTask("task-123", { video_url: "https://example.com/out.mp4", file_id: "file-1" });
     mockDownload("video/webm", "webm-bytes");
@@ -907,22 +939,34 @@ describe("minimax music generation provider", () => {
     },
   );
 
-  it("downloads tracks when url output is returned in data.audio", async () => {
-    mockJson({
-      task_id: " task-url ",
-      lyrics: "our city wakes",
-      data: { audio: " https://example.com/url-audio.mp3 " },
-    });
-    mockDownload("audio/mpeg", "mp3-bytes");
-    const result = await generateMusic({ lyrics: "our city wakes" });
-    expectDownloadFetchTimeout("https://example.com/url-audio.mp3", 120_000);
-    expect(result.tracks[0]?.buffer.byteLength).toBeGreaterThan(0);
-    expect(result.lyrics).toEqual(["our city wakes"]);
-    expect(result.metadata).toMatchObject({
-      taskId: "task-url",
-      audioUrl: "https://example.com/url-audio.mp3",
-    });
-  });
+  it.each<[string, Record<string, number>, number | undefined, number]>([
+    ["default", {}, undefined, 120_000],
+    ["inherited", { "plugin.minimax.music-generation": 500_000 }, undefined, 500_000],
+    ["download-specific", { "plugin.minimax.music-download": 4_000 }, undefined, 4_000],
+    ["caller", { "plugin.minimax.music-download": 4_000 }, 400_000, 400_000],
+  ])(
+    "downloads tracks returned in data.audio with the %s budget",
+    async (_label, timeouts, timeoutMs, downloadMs) => {
+      mockJson({
+        task_id: " task-url ",
+        lyrics: "our city wakes",
+        data: { audio: " https://example.com/url-audio.mp3 " },
+      });
+      mockDownload("audio/mpeg", "mp3-bytes");
+      const result = await generateMusic({
+        lyrics: "our city wakes",
+        cfg: { timeouts },
+        timeoutMs,
+      });
+      expectDownloadFetchTimeout("https://example.com/url-audio.mp3", downloadMs);
+      expect(result.tracks[0]?.buffer.byteLength).toBeGreaterThan(0);
+      expect(result.lyrics).toEqual(["our city wakes"]);
+      expect(result.metadata).toMatchObject({
+        taskId: "task-url",
+        audioUrl: "https://example.com/url-audio.mp3",
+      });
+    },
+  );
 
   it("applies explicit caller timeouts while reading streaming response bodies", async () => {
     vi.useFakeTimers();

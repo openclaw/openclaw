@@ -5,7 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
@@ -330,7 +330,7 @@ export async function injectCodexHistoryDelta(
     if (!thread.liveThreadOwnership) {
       const released = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId: thread.threadId,
-        timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.params.config),
         assertCurrent: assert,
         withCurrent: authority.withCurrent,
       });

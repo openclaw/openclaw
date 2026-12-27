@@ -12,7 +12,7 @@ import {
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
 import {
-  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
+  defaultExecApprovalTimeoutMs,
   minSecurity,
   maxAsk,
   resolveExecApprovalAllowedDecisions,
@@ -149,8 +149,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
   params: DefaultExecApprovalRequestParams,
 ): Promise<RegisteredExecApprovalRequestContext> {
   const approvalId = crypto.randomUUID();
-  const defaultExpiresAtMs =
-    resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
+  const defaultExpiresAtMs = resolveExpiresAtMsFromDurationMs(defaultExecApprovalTimeoutMs()) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
   const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({

@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
@@ -88,7 +89,10 @@ export function ChatPdfPreview(props: {
         const src = readSrc();
         const file = readFile();
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
+        const timeout = setTimeout(
+          () => controller.abort(),
+          resolveUiTimeoutMs("ui.chat.pdf-fetch", PDF_PREVIEW_TIMEOUT_MS),
+        );
         onCleanup(() => {
           controller.abort();
           clearTimeout(timeout);

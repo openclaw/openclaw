@@ -819,7 +819,9 @@ final class GatewayProcessManager {
             readinessPID: instance?.pid)
         let terminal = await self.observeGatewayReadiness(
             context: context,
-            deadlinePolicy: .fixed(timeout: hasListener ? 6.5 : 2),
+            deadlinePolicy: .fixed(timeout: AppTimeouts.seconds(
+                "macos.gateway.attach",
+                default: hasListener ? 6.5 : 2)),
             clock: self.readinessClock)
         if !hasListener, case .failed = terminal {
             guard self.isCurrentGatewayReadiness(context) else { return true }
@@ -1035,6 +1037,7 @@ extension GatewayProcessManager {
         // Slow cold starts receive their whole budget. A disappearing or replaced process may
         // cost the remaining wait; ownership is still checked before publishing or repairing.
         let deadline = startedAt.advanced(by: .seconds(timeout))
+        let probeTimeoutMs = AppTimeouts.rpc("macos.gateway.readinessProbe", default: 1500)
         var latestRetryDisposition: GatewayProbeFailureDisposition?
         var responsiveStartupProgressObserved = false
         var latestProbeError: Error?
@@ -1043,7 +1046,7 @@ extension GatewayProcessManager {
             do {
                 let remaining = clock.now.duration(to: deadline).components
                 let remainingMs = max(1, Double(remaining.seconds) * 1000 + Double(remaining.attoseconds) / 1e15)
-                let data = try await self.probeGatewayHealth(timeoutMs: min(1500, remainingMs), clock: clock)
+                let data = try await self.probeGatewayHealth(timeoutMs: min(probeTimeoutMs, remainingMs), clock: clock)
                 guard self.isCurrentGatewayReadiness(context) else { return .superseded }
                 let instance = await PortGuardian.shared.describe(port: context.port)
                 guard self.isCurrentGatewayReadiness(context) else { return .superseded }
@@ -1207,7 +1210,7 @@ extension GatewayProcessManager {
     }
 
     func waitForGatewayReady(
-        timeout: TimeInterval = 6,
+        timeout: TimeInterval = AppTimeouts.seconds("macos.gateway.ready", default: 6),
         launchAgentInstalled: Bool = false) async -> Bool
     {
         let startGeneration = self.gatewayStartGeneration

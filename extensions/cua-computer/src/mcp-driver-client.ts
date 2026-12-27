@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ActionResult } from "@trycua/cua-driver";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asOptionalRecord as record,
   readStringField,
@@ -169,7 +171,12 @@ function normalizeMcpToolResult(tool: string, raw: unknown): CuaToolResult {
   };
 }
 
-function createClient(binaryPath: string, socketPath: string, env: NodeJS.ProcessEnv) {
+function createClient(
+  binaryPath: string,
+  socketPath: string,
+  env: NodeJS.ProcessEnv,
+  cfg?: OpenClawConfig,
+) {
   const proxyEnvironment = { ...env };
   for (const key of Object.keys(proxyEnvironment)) {
     if (key.startsWith("CUA_DRIVER_") || key === "CUA_TELEMETRY_ENABLED") {
@@ -189,7 +196,11 @@ function createClient(binaryPath: string, socketPath: string, env: NodeJS.Proces
         },
         clientInfo: { name: "openclaw-cua-computer", version: "1" },
         protocolVersion: MCP_PROTOCOL_VERSION,
-        startupTimeoutMs: MCP_STARTUP_TIMEOUT_MS,
+        startupTimeoutMs: resolveTimeoutMs(
+          "plugin.cua-computer.mcp-startup",
+          MCP_STARTUP_TIMEOUT_MS,
+          cfg,
+        ),
         maxPendingRequests: MAX_PENDING_REQUESTS,
         maxFrameBytes: MAX_MCP_LINE_BYTES,
         errors: {
@@ -229,7 +240,10 @@ class McpCuaDriverSession implements CuaDriverSession {
 
   private resolved?: Awaited<ReturnType<typeof createClient>>;
 
-  constructor(private readonly client: ReturnType<typeof createClient>) {
+  constructor(
+    private readonly client: ReturnType<typeof createClient>,
+    private readonly cfg?: OpenClawConfig,
+  ) {
     void client
       .then((resolved) => {
         this.resolved = resolved;
@@ -386,7 +400,14 @@ class McpCuaDriverSession implements CuaDriverSession {
           name,
           arguments: { ...args, session: this.publicSession },
         },
-        { timeoutMs: MCP_REQUEST_TIMEOUT_MS, signal },
+        {
+          timeoutMs: resolveTimeoutMs(
+            "plugin.cua-computer.mcp-request",
+            MCP_REQUEST_TIMEOUT_MS,
+            this.cfg,
+          ),
+          signal,
+        },
       ),
     );
   }
@@ -414,8 +435,10 @@ export function createCuaMcpDriver(options: {
   binaryPath: string;
   socketPath: string;
   env?: NodeJS.ProcessEnv;
+  cfg?: OpenClawConfig;
 }): CuaDriverSession {
   return new McpCuaDriverSession(
-    createClient(options.binaryPath, options.socketPath, options.env ?? process.env),
+    createClient(options.binaryPath, options.socketPath, options.env ?? process.env, options.cfg),
+    options.cfg,
   );
 }

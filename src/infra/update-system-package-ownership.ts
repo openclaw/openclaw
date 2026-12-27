@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeSupportDiagnosticErrorCode } from "../logging/diagnostic-support-redaction.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandBuffered } from "../process/exec.js";
@@ -80,7 +81,7 @@ const canonicalPath = (file: string) => fs.realpath(file).catch(() => file);
 const log = createSubsystemLogger("update");
 
 export function createSystemPackageOwnershipInspection(
-  timeoutMs = PKG_INSPECTION_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("infra.pkg-inspection", PKG_INSPECTION_TIMEOUT_MS),
   options: {
     onWarning?: (message: string) => void;
   } = {},
@@ -89,8 +90,11 @@ export function createSystemPackageOwnershipInspection(
   const backend = ownershipRuns.getStore() ?? { unavailable: false };
   const assertions = new Map<string, Promise<void>>();
   const budget = Number.isFinite(timeoutMs)
-    ? Math.min(PKG_INSPECTION_TIMEOUT_MS, Math.max(1, timeoutMs))
-    : PKG_INSPECTION_TIMEOUT_MS;
+    ? Math.min(
+        resolveTimeoutMs("infra.pkg-inspection", PKG_INSPECTION_TIMEOUT_MS),
+        Math.max(1, timeoutMs),
+      )
+    : resolveTimeoutMs("infra.pkg-inspection", PKG_INSPECTION_TIMEOUT_MS);
   let deadline: number | undefined;
   const assertUnowned = async (
     manager: NonNullable<typeof owner>,

@@ -3,6 +3,7 @@ import { recordOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbo
 import type { MarkdownTableMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
@@ -61,9 +62,10 @@ function throwIfWebhookDeadlineExpired(signal: AbortSignal | undefined): void {
 async function throwWebhookResponseError(
   response: Response,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<never> {
   const raw = await readResponseTextLimited(response, DISCORD_WEBHOOK_ERROR_BODY_LIMIT_BYTES, {
-    chunkTimeoutMs: DISCORD_WEBHOOK_TIMEOUT_MS,
+    chunkTimeoutMs: timeoutMs,
   }).catch(() => {
     throwIfWebhookDeadlineExpired(signal);
     return "";
@@ -123,8 +125,13 @@ export async function sendWebhookMessageDiscord(
   if (opts.threadId != null && opts.threadId !== "") {
     url.searchParams.set("thread_id", String(opts.threadId));
   }
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.discord.webhook-send",
+    DISCORD_WEBHOOK_TIMEOUT_MS,
+    opts.cfg,
+  );
   const deadline = buildTimeoutAbortSignal({
-    timeoutMs: DISCORD_WEBHOOK_TIMEOUT_MS,
+    timeoutMs,
     signal: opts.signal,
     operation: "discord.webhook.send",
   });
@@ -156,7 +163,7 @@ export async function sendWebhookMessageDiscord(
             signal: deadline.signal,
           });
           if (!attemptResponse.ok) {
-            await throwWebhookResponseError(attemptResponse, deadline.signal);
+            await throwWebhookResponseError(attemptResponse, deadline.signal, timeoutMs);
           }
           return attemptResponse;
         },
@@ -173,6 +180,7 @@ export async function sendWebhookMessageDiscord(
           : await readProviderJsonResponse<{ id?: string; channel_id?: string }>(
               response,
               "Discord webhook send",
+              { chunkTimeoutMs: timeoutMs, signal: deadline.signal },
             ).catch(() => {
               throwIfWebhookDeadlineExpired(deadline.signal);
               return {};

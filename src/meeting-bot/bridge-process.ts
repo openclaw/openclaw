@@ -1,4 +1,5 @@
 import type { Writable } from "node:stream";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 
 type MeetingOutputWriteWaiter<TProcess> = {
@@ -130,7 +131,7 @@ export async function terminateMeetingBridgeProcess(
     return;
   }
   if (initialSignal === "SIGKILL") {
-    await waitForExit(proc, 1_000);
+    await waitForExit(proc, resolveTimeoutMs("meeting-bot.bridge-process.wait-for-exit", 1_000));
     return;
   }
   if (await waitForExit(proc, options.graceMs)) {
@@ -143,5 +144,5 @@ export async function terminateMeetingBridgeProcess(
   } catch {
     return;
   }
-  await waitForExit(proc, 1_000);
+  await waitForExit(proc, resolveTimeoutMs("meeting-bot.bridge-process.wait-for-exit", 1_000));
 }

@@ -20,6 +20,7 @@ import {
   readGatewayCallOptions,
   resolveMessageActionAgentRuntimeIdentityToken,
 } from "./gateway.js";
+import { callInProcessGatewayTool } from "./in-process-gateway.js";
 
 const mocks = vi.hoisted(() => ({
   callGateway: vi.fn<(options: CallGatewayOptions) => Promise<unknown>>(),
@@ -72,12 +73,12 @@ function capturedHostedCall() {
   expect(mocks.handleGatewayRequest).toHaveBeenCalledTimes(1);
   return expectDefined(mocks.handleGatewayRequest.mock.calls[0]?.[0], "hosted Gateway request");
 }
-function runAsCaller<T>(run: () => Promise<T>, localEmbedded = false) {
+function runAsCaller<T>(run: () => Promise<T>, localEmbedded = false, boundConfig = mocks.config) {
   const operationalRunInstance = createOperationalRunInstanceRef("run-gateway-tool-test");
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
   authorities.push(authority);
   const context = {
-    getRuntimeConfig: () => mocks.config,
+    getRuntimeConfig: () => boundConfig,
     validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     trackExecution: (work: () => Promise<void>) => work(),
     ...(localEmbedded ? { localEmbedded: true } : {}),
@@ -141,6 +142,44 @@ describe("gateway tool defaults", () => {
   ] as const)("advertises the capability for %s", async (method, params, cap) => {
     await callGatewayTool(method, {}, params);
     expect(capturedGatewayCall().caps).toContain(cap);
+  });
+
+  it.each([
+    [undefined, undefined, 30_000],
+    [250, undefined, 250],
+    [75_000, undefined, 75_000],
+    [75_000, 500, 500],
+    [75_000, null, null],
+  ] as const)(
+    "uses configured %s and explicit %s on the transport",
+    async (callTimeoutMs, timeoutMs, expected) => {
+      mocks.config = { gateway: { callTimeoutMs } };
+      await callInProcessGatewayTool("health", {}, { timeoutMs });
+      expect(capturedGatewayCall().timeoutMs).toBe(expected);
+    },
+  );
+
+  it("uses the bound Gateway's deadline when a hosted tool outlasts the ambient default", async () => {
+    mocks.config = { gateway: { callTimeoutMs: 250 } };
+    const dispatched = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    mocks.handleGatewayRequest.mockImplementationOnce(async ({ respond }) => {
+      dispatched.resolve();
+      await release.promise;
+      respond(true, { ok: true });
+    });
+    vi.useFakeTimers();
+    try {
+      const reply = runAsCaller(() => callGatewayTool("health", {}), false, {
+        gateway: { callTimeoutMs: 75_000 },
+      }).catch((error: unknown) => error);
+      await Promise.race([dispatched.promise, reply]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      release.resolve();
+      expect(await reply).toEqual({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ignores per-call Gateway URL and token arguments", async () => {

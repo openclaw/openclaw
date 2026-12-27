@@ -1,5 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
@@ -408,7 +409,12 @@ async function run(
             input: command,
             onConsumed,
             timeoutMs:
-              command.kind === "continue" ? command.timeoutMs : CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+              command.kind === "continue"
+                ? command.timeoutMs
+                : resolveTimeoutMs(
+                    "agents.code-mode-worker-watchdog-grace",
+                    CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+                  ),
           };
         },
       },

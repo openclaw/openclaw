@@ -353,24 +353,39 @@ describe("sendMediaFeishu msg_type routing", () => {
     },
   );
 
-  it("delivers a file when the cover upload stalls", async () => {
-    const started = createDeferred<void>();
-    imageCreateMock.mockImplementationOnce(() => {
-      started.resolve();
-      return new Promise(() => {});
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const sending = sendMedia({ mediaBuffer: Buffer.from("video"), fileName: "clip.mp4" });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await sending;
-      expect(messageData().msg_type).toBe("file");
-      expect(JSON.parse(messageData().content)).toEqual({ file_key: "file_key_1" });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([undefined, 75, 15_000])(
+    "delivers a file when the cover upload stalls (budget %s)",
+    async (budget) => {
+      const started = createDeferred<void>();
+      imageCreateMock.mockImplementationOnce(() => {
+        started.resolve();
+        return new Promise(() => {});
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const expected = budget ?? 5_000;
+        const sending = sendMediaFeishu({
+          cfg:
+            budget === undefined
+              ? emptyConfig
+              : { timeouts: { "plugin.feishu.video-cover-upload": budget } },
+          to: "ou_target",
+          mediaBuffer: Buffer.from("video"),
+          fileName: "clip.mp4",
+        });
+        await started.promise;
+        expect(createFeishuClientMock.mock.lastCall?.[1]).toBe(expected);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(messageCreateMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await sending;
+        expect(messageData().msg_type).toBe("file");
+        expect(JSON.parse(messageData().content)).toEqual({ file_key: "file_key_1" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("rechecks send authority after extracting a cover", async () => {
     const controller = new AbortController();

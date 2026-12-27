@@ -106,7 +106,12 @@ mod platform {
                         );
                     }
                     // Permission-denied portal versions can omit Response entirely.
-                    let response = tokio::time::timeout(Duration::from_secs(30), responses.next())
+                    let timeout = openclaw_gateway_client::operation_timeout(
+                        "desktop.idle-inhibit.confirm",
+                        30_000,
+                    )
+                    .min(Duration::from_secs(30));
+                    let response = tokio::time::timeout(timeout, responses.next())
                         .await
                         .map_err(|_| {
                             "The desktop portal did not confirm idle inhibition.".to_string()

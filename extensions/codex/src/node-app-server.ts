@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeInvokePolicy,
@@ -26,7 +27,9 @@ function parseRequest(value: unknown) {
   };
 }
 
-export function createCodexNodeAppServerCommand(): OpenClawPluginNodeHostCommand {
+export function createCodexNodeAppServerCommand(
+  getConfig?: () => OpenClawConfig,
+): OpenClawPluginNodeHostCommand {
   const activeProcesses = new Set<() => Promise<void>>();
   const command = resolveCodexWorkerAppServerCommand();
   return {
@@ -67,6 +70,7 @@ export function createCodexNodeAppServerCommand(): OpenClawPluginNodeHostCommand
       assertExecAuthorized();
       const workspace = await context.acquireManagedWorkspaceAsync(request.workspace);
       return await runCodexNodeAppServer({
+        config: getConfig?.(),
         command,
         workspace,
         io: { ...io, signal },

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   NODE_WORKER_DESKTOP_LAUNCH_COMMAND,
   NODE_WORKER_DESKTOP_STREAM_COMMAND,
@@ -326,7 +327,7 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
         node,
         command: NODE_WORKER_DESKTOP_LAUNCH_COMMAND,
         params: app,
-        timeoutMs: APP_LAUNCH_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("gateway.app-launch", APP_LAUNCH_TIMEOUT_MS),
         signal: controller.signal,
         isDispatchAuthorized: () =>
           !controller.signal.aborted && bindingIsCurrent(binding, capturedRuntime, node),

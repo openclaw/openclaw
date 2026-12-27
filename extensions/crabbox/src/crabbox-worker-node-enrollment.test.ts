@@ -45,7 +45,7 @@ import {
   type CrabboxOperatingSystem,
 } from "./crabbox-worker-profile.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
-import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
+import { buildCrabboxWarmImageScrubScript } from "./crabbox-worker-warm-image-scrub.js";
 import { openCrabboxWarmImageStore } from "./crabbox-worker-warm-image-store.js";
 import { createCrabboxWarmImageManager } from "./crabbox-worker-warm-image.js";
 import { PROFILE, checkpointResult, jsonResult } from "./crabbox-worker-warm-image.test-support.js";
@@ -312,6 +312,7 @@ async function enroll(
     timeoutMs?: number;
     signal?: AbortSignal;
     trustBin?: string;
+    crontab?: "timeout" | "error" | "absent" | "existing";
     retainedRuntimeDigests?: string[];
     disk?: { now: number; availableBlocks: number };
     target?: CrabboxOperatingSystem;
@@ -391,8 +392,18 @@ require("node:fs").statfsSync = () => ({ bavail: ${options.disk.availableBlocks}
 }
 const childProcess = require("node:child_process");
 const spawnSync = childProcess.spawnSync;
+const crontab = ${JSON.stringify(options?.crontab)};
+if (crontab) process.env.CRABBOX_LEASE_ID = ${JSON.stringify(leaseId)};
 // The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
 childProcess.spawnSync = (command, args, options) => {
+  if (command === "crontab") {
+    const file = require("node:path").join(process.env.HOME, "cron-" + (args[0] === "-l" ? "read" : "write"));
+    require("node:fs").writeFileSync(file, options.input ?? String(options.timeout));
+    if (crontab === "timeout") return {status:null, error:new Error("ETIMEDOUT")};
+    if (crontab === "error") return {status:1, stdout:"", stderr:"permission denied"};
+    if (crontab === "absent") return {status:1, stdout:"", stderr:"no crontab for " + require("node:os").userInfo().username};
+    return {status:0, stdout:"@daily /bin/true\\n",stderr:""};
+  }
   if (${JSON.stringify(Boolean(desktop))} && command === "bash" && args[0] === "-c") {
     options = { ...options, env: { ...options.env, PATH: ${JSON.stringify(bin)} + require("node:path").delimiter + options.env.PATH } };
   }
@@ -558,6 +569,35 @@ exit ${testCase.status}`,
       expect(authorizations).toHaveLength(1);
     }
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "preserves scheduled jobs when runtime prefetch cannot read the crontab",
+    async ({ signal }) => {
+      const { home } = testHome();
+      const { nodeBootstrap } = await servePackage("prefetch-cron");
+      const worker = await serveArtifact(Buffer.from("worker archive"));
+      const bundle = workerBundleFor(worker.nodeBootstrap);
+      const installed = path.join(home, "cron-write");
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.prefetch-crontab": 125 }));
+      try {
+        for (const crontab of ["timeout", "error", "absent", "existing"] as const) {
+          await expectSetupPhases(
+            enroll(home, nodeBootstrap, undefined, true, bundle, { crontab, signal }),
+          );
+          expect(readText(home, "cron-read")).toBe("125");
+          if (crontab === "timeout" || crontab === "error") {
+            expectAbsent(installed);
+            continue;
+          }
+          const jobs = readText(installed);
+          expect(jobs).toContain("@reboot /bin/sh ");
+          expect(jobs.includes("@daily /bin/true")).toBe(crontab === "existing");
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("reports why tar rejected a downloaded bundle", async () => {
     const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));
@@ -1108,10 +1148,14 @@ exit ${testCase.status}`,
     fs.writeFileSync(path.join(stateDir, "setup-code"), setupCode);
     const scrubTmp = path.join(home, "scrub-tmp");
     fs.mkdirSync(scrubTmp);
-    execFileSync("sh", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(scrubTmp))], {
-      cwd: home,
-      env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
-    });
+    execFileSync(
+      "sh",
+      ["-c", buildCrabboxWarmImageScrubScript().replace('"/tmp"', JSON.stringify(scrubTmp))],
+      {
+        cwd: home,
+        env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
+      },
+    );
     expectAbsent(stateDir);
     expect(fs.readdirSync(path.join(preparedPackage, "worker-artifacts"))).toEqual([
       `${workerBundle.sha256}.tgz`,

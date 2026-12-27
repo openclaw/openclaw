@@ -1,4 +1,5 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { ensureMatrixCryptoRuntime } from "../deps.js";
 import type { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
 import type { EncryptedFile } from "./types.js";
@@ -16,13 +17,14 @@ const loadMatrixCryptoNodeRuntime = createLazyRuntimeModule(
   () => import("./crypto-node.runtime.js"),
 );
 
-async function loadMatrixCryptoNodeBindings() {
-  await ensureMatrixCryptoRuntime();
+async function loadMatrixCryptoNodeBindings(cfg?: MatrixTimeoutConfig) {
+  await ensureMatrixCryptoRuntime(cfg);
   const runtime = await loadMatrixCryptoNodeRuntime();
   return runtime.loadMatrixCryptoNodeBindings();
 }
 
 export function createMatrixCryptoFacade(deps: {
+  cfg?: MatrixTimeoutConfig;
   client: MatrixCryptoFacadeClient;
   verificationManager: MatrixVerificationManager;
   recoveryKeyStore: MatrixRecoveryKeyStore;
@@ -51,7 +53,7 @@ export function createMatrixCryptoFacade(deps: {
     encryptMedia: async (
       buffer: Buffer,
     ): Promise<{ buffer: Buffer; file: Omit<EncryptedFile, "url"> }> => {
-      const { Attachment } = await loadMatrixCryptoNodeBindings();
+      const { Attachment } = await loadMatrixCryptoNodeBindings(deps.cfg);
       const encrypted = Attachment.encrypt(new Uint8Array(buffer));
       const mediaInfoJson = encrypted.mediaEncryptionInfo;
       if (!mediaInfoJson) {
@@ -73,7 +75,7 @@ export function createMatrixCryptoFacade(deps: {
       opts?: { maxBytes?: number; readIdleTimeoutMs?: number },
     ): Promise<Buffer> => {
       const encrypted = await deps.downloadContent(file.url, opts);
-      const { Attachment, EncryptedAttachment } = await loadMatrixCryptoNodeBindings();
+      const { Attachment, EncryptedAttachment } = await loadMatrixCryptoNodeBindings(deps.cfg);
       const metadata: EncryptedFile = {
         url: file.url,
         key: file.key,

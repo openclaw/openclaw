@@ -1,5 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { errorBackoffMs } from "../cron/service/jobs-scheduling.js";
@@ -41,7 +43,6 @@ import {
 const STABLE_RUN_MS = 60_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const STOP_SETTLE_TIMEOUT_MS = 10_000;
-const OWNER_STOP_TIMEOUT_MS = STOP_SETTLE_TIMEOUT_MS * 2;
 
 export type { CronStreamOwnerParams, CronStreamStopReason } from "./cron-stream-owner-types.js";
 
@@ -91,7 +92,7 @@ export class CronStreamJobOwner {
       scheduleKey: this.scheduleKey,
       sourceIdentity: this.sourceIdentity,
       minIntervalMs: params.minIntervalMs,
-      settleTimeoutMs: STOP_SETTLE_TIMEOUT_MS,
+      settleTimeoutMs: resolveTimeoutMs("gateway.stop-settle", STOP_SETTLE_TIMEOUT_MS),
       scheduler: this.scheduler,
       fireBatch: params.fireBatch,
       recordLoss: async (reason) => await this.recordLoss(reason),
@@ -294,9 +295,13 @@ export class CronStreamJobOwner {
   }
 
   private async awaitBoundedStop(stop: Promise<void>): Promise<void> {
-    if (!(await settlesWithin(stop, OWNER_STOP_TIMEOUT_MS))) {
+    const ownerTimeoutMs = Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      resolveTimeoutMs("gateway.stop-settle", STOP_SETTLE_TIMEOUT_MS) * 2,
+    );
+    if (!(await settlesWithin(stop, ownerTimeoutMs))) {
       this.params.getProcessSupervisor().cancelScope(jobScopeKey(this.job.id), "manual-cancel");
-      throw new Error(`stream owner stop did not settle within ${OWNER_STOP_TIMEOUT_MS}ms`);
+      throw new Error(`stream owner stop did not settle within ${ownerTimeoutMs}ms`);
     }
   }
 
@@ -438,7 +443,7 @@ export class CronStreamJobOwner {
 
     if (!isCurrent()) {
       this.run = run;
-      await stopCronStreamRun(run, STOP_SETTLE_TIMEOUT_MS);
+      await stopCronStreamRun(run, resolveTimeoutMs("gateway.stop-settle", STOP_SETTLE_TIMEOUT_MS));
       await this.releaseHostScope();
       if (this.run === run) {
         this.run = undefined;
@@ -571,7 +576,10 @@ export class CronStreamJobOwner {
     if (!extinctionFailure) {
       try {
         if (run) {
-          await stopCronStreamRun(run, STOP_SETTLE_TIMEOUT_MS);
+          await stopCronStreamRun(
+            run,
+            resolveTimeoutMs("gateway.stop-settle", STOP_SETTLE_TIMEOUT_MS),
+          );
         } else {
           this.params.getProcessSupervisor().cancelScope(jobScopeKey(this.job.id), "manual-cancel");
         }

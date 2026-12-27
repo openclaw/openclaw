@@ -108,6 +108,7 @@ export function createZalouserTool(context?: ZalouserToolContext): AnyAgentTool 
     parameters: ZalouserToolSchema,
     execute: async (_toolCallId, rawParams, signal) => {
       const params = rawParams as ToolParams;
+      const cfg = context?.runtimeConfig ?? context?.config;
       try {
         switch (params.action) {
           case "send":
@@ -133,6 +134,7 @@ export function createZalouserTool(context?: ZalouserToolContext): AnyAgentTool 
                   ? sendImageZalouser
                   : sendZaloLink;
             const result = await send(target.threadId, content, {
+              cfg,
               signal,
               profile: params.profile,
               ...(params.action === "image"
@@ -150,22 +152,30 @@ export function createZalouserTool(context?: ZalouserToolContext): AnyAgentTool 
           }
 
           case "friends": {
-            const rows = await listZaloFriendsMatching(params.profile, params.query);
+            const rows = await listZaloFriendsMatching(params.profile, params.query, {
+              cfg,
+            });
             return json(rows);
           }
 
           case "groups": {
-            const rows = await listZaloGroupsMatching(params.profile, params.query);
+            const rows = await listZaloGroupsMatching(params.profile, params.query, {
+              cfg,
+            });
             return json(rows);
           }
 
           case "me": {
-            const info = await getZaloUserInfo(params.profile);
+            const info = await getZaloUserInfo(params.profile, {
+              cfg,
+            });
             return json(info ?? { error: "Not authenticated" });
           }
 
           case "status": {
-            const authenticated = await checkZaloAuthenticated(params.profile);
+            const authenticated = await checkZaloAuthenticated(params.profile, {
+              cfg,
+            });
             return json({
               authenticated,
               output: authenticated ? "authenticated" : "not authenticated",

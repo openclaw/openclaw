@@ -1,6 +1,7 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
 import { readProcessClockNs } from "./process-clock.js";
@@ -110,7 +111,7 @@ export function exchangeDatabaseAdmissions(
   const deadlineAtMs = readSqliteDatabaseAdmissionDeadline();
   const timeoutMs =
     deadlineAtMs === undefined
-      ? ADMISSION_PEER_SAFETY_TIMEOUT_MS
+      ? resolveTimeoutMs("infra.admission-peer-safety", ADMISSION_PEER_SAFETY_TIMEOUT_MS)
       : Math.max(0, deadlineAtMs - Date.now());
   const deadlineNs = readProcessClockNs() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
   const remaining = () => {

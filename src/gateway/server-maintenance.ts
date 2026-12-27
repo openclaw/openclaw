@@ -8,6 +8,7 @@ import {
 } from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasAgentRunContextExecutionOwner,
@@ -708,10 +709,13 @@ export function startGatewayMaintenanceTimers(params: {
     stopMediaCleanupPromise ??= (async () => {
       registerMediaCleanupDrain(mediaScheduler.stop());
       return await waitForMediaCleanupDrains({
-        timeoutMs: MEDIA_CLEANUP_STOP_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.server-media-cleanup-lifecycle.media-cleanup-stop",
+          MEDIA_CLEANUP_STOP_TIMEOUT_MS,
+        ),
         onTimeout: () => {
           params.logHealth.error(
-            `media cleanup drain exceeded ${MEDIA_CLEANUP_STOP_TIMEOUT_MS}ms; retaining shared state until cleanup settles`,
+            `media cleanup drain exceeded ${resolveTimeoutMs("gateway.server-media-cleanup-lifecycle.media-cleanup-stop", MEDIA_CLEANUP_STOP_TIMEOUT_MS)}ms; retaining shared state until cleanup settles`,
           );
         },
       });

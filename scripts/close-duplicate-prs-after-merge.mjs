@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 const DEFAULT_LABELS = ["duplicate", "close:duplicate", "dedupe:child"];
-const GH_COMMAND_TIMEOUT_MS = 60_000;
 function usage() {
   return `Usage: node scripts/close-duplicate-prs-after-merge.mjs --landed-pr <number> --duplicates <numbers> [--repo owner/repo] [--apply]
 
@@ -80,7 +80,7 @@ export function defaultRunGh(args, options = {}, params = {}) {
     encoding: "utf8",
     killSignal: "SIGKILL",
     stdio: options.input ? ["pipe", "pipe", "inherit"] : ["ignore", "pipe", "inherit"],
-    timeout: GH_COMMAND_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("maintenance.duplicate-pr.gh", 60_000),
     ...(options.input ? { input: options.input } : {}),
   });
 }

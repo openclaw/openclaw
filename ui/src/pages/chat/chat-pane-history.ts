@@ -16,6 +16,7 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   restoreChatEditorDraft,
@@ -263,7 +264,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !readerIntent &&
       opening.compactOpeningSessionKey === state.sessionKey &&
       transcript.hasMessageRows;
-    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    const background =
+      compact &&
+      (opening.compactOpeningMs ?? 0) >=
+        resolveUiTimeoutMs("ui.chat.history-compact-release", COMPACT_FILL_RELEASE_MS);
     if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
       return compact && !background && history.loadingOlder;
     }
@@ -480,18 +484,21 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         let first;
         if (history.loadingOlder && !staged.load) {
           if (compactFill) {
-            release = setTimeout(() => {
-              if (!isCurrent()) {
-                return;
-              }
-              read.released = true;
-              history.loadingOlder = false;
-              if (read.waiters && !read.background) {
-                waitError = { message: t("chat.historyRequestTimedOut"), retryMessage: true };
-                history.olderError = waitError;
-                read.waiters.resolve(false);
-              }
-            }, COMPACT_FILL_RELEASE_MS);
+            release = setTimeout(
+              () => {
+                if (!isCurrent()) {
+                  return;
+                }
+                read.released = true;
+                history.loadingOlder = false;
+                if (read.waiters && !read.background) {
+                  waitError = { message: t("chat.historyRequestTimedOut"), retryMessage: true };
+                  history.olderError = waitError;
+                  read.waiters.resolve(false);
+                }
+              },
+              resolveUiTimeoutMs("ui.chat.history-compact-release", COMPACT_FILL_RELEASE_MS),
+            );
           }
           first = await readOlderHistoryWindow(window, signal, compactFill);
           if (!first) {

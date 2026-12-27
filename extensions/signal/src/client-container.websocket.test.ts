@@ -38,6 +38,7 @@ const account = "+14259798283";
 function buffered(
   onEvent: Parameters<typeof streamContainerEvents>[0]["onEvent"],
   timeoutMs?: number,
+  timeouts?: Record<string, number>,
 ) {
   state.buffered = true;
   state.receive.mockImplementation((socket) => {
@@ -50,6 +51,7 @@ function buffered(
     opened = vi.fn(),
     finished = vi.fn();
   const stream = streamContainerEvents({
+    cfg: { timeouts },
     baseUrl,
     account,
     timeoutMs,
@@ -143,19 +145,36 @@ describe("container receive lifecycle", () => {
     delivery.reject(error);
     await rejected;
   });
-  it("bounds a stalled drain and reports accepted-message loss risk", async () => {
-    const { abort, error, finished, stream } = buffered(() => new Promise<void>(() => {}), 0);
-    await vi.advanceTimersByTimeAsync(0);
-    abort.abort();
-    await vi.advanceTimersByTimeAsync(1_499);
-    expect(finished).not.toHaveBeenCalled();
-    expect(error).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await stream;
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/receive events.*may be lost/i));
-    expect(state.terminations).toBe(1);
-    expect(vi.getTimerCount()).toBe(0);
-  });
+  it.each([
+    [undefined, 1_500, 30_000],
+    [250, 250, 45_000],
+    [2_000, 2_000, 45_000],
+  ] as const)(
+    "bounds a stalled drain and reports accepted-message loss risk (%s)",
+    async (setting, drain, handshake) => {
+      const { abort, error, finished, stream } = buffered(
+        () => new Promise<void>(() => {}),
+        0,
+        setting === undefined
+          ? undefined
+          : {
+              "plugin.signal.websocket-shutdown-drain": setting,
+              "plugin.signal.websocket-connect": 45_000,
+            },
+      );
+      expect(state.options[0]?.handshakeTimeout).toBe(handshake);
+      await vi.advanceTimersByTimeAsync(0);
+      abort.abort();
+      await vi.advanceTimersByTimeAsync(drain - 1);
+      expect(finished).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await stream;
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/receive events.*may be lost/i));
+      expect(state.terminations).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
   it("closes an already-aborted connection", async () => {
     const abort = new AbortController();
     abort.abort();

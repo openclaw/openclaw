@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { toErrorObject, toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type WebSocket from "ws";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { createNodeProxyAgent } from "../infra/net/node-proxy-agent.js";
 import { createDebugProxyWebSocketAgent, resolveDebugProxySettings } from "../proxy-capture/env.js";
@@ -149,7 +150,11 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     if (this.ws === socket) {
       this.closeTimer = setTimeout(
         () => this.forceClose(socket),
-        this.options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
+        this.options.closeTimeoutMs ??
+          resolveTimeoutMs(
+            "realtime-transcription.websocket-session.close",
+            DEFAULT_CLOSE_TIMEOUT_MS,
+          ),
       );
     }
   }
@@ -298,14 +303,21 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
         sendJson: (payload) => send(JSON.stringify(payload)),
       };
 
-      connectTimeout = setTimeout(() => {
-        failConnect(
-          new Error(
-            this.options.connectTimeoutMessage ??
-              `${this.options.providerId} realtime transcription connection timeout`,
+      connectTimeout = setTimeout(
+        () => {
+          failConnect(
+            new Error(
+              this.options.connectTimeoutMessage ??
+                `${this.options.providerId} realtime transcription connection timeout`,
+            ),
+          );
+        },
+        this.options.connectTimeoutMs ??
+          resolveTimeoutMs(
+            "realtime-transcription.websocket-session.connect",
+            DEFAULT_CONNECT_TIMEOUT_MS,
           ),
-        );
-      }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+      );
 
       void (async () => {
         try {

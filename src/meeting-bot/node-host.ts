@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { copyOwnedBuffer } from "../shared/owned-buffer.js";
 import type { MeetingAudioRuntime } from "./audio-backend.js";
@@ -19,7 +20,11 @@ import { MeetingNodeAudioPullWaiters } from "./node-audio-pull-waiters.js";
 export type { MeetingNodeAudioConfig } from "./node-audio-config.js";
 
 const NODE_BRIDGE_TERMINATION_GRACE_MS = 2_000;
-const NODE_BRIDGE_INPUT_DRAIN_MS = NODE_BRIDGE_TERMINATION_GRACE_MS + 1_000;
+const nodeBridgeInputDrainMs = () =>
+  resolveTimeoutMs(
+    "meeting-bot.node-host.node-bridge-termination-grace",
+    NODE_BRIDGE_TERMINATION_GRACE_MS,
+  ) + 1_000;
 const NODE_BRIDGE_TERMINAL_RETENTION_MS = 5_000;
 const NODE_BRIDGE_MAX_QUEUED_INPUT_CHUNKS = 200;
 const NODE_BRIDGE_MAX_QUEUED_INPUT_BYTES = 1024 * 1024;
@@ -107,7 +112,7 @@ function waitForInputDrain(stream: ChildProcess["stdout"] | undefined): Promise<
       stream.off("close", finish);
       resolve();
     };
-    const timeout = setTimeout(finish, NODE_BRIDGE_INPUT_DRAIN_MS);
+    const timeout = setTimeout(finish, nodeBridgeInputDrainMs());
     timeout.unref?.();
     stream.once("end", finish);
     stream.once("close", finish);
@@ -231,7 +236,12 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       lastOutputBytes: 0,
       clearCount: 0,
       outputGeneration: 0,
-      outputOwner: new MeetingOutputProcessOwner(NODE_BRIDGE_TERMINATION_GRACE_MS),
+      outputOwner: new MeetingOutputProcessOwner(
+        resolveTimeoutMs(
+          "meeting-bot.node-host.node-bridge-termination-grace",
+          NODE_BRIDGE_TERMINATION_GRACE_MS,
+        ),
+      ),
       stopping: false,
       discardQueuedAudioOnStop: false,
     };
@@ -244,7 +254,10 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     } catch (error) {
       outputProcess.on("error", () => {});
       void terminateMeetingBridgeProcess(outputProcess, {
-        graceMs: NODE_BRIDGE_TERMINATION_GRACE_MS,
+        graceMs: resolveTimeoutMs(
+          "meeting-bot.node-host.node-bridge-termination-grace",
+          NODE_BRIDGE_TERMINATION_GRACE_MS,
+        ),
       });
       throw error;
     }
@@ -296,7 +309,10 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     if (!session) {
       throw new Error(`unknown bridgeId: ${bridgeId}`);
     }
-    const timeoutMs = Math.min(asPositiveFiniteNumber(params.timeoutMs) ?? 250, 2_000);
+    const timeoutMs = Math.min(
+      asPositiveFiniteNumber(params.timeoutMs) ?? resolveTimeoutMs("meeting-bot.audio-pull", 250),
+      resolveTimeoutMs("meeting-bot.audio-pull-max", 2_000),
+    );
     if (session.chunks.length === 0 && !session.closed) {
       await session.waiters.wait(timeoutMs);
     }
@@ -398,7 +414,9 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
 
   const startBrowser = async (params: Record<string, unknown>) => {
     const url = options.normalizeUrl(params.url);
-    const timeoutMs = asPositiveFiniteNumber(params.joinTimeoutMs) ?? 30_000;
+    const timeoutMs =
+      asPositiveFiniteNumber(params.joinTimeoutMs) ??
+      resolveTimeoutMs("meeting-bot.node-host.browser", 30_000);
     const mode = readNonEmptyString(params.mode);
     let audioRuntime: MeetingAudioRuntime | undefined;
     let bridgeId: string | undefined;
@@ -407,7 +425,11 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       | { type: "node-command-pair"; outputGeneration: true }
       | undefined;
     if (mode && options.talkBackModes.has(mode)) {
-      audioRuntime = await prepareMeetingNodeAudio(params, Math.min(timeoutMs, 10_000), options);
+      audioRuntime = await prepareMeetingNodeAudio(
+        params,
+        Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.node-host.audio", 10_000)),
+        options,
+      );
       const healthCommand = readMeetingNodeCommand(params.audioBridgeHealthCommand);
       if (healthCommand) {
         runCommandWithTimeout(healthCommand, timeoutMs, "Chrome audio bridge health check failed");
@@ -561,7 +583,11 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
   const actions = new Map<string, (params: Record<string, unknown>) => unknown>(
     Object.entries({
       setup: async (params: Record<string, unknown>) => {
-        const audioRuntime = await prepareMeetingNodeAudio(params, 10_000, options);
+        const audioRuntime = await prepareMeetingNodeAudio(
+          params,
+          resolveTimeoutMs("meeting-bot.node-host.audio", 10_000),
+          options,
+        );
         return {
           ok: true,
           audioBackend: audioRuntime.backend,

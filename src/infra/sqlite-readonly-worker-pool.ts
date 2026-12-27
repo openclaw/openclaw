@@ -1,4 +1,5 @@
 import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { SpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -59,7 +60,10 @@ export function createSqliteReadOnlyWorkerPool(
   }> = [];
   let nextPressureBatch = 0;
   const SCOPED_READ_WORKER_LIMIT = 4;
-  const SCOPED_READ_WORKER_IDLE_MS = 60_000;
+  const SCOPED_READ_WORKER_IDLE_MS = resolveTimeoutMs(
+    "infra.sqlite-readonly-worker-pool.scoped-read-worker-idle",
+    60_000,
+  );
   const statefulReadWorkers = new WeakMap<
     SqliteReadOnlyWorkerScope,
     (typeof scopedReadWorkers)[number]

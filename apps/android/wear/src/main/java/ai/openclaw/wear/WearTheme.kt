@@ -57,7 +57,7 @@ internal class WearSettingsStore internal constructor(
     }
   }
 
-  private companion object {
+  internal companion object {
     // One Watch-owned store is the durable owner for local UI preferences. These
     // keys have not shipped in a tagged release, so defaults are the only upgrade path.
     const val DEFAULT_AUTO_SPEAK = false

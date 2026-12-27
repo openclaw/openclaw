@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 struct WatchVoiceTurnTracker: Codable, Equatable {
     private(set) var commandId: String?
@@ -30,7 +31,9 @@ struct WatchVoiceTurnTracker: Codable, Equatable {
 }
 
 struct WatchVoiceTurnState: Codable, Equatable {
-    static let timeoutMs: Int64 = 90000
+    static var timeoutMs: Int64 {
+        Int64(NativeTimeouts.milliseconds("ios.watch.spokenReply", default: 90000))
+    }
 
     private(set) var tracker = WatchVoiceTurnTracker()
     private(set) var completion: WatchChatCompletionMessage?

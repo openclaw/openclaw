@@ -10,6 +10,7 @@ import {
   type SandboxContainerEngine,
 } from "../../agents/sandbox/container-engine.js";
 import { inspectContainerImage } from "../../agents/sandbox/container-image.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 export type RoleSandboxReadiness =
@@ -26,7 +27,7 @@ export type RoleSandboxReadiness =
 
 type RoleAgents = "*" | readonly string[];
 
-const PROBE_TIMEOUT_MS = 10_000;
+const getProbeTimeoutMs = () => resolveTimeoutMs("gateway.sandbox-availability.probe", 10_000);
 
 export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined) {
   const engines = new Map<string, Promise<SandboxContainerEngine | undefined>>();
@@ -43,7 +44,7 @@ export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined)
             selected = bindPodmanSandboxEngine((await resolvePodmanSandboxRuntimeInfo()).target);
           }
           await execContainer(selected, ["info"], {
-            signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+            signal: AbortSignal.timeout(getProbeTimeoutMs()),
           });
           return selected;
         } catch {
@@ -58,7 +59,7 @@ export function createRoleSandboxReadinessCheck(cfg: OpenClawConfig | undefined)
     const key = `${engine.id}\0${image}`;
     let state = images.get(key);
     if (!state) {
-      state = inspectContainerImage(engine, image, AbortSignal.timeout(PROBE_TIMEOUT_MS)).catch(
+      state = inspectContainerImage(engine, image, AbortSignal.timeout(getProbeTimeoutMs())).catch(
         () => "unavailable" as const,
       );
       images.set(key, state);

@@ -3,6 +3,7 @@ import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   parsePackageOpenClawSchemaVersions,
@@ -141,7 +142,10 @@ export async function fetchRegistryPackageDocument<T = unknown>(params: {
     registry.endsWith("/") ? registry : `${registry}/`,
   ).toString();
   const { signal, cleanup } = buildTimeoutAbortSignal({
-    timeoutMs: Math.max(1, params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS),
+    timeoutMs: Math.max(
+      1,
+      params.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS),
+    ),
     signal: params.signal,
     operation: params.operation ?? "npm-registry-update-check",
     url,
@@ -208,7 +212,8 @@ export async function fetchNpmPackageTargetStatus(params: {
   packageName?: string;
   signal?: AbortSignal;
 }): Promise<NpmPackageTargetStatus> {
-  const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
   try {
     if (!params.command && !params.runCommand) {
       const json = await fetchRegistryPackageDocument<{

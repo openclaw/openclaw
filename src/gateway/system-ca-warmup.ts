@@ -1,10 +1,11 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { createCpuTrackedWorker } from "../infra/worker-cpu.js";
 
-const SYSTEM_CA_WARMUP_TIMEOUT_MS = 10_000;
+const getSystemCaWarmupTimeoutMs = () => resolveTimeoutMs("gateway.system-ca-warmup", 10_000);
 
 type SystemCaWarmupOptions = {
   log?: { warn: (message: string) => void };
@@ -75,10 +76,10 @@ async function warmMacOSSystemCaOffMainThread(options: SystemCaWarmupOptions = {
 
     const timeout = setTimeout(() => {
       settle(
-        `macOS CA warmup timed out after ${SYSTEM_CA_WARMUP_TIMEOUT_MS}ms; gateway startup will continue and trust settings will load lazily`,
+        `macOS CA warmup timed out after ${getSystemCaWarmupTimeoutMs()}ms; gateway startup will continue and trust settings will load lazily`,
         true,
       );
-    }, SYSTEM_CA_WARMUP_TIMEOUT_MS).unref();
+    }, getSystemCaWarmupTimeoutMs()).unref();
 
     worker.unref();
   });

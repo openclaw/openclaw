@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaBusMessage } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaBusState } from "./bus-state.js";
 import {
@@ -7,11 +8,12 @@ import {
   type QaTransportState,
 } from "./qa-transport.js";
 import { extractQaFailureReplyText } from "./reply-failure.js";
+import type { QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 
 async function waitForQaInboundCompletion(
   state: QaBusState,
   inbound: QaBusMessage,
-  timeoutMs = 15_000,
+  timeoutMs = resolveTimeoutMs("plugin.qa-lab.inbound-completion", 15_000),
 ) {
   const event = state
     .getSnapshot()
@@ -35,7 +37,7 @@ async function waitForQaInboundCompletion(
 async function waitForCompletedQaReply(
   state: QaBusState,
   inbound: QaBusMessage,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ) {
   await waitForQaInboundCompletion(state, inbound, timeoutMs);
   const replies = state
@@ -63,10 +65,14 @@ async function waitForCompletedQaReply(
   return reply;
 }
 
+export function resolveQaOutboundMessageTimeoutMs(cfg?: QaSuiteRuntimeEnv["cfg"]) {
+  return resolveTimeoutMs("plugin.qa-lab.outbound-message", 15_000, cfg);
+}
+
 async function waitForOutboundMessage(
   state: QaTransportState,
   predicate: (message: QaBusMessage) => boolean,
-  timeoutMs = 15_000,
+  timeoutMs = resolveQaOutboundMessageTimeoutMs(),
   options?: { accountId?: string; sinceIndex?: number },
 ) {
   return await waitForQaTransportCondition(() => {

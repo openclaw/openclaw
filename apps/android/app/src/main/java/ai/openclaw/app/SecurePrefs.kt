@@ -97,7 +97,7 @@ class SecurePrefs(
     private const val noBrowserProfilesKey = "gateway.noBrowserProfiles"
     private const val displayNameKey = "node.displayName"
     private const val locationModeKey = "location.enabledMode"
-    private const val plainPrefsName = "openclaw.node"
+    internal const val plainPrefsName = "openclaw.node"
     private const val securePrefsName = "openclaw.node.secure"
     private const val notificationsForwardingEnabledKey = "notifications.forwarding.enabled"
     private const val defaultNotificationForwardingEnabled = false

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
@@ -24,7 +25,10 @@ export async function offerInvalidConfigRecovery(params: {
   let consent: boolean;
   if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 30_000);
+    const timer = setTimeout(
+      () => deadline.abort(),
+      resolveTimeoutMs("cli.invalid-config-recovery.offer-invalid-config-recovery", 30_000),
+    );
     consent = await promptYesNo(question, true, deadline.signal)
       .catch((error: unknown) => {
         if (!deadline.signal.aborted) {

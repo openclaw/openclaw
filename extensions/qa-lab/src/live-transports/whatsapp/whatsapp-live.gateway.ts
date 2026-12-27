@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { startQaGatewayRpcClient } from "../../gateway-rpc-client.js";
 import type {
   WhatsAppQaGatewayCallContext,
@@ -41,7 +42,7 @@ export async function callWhatsAppGatewaySend(
   params: WhatsAppQaGatewaySendParams,
 ) {
   return await context.gateway.call("send", buildWhatsAppGatewaySendRequest(context, params), {
-    timeoutMs: 60_000,
+    timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.gateway-rpc", 60_000, context.cfg),
   });
 }
 
@@ -71,14 +72,14 @@ export async function callWhatsAppGatewaySendConcurrently(
   const connection = resolveWhatsAppGatewayRpcConnection(context.gateway);
   const connections = sends.map(async (send) => ({
     send,
-    client: await startQaGatewayRpcClient(connection),
+    client: await startQaGatewayRpcClient({ ...connection, cfg: context.cfg }),
   }));
   try {
     const clients = await Promise.all(connections);
     await Promise.all(
       clients.map(({ client, send }) =>
         client.request("send", buildWhatsAppGatewaySendRequest(context, send), {
-          timeoutMs: 60_000,
+          timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.gateway-rpc", 60_000, context.cfg),
         }),
       ),
     );
@@ -121,7 +122,7 @@ export async function callWhatsAppGatewayPoll(
       question: params.question,
       to: context.gatewayTarget,
     },
-    { timeoutMs: 60_000 },
+    { timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.gateway-rpc", 60_000, context.cfg) },
   );
 }
 
@@ -146,6 +147,6 @@ export async function callWhatsAppGatewayMessageAction(
         to: context.gatewayTarget,
       },
     },
-    { timeoutMs: 60_000 },
+    { timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.gateway-rpc", 60_000, context.cfg) },
   );
 }

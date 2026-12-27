@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import pMap, { pMapSkip } from "p-map";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
 import { readBoundedResponseBytes } from "./lib/bounded-response.mjs";
 import { execPlainGh } from "./lib/plain-gh.mjs";
@@ -11,9 +12,7 @@ const REPO = "openclaw/openclaw";
 const PER_LINE = 10;
 const AVATAR_PROBE_SIZE = 40;
 const AVATAR_PROBE_MAX_BYTES = 256 * 1024;
-const AVATAR_PROBE_TIMEOUT_MS = 8000;
 const AVATAR_SIZE = 48;
-const GH_COMMAND_TIMEOUT_MS = 120_000;
 const CLAWTRIBUTORS_START = "<!-- clawtributors:start -->";
 const CLAWTRIBUTORS_END = "<!-- clawtributors:end -->";
 const CLAWTRIBUTORS_HIDDEN_START = "<!-- clawtributors:hidden:start";
@@ -368,7 +367,7 @@ function runGh(args: string[]): string {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 1024 * 1024 * 200,
-    timeout: GH_COMMAND_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("maintenance.contributors.gh", 120_000),
     killSignal: "SIGKILL",
   }).trim();
 }
@@ -537,14 +536,13 @@ async function withAvatarProbeTimeout<T>(
 ): Promise<T> {
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timeoutMs = resolveTimeoutMs("maintenance.contributors.avatar", 8000);
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
-      const error = new Error(
-        `avatar probe for ${login} exceeded timeout of ${AVATAR_PROBE_TIMEOUT_MS}ms`,
-      );
+      const error = new Error(`avatar probe for ${login} exceeded timeout of ${timeoutMs}ms`);
       reject(error);
       controller.abort(error);
-    }, AVATAR_PROBE_TIMEOUT_MS);
+    }, timeoutMs);
   });
 
   try {

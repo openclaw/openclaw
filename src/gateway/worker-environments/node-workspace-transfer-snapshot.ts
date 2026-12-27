@@ -1,5 +1,6 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isPathInside } from "../../infra/fs-safe.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { captureWorkspaceSnapshot } from "./workspace-manifest-worker.js";
@@ -10,7 +11,7 @@ import {
   readWorkspaceTransferPaths,
 } from "./workspace-sync-inventory.js";
 
-const TRANSFER_TIMEOUT_MS = 10 * 60_000;
+const getTransferTimeoutMs = () => resolveTimeoutMs("gateway.workspace.transfer", 10 * 60_000);
 
 export type NodeWorkspaceTransferSnapshot = Awaited<ReturnType<typeof captureWorkspaceSnapshot>> & {
   root: string;
@@ -27,7 +28,7 @@ export async function prepareNodeWorkspaceTransferSnapshot(params: {
   const git = await probeWorkspaceGitMode({
     localPath: root,
     commandOptions: {
-      timeoutMs: TRANSFER_TIMEOUT_MS,
+      timeoutMs: getTransferTimeoutMs(),
       maxOutputBytes: 256 * 1024,
       maxCombinedOutputBytes: 512 * 1024,
       baseEnv: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
@@ -49,8 +50,8 @@ export async function prepareNodeWorkspaceTransferSnapshot(params: {
     const transferList = await createWorkspaceGitTransferList({
       gitRoot: root,
       temporaryDirectory: path.join(params.temporaryRoot, "inventory"),
-      signal: params.signal ?? AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-      timeoutMs: TRANSFER_TIMEOUT_MS,
+      signal: params.signal ?? AbortSignal.timeout(getTransferTimeoutMs()),
+      timeoutMs: getTransferTimeoutMs(),
     });
     const transferable = await readWorkspaceTransferPaths(transferList, params.signal);
     const manifestPaths = new Set(transferable);

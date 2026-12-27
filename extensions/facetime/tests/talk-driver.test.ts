@@ -198,31 +198,43 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(driver.realtimeActive()).toBe(false);
   });
 
-  it("fails closed when the provider never becomes ready after connect", async () => {
-    vi.useFakeTimers();
-    try {
-      const onFailure = vi.fn(async () => true);
-      const driver = await startFaceTimeTalkDriver(startParams({ onFailure }));
-      const ready = driver.readyForAudio();
-      const failed = expect(ready).rejects.toThrow(
-        "Realtime provider was not ready within 15 seconds",
-      );
+  it.each([
+    [undefined, 15_000],
+    [125, 125],
+    [20_000, 20_000],
+  ] as const)(
+    "fails closed at the configured ready deadline (%s) after connect",
+    async (configured, expected) => {
+      vi.useFakeTimers();
+      try {
+        const onFailure = vi.fn(async () => true);
+        const fullConfig =
+          configured === undefined
+            ? {}
+            : { timeouts: { "plugin.facetime.realtime.ready": configured } };
+        const driver = await startFaceTimeTalkDriver(startParams({ onFailure, fullConfig }));
+        const ready = driver.readyForAudio();
+        const message = `Realtime provider was not ready within ${expected / 1_000} seconds`;
+        const failed = expect(ready).rejects.toThrow(message);
 
-      await vi.advanceTimersByTimeAsync(15_000);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(onFailure).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
 
-      await failed;
-      expect(onFailure).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "Realtime provider was not ready within 15 seconds",
-        }),
-      );
-      expect(mocks.pump.suspendMedia).toHaveBeenCalledOnce();
-      expect(mocks.bridge.close).toHaveBeenCalledOnce();
-      expect(mocks.pump.stop).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        await failed;
+        expect(onFailure).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message,
+          }),
+        );
+        expect(mocks.pump.suspendMedia).toHaveBeenCalledOnce();
+        expect(mocks.bridge.close).toHaveBeenCalledOnce();
+        expect(mocks.pump.stop).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("reports carrier failure and performs final teardown when media suspension rejects", async () => {
     const onFailure = vi.fn(async () => true);

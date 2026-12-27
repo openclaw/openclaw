@@ -197,8 +197,7 @@ extension OpenClawChatViewModel {
         ]
         let request = OpenClawChatGatewayRequest(
             method: "session.suggestions.resolve",
-            params: params,
-            timeoutMs: 15000)
+            params: params)
         do {
             guard let lease = await self.transport.acquireCollaborationRouteLease(),
                   lease.supports("session.suggestions.resolve"), self.isCurrentSession(session), ownsResolution()
@@ -240,7 +239,7 @@ extension OpenClawChatViewModel {
     private func suggestionListRequest(for session: SessionSnapshot) -> OpenClawChatGatewayRequest {
         var params = ["sessionKey": AnyCodable(session.key)]
         if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
-        return OpenClawChatGatewayRequest(method: "session.suggestions.list", params: params, timeoutMs: 10000)
+        return OpenClawChatGatewayRequest(method: "session.suggestions.list", params: params, defaultTimeoutMs: 10000)
     }
 
     private func appendAcceptedSuggestion(_ text: String) {
@@ -353,8 +352,7 @@ extension OpenClawChatViewModel {
             if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
             let request = OpenClawChatGatewayRequest(
                 method: "session.suggestions.add",
-                params: params,
-                timeoutMs: 15000)
+                params: params)
             let isCurrent = {
                 self.isCurrentSession(session) && self.sessionParticipation.suggestions.addLease?.routeID == lease
                     .routeID

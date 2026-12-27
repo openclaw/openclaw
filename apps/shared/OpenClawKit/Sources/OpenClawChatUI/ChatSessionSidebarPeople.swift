@@ -119,8 +119,7 @@ public final class OpenClawChatSidebarPeople {
                 "includeGlobal": AnyCodable(false), "includeUnknown": AnyCodable(false),
                 "excludeSubagents": AnyCodable(true), "excludeCron": AnyCodable(true),
                 "excludeSystem": AnyCodable(true),
-            ],
-            timeoutMs: 15000)
+            ])
     }
 
     public init() {}

@@ -44,6 +44,7 @@ export async function isExactNextcloudTalkRoomRoute(params: {
   try {
     return (
       (await resolveNextcloudTalkRoomKind({
+        cfg,
         account,
         roomToken: roomId,
         verifyGroupRoom: true,

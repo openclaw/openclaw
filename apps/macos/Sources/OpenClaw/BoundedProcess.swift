@@ -139,7 +139,8 @@ enum BoundedProcess {
                     let timedOut = deadline == .timedOut && !exitSignal.hasExited()
                     if timedOut {
                         try? execution.send(signal: .terminate, toProcessGroup: true)
-                        try? await Task.sleep(for: .milliseconds(100))
+                        let grace = AppTimeouts.milliseconds("macos.process.terminateGrace", default: 100)
+                        try? await Task.sleep(for: .milliseconds(grace))
                     }
                     // The body still owns the unreaped leader, so its process-group ID cannot be reused.
                     try? execution.send(signal: .kill, toProcessGroup: true)

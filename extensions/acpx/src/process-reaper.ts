@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isPidAlive, runExec, signalProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { CODEX_ACP_PACKAGE, LEGACY_CODEX_ACP_PACKAGE } from "./codex-adapter.js";
@@ -205,7 +206,7 @@ async function listPlatformProcesses(): Promise<AcpxProcessInfo[] | undefined> {
     const { stdout } = await runExec("ps", ["-axo", "pid=,ppid=,command="], {
       logOutput: false,
       maxBuffer: 8 * 1024 * 1024,
-      timeoutMs: ACPX_PROCESS_LIST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.acpx.process-list", ACPX_PROCESS_LIST_TIMEOUT_MS),
     });
     return parseProcessList(stdout);
   } catch {
@@ -292,7 +293,7 @@ async function terminatePids(
   if (terminated.length === 0) {
     return terminated;
   }
-  await delay(750);
+  await delay(resolveTimeoutMs("plugin.acpx.terminate-grace", 750));
   for (const pid of terminated) {
     assertCurrent?.();
     if (isPidAlive(pid)) {

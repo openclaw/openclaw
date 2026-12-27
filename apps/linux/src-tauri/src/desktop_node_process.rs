@@ -119,8 +119,10 @@ impl DesktopNodeProcess {
         signal_group(self.child.id(), libc::SIGTERM)?;
         #[cfg(windows)]
         self.job.stop()?;
-        let force_at = Instant::now() + Duration::from_secs(30);
-        let deadline = force_at + Duration::from_secs(10);
+        let force_at = Instant::now()
+            + openclaw_gateway_client::operation_timeout("desktop.node.stop", 30_000);
+        let deadline = force_at
+            + openclaw_gateway_client::operation_timeout("desktop.node.force-stop", 10_000);
         let mut forced = false;
         loop {
             let leader_done = self.exited()?;
@@ -136,9 +138,6 @@ impl DesktopNodeProcess {
                 }
                 return Ok(());
             }
-            if Instant::now() >= deadline {
-                return Err("Desktop sharing could not finish stopping its process tree. No replacement was started.".into());
-            }
             if !forced && Instant::now() >= force_at {
                 #[cfg(unix)]
                 signal_group(self.child.id(), libc::SIGKILL)?;
@@ -146,7 +145,13 @@ impl DesktopNodeProcess {
                 self.job.stop()?;
                 forced = true;
             }
-            thread::sleep(Duration::from_millis(25));
+            if Instant::now() >= deadline {
+                return Err("Desktop sharing could not finish stopping its process tree. No replacement was started.".into());
+            }
+            let next = if forced { deadline } else { force_at };
+            thread::sleep(
+                Duration::from_millis(25).min(next.saturating_duration_since(Instant::now())),
+            );
         }
     }
 
@@ -160,7 +165,8 @@ impl DesktopNodeProcess {
         }
         *owner = Some(Self::spawn(command)?);
         let process = owner.as_mut().expect("owned CLI probe");
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now()
+            + openclaw_gateway_client::operation_timeout("desktop.node.probe", 120_000);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut bytes = 0;
@@ -202,7 +208,9 @@ impl DesktopNodeProcess {
             if Instant::now() >= deadline {
                 break Err("The local CLI did not finish preparing desktop sharing. Update the CLI and try again.".into());
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(
+                Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+            );
         };
         process.stop()?;
         owner.take();

@@ -41,6 +41,46 @@ describe("vydra image-generation provider", () => {
     });
   });
 
+  it.each([
+    [undefined, undefined, 60_000],
+    [90_000, undefined, 90_000],
+    [2_000, undefined, 2_000],
+    [2_000, 7_000, 7_000],
+  ] as const)(
+    "applies the request setting %s and call override %s to the initial image POST",
+    async (configured, perCall, expected) => {
+      vi.useFakeTimers();
+      try {
+        const observed: boolean[] = [];
+        const fetch = vydra.stubFetch().mockImplementationOnce(async (_url, init: RequestInit) => {
+          assert(init.signal);
+          await vi.advanceTimersByTimeAsync(expected - 1);
+          observed.push(init.signal.aborted);
+          await vi.advanceTimersByTimeAsync(1);
+          observed.push(init.signal.aborted);
+          throw new Error("finished observing the submit deadline");
+        });
+        await expect(
+          provider.generateImage({
+            ...request,
+            cfg:
+              configured === undefined
+                ? {}
+                : { timeouts: { "plugin.vydra.generation-request": configured } },
+            timeoutMs: perCall,
+          }),
+        ).rejects.toThrow();
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(
+          "https://www.vydra.ai/api/v1/models/grok-imagine",
+          expect.objectContaining({ method: "POST" }),
+        );
+        expect(observed).toEqual([false, true]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps generated image downloads above the configured media cap", async () => {
     vydra.stubFetch(completed(), png("over-cap"));
     const result = await provider.generateImage({

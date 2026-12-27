@@ -1,5 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { assertWebCredsPathRegularFileOrMissing, resolveWebCredsPath } from "./creds-files.js";
@@ -71,9 +72,14 @@ export function waitForCredsSaveQueue(authDir?: string): Promise<void> {
 
 export async function waitForCredsSaveQueueWithTimeout(
   authDir: string,
-  timeoutMs = CREDS_SAVE_FLUSH_TIMEOUT_MS,
+  timeoutMs?: number,
+  cfg?: OpenClawConfig,
 ): Promise<CredsQueueWaitResult> {
-  const boundedTimeoutMs = resolveTimerTimeoutMs(timeoutMs, CREDS_SAVE_FLUSH_TIMEOUT_MS, 0);
+  const boundedTimeoutMs = resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs("plugin.whatsapp.creds-flush", CREDS_SAVE_FLUSH_TIMEOUT_MS, cfg),
+    0,
+  );
   return await raceWithTimeout(
     waitForCredsSaveQueue(authDir).then(() => "drained" as const),
     boundedTimeoutMs,

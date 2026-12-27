@@ -7,6 +7,7 @@ import type {
   ChatHistoryDisplayRequest,
   ChatHistoryDisplayResult,
 } from "../config/sessions/session-history-types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
 import { projectChatHistoryWithReplies } from "./chat-history-reply-messages.js";
 import type { ProcessHeldCliHistoryRequest } from "./cli-session-history.process-held.worker.js";
@@ -117,7 +118,10 @@ async function readProcessHeldCliHistoryQuery(
           }
         },
       );
-      return { input: { result: readResult, facts }, timeoutMs: 60_000 };
+      return {
+        input: { result: readResult, facts },
+        timeoutMs: resolveTimeoutMs("gateway.cli-session-history-process-held", 60_000),
+      };
     },
     signal,
   );

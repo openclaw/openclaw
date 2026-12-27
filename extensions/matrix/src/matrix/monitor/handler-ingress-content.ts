@@ -141,6 +141,7 @@ export async function resolveMatrixIngressContent(config: {
   const downloadMedia = async (mxcUrl: string) => {
     try {
       return await downloadMatrixMedia({
+        cfg,
         client,
         mxcUrl,
         contentType: mediaContent.contentType,

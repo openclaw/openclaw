@@ -9,6 +9,7 @@ import {
   type SkillsLibraryUploadResult,
   type SkillsLibraryImportParams,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
@@ -116,7 +117,7 @@ export async function uploadSkillLibrary(
       const result = await withExtractedArchiveRoot({
         archivePath,
         tempDirPrefix: "openclaw-library-extract-",
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("skills.import", 120_000),
         rootMarkers: ["SKILL.md"],
         limits: {
           maxArchiveBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,

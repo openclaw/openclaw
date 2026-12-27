@@ -23,6 +23,7 @@ import {
 } from "../agents/sandbox/docker.js";
 import type { SandboxConfig } from "../agents/sandbox/types.js";
 import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -62,7 +63,7 @@ async function runSandboxScript(scriptRel: string, runtime: RuntimeEnv): Promise
 
   runtime.log(`Running ${scriptRel}...`);
   const result = await runCommandWithTimeout(["bash", script.scriptPath], {
-    timeoutMs: 20 * 60 * 1000,
+    timeoutMs: resolveTimeoutMs("commands.doctor-sandbox.sandbox-script", 20 * 60 * 1000),
     cwd: script.cwd,
   });
   if (result.code !== 0) {
@@ -84,7 +85,7 @@ async function isContainerEngineAvailable(command: "docker" | "podman"): Promise
       command,
       command === "docker" ? ["version", "--format", "{{.Server.Version}}"] : ["info"],
       {
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("commands.doctor-sandbox.is-container-engine-available", 5_000),
       },
     );
     return true;
@@ -107,7 +108,7 @@ function formatNamespaceProbeCommand(args: string[]): string {
 async function runCodexBwrapNamespaceProbe(args: string[]): Promise<CodexBwrapNamespaceProbe> {
   try {
     await runExec("unshare", args, {
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("commands.doctor-sandbox.codex-bwrap-namespace-probe", 5_000),
     });
     return { ok: true };
   } catch (error) {
@@ -393,7 +394,9 @@ function noteContainerNamespaceFailure(
 
 async function containerImageExists(command: "docker" | "podman", image: string): Promise<boolean> {
   try {
-    await runExec(command, ["image", "inspect", image], { timeoutMs: 5_000 });
+    await runExec(command, ["image", "inspect", image], {
+      timeoutMs: resolveTimeoutMs("commands.doctor-sandbox.container-image-exists", 5_000),
+    });
     return true;
   } catch (error) {
     const stderr =

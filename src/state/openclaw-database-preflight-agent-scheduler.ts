@@ -1,4 +1,5 @@
 import { availableParallelism } from "node:os";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
@@ -165,17 +166,23 @@ export async function preflightAgentDatabasesBounded<T>(
   startup?.track(completed);
   const timer =
     startup &&
-    setTimeout(() => {
-      if (failures.size > 0 || inspectionSignal?.aborted) {
-        return;
-      }
-      targets.forEach((target, index) => {
-        if (inspections[index] === undefined && startup.canDefer(target)) {
-          deferred.add(index);
+    setTimeout(
+      () => {
+        if (failures.size > 0 || inspectionSignal?.aborted) {
+          return;
         }
-      });
-      settleForeground();
-    }, AGENT_DATABASE_STARTUP_WAIT_MS);
+        targets.forEach((target, index) => {
+          if (inspections[index] === undefined && startup.canDefer(target)) {
+            deferred.add(index);
+          }
+        });
+        settleForeground();
+      },
+      resolveTimeoutMs(
+        "state.openclaw-database-preflight-agent-scheduler.agent-database-startup-wait",
+        AGENT_DATABASE_STARTUP_WAIT_MS,
+      ),
+    );
   timer?.unref();
   try {
     await (startup ? Promise.race([completed, foreground.promise]) : completed);

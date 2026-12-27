@@ -108,6 +108,6 @@ export default definePluginEntry({
     if (!artifactVerification.ok) {
       api.logger.error(artifactVerification.diagnostic);
     }
-    registerComputerUseProvider(api, createCuaComputerProvider());
+    registerComputerUseProvider(api, createCuaComputerProvider(api.config));
   },
 });

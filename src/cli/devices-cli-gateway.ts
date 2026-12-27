@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OperatorScope } from "../gateway/method-scopes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
@@ -12,7 +13,10 @@ export const callDevicesGateway = async (
 ) =>
   callGatewayFromCliWithTransport(method, opts, params, {
     label: `Devices ${method}`,
-    defaultTimeoutMs: DEFAULT_DEVICES_TIMEOUT_MS,
+    defaultTimeoutMs: resolveTimeoutMs(
+      "cli.devices-cli-gateway.devices",
+      DEFAULT_DEVICES_TIMEOUT_MS,
+    ),
     scopes: callOpts?.scopes,
     signal: callOpts?.signal,
     sharedStateMode: "read-only",

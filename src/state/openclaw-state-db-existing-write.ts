@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -221,7 +222,9 @@ function createExistingOpenClawStateWriter(
       assertSameFile();
       const existingSchema = isExistingOpenClawStateSchema(pathname);
       const busyTimeoutMs =
-        currentOptions.busyTimeoutMs ?? contract.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS;
+        currentOptions.busyTimeoutMs ??
+        contract.busyTimeoutMs ??
+        resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
       setSqliteBusyTimeout(db, busyTimeoutMs);
       admitStateSchemaFacts(db, pathname);
       const write = () =>

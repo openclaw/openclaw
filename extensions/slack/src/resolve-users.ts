@@ -1,4 +1,5 @@
 import type { WebClient } from "@slack/web-api";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -85,6 +86,7 @@ function scoreSlackUser(user: SlackUserLookup): number {
 }
 
 export async function resolveSlackUserAllowlist(params: {
+  cfg?: OpenClawConfig;
   token: string;
   entries: string[];
   client?: WebClient;
@@ -95,7 +97,9 @@ export async function resolveSlackUserAllowlist(params: {
     parsed: parseSlackUserInput(input),
   }));
   const users = entries.some(({ workspace }) => !workspace)
-    ? await listSlackUsers(params.client ?? createSlackLookupClient(params.token))
+    ? await listSlackUsers(
+        params.client ?? createSlackLookupClient(params.token, { cfg: params.cfg }),
+      )
     : [];
   return entries.map(({ input, workspace, parsed }) => {
     if (workspace) {

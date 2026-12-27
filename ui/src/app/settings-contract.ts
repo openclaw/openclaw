@@ -177,6 +177,7 @@ export const UI_APPEARANCE_DEFAULTS = {
 } as const;
 
 export type UiSettings = {
+  timeouts?: Record<string, number>;
   gatewayUrl: string;
   token: string;
   sessionKey: string;

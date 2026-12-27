@@ -9,6 +9,7 @@ import type {
   SessionsCatalogListResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -138,7 +139,7 @@ export async function sessionsImportCommand(
         method: "sessions.catalog.import",
         request: locator,
         requiredScope: "operator.write",
-        timeoutMs: timeoutMs ?? 300_000,
+        timeoutMs: timeoutMs ?? resolveTimeoutMs("cli.sessions-import", 300_000),
       });
       record({
         ...locator,
@@ -157,7 +158,7 @@ export async function sessionsImportCommand(
       request,
       requiredScope: "operator.read",
       signal,
-      timeoutMs: timeoutMs ?? 300_000,
+      timeoutMs: timeoutMs ?? resolveTimeoutMs("cli.sessions-import.list", 300_000),
     });
   const listParams = {
     ...(agentId ? { agentId } : {}),

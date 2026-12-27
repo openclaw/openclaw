@@ -7,6 +7,7 @@ import type {
   ReplyDispatcher,
 } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { PrepareAssistantTranscriptMessage } from "../config/sessions/transcript-assistant-delivery.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InstallPolicyRequestKind as PluginInstallRequestKind } from "../security/install-policy.js";
 import type {
@@ -127,27 +128,76 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   before_prompt_build: {
     conversationAccess: true,
     promptInjection: true,
-    modifyingTimeoutMs: 15_000,
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-prompt-build", 15_000);
+    },
   },
   before_agent_reply: { conversationAccess: true },
-  before_agent_finalize: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
-  agent_end: { conversationAccess: true, voidTimeoutMs: 30_000 },
-  before_compaction: { voidTimeoutMs: 30_000 },
-  after_compaction: { voidTimeoutMs: 30_000 },
+  before_agent_finalize: {
+    conversationAccess: true,
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-agent-finalize", 15_000);
+    },
+  },
+  agent_end: {
+    conversationAccess: true,
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.agent-end", 30_000);
+    },
+  },
+  before_compaction: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-compaction", 30_000);
+    },
+  },
+  after_compaction: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.after-compaction", 30_000);
+    },
+  },
   before_reset: {},
-  before_channel_ingress: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
+  before_channel_ingress: {
+    conversationAccess: true,
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-channel-ingress", 15_000);
+    },
+  },
   inbound_claim: {},
-  channel_pairing_requested: { voidTimeoutMs: 2_000 },
+  channel_pairing_requested: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.channel-pairing-requested", 2_000);
+    },
+  },
   message_received: {},
-  message_sending: { modifyingTimeoutMs: 15_000 },
-  reply_payload_sending: { modifyingTimeoutMs: 15_000 },
+  message_sending: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.message-sending", 15_000);
+    },
+  },
+  reply_payload_sending: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.reply-payload-sending", 15_000);
+    },
+  },
   message_sent: {},
-  before_tool_call: { modifyingTimeoutMs: 15_000 },
+  before_tool_call: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-tool-call", 15_000);
+    },
+  },
   after_tool_call: {},
   tool_result_persist: {},
   before_message_write: {},
-  public_session_published: { voidTimeoutMs: 100 },
-  public_session_card_media: { modifyingTimeoutMs: 100 },
+  public_session_published: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.public-session-published", 100);
+    },
+  },
+  public_session_card_media: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.public-session-card-media", 100);
+    },
+  },
   session_start: {},
   session_end: {},
   run_stopped: {},
@@ -156,16 +206,37 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   subagent_progress: {},
   subagent_ended: {},
   gateway_start: {},
-  gateway_stop: { voidTimeoutMs: 5_000 },
+  gateway_stop: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.gateway-stop", 5_000);
+    },
+  },
   heartbeat_prompt_contribution: { promptInjection: true },
   cron_reconciled: {},
   cron_changed: {},
-  skill_changed: { voidTimeoutMs: 30_000 },
+  skill_changed: {
+    get voidTimeoutMs() {
+      return resolveTimeoutMs("hooks.skill-changed", 30_000);
+    },
+  },
   before_dispatch: {},
   reply_dispatch: {},
-  before_install: { modifyingTimeoutMs: 15_000 },
-  before_agent_run: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
-  resolve_exec_env: { modifyingTimeoutMs: 15_000 },
+  before_install: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-install", 15_000);
+    },
+  },
+  before_agent_run: {
+    conversationAccess: true,
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.before-agent-run", 15_000);
+    },
+  },
+  resolve_exec_env: {
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("hooks.resolve-exec-env", 15_000);
+    },
+  },
 };
 
 export const isPluginHookName = (hookName: unknown): hookName is PluginHookName =>

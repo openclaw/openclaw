@@ -97,21 +97,43 @@ describe("A2A outbound channel delivery", () => {
     expect(handoff).toHaveBeenCalledOnce();
   });
 
-  it("retries the legacy dotted method exactly once when canonical dispatch is unavailable", async () => {
-    fetchMock.mockResolvedValueOnce(rpcError()).mockImplementationOnce(async () => {
-      expect(completedReleases).toBe(1);
-      return rpcTask("legacy-task-1");
-    });
-    const handoff = vi.fn();
+  it.each([
+    [undefined, 30_000],
+    [1250, 1250],
+    [60_000, 60_000],
+  ] as const)(
+    "uses the configured %s ms budget across both compatibility attempts",
+    async (configured, expected) => {
+      fetchMock.mockResolvedValueOnce(rpcError()).mockImplementationOnce(async () => {
+        expect(completedReleases).toBe(1);
+        return rpcTask("legacy-task-1");
+      });
+      const handoff = vi.fn();
 
-    await expect(send(undefined, handoff)).resolves.toMatchObject({ messageId: "legacy-task-1" });
+      const cfg = createA2aOutboundConfig();
+      await expect(
+        send(
+          {
+            ...cfg,
+            timeouts:
+              configured === undefined ? undefined : { "plugin.a2a.outbound-send": configured },
+          },
+          handoff,
+        ),
+      ).resolves.toMatchObject({ messageId: "legacy-task-1" });
+      const calls = vi.mocked(ssrfRuntime.fetchWithSsrFGuard).mock.calls;
+      expect(calls.map(([request]) => request.timeoutMs)).toEqual([expected, expected]);
+      expect(calls[0]?.[0].signal).toBe(calls[1]?.[0].signal);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const methods = fetchMock.mock.calls.map(([, init]) => parseA2aRequestBody(init?.body).method);
-    expect(methods).toEqual(["SendMessage", "message/send"]);
-    expect(handoff).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
-  });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const methods = fetchMock.mock.calls.map(
+        ([, init]) => parseA2aRequestBody(init?.body).method,
+      );
+      expect(methods).toEqual(["SendMessage", "message/send"]);
+      expect(handoff).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
+    },
+  );
 
   it.each([
     [-32000, "peer unavailable", 1],

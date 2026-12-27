@@ -3,6 +3,7 @@ import type { ConnectionOptions } from "node:tls";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { readFileHandleBounded } from "openclaw/plugin-sdk/file-access-runtime";
 import { parseMediaContentLength } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import type { PinnedDispatcherPolicy } from "openclaw/plugin-sdk/ssrf-dispatcher";
 import {
@@ -38,7 +39,6 @@ const GOOGLE_AUTH_ALLOWED_HOST_SUFFIXES = ["accounts.google.com", "googleapis.co
 const GOOGLE_AUTH_POLICY = buildHostnameAllowlistPolicyFromSuffixAllowlist(
   GOOGLE_AUTH_ALLOWED_HOST_SUFFIXES,
 );
-const GOOGLE_AUTH_FETCH_TIMEOUT_MS = 30_000;
 const GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/auth";
 const GOOGLE_AUTH_PROVIDER_CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs";
 const GOOGLE_AUTH_TOKEN_URI = "https://oauth2.googleapis.com/token";
@@ -261,7 +261,11 @@ function resolveGoogleAuthDispatcherPolicy(
   };
 }
 
-async function googleAuthFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function googleAuthFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs?: number,
+): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
   const guardedOptions = resolveGoogleAuthDispatcherPolicy(input, init);
   const { response, release } = await fetchWithSsrFGuard({
@@ -270,7 +274,7 @@ async function googleAuthFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     init: guardedOptions.init,
     policy: GOOGLE_AUTH_POLICY,
     signal: guardedOptions.init?.signal ?? undefined,
-    timeoutMs: GOOGLE_AUTH_FETCH_TIMEOUT_MS,
+    timeoutMs: timeoutMs ?? resolveTimeoutMs("plugin.googlechat.auth-request", 30_000),
     url,
   });
   try {
@@ -316,9 +320,11 @@ export async function loadGoogleAuthRuntime(): Promise<GoogleAuthRuntime> {
   return await googleAuthRuntimePromise;
 }
 
-export async function getGoogleAuthTransport(): Promise<GoogleAuthTransport> {
+export async function getGoogleAuthTransport(timeoutMs?: number): Promise<GoogleAuthTransport> {
   const { gaxios } = await loadGoogleAuthRuntime();
-  return new gaxios.Gaxios({ fetchImplementation: googleAuthFetch });
+  return new gaxios.Gaxios({
+    fetchImplementation: (input, init) => googleAuthFetch(input, init, timeoutMs),
+  });
 }
 
 export async function resolveValidatedGoogleChatCredentials(

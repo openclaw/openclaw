@@ -29,7 +29,6 @@ use crate::{
 const DEFAULT_MAX_CONCURRENCY: usize = 8;
 const DEFAULT_MAX_INPUT_BYTES: usize = 256 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
-const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_HANDLER_TIMEOUT: Duration = Duration::from_mins(5);
 const DEFAULT_RESULT_GRACE: Duration = Duration::from_millis(100);
 const DUPLEX_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -184,7 +183,10 @@ impl Default for CommandRuntimeBuilder {
             max_concurrency: DEFAULT_MAX_CONCURRENCY,
             max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-            default_timeout: DEFAULT_HANDLER_TIMEOUT,
+            default_timeout: openclaw_gateway_client::operation_timeout(
+                "native.node.handler",
+                30_000,
+            ),
             max_timeout: DEFAULT_MAX_HANDLER_TIMEOUT,
             result_grace: DEFAULT_RESULT_GRACE,
         }

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readBrowserHostConfig } from "./src/browser/extension-host-config.js";
 import {
   NativeHostSetupContextError,
@@ -12,7 +13,7 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       action: { type: "string" },
-      "wait-ms": { type: "string", default: "1000" },
+      "wait-ms": { type: "string" },
     },
     allowPositionals: false,
     strict: true,
@@ -27,12 +28,17 @@ async function main(): Promise<void> {
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
   try {
+    const cfg = await readBrowserHostConfig();
     const result = await runBrowserExtensionSetup({
       action,
       bundledDir: path.join(pluginRoot, "chrome-extension"),
       pluginRoot,
-      cfg: await readBrowserHostConfig(),
-      waitMs: normalizeExtensionInstallWaitMs(values["wait-ms"]),
+      cfg,
+      waitMs: normalizeExtensionInstallWaitMs(
+        values["wait-ms"] ??
+          resolveTimeoutMs("plugin.browser.extension.setup-discovery", 1_000, cfg),
+        cfg,
+      ),
       signal: controller.signal,
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);

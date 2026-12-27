@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isWebPushQuietHours,
@@ -112,7 +113,7 @@ function sendApprovalNotificationGroups(params: {
         deliveryOptions: {
           TTL: params.ttlSeconds,
           urgency: params.intent.urgency,
-          timeout: WEB_PUSH_APPROVAL_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("gateway.web-push-approval", WEB_PUSH_APPROVAL_TIMEOUT_MS),
           topic: approvalWebPushTopic(params.approvalId),
         },
       }),

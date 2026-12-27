@@ -6,6 +6,7 @@ import {
   parseMediaContentLength,
 } from "openclaw/plugin-sdk/media-runtime";
 import {
+  resolveTimeoutMs,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
   parseStrictNonNegativeInteger,
@@ -113,7 +114,7 @@ function releaseUnreadResponseBody(res: Response | undefined): void {
 
 export async function containerCheck(
   baseUrl: string,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.signal.probe", DEFAULT_TIMEOUT_MS),
   account?: string,
 ): Promise<{ ok: boolean; status?: number | null; error?: string | null }> {
   const normalized = normalizeBaseUrl(baseUrl);
@@ -228,8 +229,11 @@ async function containerRestRequest<T = unknown>(
     init.body = JSON.stringify(body);
   }
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const bodyIdleTimeoutMs = resolveTimerTimeoutMs(timeoutMs, DEFAULT_TIMEOUT_MS);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.signal.rpc", DEFAULT_TIMEOUT_MS, opts.cfg),
+  );
+  const bodyIdleTimeoutMs = timeoutMs;
   const fetchImpl = resolveFetch();
   if (!fetchImpl) {
     throw new Error("fetch is not available");
@@ -290,8 +294,11 @@ async function containerFetchAttachment(
 ): Promise<Buffer | null> {
   const baseUrl = normalizeBaseUrl(opts.baseUrl);
   const url = `${baseUrl}/v1/attachments/${encodeURIComponent(attachmentId)}`;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const bodyIdleTimeoutMs = resolveTimerTimeoutMs(timeoutMs, DEFAULT_TIMEOUT_MS);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.signal.rpc", DEFAULT_TIMEOUT_MS, opts.cfg),
+  );
+  const bodyIdleTimeoutMs = timeoutMs;
   const fetchImpl = resolveFetch();
   if (!fetchImpl) {
     throw new Error("fetch is not available");
@@ -329,6 +336,7 @@ async function containerFetchAttachment(
 }
 
 export async function streamContainerEvents(params: {
+  cfg?: SignalRpcOptions["cfg"];
   baseUrl: string;
   account?: string;
   abortSignal?: AbortSignal;
@@ -384,7 +392,10 @@ export async function streamContainerEvents(params: {
     try {
       ws = new WebSocket(wsUrl, {
         maxPayload: WS_MAX_PAYLOAD,
-        handshakeTimeout: resolvePositiveTimerTimeoutMs(params.timeoutMs, WS_HANDSHAKE_MS),
+        handshakeTimeout: resolvePositiveTimerTimeoutMs(
+          params.timeoutMs,
+          resolveTimeoutMs("plugin.signal.websocket-connect", WS_HANDSHAKE_MS, params.cfg),
+        ),
       });
     } catch (err) {
       logError(`[signal-ws] failed to create WebSocket: ${coerceErrorMessage(err)}`);
@@ -448,13 +459,20 @@ export async function streamContainerEvents(params: {
 
     const armDrainTimeout = () => {
       if (!shutdownDrainTimer) {
-        shutdownDrainTimer = setTimeout(() => {
-          logError(
-            "[signal-ws] shutdown timed out draining accepted receive events; messages may be lost",
-          );
-          ws.terminate();
-          settleDrain();
-        }, WS_SHUTDOWN_DRAIN_TIMEOUT_MS).unref();
+        shutdownDrainTimer = setTimeout(
+          () => {
+            logError(
+              "[signal-ws] shutdown timed out draining accepted receive events; messages may be lost",
+            );
+            ws.terminate();
+            settleDrain();
+          },
+          resolveTimeoutMs(
+            "plugin.signal.websocket-shutdown-drain",
+            WS_SHUTDOWN_DRAIN_TIMEOUT_MS,
+            params.cfg,
+          ),
+        ).unref();
       }
     };
     if (params.abortSignal) {
@@ -686,6 +704,7 @@ export async function containerRpcRequest<T = unknown>(
     case "getAttachment": {
       const attachmentId = p.id as string;
       const buffer = await containerFetchAttachment(attachmentId, {
+        cfg: opts.cfg,
         baseUrl: opts.baseUrl,
         timeoutMs: opts.timeoutMs,
         maxResponseBytes: opts.maxResponseBytes,
@@ -699,7 +718,7 @@ export async function containerRpcRequest<T = unknown>(
     case "version": {
       const result = await containerRestRequest<{ versions?: string[]; build?: number }>(
         "/v1/about",
-        { baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs },
+        opts,
       );
       return result as T;
     }

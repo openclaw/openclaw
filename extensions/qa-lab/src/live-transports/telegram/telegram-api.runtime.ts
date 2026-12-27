@@ -1,13 +1,11 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 
 type TelegramGatewayClient = {
   call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
 };
-
-const TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS = 45_000;
 
 export function buildTelegramQaConfig(params: {
   apiRoot?: string;
@@ -73,10 +71,10 @@ export function buildTelegramQaConfig(params: {
 }
 
 function resolveTelegramQaReadyTimeoutMs(env: NodeJS.ProcessEnv = process.env) {
-  const raw = env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS;
-  return raw
-    ? (parseStrictPositiveInteger(raw) ?? TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS)
-    : TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS;
+  return (
+    parseStrictPositiveInteger(env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ??
+    resolveTimeoutMs("plugin.qa-lab.telegram.channel-ready", 45_000)
+  );
 }
 
 export async function waitForTelegramChannelRunning(

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
 
@@ -28,7 +29,10 @@ export function createConfiguredGatewayHealthProbe(cfg: OpenClawConfig) {
     const result = await probe.requestHttp({
       ...params,
       pathname: "/healthz",
-      timeoutMs: SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "cli.supervised-gateway-health-probe",
+        SUPERVISED_GATEWAY_HEALTH_PROBE_TIMEOUT_MS,
+      ),
     });
     return isGatewayHealthzResponse(result?.statusCode, result?.body ?? "");
   };

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
 
@@ -48,7 +49,7 @@ export function createTuiLocalCliRunner() {
         env: { ...process.env, ...invocation.env },
         scopeKey,
         stdinMode: "pipe-closed",
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("tui.tui-local-cli.json", 120_000),
         captureOutput: false,
         assertCurrent: () => {
           if (closed || owned.cancelled) {

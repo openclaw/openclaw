@@ -4,7 +4,10 @@ import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { addSafeTimeoutDelayGraceMs } from "openclaw/plugin-sdk/number-runtime";
-import { resolveDynamicToolServerRequestTimeoutMs } from "./dynamic-tool-execution.js";
+import {
+  dynamicToolResponseGraceMs,
+  resolveDynamicToolServerRequestTimeoutMs,
+} from "./dynamic-tool-execution.js";
 import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
 import { isJsonObject, type JsonValue, type RpcRequest, type RpcResponse } from "./protocol.js";
@@ -38,7 +41,10 @@ export class CodexServerRequests {
     }
   >();
 
-  constructor(private readonly respond: (response: RpcResponse) => void) {}
+  constructor(
+    private readonly respond: (response: RpcResponse) => void,
+    private readonly config?: Parameters<typeof resolveDynamicToolServerRequestTimeoutMs>[1],
+  ) {}
 
   resolve(params: JsonValue | undefined): void {
     if (!isJsonObject(params) || typeof params.threadId !== "string") {
@@ -90,7 +96,7 @@ export class CodexServerRequests {
     const onAbort = () => deadline.resolve(undefined);
     controller.signal.addEventListener("abort", onAbort, { once: true });
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(call);
+    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(call, this.config);
     let settled = false;
     let executionTimeoutResolved = false;
     const armTimeout = () => {
@@ -125,7 +131,10 @@ export class CodexServerRequests {
         clearTimeout(timeout);
         return;
       }
-      timeoutMs = addSafeTimeoutDelayGraceMs(executionTimeoutMs, 30_000);
+      timeoutMs = addSafeTimeoutDelayGraceMs(
+        executionTimeoutMs,
+        dynamicToolResponseGraceMs(this.config),
+      );
       armTimeout();
     };
     if (dynamicTool) {

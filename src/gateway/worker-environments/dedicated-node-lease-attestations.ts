@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
@@ -147,7 +148,7 @@ export function createDedicatedNodeLeaseAttestations(
       const timeout = new AbortController();
       const timer = setTimeout(
         () => timeout.abort(new Error("Worker provider inspection exceeded its 15s budget")),
-        15_000,
+        resolveTimeoutMs("gateway.dedicated-node-lease-attestations.inspect", 15_000),
       );
       timer.unref();
       const inspectionSignal = AbortSignal.any([

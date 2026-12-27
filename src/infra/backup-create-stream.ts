@@ -4,12 +4,14 @@ import { Readable, Transform } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { createAbortError, isAbortError } from "./abort-signal.js";
 import { gzipInParallel } from "./backup-gzip.js";
 import type { ReportBackupProgress } from "./backup-progress.js";
 
-const BACKUP_ARCHIVE_IDLE_TIMEOUT_MS = 5 * 60_000;
+const getBackupArchiveIdleTimeoutMs = () =>
+  resolveTimeoutMs("infra.backup-archive-idle", 5 * 60_000);
 
 export function appendBackupManifest(payload: AsyncIterable<Buffer>, createManifest: () => Buffer) {
   async function* sealed() {
@@ -115,10 +117,10 @@ export async function writeArchiveStreamToFile(params: {
       idleTimer?.refresh() ??
       setTimeout(() => {
         idleTimeoutError = new Error(
-          `Backup archive write stalled: no progress observed for ${BACKUP_ARCHIVE_IDLE_TIMEOUT_MS}ms (${describeProgress()})`,
+          `Backup archive write stalled: no progress observed for ${getBackupArchiveIdleTimeoutMs()}ms (${describeProgress()})`,
         );
         controller.abort(idleTimeoutError);
-      }, BACKUP_ARCHIVE_IDLE_TIMEOUT_MS);
+      }, getBackupArchiveIdleTimeoutMs());
   };
   const progress = new Transform({
     transform(chunk, _encoding, callback) {

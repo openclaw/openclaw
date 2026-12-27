@@ -27,6 +27,9 @@ enum TalkRealtimeOfferClient {
             allowsStoredCredentials: false)
         defer { transport.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
+        if let timeout = NativeTimeouts.overrideMilliseconds("ios.talk.offerHTTP") {
+            request.timeoutInterval = Double(timeout) / 1000
+        }
         request.httpMethod = "POST"
         request.setValue("Bearer \(session.clientSecret)", forHTTPHeaderField: "Authorization")
         request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")

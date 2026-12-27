@@ -1,10 +1,11 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../../test-support/streaming-error-response.js";
-import type { ResolvedGoogleChatAccount } from "./accounts.js";
+import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
 import {
   downloadGoogleChatMedia,
   GoogleChatApiError,
+  probeGoogleChat,
   sendGoogleChatMessage,
   updateGoogleChatMessage,
 } from "./api.js";
@@ -241,24 +242,42 @@ describe("downloadGoogleChatMedia", () => {
     expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(30_001);
   });
 
-  it("cancels a stalled media error body", async () => {
-    vi.useFakeTimers();
-    const cancel = vi.fn();
-    const release = guardedResponse(
-      new Response(new ReadableStream({ start() {}, cancel }), { status: 500 }),
-    );
+  it.each([
+    { configured: undefined, expectedTotal: 30_001, expectedIdle: 30_000 },
+    { configured: 70_000, expectedTotal: 70_000, expectedIdle: 70_000 },
+    { configured: 75, expectedTotal: 75, expectedIdle: 75 },
+  ])(
+    "cancels a stalled media error body with the selected budget: %j",
+    async ({ configured, expectedTotal, expectedIdle }) => {
+      vi.useFakeTimers();
+      const cancel = vi.fn();
+      const release = guardedResponse(
+        new Response(new ReadableStream({ start() {}, cancel }), { status: 500 }),
+      );
 
-    const pending = download();
-    const result = expect(pending).rejects.toThrow(
-      "Google Chat API error response stalled after 30000ms",
-    );
-    await vi.advanceTimersByTimeAsync(30_001);
-    await result;
-    await expect(pending).rejects.toBeInstanceOf(GoogleChatApiError);
-    await expect(pending).rejects.toMatchObject({ status: 500 });
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
-  });
+      const pending = downloadGoogleChatMedia({
+        account: resolveGoogleChatAccount({
+          cfg: {
+            timeouts: configured ? { "plugin.googlechat.media-download": configured } : undefined,
+          },
+        }),
+        resourceName: "media/123",
+        maxBytes: 10,
+      });
+      const result = expect(pending).rejects.toThrow(
+        `Google Chat API error response stalled after ${expectedIdle}ms`,
+      );
+      await vi.advanceTimersByTimeAsync(expectedIdle - 1);
+      expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(expectedTotal);
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      await expect(pending).rejects.toBeInstanceOf(GoogleChatApiError);
+      await expect(pending).rejects.toMatchObject({ status: 500 });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves redacted error-body read diagnostics", async () => {
     const token = "googlechat-error-read-test-token";
@@ -326,15 +345,42 @@ describe("downloadGoogleChatMedia", () => {
   });
 });
 
-it("cancels a stalled JSON response body", async () => {
+it.each([
+  { request: 70_000, idle: undefined, expected: 70_000 },
+  { request: 70_000, idle: 75, expected: 75 },
+  { request: -1, idle: undefined, expected: 30_000 },
+])("uses the selected request and JSON idle budgets: %j", async ({ request, idle, expected }) => {
   vi.useFakeTimers();
-  stubResponse(new Response(new ReadableStream({ start() {} })));
-
-  const result = expect(send()).rejects.toThrow(
-    "Google Chat API request failed: response body stalled after 30000ms",
+  const cancel = vi.fn();
+  stubResponse(new Response(new ReadableStream({ cancel })));
+  const configured = resolveGoogleChatAccount({
+    cfg: {
+      timeouts: {
+        "plugin.googlechat.api-request": request,
+        ...(idle ? { "plugin.googlechat.response-idle": idle } : {}),
+      },
+    },
+  });
+  const result = expect(send({ account: configured })).rejects.toThrow(
+    `Google Chat API request failed: response body stalled after ${expected}ms`,
   );
-  await vi.advanceTimersByTimeAsync(30_001);
+  await vi.advanceTimersByTimeAsync(expected - 1);
+  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(
+    request > 0 ? request : 30_000,
+  );
+  expect(cancel).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   await result;
+});
+it("uses an explicit status probe budget in preference to the API setting", async () => {
+  stubResponse(jsonResponse({ spaces: [] }));
+  await expect(
+    probeGoogleChat(
+      { ...account, timeoutConfig: { timeouts: { "plugin.googlechat.api-request": 123 } } },
+      700,
+    ),
+  ).resolves.toEqual({ ok: true });
+  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(700);
 });
 describe("sendGoogleChatMessage", () => {
   it("adds messageReplyOption when sending to an existing thread", async () => {

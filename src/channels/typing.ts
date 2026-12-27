@@ -2,6 +2,7 @@ import {
   parseFiniteNumber,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createTypingKeepaliveLoop } from "./typing-lifecycle.js";
 
 export type TypingCallbacks = {
@@ -35,7 +36,11 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
     params.maxConsecutiveFailures,
     DEFAULT_MAX_CONSECUTIVE_TYPING_FAILURES,
   );
-  const maxDurationMs = resolveTimerTimeoutMs(params.maxDurationMs, 60_000, 0);
+  const maxDurationMs = resolveTimerTimeoutMs(
+    params.maxDurationMs,
+    resolveTimeoutMs("channels.typing.callbacks", 60_000),
+    0,
+  );
   let closed = false;
   let ttlTimer: ReturnType<typeof setTimeout> | undefined;
 

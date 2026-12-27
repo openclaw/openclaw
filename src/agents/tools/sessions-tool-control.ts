@@ -2,6 +2,7 @@ import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -125,7 +126,9 @@ export async function stopSessionTool(
         },
       }),
     );
-    if (await settlesWithin(execution, 5_000)) {
+    if (
+      await settlesWithin(execution, resolveTimeoutMs("agents.sessions-tool-control.settle", 5_000))
+    ) {
       return jsonResult(await execution);
     }
     settling = true;

@@ -3,6 +3,7 @@ import {
   resolveOptionalIntegerOption,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { decodeWindowsOutputBuffer } from "../infra/windows-encoding.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { hasChildProcessExited, releaseChildProcessOutputAfterExit } from "./child-process.js";
@@ -84,7 +85,10 @@ export async function runExec(
       encoding: "buffer",
       executionTimeoutMs: timeout,
       env: resolvedOptions.env,
-      forceKillAfterDelay: COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+      forceKillAfterDelay: resolveTimeoutMs(
+        "process.exec-spawn.command-process-tree-kill-grace",
+        COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+      ),
       joinBrokerCleanup: resolvedOptions.joinBrokerCleanup,
       input,
       maxBuffer,

@@ -71,6 +71,7 @@ async function callLocalBrowserControl(params: Parameters<BrowserProxyRequest>[0
 
 export function createBrowserNodeProxyRequest(params: {
   nodeTarget: BrowserNodeTarget;
+  cfg?: Parameters<typeof resolveBrowserProxyTimeouts>[1];
   allowAutomaticHostFallback: boolean;
   signal?: AbortSignal;
 }): BrowserProxyRequest {
@@ -95,6 +96,7 @@ export function createBrowserNodeProxyRequest(params: {
       };
       const { proxyTimeoutMs, nodeInvokeTimeoutMs, gatewayTimeoutMs } = resolveBrowserProxyTimeouts(
         proxyParams.timeoutMs,
+        params.cfg,
       );
       if (
         isBrowserProxyUploadRequest(proxyParams) &&

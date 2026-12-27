@@ -17,6 +17,7 @@ import {
   usesSlowDynamicCompletion,
   type CompletionShell,
 } from "../cli/completion-runtime.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -98,7 +99,7 @@ async function generateCompletionCache(
     cwd: root,
     env,
     encoding: "utf-8",
-    timeout: COMPLETION_CACHE_WRITE_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("commands.completion-cache-write", COMPLETION_CACHE_WRITE_TIMEOUT_MS),
   });
 
   return result.status === 0;

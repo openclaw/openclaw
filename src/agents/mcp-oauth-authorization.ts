@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
@@ -51,7 +52,12 @@ export async function captureMcpOAuthAuthorization(params: {
     }
     if (!store.authorizationId) {
       await withOpenClawStateLeaseAsync(
-        { scope: "core:mcp-oauth", key: storeKey, leaseMs: 60_000, waitMs: 30_000 },
+        {
+          scope: "core:mcp-oauth",
+          key: storeKey,
+          leaseMs: 60_000,
+          waitMs: resolveTimeoutMs("agents.mcp-oauth-authorization.wait", 30_000),
+        },
         context,
         (lease) =>
           mutateMcpOAuthStore(

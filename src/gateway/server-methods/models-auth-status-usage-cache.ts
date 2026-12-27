@@ -1,4 +1,5 @@
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadProviderUsageSummary } from "../../infra/provider-usage.load.js";
 import { PROVIDER_USAGE_TIMEOUT_MS } from "../../infra/provider-usage.shared.js";
@@ -147,7 +148,7 @@ function scheduleProviderUsageRefresh(
       agentDir: params.agentDir,
       authStore: params.authStore,
       config: params.configRef,
-      timeoutMs: PROVIDER_USAGE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.provider-usage", PROVIDER_USAGE_TIMEOUT_MS),
     })
       .then((freshUsage) => {
         const usage = retainLastGoodOnTimeout(freshUsage, params.previous?.summary);

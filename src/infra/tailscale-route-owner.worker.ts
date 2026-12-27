@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { signalProcessTree } from "../process/kill-tree.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -69,7 +70,7 @@ async function signalChild(
         await execFileAsync(
           "sudo",
           ["-n", "/bin/kill", `-${signal.slice(3)}`, "--", `-${child.pid}`],
-          { timeout: 5_000, maxBuffer: 16_384 },
+          { timeout: resolveTimeoutMs("infra.tailscale-route-owner", 5_000), maxBuffer: 16_384 },
         );
       } catch {
         onError(
@@ -126,7 +127,10 @@ export function runTailscaleRouteOwner(
       );
     };
     signal("SIGTERM");
-    forceTimer = setTimeout(() => signal("SIGKILL"), STOP_GRACE_MS);
+    forceTimer = setTimeout(
+      () => signal("SIGKILL"),
+      resolveTimeoutMs("infra.stop-grace", STOP_GRACE_MS),
+    );
     forceTimer.unref?.();
   };
   child.once("spawn", () => {

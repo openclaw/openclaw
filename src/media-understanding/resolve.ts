@@ -17,6 +17,7 @@ import {
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
+import { resolveTimeoutMs as resolveOperationTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
@@ -91,7 +92,13 @@ export function resolveTimeoutMs(seconds: number | undefined, fallbackSeconds: n
 }
 
 export function resolveMediaRuntimeTimeoutMs(timeoutMs: number | undefined): number {
-  return resolveTimerTimeoutMs(timeoutMs, DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS);
+  return resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveOperationTimeoutMs(
+      "media-understanding.resolve.media-runtime",
+      DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS,
+    ),
+  );
 }
 
 type MediaEntryRunParams = {

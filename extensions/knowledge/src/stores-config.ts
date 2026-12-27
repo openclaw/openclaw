@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { DEFAULT_HUB_PERCENTILE } from "./page-budget.js";
@@ -78,7 +79,7 @@ type MaintenanceSettings = {
   schedule: string;
   timezone: string;
 };
-export type Policy = {
+export type Policy = Pick<OpenClawConfig, "timeouts"> & {
   operatorRead: boolean;
   writesEnabled: boolean;
   hubPercentile: number;
@@ -89,14 +90,18 @@ const DEFAULT_MAINTENANCE_SCHEDULE = "30 3 * * *";
 
 export const STORES_CONFIG_PATH = ["plugins", "entries", "knowledge", "config", "stores"] as const;
 
-export function parsePolicy(config: Record<string, unknown> | undefined): Policy {
+export function parsePolicy(
+  config: Record<string, unknown> | undefined,
+  hostConfig?: Pick<OpenClawConfig, "timeouts">,
+): Policy {
   const value = config ?? {};
   if (!Check(PluginConfig, value)) {
     throw new Error("Knowledge configuration is invalid; review plugins.entries.knowledge.config.");
   }
   const maintenance = value.maintenance ?? {};
-  const recallGate = parseRecallGate(value.recallGate);
+  const recallGate = parseRecallGate(value.recallGate, hostConfig);
   return {
+    ...(hostConfig?.timeouts ? { timeouts: hostConfig.timeouts } : {}),
     operatorRead: value.operatorRead ?? true,
     writesEnabled: value.writesEnabled ?? true,
     hubPercentile: value.pageBudgets?.hubPercentile ?? DEFAULT_HUB_PERCENTILE,

@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { ApplicationGateway } from "../app/gateway.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 export async function requestCheckoutSnapshot<T extends { refreshing?: boolean }>(
   gateway: Pick<ApplicationGateway, "snapshot" | "subscribe" | "subscribeEvents">,
@@ -42,7 +43,7 @@ export async function requestCheckoutSnapshot<T extends { refreshing?: boolean }
       }
       await raceWithTimeout(
         () => changed.promise,
-        10_000,
+        resolveUiTimeoutMs("ui.checkout.snapshot", 10_000),
         () => {
           throw new Error("Checkout refresh interrupted; select the project again to retry.");
         },

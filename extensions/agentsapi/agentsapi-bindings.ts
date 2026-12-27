@@ -3,6 +3,7 @@ import type {
   AgentHarnessSessionDeletionParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingLifecycleV2 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   bindingSchema,
@@ -48,7 +49,9 @@ export function createAgentsApiBindings(
       readRecord,
       lease: {
         staleMs: 65_000,
-        waitMs: 70_000,
+        get waitMs() {
+          return resolveTimeoutMs("plugin.agentsapi.binding-wait", 70_000);
+        },
         retryIntervalMs: 1_000,
         renewIntervalMs: 21_000,
       },

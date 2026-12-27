@@ -1,6 +1,7 @@
 import type { InteractionWebRTCConnection, InteractionWebRTCTransport } from "@google/genai";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
 import { RealtimeTalkCameraFramePublisher } from "./camera-frames.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
@@ -151,7 +152,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       return ai.interactions.connect(
         id,
         { transport: rtc, api_version: "v1beta" },
-        { timeout_ms: CONNECT_MS },
+        { timeout_ms: resolveUiTimeoutMs("ui.talk.duplex-connect", CONNECT_MS) },
       );
     };
     void this.consume();
@@ -194,7 +195,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         this.connection = connection;
         this.ackTimer = globalThis.setTimeout(
           () => this.fail("Gemini Live Duplex did not acknowledge the browser connection"),
-          CONNECT_MS,
+          resolveUiTimeoutMs("ui.talk.duplex-ack", CONNECT_MS),
         );
         let reconnect = false;
         let drainTimeout: ReturnType<typeof globalThis.setTimeout> | undefined;
@@ -228,7 +229,10 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
                 >();
                 this.frames.stop();
                 reconnect = true;
-                drainTimeout ??= globalThis.setTimeout(() => connection.detach(), CLOSE_MS);
+                drainTimeout ??= globalThis.setTimeout(
+                  () => connection.detach(),
+                  resolveUiTimeoutMs("ui.talk.duplex-drain", CLOSE_MS),
+                );
                 break;
               case "interaction.completed": {
                 const code = asOptionalRecord(event.status)?.code;
@@ -398,7 +402,10 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
           await Promise.race([
             this.terminal.promise,
             new Promise<void>((resolve) => {
-              timer = globalThis.setTimeout(resolve, CLOSE_MS);
+              timer = globalThis.setTimeout(
+                resolve,
+                resolveUiTimeoutMs("ui.talk.duplex-close", CLOSE_MS),
+              );
             }),
           ]);
           if (!this.completed) {

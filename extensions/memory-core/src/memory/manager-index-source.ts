@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   buildFileEntry,
   isFileMissingError,
@@ -89,6 +90,7 @@ export async function prepareSessionIndexSource(
   settings: Omit<SessionIndexPreparation, "pathClassification" | "cutoffLine">,
   workspaceDir: string,
   signal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ) {
   signal?.throwIfAborted();
   if (!entry.streamSessionExport) {
@@ -107,5 +109,6 @@ export async function prepareSessionIndexSource(
     },
     entry.streamSessionExport,
     signal,
+    cfg,
   );
 }

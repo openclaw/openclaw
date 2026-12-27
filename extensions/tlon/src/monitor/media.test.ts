@@ -73,6 +73,22 @@ caption`,
     });
   });
 
+  it("passes independent media deadlines to the download", async () => {
+    saveMedia.mockResolvedValue(savedImage);
+    await downloadMessageImages([imageBlock(photoUrl)], undefined, undefined, {
+      timeouts: {
+        "plugin.tlon.media-fetch": 230_000,
+        "plugin.tlon.media-headers": 500,
+        "plugin.tlon.media-read-idle": 350,
+      },
+    });
+    expect(saveMedia.mock.lastCall?.[0]).toMatchObject({
+      timeoutMs: 230_000,
+      responseHeaderTimeoutMs: 500,
+      readIdleTimeoutMs: 350,
+    });
+  });
+
   it("cancels in-flight downloads when ingress work is aborted", async () => {
     saveMedia.mockImplementation(
       ({ requestInit }) =>

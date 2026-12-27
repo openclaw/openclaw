@@ -5,6 +5,7 @@ import { getCallSites } from "node:util";
 import * as v8 from "node:v8";
 import { runInNewContext } from "node:vm";
 import { isMainThread } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { hasProfilerConflict } from "./diagnostic-profile.js";
 import { createStallKernelRecorder } from "./diagnostic-stall-kernel.js";
@@ -19,7 +20,7 @@ import {
 } from "./diagnostic-stall-profile.js";
 
 const WINDOW_MS = 5_000;
-const INTERRUPT_GRACE_MS = 100;
+const getInterruptGraceMs = () => resolveTimeoutMs("logging.interrupt-grace", 100);
 type KernelStackErrorConstructor = new () => { stack: unknown };
 let KernelStackError: KernelStackErrorConstructor | undefined;
 
@@ -89,7 +90,8 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
       if (
         (!kernelBlocked &&
           requestedAt !== undefined &&
-          (captureStartedAt - requestedAt > INTERRUPT_GRACE_MS || !kernel?.isCurrentBeat(beat))) ||
+          (captureStartedAt - requestedAt > getInterruptGraceMs() ||
+            !kernel?.isCurrentBeat(beat))) ||
         hasProfilerConflict() ||
         process.getBuiltinModule("inspector")?.url() ||
         process.getBuiltinModule("trace_events")?.getEnabledCategories()
@@ -174,7 +176,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
               ({ requestedAt, at }) =>
                 requestedAt >= stall.startedAt &&
                 requestedAt <= stall.endedAt &&
-                at <= stall.endedAt + INTERRUPT_GRACE_MS,
+                at <= stall.endedAt + getInterruptGraceMs(),
             )?.frames
           : undefined;
       postReturnSamples = undefined;

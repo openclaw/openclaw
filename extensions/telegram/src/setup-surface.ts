@@ -1,5 +1,6 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
@@ -146,6 +147,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
   finalize: async ({ cfg, accountId, credentialValues, prompter, options }) => {
     const account = mergeTelegramAccountConfig(cfg, accountId);
     const connection = {
+      cfg,
       accountId,
       apiRoot: account.apiRoot,
       proxyUrl: account.proxy,
@@ -157,7 +159,11 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     let bot: TelegramProbe["bot"];
     while (token) {
       const { probeTelegram } = await import("./probe.js");
-      const probe = await probeTelegram(token, 5_000, connection);
+      const probe = await probeTelegram(
+        token,
+        resolveTimeoutMs("plugin.telegram.setup-probe", 5_000, next),
+        connection,
+      );
       if (probe.ok) {
         bot = probe.bot;
         break;
@@ -268,7 +274,11 @@ export const telegramSetupWizard: ChannelSetupWizard = {
             return;
           }
           const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
-          await setTelegramReadsAllGroupMessages({ token, readAll, connection });
+          await setTelegramReadsAllGroupMessages({
+            token,
+            readAll,
+            connection: { ...connection, cfg: savedCfg },
+          });
           runtime.log(
             `Telegram privacy mode is now ${readAll ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,
           );

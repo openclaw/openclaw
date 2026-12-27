@@ -340,6 +340,47 @@ describe("Slack agent E2E ownership", () => {
     });
   });
 
+  it.each([
+    { configured: 81_000, timeoutMs: undefined, matches: true },
+    { configured: 1, timeoutMs: 81_000, matches: true },
+    { configured: 81_000, timeoutMs: 0, matches: false },
+  ])(
+    "uses the caller's reply budget before the configured default ($timeoutMs, $configured)",
+    async ({ configured, timeoutMs, matches }) => {
+      const f = fixture();
+      const root = await f.session.driver.send({ text: "root", mention: false });
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.qa-lab.slack.reply": configured }));
+      const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+      try {
+        f.sutClient.conversations.replies
+          .mockImplementationOnce(async () => {
+            clock.mockReturnValue(180_999);
+            return { messages: [] };
+          })
+          .mockResolvedValueOnce({
+            messages: [{ ts: "2.000000", thread_ts: root.id, user: "U_SUT", text: "EXPECTED" }],
+          });
+        const reply = f.session.driver.waitForReply({
+          afterMessageId: root.id,
+          threadId: root.id,
+          textIncludes: "EXPECTED",
+          timeoutMs,
+        });
+        if (matches) {
+          await expect(reply).resolves.toMatchObject({ id: "2.000000" });
+        } else {
+          await expect(reply).rejects.toThrow(
+            "Timed out waiting for a correlated stored Slack SUT reply",
+          );
+        }
+      } finally {
+        clock.mockRestore();
+        vi.unstubAllEnvs();
+        await f.session.cleanup();
+      }
+    },
+  );
+
   it("correlates paginated SUT replies and preserves merely observed file identities", async () => {
     const f = fixture();
     const root = await f.session.driver.send({ text: "root", mention: false });

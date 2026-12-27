@@ -1,8 +1,9 @@
-import { expect, it, type Mock } from "vitest";
+import { expect, it, vi, type Mock } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
 import type { CronEvent } from "../cron/service.js";
 import type { CronServiceState } from "../cron/service/state.js";
+import * as commandExec from "../process/exec.js";
 import type { GatewayCronServiceContract } from "./server-cron-contract.js";
 
 export function registerGatewayCronCompletionTests<
@@ -19,7 +20,8 @@ export function registerGatewayCronCompletionTests<
     "preserves %s diagnostics when destination history warns and the one-shot completes",
     async (kind) => {
       const cfg = h.createCronConfig(`server-cron-${kind}-announcement-complete`);
-      cfg.cron = { ...cfg.cron, triggers: { enabled: true } };
+      cfg.cron = { ...cfg.cron, jobTimeoutMs: 1_200_003, triggers: { enabled: true } };
+      using spawn = vi.spyOn(commandExec, "runCommandWithTimeout");
       h.loadConfigMock.mockReturnValue(cfg);
       const transcriptWarning =
         "Conversation context skipped: the destination belongs to a different agent.";
@@ -68,6 +70,12 @@ export function registerGatewayCronCompletionTests<
 
         await state.cron.run(job.id, "due");
 
+        if (kind === "command") {
+          expect(spawn).toHaveBeenCalledWith(
+            expect.any(Array),
+            expect.objectContaining({ timeoutMs: 1_200_003 }),
+          );
+        }
         expect(h.sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
         expect(state.cron.getJob(job.id)).toBeUndefined();
         const finished = finishedEvents.find((event) => event.jobId === job.id);

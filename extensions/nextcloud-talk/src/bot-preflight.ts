@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -33,6 +34,7 @@ function formatMissingResponseFeatureMessage(bot: NextcloudTalkBotAdminEntry, fe
 
 export async function probeNextcloudTalkBotResponseFeature(params: {
   account: ResolvedNextcloudTalkAccount;
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   timeoutMs?: number;
 }) {
   const { account, timeoutMs } = params;
@@ -86,7 +88,12 @@ export async function probeNextcloudTalkBotResponseFeature(params: {
     });
     try {
       if (!response.ok) {
-        const body = await readNextcloudTalkErrorBody(response, auth, credentials.apiPassword);
+        const body = await readNextcloudTalkErrorBody(
+          response,
+          params.cfg,
+          auth,
+          credentials.apiPassword,
+        );
         return {
           ok: false,
           code: "api_error" as const,

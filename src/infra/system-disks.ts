@@ -3,6 +3,7 @@ import os from "node:os";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 
@@ -21,7 +22,12 @@ const windowsVolumeSchema = z.object({
   Capacity: z.number().int().positive(),
   FreeSpace: z.number().int().nonnegative(),
 });
-const commandOptions = { timeoutMs: 3_000, maxOutputBytes: 1024 * 1024 };
+const commandOptions = {
+  get timeoutMs() {
+    return resolveTimeoutMs("infra.system-disks", 3_000);
+  },
+  maxOutputBytes: 1024 * 1024,
+};
 let snapshot: { expiresAt: number; pending: Promise<SystemDisk[] | undefined> } | undefined;
 let pendingCollection: Promise<SystemDisk[] | undefined> | undefined;
 

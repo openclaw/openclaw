@@ -1,6 +1,6 @@
-/* @vitest-environment jsdom */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+/* @vitest-environment jsdom */
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { GUEST_WELCOME_ENSURE_METHOD, type GuestWelcomeOptions } from "./guest-welcome-handle.ts";
 import { GuestWelcome } from "./guest-welcome.ts";
@@ -177,27 +177,37 @@ describe("GuestWelcome", () => {
     expect(openSession).toHaveBeenCalledOnce();
   });
 
-  it("turns setup that stays pending for three minutes into a retryable failure", async () => {
-    const pending = { status: "pending", retryAfterMs: 5_000 };
-    const { connect, owner, responses } = harness({
-      responses: Array.from({ length: 40 }, () => pending),
-    });
-    const client = connect();
-    await vi.advanceTimersByTimeAsync(3 * 60_000 - 1);
-    expect(owner.presentation).toEqual({ kind: "pending" });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(owner.presentation).toEqual({ kind: "failed", message: null });
-    const calls = client.request.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(client.request).toHaveBeenCalledTimes(calls);
+  it.each([undefined, 750, 200_000])(
+    "stops waiting for guest setup at its budget (%s ms)",
+    async (override) => {
+      const stop = bindUiTimeouts((key) =>
+        key === "ui.guest-welcome.setup" ? override : undefined,
+      );
+      try {
+        const pending = { status: "pending", retryAfterMs: 5_000 };
+        const { connect, owner, responses } = harness({
+          responses: Array.from({ length: 45 }, () => pending),
+        });
+        const client = connect();
+        await vi.advanceTimersByTimeAsync((override ?? 180_000) - 1);
+        expect(owner.presentation).toEqual({ kind: "pending" });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(owner.presentation).toEqual({ kind: "failed", message: null });
+        const calls = client.request.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(client.request).toHaveBeenCalledTimes(calls);
 
-    responses.splice(0, responses.length, { ...READY, created: true });
-    owner.retry();
-    expect(owner.presentation).toEqual({ kind: "pending" });
-    await vi.runAllTimersAsync();
-    expect(client.request).toHaveBeenCalledTimes(calls + 1);
-    expect(owner.presentation).toEqual({ kind: "hidden" });
-  });
+        responses.splice(0, responses.length, { ...READY, created: true });
+        owner.retry();
+        expect(owner.presentation).toEqual({ kind: "pending" });
+        await vi.runAllTimersAsync();
+        expect(client.request).toHaveBeenCalledTimes(calls + 1);
+        expect(owner.presentation).toEqual({ kind: "hidden" });
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("shows failures and transport errors, and tries again on request", async () => {
     const { connect, owner, openSession } = harness({

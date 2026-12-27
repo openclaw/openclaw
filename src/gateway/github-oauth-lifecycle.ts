@@ -42,6 +42,7 @@ import {
   resolveManagedGitHubProfileDir,
 } from "../agents/github-tool-identity.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -705,7 +706,13 @@ export function createGitHubOAuthLifecycle(params: {
           await runMaintenance();
         }
       })();
-      await settlesWithin(drain, SHUTDOWN_DRAIN_TIMEOUT_MS);
+      await settlesWithin(
+        drain,
+        resolveTimeoutMs(
+          "gateway.github-oauth-lifecycle.shutdown-drain",
+          SHUTDOWN_DRAIN_TIMEOUT_MS,
+        ),
+      );
     },
   };
 }

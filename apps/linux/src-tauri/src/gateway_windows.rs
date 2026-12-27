@@ -1251,8 +1251,18 @@ struct BrowserDataCleanup {
 
 #[cfg(any(target_os = "windows", test))]
 impl BrowserDataCleanup {
+    fn retry_budget() -> Duration {
+        openclaw_gateway_client::operation_timeout("desktop.browser.cleanup-retry", 5_000)
+            .max(Duration::from_secs(5))
+    }
+
     fn wait(&self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let retry = Self::retry_budget();
+        let wait = openclaw_gateway_client::configured_timeout("desktop.browser.cleanup-wait")
+            .unwrap_or_else(|| retry + Duration::from_secs(5))
+            .max(Duration::from_secs(10))
+            .max(retry);
+        let deadline = Instant::now() + wait;
         let mut pending = self.pending.lock().expect("browser data cleanup");
         while *pending > 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -1298,7 +1308,7 @@ impl Drop for TemporaryBrowserData {
         tauri::async_runtime::spawn_blocking(move || {
             // WebView2 may release its browser-process handles after controller
             // destruction. Retry only this known, task-owned native directory.
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + BrowserDataCleanup::retry_budget();
             loop {
                 match std::fs::remove_dir_all(&path) {
                     Ok(()) => break,

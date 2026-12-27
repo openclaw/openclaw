@@ -1,4 +1,4 @@
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderRuntimeModel,
   ProviderWrapStreamFnContext,
@@ -91,7 +91,9 @@ export function createOpencodeGoWrapper(
       model.provider === "opencode-go"
         ? {
             ...options,
-            firstEventTimeoutMs: asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ?? 300_000,
+            firstEventTimeoutMs:
+              asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ??
+              resolveTimeoutMs("plugin.opencode-go.stream-first-event", 300_000),
           }
         : options;
     return wrapped(model, context, requestOptions);

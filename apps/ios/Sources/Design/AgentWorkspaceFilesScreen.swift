@@ -281,7 +281,7 @@ struct AgentWorkspaceDirectoryList: View {
             let data = try await self.appModel.operatorSession.request(
                 method: "agents.workspace.list",
                 paramsJSON: String(bytes: JSONEncoder().encode(params), encoding: .utf8)!,
-                timeoutSeconds: 12)
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.workspace.filesList", default: 12000))
             return try JSONDecoder().decode(AgentsWorkspaceListResult.self, from: data)
         } catch {
             self.errorText = String(localized: "Couldn’t load this folder")
@@ -441,7 +441,7 @@ struct AgentWorkspaceFilePreview: View {
             let data = try await self.appModel.operatorSession.request(
                 method: "agents.workspace.get",
                 paramsJSON: String(bytes: JSONEncoder().encode(params), encoding: .utf8)!,
-                timeoutSeconds: 20)
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.workspace.fileRead", default: 20000))
             let file = try await PreparedWorkspaceFile.decode(data)
             try Task.checkCancellation()
             self.file = file

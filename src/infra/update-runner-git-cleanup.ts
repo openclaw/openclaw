@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { formatErrorMessage } from "./errors.js";
 import { trimLogTail } from "./restart-sentinel.js";
@@ -9,7 +10,7 @@ import { MAX_LOG_CHARS, runStep } from "./update-runner-command.js";
 import type { StepFactory } from "./update-runner-git-commands.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
-const PREFLIGHT_CLEANUP_TIMEOUT_MS = 60_000;
+const getPreflightCleanupTimeoutMs = () => resolveTimeoutMs("infra.preflight-cleanup", 60_000);
 
 async function reportCleanupProgress(
   report: () => void | Promise<void>,
@@ -56,8 +57,8 @@ export async function cleanupGitPreflight(
   };
   const cleanupSignal = new AbortController().signal;
   const cleanupTimeoutMs = Math.min(
-    options.timeoutMs ?? PREFLIGHT_CLEANUP_TIMEOUT_MS,
-    PREFLIGHT_CLEANUP_TIMEOUT_MS,
+    options.timeoutMs ?? getPreflightCleanupTimeoutMs(),
+    getPreflightCleanupTimeoutMs(),
   );
   const runCleanupCommand: CommandRunner = (argv, commandOptions) =>
     options.runCommand(argv, {

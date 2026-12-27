@@ -40,16 +40,14 @@ extension ShareGatewayRelaySettings {
             profile: .shareExtension) == nil
         else { return }
 
-        let params: [String: Any] = [
-            "includeQr": false,
-            "bootstrapProfile": "node",
-            "publicUrl": url.absoluteString,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: params)
         let response = try await operatorGateway.request(
             method: "device.pair.setupCode",
-            paramsJSON: String(bytes: data, encoding: .utf8)!,
-            timeoutSeconds: 20,
+            params: [
+                "includeQr": .init(false),
+                "bootstrapProfile": .init("node"),
+                "publicUrl": .init(url.absoluteString),
+            ],
+            timeoutMs: Double(NativeTimeouts.milliseconds("share.setupCode", default: 20000)),
             ifCurrentRoute: route)
         struct SetupCodeResponse: Decodable {
             var setupCode: String

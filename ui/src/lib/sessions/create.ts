@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 
 export type SessionCreateOutcome = {
   key: string;
@@ -28,7 +29,10 @@ export async function requestSessionCreate(
   options?: SessionCreateRequestOptions,
 ): Promise<SessionCreateOutcome> {
   const result = await client.request<SessionsCreateResult>("sessions.create", params, {
-    timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+    timeoutMs: resolveUiTimeoutMs(
+      "ui.gateway.startup-admission",
+      GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+    ),
     signal: options?.signal,
     retainSentResultOnAbort: true,
   });

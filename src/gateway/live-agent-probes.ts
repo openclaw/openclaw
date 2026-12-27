@@ -11,13 +11,13 @@ import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
 } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { runExec } from "../process/exec.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 
 const LIVE_CRON_PROBE_DELAY_SECONDS = 7 * 24 * 60 * 60;
-const OPENCLAW_CLI_GATEWAY_TIMEOUT_MS = 30_000;
-const OPENCLAW_CLI_CHILD_TIMEOUT_MS = OPENCLAW_CLI_GATEWAY_TIMEOUT_MS + 45_000;
 
 type CronListCliResult = {
   jobs?: Array<{
@@ -148,9 +148,8 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
   delete childEnv.VITEST_MODE;
   delete childEnv.VITEST_POOL_ID;
   delete childEnv.VITEST_WORKER_ID;
-  const cliArgs = args.includes("--timeout")
-    ? args
-    : [...args, "--timeout", String(OPENCLAW_CLI_GATEWAY_TIMEOUT_MS)];
+  const timeoutMs = resolveTimeoutMs("gateway.live-probe", 30_000);
+  const cliArgs = args.includes("--timeout") ? args : [...args, "--timeout", String(timeoutMs)];
   let invocation: ReturnType<typeof resolveOpenClawCliInvocation>;
   if (isStandaloneRuntimeExecutable()) {
     invocation = resolveOpenClawCliInvocation({ args: cliArgs });
@@ -170,7 +169,10 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
     cwd: process.cwd(),
     logOutput: false,
     maxBuffer: 1024 * 1024,
-    timeoutMs: OPENCLAW_CLI_CHILD_TIMEOUT_MS,
+    timeoutMs: addSafeTimeoutDelayGraceMs(
+      timeoutMs,
+      resolveTimeoutMs("gateway.live-probe.child-grace", 45_000),
+    ),
   });
   const trimmed = stdout.trim();
   if (!trimmed) {

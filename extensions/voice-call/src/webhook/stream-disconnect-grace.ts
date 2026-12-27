@@ -1,4 +1,5 @@
-const STREAM_DISCONNECT_GRACE_MS = 2_000;
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 
 type StreamState = {
   streamId: string;
@@ -10,6 +11,7 @@ export class StreamDisconnectGrace {
 
   constructor(
     private readonly onGraceExpired: (stream: { providerCallId: string; streamId: string }) => void,
+    private readonly cfg?: OpenClawConfig,
   ) {}
 
   connect(providerCallId: string, streamId: string): void {
@@ -26,10 +28,13 @@ export class StreamDisconnectGrace {
       return;
     }
 
-    current.disconnectTimer = setTimeout(() => {
-      this.streams.delete(providerCallId);
-      this.onGraceExpired({ providerCallId, streamId });
-    }, STREAM_DISCONNECT_GRACE_MS).unref();
+    current.disconnectTimer = setTimeout(
+      () => {
+        this.streams.delete(providerCallId);
+        this.onGraceExpired({ providerCallId, streamId });
+      },
+      resolveTimeoutMs("plugin.voice-call.stream-disconnect-grace", 2_000, this.cfg),
+    ).unref();
   }
 
   retire(providerCallId: string, streamId: string): void {

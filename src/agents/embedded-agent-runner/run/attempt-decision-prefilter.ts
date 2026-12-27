@@ -1,5 +1,6 @@
 import { stripUserEnvelopeForDisplay } from "../../../auto-reply/reply/user-envelope-display.js";
 import { createRuntimeConfigReader } from "../../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { completeDecisionEvaluation } from "../../../decisions/completion.js";
 import { evaluateDecisionV2Operation } from "../../../decisions/runtime.js";
@@ -301,7 +302,10 @@ export async function evaluateAttemptDecisionToolPrefilter(
       purpose: "tool-prefilter.semantic-gate",
       priority: "optional",
       rubricVersion: DECISION_TOOL_PREFILTER_RUBRIC_VERSION,
-      timeoutMs: 500,
+      timeoutMs: resolveTimeoutMs(
+        "agents.attempt-decision-prefilter.evaluate-attempt-decision-tool-prefilter",
+        500,
+      ),
       signal: params.signal,
     },
     getPluginRegistryForContext(),

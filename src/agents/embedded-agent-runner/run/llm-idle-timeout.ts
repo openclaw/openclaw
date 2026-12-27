@@ -12,6 +12,7 @@ import {
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { areDiagnosticsEnabledForProcess } from "../../../infra/diagnostic-events.js";
 import { toErrorObject } from "../../../infra/errors.js";
@@ -119,14 +120,18 @@ function resolveLlmTimeoutMs(
   if (phase === "first-event") {
     const defaultTimeoutMs =
       isLocalRuntimeModel || isSelfHostedRuntimeModel
-        ? LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS
-        : CLOUD_LLM_FIRST_EVENT_TIMEOUT_MS;
+        ? resolveTimeoutMs("model.local.first-event", LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS, params?.cfg)
+        : resolveTimeoutMs(
+            "model.cloud.first-event",
+            CLOUD_LLM_FIRST_EVENT_TIMEOUT_MS,
+            params?.cfg,
+          );
     return clampTimeoutMs(Math.min(defaultTimeoutMs, ...timeoutBounds));
   }
 
   const classIdleTimeoutMs = isSelfHostedRuntimeModel
-    ? SELF_HOSTED_LLM_IDLE_TIMEOUT_MS
-    : DEFAULT_LLM_IDLE_TIMEOUT_MS;
+    ? resolveTimeoutMs("model.self-hosted.idle", SELF_HOSTED_LLM_IDLE_TIMEOUT_MS, params?.cfg)
+    : resolveTimeoutMs("model.cloud.idle", DEFAULT_LLM_IDLE_TIMEOUT_MS, params?.cfg);
   const budgetMs = boundedRunTimeoutMs ?? agentTimeoutMs;
   if (budgetMs === undefined) {
     return isLocalRuntimeModel ? 0 : classIdleTimeoutMs;
@@ -136,7 +141,12 @@ function resolveLlmTimeoutMs(
     return clampTimeoutMs(budgetMs);
   }
   return clampTimeoutMs(
-    Math.min(budgetMs, boundedCron ? CRON_LLM_IDLE_TIMEOUT_MS : classIdleTimeoutMs),
+    Math.min(
+      budgetMs,
+      boundedCron
+        ? resolveTimeoutMs("model.cron.idle", CRON_LLM_IDLE_TIMEOUT_MS, params?.cfg)
+        : classIdleTimeoutMs,
+    ),
   );
 }
 

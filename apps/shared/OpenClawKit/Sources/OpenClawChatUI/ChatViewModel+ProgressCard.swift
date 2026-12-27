@@ -135,8 +135,8 @@ extension OpenClawChatViewModel {
                 // A change read can beat acceptance; only a post-baseline card settles this intent.
                 self?.reconcileProgressCardRefresh()
                 guard self?.progressCardRefreshPending == true else { return }
-                // Stop waiting where the web client does.
-                try await Task.sleep(nanoseconds: 120 * 1_000_000_000)
+                let timeoutMs = NativeTimeouts.milliseconds("chat.progressCardRefresh", default: 120_000)
+                try await Task.sleep(for: .milliseconds(timeoutMs))
             } catch {
                 guard !Task.isCancelled else { return }
                 if !(error is CancellationError) {
@@ -306,7 +306,7 @@ extension OpenClawChatViewModel {
         let timeoutMs = self.pendingRunWaitTimeoutMs
         self.activeSessionRunIndicatorTimeoutTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
+                try await Task.sleep(for: .milliseconds(timeoutMs))
             } catch {
                 return
             }

@@ -29,7 +29,7 @@ import {
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
-  AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
+  resolveAzureFirstEventTimeoutMs,
   OpenAIResponsesWebSocketPostDispatchError,
   responsesServiceTierObserver,
   type OpenAIResponsesOptions,
@@ -80,7 +80,7 @@ import { projectResponsesSteeringInput } from "./openai-responses-steering.js";
 import { hasOnlyResponsesFunctionTools } from "./openai-responses-stream-errors.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import { observeResponsesStream } from "./openai-responses-stream-observer-internal.js";
-import { RESPONSES_BOOKKEEPING_TIMEOUT_MS } from "./openai-responses-stream-slots-internal.js";
+import { resolveResponsesBookkeepingTimeoutMs } from "./openai-responses-stream-slots-internal.js";
 import {
   combineWebSocketTimeoutSignal,
   resolveNativeOpenAIResponsesWebSocketMode,
@@ -121,7 +121,7 @@ type ResponsesStreamParams = Parameters<typeof createResponsesStreamWithRecovery
 
 function createResponsesTransportExecutor(config: {
   outputApi?: AssistantMessage["api"];
-  firstEventTimeoutMs?: number;
+  resolveFirstEventTimeoutMs?: () => number;
   streamRequest?: boolean;
   httpContinuation?: boolean;
   createClient: (
@@ -197,12 +197,14 @@ function createResponsesTransportExecutor(config: {
           options?.sessionId,
           cacheRetention,
         );
+        const bookkeepingTimeoutMs = resolveResponsesBookkeepingTimeoutMs();
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
+            timeoutMs: options?.timeoutMs,
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
             onSseComment: () =>
-              notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
+              notifyLlmRequestActivity(options?.signal, false, bookkeepingTimeoutMs),
           }),
           options?.onResponse,
           model,
@@ -390,7 +392,7 @@ function createResponsesTransportExecutor(config: {
         const websocketSignal = combineWebSocketTimeoutSignal(
           firstEvent.signal,
           model,
-          requestOptions?.timeout,
+          options?.timeoutMs,
         );
         emitModelTransportDebug(
           log,
@@ -601,7 +603,7 @@ function createResponsesTransportExecutor(config: {
               onServiceTier: (tier, response) =>
                 responsesServiceTierObserver.observe(options, getRequestedTier(), tier, response),
               firstEventTimeoutMs:
-                getFirstStreamEventTimeoutMs(options) ?? config.firstEventTimeoutMs,
+                getFirstStreamEventTimeoutMs(options) ?? config.resolveFirstEventTimeoutMs?.(),
               abortFirstEventStream: firstEvent.abort,
               onFirstEventTimeout: getFirstStreamEventTimeoutHandler(options),
               signal: options?.signal,
@@ -701,7 +703,7 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
   return createResponsesTransportExecutor({
     outputApi: "azure-openai-responses",
-    firstEventTimeoutMs: AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
+    resolveFirstEventTimeoutMs: resolveAzureFirstEventTimeoutMs,
     createClient: async (...args) => {
       const { createAzureOpenAIClient } = await import("../providers/openai-provider-client.js");
       return createAzureOpenAIClient(...args);

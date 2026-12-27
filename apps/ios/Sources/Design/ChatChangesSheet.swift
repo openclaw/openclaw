@@ -35,18 +35,24 @@ struct ChatChangesRead: Hashable {
         else { return .failed }
         let params = SessionsDiffParams(
             sessionkey: self.target.sessionKey, agentid: self.target.agentID, scope: .uncommitted, poll: true)
-        for _ in 0..<10 {
-            guard let bytes = try? JSONEncoder().encode(params), let json = String(bytes: bytes, encoding: .utf8),
-                  let data = try? await gateway.request(
-                      method: "sessions.diff",
-                      paramsJSON: json,
-                      ifCurrentRoute: route),
-                  let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
+        guard let bytes = try? JSONEncoder().encode(params),
+              let wireParams = try? JSONDecoder().decode([String: AnyCodable].self, from: bytes) else { return .failed }
+        let deadline = NativeTimeouts.overrideMilliseconds("ios.chat.diff")
+            .map { Date().addingTimeInterval(Double($0) / 1000) }
+        var attempt = 0
+        while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 10) {
+            attempt += 1
+            guard let data = try? await gateway.request(
+                method: "sessions.diff",
+                params: wireParams,
+                timeoutMs: deadline.map { max(1, $0.timeIntervalSinceNow * 1000) },
+                ifCurrentRoute: route),
+                let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
             else { return .failed }
             guard result.computing == true else {
                 return result.unavailablereason == nil ? .loaded(result) : .failed
             }
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(max(0, min(1, deadline?.timeIntervalSinceNow ?? 1))))
             if Task.isCancelled { return .failed }
         }
         return .failed

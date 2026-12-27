@@ -1,4 +1,5 @@
 import hostedGitInfo from "hosted-git-info";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
@@ -246,7 +247,7 @@ export async function resolveDevGitCommits(params: {
       `${params.currentSha}..${params.upstreamSha}`,
     ],
     {
-      timeoutMs: 2500,
+      timeoutMs: resolveTimeoutMs("infra.update-git-metadata.dev-git-commits", 2500),
       operation: "update.inspect",
       signal: params.signal,
       killProcessTree: true,

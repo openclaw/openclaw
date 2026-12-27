@@ -7,7 +7,7 @@ export function createCarrierApi(
   name: "Twilio" | "Telnyx" | "Plivo",
   baseUrl: string,
   authorization: string,
-  options: Pick<ApiRequest, "createError" | "malformedJsonMessage"> & {
+  options: Pick<ApiRequest, "createError" | "malformedJsonMessage" | "cfg"> & {
     contentType?: string;
     statusContentType?: string;
   } = {},
@@ -21,6 +21,7 @@ export function createCarrierApi(
     params?: Partial<Pick<ApiRequest, "method" | "allowNotFound" | "timeoutMs">>,
   ): Promise<T> =>
     guardedJsonApiRequest<T>({
+      cfg: options.cfg,
       method: params?.method ?? "POST",
       allowNotFound: params?.allowNotFound,
       timeoutMs: params?.timeoutMs,
@@ -44,6 +45,7 @@ export function createCarrierApi(
         const data = await guardedJsonApiRequest<T>({
           url: `${baseUrl}${endpoint}`,
           method: "GET",
+          cfg: options.cfg,
           allowNotFound: true,
           headers: options.statusContentType
             ? { ...headers, "Content-Type": options.statusContentType }

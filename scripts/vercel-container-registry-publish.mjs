@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   inspectDockerImageVersion,
@@ -11,7 +12,7 @@ import {
 import { compareReleaseVersions } from "./lib/release-version.mjs";
 import { verifyDockerAttestations } from "./verify-docker-attestations.mjs";
 
-const IMAGETOOLS_TIMEOUT_MS = 20 * 60_000;
+const imagetoolsTimeoutMs = () => resolveTimeoutMs("release.vercel.imagetools", 20 * 60_000);
 const VCR_BYTE_CAPS = Object.freeze({
   layer: 2_000_000_000,
   total: 15_000_000_000,
@@ -91,7 +92,7 @@ function runImagetools(args, execFileSyncImpl, { inherit = false } = {}) {
     killSignal: "SIGKILL",
     maxBuffer: 20 * 1024 * 1024,
     stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
-    timeout: IMAGETOOLS_TIMEOUT_MS,
+    timeout: imagetoolsTimeoutMs(),
   });
 }
 
@@ -304,7 +305,7 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
     const manifestTag = `${plan.version}${suffix}`;
     const manifestSourceRef = immutableSources.byAlias.get(aliasKey);
     const sourceVersion = inspectDockerImageVersion(manifestSourceRef, execFileSyncImpl, {
-      timeoutMs: IMAGETOOLS_TIMEOUT_MS,
+      timeoutMs: imagetoolsTimeoutMs(),
     });
     if (sourceVersion !== plan.version) {
       throw new Error(
@@ -407,7 +408,7 @@ export function promoteVercelContainerRegistryAliases(params, options = {}) {
   for (const { manifestDigest, targetRefs } of promotions) {
     const sourceDigestRef = `${targetImage}@${manifestDigest}`;
     const sourceVersion = inspectDockerImageVersion(sourceDigestRef, execFileSyncImpl, {
-      timeoutMs: IMAGETOOLS_TIMEOUT_MS,
+      timeoutMs: imagetoolsTimeoutMs(),
     });
     if (sourceVersion !== policy.version) {
       throw new Error(
@@ -417,7 +418,7 @@ export function promoteVercelContainerRegistryAliases(params, options = {}) {
     for (const targetRef of targetRefs) {
       const currentVersion = inspectDockerImageVersion(targetRef, execFileSyncImpl, {
         allowMissing: true,
-        timeoutMs: IMAGETOOLS_TIMEOUT_MS,
+        timeoutMs: imagetoolsTimeoutMs(),
       });
       if (currentVersion === null) {
         continue;

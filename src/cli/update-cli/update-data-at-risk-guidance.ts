@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayService, type GatewayService } from "../../daemon/service.js";
 import {
@@ -43,7 +44,10 @@ export async function observeGatewayForGuidance(params: {
       port,
       config: params.config,
       env: state.env,
-      timeoutMs: Math.min(params.timeoutMs ?? 3_000, 3_000),
+      timeoutMs: Math.min(
+        params.timeoutMs ?? resolveTimeoutMs("cli.update-data-at-risk-guidance", 3_000),
+        3_000,
+      ),
     }).catch(() => undefined);
     return { running: true, version: reachability?.gatewayVersion ?? undefined };
   } catch {

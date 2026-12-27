@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeTranscriptionProviderConfig,
@@ -33,7 +34,6 @@ type DeepgramRealtimeTranscriptionEvent = {
 
 const DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS = 5_000;
 const DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES = 256 * 1024;
-const DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS = DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS - 100;
 
 function readNestedDeepgramConfig(rawConfig: RealtimeTranscriptionProviderConfig) {
   const raw = readRecord(rawConfig);
@@ -253,6 +253,11 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         }
       };
 
+      const closeTimeoutMs = resolveTimeoutMs(
+        "plugin.deepgram.realtime-close",
+        DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
+        req.cfg,
+      );
       return createRealtimeTranscriptionWebSocketSession<DeepgramRealtimeTranscriptionEvent>({
         providerId: "deepgram",
         callbacks: config,
@@ -295,7 +300,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           return { Authorization: `Token ${apiKey}` };
         },
         readyOnOpen: true,
-        closeTimeoutMs: DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
+        closeTimeoutMs,
         connectTimeoutMessage: "Deepgram realtime transcription connection timeout",
         connectClosedBeforeReadyMessage:
           "Deepgram realtime transcription connection closed before ready",
@@ -315,17 +320,20 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         },
         onClose: (transport) => {
           closing = true;
-          finalizeFallbackTimer = setTimeout(() => {
-            try {
-              flushTurn();
-            } catch (error) {
+          finalizeFallbackTimer = setTimeout(
+            () => {
               try {
-                config.onError?.(error instanceof Error ? error : new Error(String(error)));
-              } catch {}
-            } finally {
-              transport.closeNow();
-            }
-          }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
+                flushTurn();
+              } catch (error) {
+                try {
+                  config.onError?.(error instanceof Error ? error : new Error(String(error)));
+                } catch {}
+              } finally {
+                transport.closeNow();
+              }
+            },
+            Math.max(1, closeTimeoutMs - 100),
+          );
           transport.sendJson({ type: "Finalize" });
         },
         onMessage: handleEvent,

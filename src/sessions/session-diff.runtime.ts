@@ -10,6 +10,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { type GitResult, runGit, runGitBuffered } from "../agents/worktrees/git.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
 import type {
   GitCheckoutComparison,
@@ -32,7 +33,9 @@ const MAX_UNTRACKED_FILES = 100;
 const MAX_PATCH_BYTES_PER_FILE = 100_000;
 const MAX_TOTAL_PATCH_BYTES = 1_500_000;
 const BASELINE_GIT_OPTIONS = {
-  timeoutMs: 30_000,
+  get timeoutMs() {
+    return resolveTimeoutMs("sessions.session-diff", 30_000);
+  },
   maxOutputBytes: { stdout: 512_000, stderr: 32 * 1024 },
 };
 const MAX_BASELINE_FILE_BYTES = 4 * 1024 * 1024;

@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -107,8 +108,14 @@ export function createPluginReloadCleanup({
 }) {
   let pendingServiceCleanup: ReturnType<typeof getPluginServiceCleanupSettlement>;
   const admittedWorkTimeoutMs = waitForDrain
-    ? PLUGIN_RELOAD_EXTENDED_WAIT_MS
-    : PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
+    ? resolveTimeoutMs(
+        "gateway.server-plugin-reload-cleanup.plugin-reload-extended-wait",
+        PLUGIN_RELOAD_EXTENDED_WAIT_MS,
+      )
+    : resolveTimeoutMs(
+        "gateway.server-plugin-reload-cleanup.plugin-reload-admitted-work",
+        PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS,
+      );
   let admittedWorkDeadlineAtMs: number | undefined;
   let retainedWorkQueued = false;
   const quiescedInstances: PluginInstanceHandle[] = [];
@@ -163,7 +170,12 @@ export function createPluginReloadCleanup({
     signal: AbortSignal,
     reportStatus: (status: GatewayPluginReloadStatus) => void,
   ) => {
-    const deadlineAtMs = performance.now() + PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS;
+    const deadlineAtMs =
+      performance.now() +
+      resolveTimeoutMs(
+        "gateway.server-plugin-reload-cleanup.plugin-reload-recovery",
+        PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS,
+      );
     reportStatus({
       phase: "recovering",
       pluginIds: [...changedPluginIds],
@@ -242,8 +254,14 @@ export function createPluginReloadCleanup({
         logger: log,
         catchErrors: false,
         voidHookTimeoutMsByHook: {
-          gateway_start: PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
-          gateway_stop: PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          gateway_start: resolveTimeoutMs(
+            "plugins.services.plugin-service-replacement-stop",
+            PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          ),
+          gateway_stop: resolveTimeoutMs(
+            "plugins.services.plugin-service-replacement-stop",
+            PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          ),
         },
       },
     );
@@ -309,7 +327,12 @@ export function createPluginReloadCleanup({
     await attempt(errors, async () => {
       await services?.stop({
         strict: true,
-        deadlineAtMs: Date.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+        deadlineAtMs:
+          Date.now() +
+          resolveTimeoutMs(
+            "plugins.services.plugin-service-replacement-stop",
+            PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          ),
         pluginIds: changedPluginIds,
       });
     });
@@ -480,7 +503,12 @@ export function createPluginReloadCleanup({
       try {
         await services?.stop({
           strict: true,
-          deadlineAtMs: Date.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          deadlineAtMs:
+            Date.now() +
+            resolveTimeoutMs(
+              "plugins.services.plugin-service-replacement-stop",
+              PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+            ),
           pluginIds,
         });
       } catch (error) {

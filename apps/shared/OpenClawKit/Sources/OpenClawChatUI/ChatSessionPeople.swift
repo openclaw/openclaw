@@ -138,7 +138,7 @@ extension OpenClawChatViewModel {
             let request = OpenClawChatGatewayRequest(
                 method: "session.members.listEvidence",
                 params: params,
-                timeoutMs: 10000)
+                defaultTimeoutMs: 10000)
             // Not an owner or admin: the sheet shows who it knows from presence and the session.
             guard let members = try? await lease.request(request, as: ChatSessionMembers.self),
                   !Task.isCancelled else { return }

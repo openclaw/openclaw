@@ -24,7 +24,11 @@ import { DiscordVoiceConversationQueue } from "./voice-conversation-input.js";
 
 export function createRealtimePlaybackFixture(
   onTalkEvent?: (event: TalkEvent) => void,
-  options: { outputAudioMode?: "response" | "continuous"; bargeIn?: boolean } = {},
+  options: {
+    outputAudioMode?: "response" | "continuous";
+    bargeIn?: boolean;
+    timeouts?: Record<string, number>;
+  } = {},
 ) {
   const voiceSdk = sdkRuntime.loadDiscordVoiceSdk();
   const noop = () => {};
@@ -48,6 +52,7 @@ export function createRealtimePlaybackFixture(
   const audio = new DiscordAudioTransport(
     {
       ...connectionOptions,
+      timeouts: options.timeouts,
       connectTimeoutMs: 30_000,
       reconnectGraceMs: 15_000,
       captureSilenceGraceMs: 2_000,

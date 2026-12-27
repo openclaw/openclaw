@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { collectSynchronousErrors } from "../infra/error-graph-internal.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
@@ -138,7 +139,7 @@ function openPathBasedDebugProxyCaptureStore(
       applyPrivateModeSync(fileBackedPath, DEBUG_PROXY_CAPTURE_FILE_MODE);
     }
     walMaintenance = configureSqliteConnectionPragmas(db, {
-      busyTimeoutMs: 5000,
+      busyTimeoutMs: resolveTimeoutMs("proxy-capture.store-sqlite.busy", 5000),
       databaseLabel: "debug-proxy-capture-sdk",
       ...(fileBackedPath ? { databasePath: fileBackedPath } : {}),
       foreignKeys: true,

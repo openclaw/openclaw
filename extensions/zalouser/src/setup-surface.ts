@@ -1,4 +1,5 @@
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   DEFAULT_ACCOUNT_ID,
   formatCliCommand,
@@ -105,6 +106,7 @@ async function promptZalouserAllowFrom(params: {
       });
     }
     const resolvedEntries = await resolveZaloAllowFromEntries({
+      cfg,
       profile: resolved.profile,
       entries: parts,
     });
@@ -174,6 +176,7 @@ export const zalouserSetupWizard: ChannelSetupWizard = {
         const account = resolveZalouserAccountSync({ cfg, accountId: resolvedAccountId });
         if (
           await checkZcaAuthenticated(account.profile, {
+            cfg,
             credentialPersistence: "read-only",
           })
         ) {
@@ -194,6 +197,7 @@ export const zalouserSetupWizard: ChannelSetupWizard = {
     let next = cfg;
     const account = resolveZalouserAccountSync({ cfg: next, accountId });
     const alreadyAuthenticated = await checkZcaAuthenticated(account.profile, {
+      cfg: next,
       credentialPersistence: "read-only",
     });
 
@@ -231,7 +235,8 @@ export const zalouserSetupWizard: ChannelSetupWizard = {
       const start = await startZaloQrLogin({
         profile: account.profile,
         ...(alreadyAuthenticated ? { force: true } : {}),
-        timeoutMs: 35_000,
+        cfg: next,
+        timeoutMs: resolveTimeoutMs("plugin.zalouser.qr-start", 35_000, next),
         ...(options?.beforePersistentEffect
           ? { beforeCredentialPersistence: options.beforePersistentEffect }
           : {}),
@@ -259,7 +264,7 @@ export const zalouserSetupWizard: ChannelSetupWizard = {
             initialValue: true,
           }));
         if (scanned) {
-          const waited = await waitForZaloQrLogin({ profile: account.profile, timeoutMs: 120_000 });
+          const waited = await waitForZaloQrLogin({ profile: account.profile, cfg: next });
           await prompter.note(
             waited.message,
             waited.connected ? t("common.done") : t("wizard.zalouser.loginPendingTitle"),
@@ -353,6 +358,7 @@ export const zalouserSetupWizard: ChannelSetupWizard = {
       const updatedAccount = resolveZalouserAccountSync({ cfg, accountId });
       try {
         const resolved = await resolveZaloGroupsByEntries({
+          cfg,
           profile: updatedAccount.profile,
           entries,
         });

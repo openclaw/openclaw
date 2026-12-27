@@ -4,6 +4,27 @@ import { fstatSync, writeSync } from "node:fs";
 import { Socket } from "node:net";
 import { isMainThread } from "node:worker_threads";
 
+export function resolveTimeoutMs(key: string, fallbackMs: number): number {
+  if (!process.env.OPENCLAW_TIMEOUTS) {
+    return fallbackMs;
+  }
+  try {
+    const values: unknown = JSON.parse(process.env.OPENCLAW_TIMEOUTS);
+    const value =
+      values && typeof values === "object" && !Array.isArray(values)
+        ? Object.getOwnPropertyDescriptor(values, key)?.value
+        : undefined;
+    return typeof value === "number" &&
+      Number.isSafeInteger(value) &&
+      value > 0 &&
+      value <= 2_147_000_000
+      ? value
+      : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
+}
+
 const HANDOFF_ENV = "OPENCLAW_MANAGED_CLEANUP_PARENT";
 const MAX_FRAME_BYTES = 1024;
 type Parent = { fd: number; pid: number; token: string };

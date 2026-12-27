@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { assertSqliteIntegrityInWorker } from "../infra/sqlite-integrity-worker.js";
@@ -60,7 +61,11 @@ export async function revalidateAgentDatabaseTerminalOpenAsync(
 ): Promise<void> {
   const failure = agentDatabaseTerminalOpens.peek(pathname);
   if (failure?.name === "SqliteIntegrityError") {
-    await assertSqliteIntegrityInWorker(pathname, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, signal);
+    await assertSqliteIntegrityInWorker(
+      pathname,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      signal,
+    );
     assertCurrent?.();
     if (agentDatabaseTerminalOpens.peek(pathname) === failure) {
       agentDatabaseTerminalOpens.clear(pathname);

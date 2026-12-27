@@ -30,9 +30,10 @@ import {
   type WorkerToolAdmissionParams,
   type WorkerToolAdmissionResponseFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { execApprovalTransportTimeoutMs } from "../infra/exec-approvals-core.js";
 import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
@@ -104,11 +105,14 @@ export class WorkerConnection {
     );
     this.admissionDeadlineMs = resolvePositiveTimeout(
       options.admissionDeadlineMs,
-      WORKER_ADMISSION_DEADLINE_MS,
+      resolveTimeoutMs(
+        "worker.worker-connection-contract.worker-admission-deadline",
+        WORKER_ADMISSION_DEADLINE_MS,
+      ),
     );
     this.requestTimeoutMs = resolvePositiveTimeout(
       options.requestTimeoutMs,
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      resolveTimeoutMs("worker.worker-connection.request", DEFAULT_REQUEST_TIMEOUT_MS),
     );
     this.frames = new WorkerConnectionFrameDispatcher({
       connectParams: () => this.options.connectParams,
@@ -265,7 +269,7 @@ export class WorkerConnection {
       "exec-approval",
       params,
       undefined,
-      Math.max(this.requestTimeoutMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000),
+      Math.max(this.requestTimeoutMs, execApprovalTransportTimeoutMs()),
     );
   }
 
@@ -293,7 +297,10 @@ export class WorkerConnection {
               "tool-admission",
               params,
               undefined,
-              WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+              resolveTimeoutMs(
+                "approvals.worker-tool-admission",
+                WORKER_TOOL_ADMISSION_TIMEOUT_MS,
+              ) + this.requestTimeoutMs,
               undefined,
               options.signal,
             )

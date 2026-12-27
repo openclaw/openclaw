@@ -27,7 +27,10 @@ export type FeishuConfig = Omit<z.infer<typeof FeishuConfigSchema>, "accounts"> 
 
 export type FeishuDomain = "feishu" | "lark" | (z.infer<typeof FeishuDomainSchema> & {});
 
+export type FeishuTimeoutConfig = { timeouts?: Record<string, number> };
+
 export type ResolvedFeishuAccount = {
+  timeoutConfig?: FeishuTimeoutConfig;
   accountId: string;
   enabled: boolean;
   configured: boolean;

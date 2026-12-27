@@ -1,5 +1,7 @@
 import os from "node:os";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
@@ -171,6 +173,7 @@ export function buildLlamaCppModel(
 
 export function buildLlamaCppProviderConfig(
   params: {
+    config?: OpenClawConfig;
     existing?: ModelProviderConfig;
     managed?: {
       baseUrl: string;
@@ -198,7 +201,9 @@ export function buildLlamaCppProviderConfig(
     baseUrl:
       managed?.baseUrl ?? existing?.baseUrl ?? `http://127.0.0.1:${LLAMA_CPP_DEFAULT_PORT}/v1`,
     api: "openai-completions",
-    timeoutSeconds: existing?.timeoutSeconds ?? 600,
+    timeoutSeconds:
+      existing?.timeoutSeconds ??
+      resolveTimeoutSeconds("plugin.llama-cpp.inference", 600, params.config),
     ...(managed
       ? {
           localService: {
@@ -206,7 +211,13 @@ export function buildLlamaCppProviderConfig(
             command: managed.command,
             args: managed.args,
             healthUrl: managed.healthUrl,
-            readyTimeoutMs: existing?.localService?.readyTimeoutMs ?? LLAMA_CPP_READY_TIMEOUT_MS,
+            readyTimeoutMs:
+              existing?.localService?.readyTimeoutMs ??
+              resolveTimeoutMs(
+                "plugin.llama-cpp.server-ready",
+                LLAMA_CPP_READY_TIMEOUT_MS,
+                params.config,
+              ),
             idleStopMs: existing?.localService?.idleStopMs ?? LLAMA_CPP_IDLE_STOP_MS,
           },
         }

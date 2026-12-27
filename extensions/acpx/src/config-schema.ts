@@ -104,7 +104,7 @@ export const AcpxPluginConfigSchema = z.strictObject({
   timeoutSeconds: z
     .number({ error: "timeoutSeconds must be a number >= 0.001" })
     .min(0.001, { error: "timeoutSeconds must be a number >= 0.001" })
-    .default(DEFAULT_ACPX_TIMEOUT_SECONDS),
+    .optional(),
   agentProcessEnvAllow: envNameListSchema("agentProcessEnvAllow"),
   agentProcessEnvBlock: envNameListSchema("agentProcessEnvBlock"),
   piSessionCatalog: z

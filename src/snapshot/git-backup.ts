@@ -5,6 +5,7 @@ import { tempWorkspace, type TempWorkspace } from "@openclaw/fs-safe/temp";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { preparePostgresBackupDiscovery } from "../infra/backup-database-discovery.js";
 import { discoverBackupDatabasePaths } from "../infra/backup-sqlite-snapshot.js";
 import {
@@ -62,7 +63,10 @@ const GIT_BACKUP_NON_BACKUP_HISTORY_WARNING =
 function gitBackupContentTimeout(bytes: number): number {
   return Math.min(
     24 * 60 * 60 * 1000,
-    Math.max(GIT_TIMEOUT_MS, Math.ceil(bytes / 1024 ** 2) * 1000),
+    Math.max(
+      resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS),
+      Math.ceil(bytes / 1024 ** 2) * 1000,
+    ),
   );
 }
 

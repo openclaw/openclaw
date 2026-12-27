@@ -480,6 +480,7 @@ async function maybeRepairTelegramAllowFromUsernames(
           continue;
         }
         const id = await lookupTelegramChatId({
+          cfg: resolvedConfig,
           token,
           chatId: username,
           network: account.config.network,

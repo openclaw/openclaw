@@ -6,6 +6,7 @@ import { projectSessionSharingEntry } from "../../config/sessions/session-access
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   captureSessionTarget,
@@ -68,7 +69,10 @@ async function runPlacementInspection<T extends Operation>(params: {
     input: JSON.stringify({ ...params.request, operation, sessionKey: params.sessionKey }),
     transportRetry: operation === "set" ? "never" : "idempotent",
     assertCurrent,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs(
+      "gateway.session-repository-workspace-access.placement-inspection",
+      30_000,
+    ),
     ...(params.signal && { signal: params.signal }),
   });
   assertCurrent();

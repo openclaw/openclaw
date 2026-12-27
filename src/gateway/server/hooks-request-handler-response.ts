@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { HookAgentCompletion, HookAgentDispatchResult } from "../hooks.types.js";
 import { sendJson } from "../http-common.js";
 
@@ -25,7 +26,10 @@ export async function settleFanOutDispatches(
   const deadline = new Promise<typeof FAN_OUT_PENDING>((resolve) => {
     deadlineTimer = setTimeout(
       () => resolve(FAN_OUT_PENDING),
-      HOOK_FAN_OUT_RESPONSE_DEADLINE_MS,
+      resolveTimeoutMs(
+        "gateway.hooks-request-handler-response.hook-fan-out-response-deadline",
+        HOOK_FAN_OUT_RESPONSE_DEADLINE_MS,
+      ),
     ).unref();
   });
   try {

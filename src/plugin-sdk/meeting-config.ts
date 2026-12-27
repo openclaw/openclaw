@@ -8,6 +8,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   resolveMeetingAudioRuntimeForFormat,
   type MeetingAudioBackendSelection,
@@ -62,7 +63,10 @@ export function resolveMeetingChromeConfig(
     guestName: normalizeOptionalString(chrome.guestName) ?? "OpenClaw Agent",
     reuseExistingTab: typeof chrome.reuseExistingTab === "boolean" ? chrome.reuseExistingTab : true,
     autoJoin: typeof chrome.autoJoin === "boolean" ? chrome.autoJoin : true,
-    joinTimeoutMs: resolvePositiveTimerTimeoutMs(chrome.joinTimeoutMs, 30_000),
+    joinTimeoutMs: resolvePositiveTimerTimeoutMs(
+      chrome.joinTimeoutMs,
+      resolveTimeoutMs("plugin-sdk.meeting-config.meeting-chrome-config", 30_000),
+    ),
     waitForInCallMs: resolvePositiveTimerTimeoutMs(chrome.waitForInCallMs, options.waitForInCallMs),
     audioInputCommand: audioInputCommandOverride ?? commands.inputCommand,
     audioOutputCommand: audioOutputCommandOverride ?? commands.outputCommand,

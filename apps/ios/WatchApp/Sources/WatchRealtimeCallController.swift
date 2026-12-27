@@ -291,7 +291,9 @@ final class WatchRealtimeCallController {
         self.becomeActiveIfReady(attempt)
         if self.state != .active {
             attempt.deadlineTask = Task { [weak self, weak attempt] in
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                    "ios.watch.mediaReady",
+                    default: 20000))) } catch { return }
                 guard let self, let attempt, self.attempt === attempt, self.state != .active else { return }
                 self.fail(
                     WatchRealtimeMediaFailure(
@@ -430,10 +432,11 @@ final class WatchRealtimeCallController {
                    sessionkey: sessionKey,
                    voicesessionid: old.voiceSessionID))
             {
+                let timeoutMs = NativeTimeouts.milliseconds("ios.watch.voiceClose", default: 5000)
                 _ = try? await old.gateway.request(
                     method: "talk.client.close",
                     paramsJSON: params,
-                    timeoutSeconds: 5,
+                    timeoutMilliseconds: timeoutMs,
                     ifCurrentRoute: route)
             }
             // Disconnect also closes Gateway-owned creation that outlived its canceled RPC.
@@ -458,8 +461,8 @@ final class WatchRealtimeCallController {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 25
+        configuration.timeoutIntervalForRequest = NativeTimeouts.seconds("ios.watch.voiceHTTP", default: 20)
+        configuration.timeoutIntervalForResource = NativeTimeouts.seconds("ios.watch.voiceHTTP", default: 25)
         return URLSession(configuration: configuration, delegate: WatchURLSessionMetrics(), delegateQueue: nil)
     }
 

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -113,7 +114,9 @@ async function inspectLoadedSystemOwnership(
       const manager = "org.freedesktop.systemd1";
       const deadline =
         inspectionBudget.now() +
-        (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000);
+        (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : resolveTimeoutMs("daemon.systemd.command", 5_000));
       const unavailable = () => new Error("Non-loading system manager inspection unavailable.");
       const query = createSystemdBusctlQuery({
         env: process.env,

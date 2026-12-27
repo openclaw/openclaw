@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
@@ -101,7 +102,9 @@ function runTransaction<T>(
           ? String(db.prepare("SHOW statement_timeout").get()!.statement_timeout)
           : undefined;
       if (options?.maintenance) {
-        db.exec(`SET LOCAL statement_timeout = '${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms'`);
+        db.exec(
+          `SET LOCAL statement_timeout = '${resolveTimeoutMs("infra.postgres-maintenance-statement", POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS)}ms'`,
+        );
       }
       const result = operation();
       assertSyncTransactionResult(result);

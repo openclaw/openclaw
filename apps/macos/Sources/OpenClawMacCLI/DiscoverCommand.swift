@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawDiscovery
+import OpenClawKit
 
 struct DiscoveryOptions {
     var timeoutMs: Int = 2000
@@ -7,8 +8,8 @@ struct DiscoveryOptions {
     var includeLocal: Bool = false
     var help: Bool = false
 
-    static func parse(_ args: [String]) -> DiscoveryOptions {
-        var opts = DiscoveryOptions()
+    static func parse(_ args: [String], defaultTimeoutMs: Int = 2000) -> DiscoveryOptions {
+        var opts = DiscoveryOptions(timeoutMs: defaultTimeoutMs)
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -42,8 +43,11 @@ struct DiscoveryOutput: Encodable {
     var gateways: [GatewayDiscoveryModel.DiscoveredGateway]
 }
 
-func runDiscover(_ args: [String]) async {
-    let opts = DiscoveryOptions.parse(args)
+func runDiscover(
+    _ args: [String],
+    timeoutOverride: @escaping @Sendable (String) -> Int? = { NativeTimeouts.overrideMilliseconds($0) }) async
+{
+    let opts = DiscoveryOptions.parse(args, defaultTimeoutMs: timeoutOverride("macos.cli.discovery") ?? 2000)
     if opts.help {
         print("""
         openclaw-mac discover
@@ -64,14 +68,15 @@ func runDiscover(_ args: [String]) async {
     let model = await MainActor.run {
         GatewayDiscoveryModel(
             localDisplayName: displayName,
-            filterLocalGateways: !opts.includeLocal)
+            filterLocalGateways: !opts.includeLocal,
+            timeoutOverride: timeoutOverride)
     }
 
     await MainActor.run {
         model.start()
     }
 
-    try? await Task.sleep(for: .milliseconds(max(100, opts.timeoutMs)))
+    try? await Task.sleep(for: .milliseconds(opts.timeoutMs))
 
     let gateways = await MainActor.run { model.gateways }
     let status = await MainActor.run { model.statusText }

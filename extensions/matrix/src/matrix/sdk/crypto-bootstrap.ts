@@ -2,6 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { CryptoEvent } from "matrix-js-sdk/lib/crypto-api/CryptoEvent.js";
 import type { VerificationRequest } from "matrix-js-sdk/lib/crypto-api/verification.js";
 import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import type { MatrixDecryptBridge } from "./decrypt-bridge.js";
 import { LogService } from "./logger.js";
 import type { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
@@ -16,6 +18,7 @@ import type { MatrixVerificationManager } from "./verification-manager.js";
 import { isMatrixDeviceOwnerVerified, trustMatrixOwnIdentity } from "./verification-status.js";
 
 type MatrixCryptoBootstrapperDeps<TRawEvent extends MatrixRawEvent> = {
+  cfg?: MatrixTimeoutConfig;
   getUserId: () => Promise<string>;
   getPassword?: () => string | undefined;
   canUnlockSecretStorage: () => Promise<boolean>;
@@ -37,8 +40,6 @@ export type MatrixCryptoBootstrapResult = {
   crossSigningPublished: boolean;
   ownDeviceVerified: boolean | null;
 };
-
-const CROSS_SIGNING_PUBLICATION_WAIT_MS = 5_000;
 
 export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
   private verificationHandlerRegistered = false;
@@ -154,13 +155,18 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
     };
 
     const waitForPublishedCrossSigningKeys = async (): Promise<boolean> => {
+      const timeoutMs = resolveTimeoutMs(
+        "plugin.matrix.cross-signing-publication",
+        5_000,
+        this.deps.cfg,
+      );
       const startedAt = Date.now();
       do {
         if (await hasPublishedCrossSigningKeys()) {
           return true;
         }
         await sleep(250);
-      } while (Date.now() - startedAt < CROSS_SIGNING_PUBLICATION_WAIT_MS);
+      } while (Date.now() - startedAt < timeoutMs);
       return false;
     };
 

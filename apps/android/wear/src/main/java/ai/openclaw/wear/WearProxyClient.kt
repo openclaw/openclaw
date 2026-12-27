@@ -1,5 +1,6 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.WearDecodeResult
 import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
@@ -98,7 +99,7 @@ internal class WearProxyClient(
   ): WearRpcResult {
     var attemptedPreferredPhone: PreferredPhoneRegistration? = null
     val result =
-      withTimeoutOrNull(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS) {
+      withTimeoutOrNull(OperationTimeout.WatchRpc.millis) {
         // Stateful RPCs stay on the phone that supplied their session/transcript.
         // Rediscovery here could route a shared session key to a different phone.
         val preferredPhone =

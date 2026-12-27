@@ -1,7 +1,7 @@
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { sanitizeExecApprovalDisplayTextWithStatus } from "../../infra/exec-approval-text-sanitize.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals.js";
+import { defaultExecApprovalTimeoutMs } from "../../infra/exec-approvals.js";
 import { createAgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { WorkerEnvironmentAttachment } from "../worker-environments/session-attachment.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
@@ -49,6 +49,7 @@ export async function approveSessionEnvironmentCommand(params: {
       "Environment command is too large to review completely; split it into smaller commands",
     );
   }
+  const approvalTimeoutMs = defaultExecApprovalTimeoutMs();
   const record = manager.create(
     {
       command: command.text,
@@ -62,7 +63,7 @@ export async function approveSessionEnvironmentCommand(params: {
       turnSourceAccountId: runtime?.turnSourceAccountId,
       turnSourceThreadId: runtime?.turnSourceThreadId,
     },
-    DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
+    approvalTimeoutMs,
   );
   bindApprovalRequesterMetadata({ record, client: options.client });
   record.approvalAuthority = assertCurrent;
@@ -73,7 +74,7 @@ export async function approveSessionEnvironmentCommand(params: {
   if (runtime?.executionIdentity) {
     record.executionIdentityToken = runtime.executionIdentity;
   }
-  const { decision } = await manager.register(record, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS);
+  const { decision } = await manager.register(record, approvalTimeoutMs);
   void decision.catch(() => undefined);
   let approved = false;
   await handlePendingApprovalRequestWithDelivery({

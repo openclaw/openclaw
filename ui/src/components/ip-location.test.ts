@@ -3,6 +3,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { IpLocation } from "./ip-location.tsx";
 
@@ -90,6 +91,28 @@ describe("openclaw-ip-location", () => {
     flush();
     expect(view.text()).toBe("");
   });
+
+  it.each([
+    [undefined, 4, "203.0.113.28"],
+    [4_999, 1, "203.0.113.29"],
+    [110_100, 5, "203.0.113.30"],
+  ] as const)(
+    "admits retries inside the %s window without shortening their backoff",
+    async (configured, count, ip) => {
+      vi.useFakeTimers();
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.geolocation.retry-window" ? configured : undefined)),
+      );
+      const fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+      vi.stubGlobal("fetch", fetch);
+      mountLocation(ip);
+      await settle();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledTimes(count);
+    },
+  );
 
   it("resumes an unavailable lookup when the component remounts", async () => {
     vi.useFakeTimers();

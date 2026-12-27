@@ -9,6 +9,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
@@ -65,7 +66,7 @@ export class WorkshopPluginAvailabilityOwner {
       const { waitForPluginMutationAdmission } =
         await import("../../../../src/shared/plugin-lifecycle-admission.js");
       await waitForPluginMutationAdmission(
-        60_000,
+        resolveUiTimeoutMs("ui.skill-workshop.plugin-admission", 60_000),
         (timeoutMs) =>
           client.request(
             "plugins.setEnabled",
@@ -104,7 +105,7 @@ export class WorkshopPluginAvailabilityOwner {
     if (!controller.signal.aborted) {
       this.publishTimer = setTimeout(
         () => void this.check(client, true),
-        WORKSHOP_PUBLISH_TIMEOUT_MS,
+        resolveUiTimeoutMs("ui.skill-workshop.publication", WORKSHOP_PUBLISH_TIMEOUT_MS),
       );
     }
   };
@@ -120,7 +121,7 @@ export class WorkshopPluginAvailabilityOwner {
       const { plugins } = await client.request<PluginsListResult>(
         "plugins.list",
         {},
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        { timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) },
       );
       const entry = plugins.find((plugin) => plugin.id === SKILL_WORKSHOP_PLUGIN_ID);
       next = !entry

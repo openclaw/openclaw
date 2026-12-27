@@ -8,6 +8,7 @@ import {
   normalizeUniqueStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { NodeRegistry } from "../../gateway/node-registry.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
@@ -459,7 +460,7 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
   }
 
   const binsList = [...requiredBins];
-  const timeoutMs = 15_000;
+  const timeoutMs = resolveTimeoutMs("skills.refresh-remote", 15_000);
   const command = canWhich ? "system.which" : "system.run";
   const probeSignature = JSON.stringify([
     command,
@@ -523,7 +524,7 @@ async function refreshRemoteNodeBinsUncoalesced(params: RemoteNodeBinRefreshPara
   if (typeof remoteRegistry.checkConnectivity === "function") {
     const preflightContext = {
       command: "websocket.ping",
-      timeoutMs: 2_000,
+      timeoutMs: resolveTimeoutMs("skills.refresh-remote-probe", 2_000),
       requiredBinCount: binsList.length,
     };
     const preflightConnId = remoteRegistry.get(params.nodeId)?.connId;

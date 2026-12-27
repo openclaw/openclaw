@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureSessionNoticeOwner, openSessionNoticeTarget } from "./session-notice-owner.ts";
 
 const RETRY_DELAY_MS = 1_000;
@@ -168,7 +169,10 @@ export function prepareBackgroundSessionCompletion(params: {
         try {
           const observed = await client.request<Partial<AgentWaitResult>>(
             "agent.wait",
-            { runId: watchedRunId, timeoutMs: 30_000 },
+            {
+              runId: watchedRunId,
+              timeoutMs: resolveUiTimeoutMs("ui.new-session.run-observation", 30_000),
+            },
             { timeoutMs: null },
           );
           if (context.gateway.snapshot.client !== client) {

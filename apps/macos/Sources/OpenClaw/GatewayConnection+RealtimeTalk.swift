@@ -30,7 +30,7 @@ extension GatewayConnection {
         try? await self.requestVoid(
             method: .voicewakeSet,
             params: ["triggers": AnyCodable(triggers)],
-            timeoutMs: 10000)
+            timeoutMs: AppTimeouts.rpc("macos.talk.voiceWake", default: 10000))
     }
 
     func talkMode(enabled: Bool, phase: String? = nil) async {
@@ -58,7 +58,7 @@ extension GatewayConnection {
         let data = try await self.request(
             method: Method.talkConfig.rawValue,
             params: [:],
-            timeoutMs: 8000,
+            timeoutMs: AppTimeouts.rpc("macos.talk.config", default: 8000),
             ifCurrentServerLease: lease)
         let snapshot = try JSONDecoder().decode(ConfigSnapshot.self, from: data)
         guard await self.isCurrentServerLease(lease) else {

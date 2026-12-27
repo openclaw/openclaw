@@ -1,4 +1,5 @@
 import { execSync, spawnSync } from "node:child_process";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 type ShellUtils = typeof import("../shell-utils.js");
 
 const commandResultCache = new Map<string, string | undefined>();
@@ -34,7 +35,7 @@ function executeWithConfiguredShell(
     const result = spawnSync(shell, args, {
       encoding: "utf-8",
       ...(invocation.input === undefined ? {} : { input: invocation.input }),
-      timeout: 10000,
+      timeout: resolveTimeoutMs("agents.resolve-config-value.with-configured-shell", 10000),
       stdio: [invocation.stdin, "pipe", "ignore"],
       shell: false,
       windowsHide: true,
@@ -57,7 +58,7 @@ function executeWithDefaultShell(command: string): string | undefined {
   try {
     const output = execSync(command, {
       encoding: "utf-8",
-      timeout: 10000,
+      timeout: resolveTimeoutMs("agents.resolve-config-value.with-default-shell", 10000),
       stdio: ["ignore", "pipe", "ignore"],
     });
     return output.trim() || undefined;

@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { imageResultFromFile } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
@@ -189,7 +190,8 @@ export async function executeSnapshotAction(params: {
 }): Promise<AgentToolResult<unknown>> {
   const { input, target, profile } = params;
   const getConfig = params.getConfig ?? getRuntimeConfig;
-  const snapshotDefaults = getConfig().browser?.snapshotDefaults;
+  const cfg = getConfig();
+  const snapshotDefaults = cfg.browser?.snapshotDefaults;
   const format: "ai" | "aria" | undefined =
     input.snapshotFormat === "ai" ? "ai" : input.snapshotFormat === "aria" ? "aria" : undefined;
   const formatExplicit = format !== undefined;
@@ -225,7 +227,7 @@ export async function executeSnapshotAction(params: {
   const snapshotTimeoutMs =
     readPositiveIntegerParam(input, "timeoutMs", {
       message: "timeoutMs must be a positive integer.",
-    }) ?? DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS;
+    }) ?? resolveTimeoutMs("plugin.browser.snapshot", DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS, cfg);
   const snapshotQuery = {
     ...(format ? { format } : {}),
     targetId,

@@ -17,9 +17,16 @@ import {
   resolveAutomaticUtilityRuntimeOverride,
   resolveUtilityModelSelectionForAgent,
 } from "../../agents/utility-model.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  monotonicDeadlineAfter,
+  monotonicNow,
+  remainingMonotonicMs,
+} from "../../shared/monotonic-time.js";
+import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 
 const DEFAULT_MAX_LABEL_LENGTH = 128;
 const TIMEOUT_MS = 15_000;
@@ -123,21 +130,49 @@ function resolveAttemptPlan(
   return { selection, runtime, key };
 }
 
-async function runLabelAttempts(
-  params: ConversationLabelParams & {
-    agentId: string;
-    attempts: readonly ConversationLabelAttempt[];
-    skipAttempts?: readonly ConversationLabelAttempt[];
-    streamParamsMode?: "preferred";
-    normalizeLabel?: (label: string) => string | null;
-  },
-): Promise<string | null> {
-  const timeoutMs = resolvePositiveInteger(params.timeoutMs, TIMEOUT_MS);
-  const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
+type LabelAttemptParams = ConversationLabelParams & {
+  agentId: string;
+  attempts: readonly ConversationLabelAttempt[];
+  skipAttempts?: readonly ConversationLabelAttempt[];
+  streamParamsMode?: "preferred";
+  normalizeLabel?: (label: string) => string | null;
+};
+
+async function runLabelAttempts(params: LabelAttemptParams): Promise<string | null> {
+  const timeoutMs = resolvePositiveInteger(
+    params.timeoutMs,
+    resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg),
+  );
+  const deadline = monotonicDeadlineAfter(timeoutMs);
+  const timeout = new AbortController();
+  const expire = () => timeout.abort(new Error("Conversation label generation timed out."));
+  const cancel = scheduleAbsoluteDeadline(deadline, expire, monotonicNow);
+  const abortSignal = params.abortSignal
+    ? AbortSignal.any([params.abortSignal, timeout.signal])
+    : timeout.signal;
   const assertCurrent = () => {
     params.assertCurrent?.();
-    params.abortSignal?.throwIfAborted();
+    if (remainingMonotonicMs(deadline) <= 0 && !timeout.signal.aborted) {
+      expire();
+    }
+    abortSignal.throwIfAborted();
   };
+  try {
+    return await runLabelAttemptsBeforeDeadline(
+      { ...params, abortSignal, assertCurrent },
+      deadline,
+    );
+  } finally {
+    cancel();
+  }
+}
+
+async function runLabelAttemptsBeforeDeadline(
+  params: LabelAttemptParams & { assertCurrent: () => void; abortSignal: AbortSignal },
+  deadline: number,
+): Promise<string | null> {
+  const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
+  const { assertCurrent } = params;
   const seen = new Set(
     params.skipAttempts?.map((attempt) => resolveAttemptPlan(params, attempt).key),
   );
@@ -163,6 +198,7 @@ async function runLabelAttempts(
         }
         assertOperatorModelAllowed(params.operatorAuthority, model);
       }
+      assertCurrent();
       const completion = await runUtilityCompletion({
         purpose: "conversation-label",
         config: params.cfg,
@@ -195,7 +231,7 @@ async function runLabelAttempts(
           "The JSON object is an input envelope, not an output format. Return only the label as plain text, without JSON, field names, quotation marks, or code fences.",
         ].join(" "),
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
-        timeoutMs,
+        timeoutMs: Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),

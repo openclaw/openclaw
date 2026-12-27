@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import {
   isSqliteReadOnlyError,
@@ -9,6 +10,7 @@ import {
   SqliteSourceChangedError,
 } from "./sqlite-readonly-location.js";
 import { readSqliteSchemaCookie } from "./sqlite-schema-contract.js";
+import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "./sqlite-snapshot-policy.js";
 import { withSqliteSourceReadDatabase } from "./sqlite-source-handle.js";
 
 export function tryInspectSqliteReadOnlyInProcess<T>(
@@ -44,7 +46,9 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
   const read = (database: DatabaseSync) => {
     try {
       // sqlite-allow-raw -- SQLite connection policy and deferred read admission, not a row query.
-      database.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
+      database.exec(
+        `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF; BEGIN;`,
+      );
       // sqlite-allow-raw -- Stepping this SQLite pragma pins the schema read snapshot.
       database.prepare("PRAGMA schema_version;").get();
     } catch (error) {

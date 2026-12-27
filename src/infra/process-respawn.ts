@@ -3,6 +3,7 @@ import { accessSync, constants } from "node:fs";
 import path from "node:path";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -194,7 +195,9 @@ export function registerGatewayRuntimeRecovery(params: {
     if (decision.supervisor === "launchd") {
       const { readLoadedLaunchAgentState, readCorrespondingLaunchAgentCommand } =
         await import("../daemon/launchd-runtime.js");
-      const loaded = await readLoadedLaunchAgentState(process.env, { timeoutMs: 5_000 });
+      const loaded = await readLoadedLaunchAgentState(process.env, {
+        timeoutMs: resolveTimeoutMs("infra.process-respawn.recover", 5_000),
+      });
       const command = loaded.launchAgent
         ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, 5_000)
         : null;
@@ -206,7 +209,7 @@ export function registerGatewayRuntimeRecovery(params: {
         env: process.env,
         requireEffective: true,
         requireLoadedCommand: true,
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("infra.process-respawn.recover", 5_000),
       });
     }
     const executable = service.command?.programArguments[0];

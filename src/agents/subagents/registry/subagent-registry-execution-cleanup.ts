@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "../../../../packages/retry/src/index.js";
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import {
   clearGatewayContextResolver,
   getGatewayContextResolver,
@@ -271,7 +272,7 @@ export async function captureSubagentProcessTask(
   const binding = hasActiveBinding(entry.childSessionKey);
   const bound = await raceWithTimeout(
     binding,
-    TASK_LAUNCH_BINDING_TIMEOUT_MS,
+    resolveTimeoutMs("agents.task-launch-binding", TASK_LAUNCH_BINDING_TIMEOUT_MS),
     () => "pending" as const,
     { signal },
   );

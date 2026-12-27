@@ -85,6 +85,41 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
 
+it("keeps oversized PR test lists in the log without losing selected CI rows", () => {
+  const targets = Array.from(
+    { length: 6_000 },
+    (_, i) => "src/" + "&".repeat(38) + "/case-" + i + ".test.ts",
+  );
+  const result = runBundledManifest({
+    historicalCompatibility: false,
+    eventName: "pull_request",
+    changedPaths: ["src/utils.ts"],
+    selectedTestTargets: targets,
+    nodeTestShards: [
+      {
+        checkName: "checks-node-many",
+        shardName: "many",
+        configs: ["test/vitest/vitest.gateway-server.config.ts"],
+        includePatterns: targets,
+        runner: "ubuntu-24.04",
+        requiresDist: false,
+      },
+    ],
+    scopeEnv: { OPENCLAW_CI_RUN_UI_TESTS: "false", OPENCLAW_CI_RUN_WINDOWS: "false" },
+  });
+  expect(result.status).toBe(0);
+  const rows = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include;
+  const row = expectDefined(
+    rows.find((item: { check_name: string }) => item.check_name === "checks-node-many"),
+    "large shard",
+  );
+  expect(resolveSelectedUiIncludes(row.groups_gzip_base64).flat()).toEqual(targets);
+  expect(Buffer.byteLength(result.summary)).toBeLessThan(1024 * 1024);
+  expect(result.summary).toContain("Selected 6000 files");
+  expect(result.summary).toContain("CI release qualification");
+  expect(result.manifestStdout).toContain(`CI selection detail: "${targets.at(-1)}\\t"`);
+});
+
 describe("PostgreSQL conformance selection", () => {
   it.each([
     "src/gateway/server.plugin-reload-product-fixture.test-support.ts",

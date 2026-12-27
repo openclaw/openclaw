@@ -1,4 +1,5 @@
-import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs, timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { warn } from "openclaw/plugin-sdk/runtime-env";
 import type { IMessageRpcClient } from "../client.js";
 import {
@@ -33,6 +34,7 @@ type RuntimeLogger = {
 };
 
 type RunIMessageCatchupParams = {
+  cfg?: OpenClawConfig;
   client: IMessageRpcClient;
   accountId: string;
   config: ResolvedCatchupConfig;
@@ -65,7 +67,13 @@ export async function runIMessageCatchup(
       chatsResult = await client.request<{ chats?: ChatsListEntry[] }>(
         "chats.list",
         { limit: CATCHUP_CHATS_LIST_LIMIT },
-        { timeoutMs: CATCHUP_RPC_TIMEOUT_MS },
+        {
+          timeoutMs: resolveTimeoutMs(
+            "plugin.imessage.catchup-rpc",
+            CATCHUP_RPC_TIMEOUT_MS,
+            params.cfg,
+          ),
+        },
       );
     } catch (err) {
       warnLog(`imessage catchup: chats.list failed: ${String(err)}`);
@@ -98,7 +106,13 @@ export async function runIMessageCatchup(
             start: sinceISO,
             attachments: includeAttachments,
           },
-          { timeoutMs: CATCHUP_RPC_TIMEOUT_MS },
+          {
+            timeoutMs: resolveTimeoutMs(
+              "plugin.imessage.catchup-rpc",
+              CATCHUP_RPC_TIMEOUT_MS,
+              params.cfg,
+            ),
+          },
         );
       } catch (err) {
         historyFetchFailed = true;

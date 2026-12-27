@@ -544,6 +544,7 @@ function setupCreate(config?: Parameters<typeof setup>[0], options?: Parameters<
 }
 
 type BrowserProxyBody = {
+  timeoutMs?: number;
   fn?: string;
   targetId?: string;
   url?: string;
@@ -2676,6 +2677,7 @@ describe("google-meet plugin", () => {
       const { methods, nodesInvoke } = setupCreate(
         {},
         {
+          fullConfig: { timeouts: { "plugin.google-meet.browser.create-step": 24_000 } },
           nodesInvokeHandler: createBrowserProxyHandler({
             tabs: [
               {
@@ -2710,6 +2712,7 @@ describe("google-meet plugin", () => {
         url: "https://meet.google.com/new?hl=en",
       });
       expectBrowserProxyCall(nodesInvoke, "/act", {
+        timeoutMs: 24_000,
         targetId: "navigated-create-tab",
       });
       expect(nodesInvoke).not.toHaveBeenCalledWith(

@@ -1,6 +1,8 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-const DEFAULT_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS = 60_000;
+const getDefaultSessionWriteLockAcquireTimeoutMs = () =>
+  resolveTimeoutMs("plugin-sdk.session-write-lock.acquire", 60_000);
 const DEFAULT_SESSION_WRITE_LOCK_STALE_MS = 30 * 60 * 1000;
 const DEFAULT_SESSION_WRITE_LOCK_MAX_HOLD_MS = 5 * 60 * 1000;
 
@@ -29,7 +31,7 @@ export function resolveSessionWriteLockAcquireTimeoutMs(
   _config?: SessionWriteLockAcquireTimeoutConfig,
   _env?: NodeJS.ProcessEnv,
 ): number {
-  return DEFAULT_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS;
+  return getDefaultSessionWriteLockAcquireTimeoutMs();
 }
 
 /**
@@ -41,7 +43,7 @@ export function resolveSessionWriteLockOptions(
   _params: { env?: NodeJS.ProcessEnv; maxHoldMsFallback?: number } = {},
 ): { timeoutMs: number; staleMs: number; maxHoldMs: number } {
   return {
-    timeoutMs: DEFAULT_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS,
+    timeoutMs: getDefaultSessionWriteLockAcquireTimeoutMs(),
     staleMs: DEFAULT_SESSION_WRITE_LOCK_STALE_MS,
     maxHoldMs: DEFAULT_SESSION_WRITE_LOCK_MAX_HOLD_MS,
   };

@@ -1,6 +1,7 @@
 package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.wear.shared.OperationTimeout
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
@@ -94,7 +95,7 @@ internal class GatewayImageLoader(
     val key = url.toString()
     return mutex.withLock {
       if (faviconCache.containsKey(key)) return@withLock faviconCache[key]
-      load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, 65_536, 8, withEnqueue) { mime ->
+      load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, 65_536, OperationTimeout.Favicon, withEnqueue) { mime ->
         mime in setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon")
       }.also { image ->
         if (image != null) faviconCache[key] = image
@@ -126,7 +127,7 @@ internal class GatewayImageLoader(
         ?.addQueryParameter("sessionKey", sessionKey)
         ?.apply { agentId?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("agentId", it) } }
         ?.build() ?: return null
-    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, GatewayMediaKind.Image.maximumBufferedBytes, 20, withEnqueue) { mime ->
+    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, GatewayMediaKind.Image.maximumBufferedBytes, OperationTimeout.InboundImage, withEnqueue) { mime ->
       mime.startsWith("image/") && mime != "image/svg+xml"
     }
   }
@@ -138,7 +139,7 @@ internal class GatewayImageLoader(
     dedicatedHeaderAvailable: Boolean,
     preserveProxyAuthorization: Boolean,
     maximumBytes: Long,
-    timeoutSeconds: Long,
+    owner: OperationTimeout,
     withEnqueue: (() -> Unit) -> Unit,
     acceptsMimeType: (String) -> Boolean,
   ): GatewayLoadedImage? {
@@ -151,7 +152,7 @@ internal class GatewayImageLoader(
           headers.forEach { (name, value) -> header(name, value) }
         }.build()
     for (request in GatewayHttpAuthorization.readRequests(baseRequest, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization)) {
-      val (code, image) = fetch(request, maximumBytes, timeoutSeconds, acceptsMimeType, withEnqueue)
+      val (code, image) = fetch(request, maximumBytes, owner, acceptsMimeType, withEnqueue)
       if (code != 401 && code != 403) return image
     }
     return null
@@ -160,13 +161,13 @@ internal class GatewayImageLoader(
   private suspend fun fetch(
     request: Request,
     maximumBytes: Long,
-    timeoutSeconds: Long,
+    owner: OperationTimeout,
     acceptsMimeType: (String) -> Boolean,
     withEnqueue: (() -> Unit) -> Unit,
   ): Pair<Int, GatewayLoadedImage?> =
     suspendCancellableCoroutine { continuation ->
-      val call = client.newCall(request)
-      call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+      val call = client.forOperation(owner).newCall(request)
+      call.timeout().timeout(owner.millis, TimeUnit.MILLISECONDS)
       continuation.invokeOnCancellation { call.cancel() }
       withEnqueue {
         if (!continuation.isActive) return@withEnqueue

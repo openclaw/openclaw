@@ -8,6 +8,7 @@ import {
   uiConversationMatches,
   type UiSessionDefaultsHost,
 } from "./sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 export type ModelCatalogReadScope = Pick<
   ModelsListParams,
@@ -66,7 +67,7 @@ export type ModelCatalogRequest = {
 
 type ModelCatalogCache = {
   entries: Map<string, ModelCatalogEntry>;
-  snapshot?: ModelCatalogRead & { promise: Promise<void>; release: () => void };
+  snapshot?: ModelCatalogRead & { timeoutMs: number; promise: Promise<void>; release: () => void };
   requiresSnapshot?: boolean;
   requests: Map<string, Set<ModelCatalogRequest>>;
 };
@@ -140,8 +141,10 @@ export function beginModelCatalogRead(
 /** Bootstrap owns one read before connected views can request the same projection. */
 export function beginModelCatalogSnapshot(client: ModelCatalogClient, scope?: ModelsListParams) {
   const { promise, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, 1000);
+  const timeoutMs = resolveUiTimeoutMs("ui.models.bootstrap-snapshot", 1_000);
+  const timer = setTimeout(resolve, timeoutMs);
   const snapshot = Object.assign(beginModelCatalogRead(client, scope), {
+    timeoutMs,
     promise,
     release() {
       clearTimeout(timer);

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import * as proxyCaptureSdk from "openclaw/plugin-sdk/proxy-capture";
 import type {
   RealtimeVoiceBridge,
@@ -103,7 +104,10 @@ export class XaiRealtimeVoiceBridge
       reconnectBlocked: () => this.reconnectBlockReason(),
       maxReconnectAttempts: XAI_REALTIME_MAX_RECONNECT_ATTEMPTS,
       reconnectDelayMs: XAI_REALTIME_BASE_RECONNECT_DELAY_MS,
-      connectTimeoutMs: XAI_REALTIME_CONNECT_TIMEOUT_MS,
+      connectTimeoutMs: resolveTimeoutMs(
+        "plugin.xai.voice-connect",
+        XAI_REALTIME_CONNECT_TIMEOUT_MS,
+      ),
     });
   }
 

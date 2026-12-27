@@ -259,6 +259,8 @@ docker compose up -d openclaw-gateway
 The build arguments let the About screen show the commit and build time.
 `scripts/docker/setup.sh` passes them for you.
 
+When building with `--build-arg OPENCLAW_INSTALL_DOCKER_CLI=1`, the signing key download allows 10 seconds to connect and 120 seconds total. To change those limits, pass `--build-arg DOCKER_GPG_CONNECT_TIMEOUT_SECONDS=20` and `--build-arg DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS=180`. Use positive whole seconds.
+
 <Note>
 Run `docker compose` from the repo root. If you enabled `OPENCLAW_EXTRA_MOUNTS` or `OPENCLAW_HOME_VOLUME`, the setup script writes `docker-compose.extra.yml`; include it after any `docker-compose.override.yml` you maintain yourself, e.g. `-f docker-compose.yml -f docker-compose.override.yml -f docker-compose.extra.yml`.
 </Note>

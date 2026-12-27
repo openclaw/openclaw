@@ -173,15 +173,29 @@ it("keeps unreadable disk capacity unknown", async () => {
   expect((await detect()).availableDiskBytes).toBeUndefined();
 });
 
-it("bounds managed hardware probes and forwards setup cancellation", async () => {
-  const { signal } = new AbortController();
-  await detect({ signal });
-  expect(runExec).toHaveBeenCalledWith("nvidia-smi", expect.any(Array), {
-    timeoutMs: 3_000,
-    maxBuffer: 64 * 1024,
-    signal,
-  });
-});
+it.each([
+  [undefined, 3_000],
+  [125, 125],
+  [15_000, 15_000],
+  [-7, 3_000],
+])(
+  "bounds managed hardware probes (%s) and forwards setup cancellation",
+  async (configuredMs, expectedMs) => {
+    const { signal } = new AbortController();
+    await detect({
+      config: {
+        timeouts:
+          configuredMs === undefined ? {} : { "plugin.llama-cpp.hardware-probe": configuredMs },
+      },
+      signal,
+    });
+    expect(runExec).toHaveBeenCalledWith("nvidia-smi", expect.any(Array), {
+      timeoutMs: expectedMs,
+      maxBuffer: 64 * 1024,
+      signal,
+    });
+  },
+);
 
 it("honors setup cancellation before probing", async () => {
   await expect(detect({ signal: AbortSignal.abort() })).rejects.toThrow();

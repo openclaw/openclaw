@@ -17,6 +17,7 @@ import {
   asFiniteNumberInRange,
   floorPositiveFiniteNumber as readPositiveFiniteTimeoutMs,
   parseStrictNonNegativeInteger,
+  resolveTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "openclaw/plugin-sdk/number-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
@@ -35,16 +36,6 @@ import {
 } from "./protocol.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 
-const CODEX_DYNAMIC_TOOL_TIMEOUT_MS = 90_000;
-const CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS = 600_000;
-const CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS = 30_000;
-const CODEX_DYNAMIC_IMAGE_GENERATION_TOOL_TIMEOUT_MS = 120_000;
-const CODEX_DYNAMIC_COMPUTER_GATEWAY_TIMEOUT_MS = 30_000;
-const CODEX_DYNAMIC_COMPUTER_COMPLETION_GRACE_MS = 30_000;
-const CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS = 60_000;
-const CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS = 600_000;
-const CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS =
-  CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS;
 const LOG_FIELD_MAX_LENGTH = 160;
 
 type DynamicToolTimeoutDetails = {
@@ -389,29 +380,43 @@ export function toCodexDynamicToolProgressResponse(
   };
 }
 
+type TimeoutConfig = EmbeddedRunAttemptParams["config"];
+
+function dynamicToolGraceMs(config?: TimeoutConfig) {
+  return resolveTimeoutMs("plugin.codex.dynamic-tool.execution-grace", 30_000, config);
+}
+
+function dynamicToolMaximumMs(config?: TimeoutConfig) {
+  return resolveTimeoutMs("plugin.codex.dynamic-tool.maximum", 600_000, config);
+}
+
+function dynamicToolDefaultMs(config?: TimeoutConfig) {
+  return resolveTimeoutMs("plugin.codex.dynamic-tool.default", 90_000, config);
+}
+
+export function dynamicToolResponseGraceMs(config?: TimeoutConfig) {
+  return resolveTimeoutMs("plugin.codex.dynamic-tool.response-grace", 30_000, config);
+}
+
 export function resolveDynamicToolCallTimeoutMs(params: {
   call: CodexDynamicToolCallParams;
   config: EmbeddedRunAttemptParams["config"];
   toolBridge?: Pick<CodexDynamicToolBridge, "availableTools">;
   parentTimeoutMs?: number;
 }): number | null {
+  const config = params.config;
+  const graceMs = dynamicToolGraceMs(config);
   if (params.call.tool === "autoreview" && params.parentTimeoutMs !== undefined) {
     return params.parentTimeoutMs >= MAX_TIMER_TIMEOUT_MS
       ? null
-      : addSafeTimeoutDelayGraceMs(
-          params.parentTimeoutMs,
-          CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-        );
+      : addSafeTimeoutDelayGraceMs(params.parentTimeoutMs, graceMs);
   }
   const args = isJsonObject(params.call.arguments) ? params.call.arguments : undefined;
   const executionTimeoutMs = params.toolBridge?.availableTools
     .find((tool) => tool.name === params.call.tool)
     ?.getExecutionTimeoutMs?.(params.call.arguments);
   if (executionTimeoutMs !== undefined) {
-    return addSafeTimeoutDelayGraceMs(
-      executionTimeoutMs,
-      CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-    );
+    return addSafeTimeoutDelayGraceMs(executionTimeoutMs, graceMs);
   }
   if (
     params.call.tool === "openclaw" ||
@@ -420,63 +425,77 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   ) {
     try {
       const timeoutSeconds = params.call.tool === "openclaw" ? undefined : args?.timeoutSeconds;
-      return (
-        normalizeQuestionTimeoutSeconds(timeoutSeconds) * 1_000 +
-        CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS
+      return addSafeTimeoutDelayGraceMs(
+        normalizeQuestionTimeoutSeconds(timeoutSeconds) * 1_000,
+        graceMs,
       );
     } catch {
-      return CODEX_DYNAMIC_TOOL_TIMEOUT_MS;
+      return dynamicToolDefaultMs(config);
     }
   }
+  const maximum = dynamicToolMaximumMs(config);
   if (params.call.tool === "computer") {
-    return clampDynamicToolTimeoutMs(readComputerToolTimeoutMs(params.call.arguments));
+    return clampDynamicToolTimeoutMs(
+      readComputerToolTimeoutMs(params.call.arguments, config),
+      maximum,
+    );
   }
   const browserTimeoutMs =
     params.call.tool === "browser" ? readPositiveFiniteTimeoutMs(args?.timeoutMs) : undefined;
   if (browserTimeoutMs !== undefined) {
-    return clampDynamicToolTimeoutMs(
-      browserTimeoutMs + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-    );
+    return clampDynamicToolTimeoutMs(browserTimeoutMs + graceMs, maximum);
   }
   if (params.call.tool === "message") {
-    return CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS;
+    return resolveTimeoutMs("plugin.codex.dynamic-tool.message", 600_000, config);
   }
   const isCollectorWait = params.call.tool === "agents_wait";
+  const limitMs = isCollectorWait ? addSafeTimeoutDelayGraceMs(maximum, graceMs) : maximum;
+  const requestedMs = readDynamicToolCallTimeoutMs(params.call.arguments, graceMs);
+  if (requestedMs !== undefined) {
+    return clampDynamicToolTimeoutMs(requestedMs, limitMs);
+  }
   return clampDynamicToolTimeoutMs(
-    readDynamicToolCallTimeoutMs(params.call.arguments) ??
-      readConfiguredDynamicToolTimeoutMs(params.call.tool, params.config) ??
-      (isCollectorWait ? CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS : CODEX_DYNAMIC_TOOL_TIMEOUT_MS),
-    isCollectorWait ? CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS : CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS,
+    readConfiguredDynamicToolTimeoutMs(params.call.tool, config) ??
+      (isCollectorWait ? limitMs : dynamicToolDefaultMs(config)),
+    limitMs,
   );
 }
 
 export function resolveDynamicToolServerRequestTimeoutMs(
   call?: CodexDynamicToolCallParams,
+  config?: TimeoutConfig,
 ): number {
-  return (
+  return addSafeTimeoutDelayGraceMs(
     Math.max(
-      CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-      call ? (resolveDynamicToolCallTimeoutMs({ call, config: undefined }) ?? 0) : 0,
-    ) + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS
+      addSafeTimeoutDelayGraceMs(dynamicToolMaximumMs(config), dynamicToolGraceMs(config)),
+      call ? (resolveDynamicToolCallTimeoutMs({ call, config }) ?? 0) : 0,
+    ),
+    dynamicToolResponseGraceMs(config),
   );
 }
 
-function readComputerToolTimeoutMs(value: JsonValue | undefined): number {
+function readComputerToolTimeoutMs(value: JsonValue | undefined, config: TimeoutConfig): number {
   const args = isJsonObject(value) ? value : undefined;
   const action = typeof args?.action === "string" ? args.action : undefined;
   const gatewayTimeoutMs =
-    readPositiveFiniteTimeoutMs(args?.timeoutMs) ?? CODEX_DYNAMIC_COMPUTER_GATEWAY_TIMEOUT_MS;
+    readPositiveFiniteTimeoutMs(args?.timeoutMs) ??
+    resolveTimeoutMs("plugin.codex.dynamic-tool.computer-gateway", 30_000, config);
   const gatewayCallCount = action === "screenshot" || action === "wait" ? 3 : 4;
   const durationMs =
     action === "wait" || action === "hold_key"
       ? Math.max(0, Number(args?.duration) || 0) * 1000
       : 0;
   return (
-    durationMs + gatewayCallCount * gatewayTimeoutMs + CODEX_DYNAMIC_COMPUTER_COMPLETION_GRACE_MS
+    durationMs +
+    gatewayCallCount * gatewayTimeoutMs +
+    resolveTimeoutMs("plugin.codex.dynamic-tool.computer-completion-grace", 30_000, config)
   );
 }
 
-function readDynamicToolCallTimeoutMs(value: JsonValue | undefined): number | undefined {
+function readDynamicToolCallTimeoutMs(
+  value: JsonValue | undefined,
+  graceMs: number,
+): number | undefined {
   if (!isJsonObject(value)) {
     return undefined;
   }
@@ -487,7 +506,7 @@ function readDynamicToolCallTimeoutMs(value: JsonValue | undefined): number | un
   const timeoutSecondsMs = readDynamicToolTimeoutSecondsAsMs(value.timeoutSeconds);
   return timeoutSecondsMs === undefined
     ? undefined
-    : addTimerTimeoutGraceMs(timeoutSecondsMs, CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS);
+    : addTimerTimeoutGraceMs(timeoutSecondsMs, graceMs);
 }
 
 function readConfiguredDynamicToolTimeoutMs(
@@ -496,12 +515,11 @@ function readConfiguredDynamicToolTimeoutMs(
 ): number | undefined {
   if (toolName === "image_generate") {
     const imageModel = config?.agents?.defaults?.mediaModels?.image;
-    if (!imageModel || typeof imageModel !== "object") {
-      return CODEX_DYNAMIC_IMAGE_GENERATION_TOOL_TIMEOUT_MS;
-    }
     return (
-      readPositiveFiniteTimeoutMs(imageModel.timeoutMs) ??
-      CODEX_DYNAMIC_IMAGE_GENERATION_TOOL_TIMEOUT_MS
+      (typeof imageModel === "object" && imageModel
+        ? readPositiveFiniteTimeoutMs(imageModel.timeoutMs)
+        : undefined) ??
+      resolveTimeoutMs("plugin.codex.dynamic-tool.image-generation", 120_000, config)
     );
   }
 
@@ -510,14 +528,12 @@ function readConfiguredDynamicToolTimeoutMs(
       (entry) => !entry.capabilities || entry.capabilities.includes("image"),
     );
     const capabilityTimeoutMs = readTimeoutSecondsAsMs(config?.tools?.media?.image?.timeoutSeconds);
+    const fallbackMs =
+      capabilityTimeoutMs ??
+      resolveTimeoutMs("plugin.codex.dynamic-tool.view-image", 60_000, config);
     return Math.max(
-      capabilityTimeoutMs ?? CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS,
-      ...candidates.map(
-        (entry) =>
-          readTimeoutSecondsAsMs(entry.timeoutSeconds) ??
-          capabilityTimeoutMs ??
-          CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS,
-      ),
+      fallbackMs,
+      ...candidates.map((entry) => readTimeoutSecondsAsMs(entry.timeoutSeconds) ?? fallbackMs),
     );
   }
 
@@ -534,9 +550,6 @@ function readDynamicToolTimeoutSecondsAsMs(value: unknown): number | undefined {
   return seconds !== undefined && Number.isInteger(seconds) ? seconds * 1000 : undefined;
 }
 
-function clampDynamicToolTimeoutMs(
-  timeoutMs: number,
-  maximum = CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS,
-): number {
+function clampDynamicToolTimeoutMs(timeoutMs: number, maximum: number): number {
   return Math.max(1, Math.min(maximum, Math.floor(timeoutMs)));
 }

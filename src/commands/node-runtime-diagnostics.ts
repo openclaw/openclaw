@@ -6,6 +6,7 @@ import {
 } from "../../node-version.mjs";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { resolveNodeRuntimeInfo } from "../daemon/runtime-paths.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -48,7 +49,12 @@ export async function collectNodeRuntimeFindings(
     return findings;
   }
   try {
-    const command = await resolveGatewayService().readCommand(env, { timeoutMs: 5_000 });
+    const command = await resolveGatewayService().readCommand(env, {
+      timeoutMs: resolveTimeoutMs(
+        "commands.node-runtime-diagnostics.collect-node-runtime-findings",
+        5_000,
+      ),
+    });
     const executable = command?.programArguments[0];
     if (executable && isNodeRuntime(executable)) {
       const runtime = await resolveNodeRuntimeInfo(executable, { ...env, ...command.environment });

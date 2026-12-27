@@ -1,6 +1,8 @@
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import {
   defaultCodexAppInventoryCache,
@@ -59,6 +61,7 @@ export type CodexSource = {
 };
 
 type CodexSourceDiscoveryOptions = {
+  config?: OpenClawConfig;
   input?: string;
   memoryOnly?: boolean;
   authOnly?: boolean;
@@ -96,7 +99,11 @@ async function discoverInstalledCuratedPlugins(
   try {
     return await withCodexAppServerJsonClient(
       {
-        timeoutMs: 60_000,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.codex.migration.source-request",
+          60_000,
+          options.config,
+        ),
         startOptions,
         authProfileId: null,
         isolated: true,

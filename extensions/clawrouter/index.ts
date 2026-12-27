@@ -1,5 +1,6 @@
 import { loadBundledEntryExportSync } from "openclaw/plugin-sdk/channel-entry-contract";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
@@ -144,7 +145,6 @@ function findObjectSchemasMissingProperties(schema: unknown, path: string): stri
   return violations;
 }
 
-const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 1024 * 1024;
 const unavailable = (): ClawRouterPoolResult => ({
   status: "unavailable",
@@ -155,8 +155,8 @@ const unsupported = (): ClawRouterPoolResult => ({
   message: "This ClawRouter deployment doesn’t provide pool status.",
 });
 
-async function readJson(response: Response): Promise<unknown> {
-  const bytes = await readResponseWithLimit(response, MAX_BYTES, { chunkTimeoutMs: TIMEOUT_MS });
+async function readJson(response: Response, timeoutMs: number): Promise<unknown> {
+  const bytes = await readResponseWithLimit(response, MAX_BYTES, { chunkTimeoutMs: timeoutMs });
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
 
@@ -300,11 +300,12 @@ export default defineSingleProviderPluginEntry({
             const baseUrl = normalizeClawRouterRootUrl(
               config.models?.providers?.clawrouter?.baseUrl,
             );
+            const timeoutMs = resolveTimeoutMs("plugin.clawrouter.pool-status", 10_000, config);
             const { response, release } = await fetchWithSsrFGuard(
               withTrustedEnvProxyGuardedFetchMode({
                 url: `${baseUrl}/v1/pool`,
                 init: { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } },
-                timeoutMs: TIMEOUT_MS,
+                timeoutMs,
                 signal,
                 policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
                 auditContext: "clawrouter.pool",
@@ -318,7 +319,7 @@ export default defineSingleProviderPluginEntry({
                     "ClawRouter rejected the API key. Ask an admin to replace the key OpenClaw uses.",
                 };
               } else if (response.status === 404) {
-                const body = readRecord(await readJson(response).catch(() => undefined));
+                const body = readRecord(await readJson(response, timeoutMs).catch(() => undefined));
                 const error = readRecord(body?.error);
                 result =
                   body?.code === "pool_status_hidden" ||
@@ -334,7 +335,7 @@ export default defineSingleProviderPluginEntry({
               } else if (!response.ok) {
                 result = unavailable();
               } else {
-                const pool = parseClawRouterPool(await readJson(response));
+                const pool = parseClawRouterPool(await readJson(response, timeoutMs));
                 result = pool ? { status: "ok", pool } : unavailable();
               }
             } finally {

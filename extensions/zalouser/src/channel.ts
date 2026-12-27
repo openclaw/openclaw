@@ -27,6 +27,7 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { buildPassiveProbedChannelStatusSummary } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   isNumericTargetId,
   sendPayloadWithChunkedTextAndMedia,
@@ -115,6 +116,7 @@ async function sendZalouserFromContext({
   const account = resolveZalouserAccountSync({ cfg, accountId });
   const target = parseZalouserOutboundTarget(to);
   const result = await sendMessageZalouser(target.threadId, text, {
+    cfg,
     profile: account.profile,
     signal,
     assertDirectAdapterHandoff,
@@ -261,6 +263,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
           }
           try {
             await sendZaloReaction({
+              cfg,
               profile: account.profile,
               threadId: target.threadId,
               isGroup,
@@ -317,7 +320,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
         self: async ({ cfg, accountId }) => {
           const { getZaloUserInfo } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId });
-          const parsed = await getZaloUserInfo(account.profile);
+          const parsed = await getZaloUserInfo(account.profile, { cfg });
           if (!parsed?.userId) {
             return null;
           }
@@ -326,7 +329,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
         listPeers: async ({ cfg, accountId, query, limit }) => {
           const { listZaloFriendsMatching } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId });
-          const friends = await listZaloFriendsMatching(account.profile, query);
+          const friends = await listZaloFriendsMatching(account.profile, query, { cfg });
           const rows = friends.map(mapZalouserDirectoryUser);
           return limit != null && limit > 0 ? rows.slice(0, limit) : rows;
         },
@@ -334,6 +337,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
           const { listZaloGroupsMatching } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId });
           const groups = await listZaloGroupsMatching(account.profile, query, {
+            cfg,
             includeDirectoryId: true,
           });
           const rows = groups.map((group) => ({
@@ -348,7 +352,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
           const { listZaloGroupMembers } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId: accountId ?? undefined });
           const normalizedGroupId = parseZalouserDirectoryGroupId(groupId);
-          const members = await listZaloGroupMembers(account.profile, normalizedGroupId);
+          const members = await listZaloGroupMembers(account.profile, normalizedGroupId, cfg);
           const rows = members.map(mapZalouserDirectoryUser);
           return limit != null && limit > 0 ? rows.slice(0, limit) : rows;
         },
@@ -376,6 +380,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
                 const friends = await runtimeModule.listZaloFriendsMatching(
                   account.profile,
                   trimmed,
+                  { cfg },
                 );
                 const best = friends[0];
                 results.push({
@@ -386,7 +391,11 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
                   note: friends.length > 1 ? "multiple matches; chose first" : undefined,
                 });
               } else {
-                const groups = await runtimeModule.listZaloGroupsMatching(account.profile, trimmed);
+                const groups = await runtimeModule.listZaloGroupsMatching(
+                  account.profile,
+                  trimmed,
+                  { cfg },
+                );
                 const best =
                   groups.find(
                     (group) =>
@@ -423,7 +432,8 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
 
           const started = await startZaloQrLogin({
             profile: account.profile,
-            timeoutMs: 35_000,
+            cfg,
+            timeoutMs: resolveTimeoutMs("plugin.zalouser.qr-start", 35_000, cfg),
           });
           if (!started.qrDataUrl) {
             throw new Error(started.message || "Failed to start QR login");
@@ -436,7 +446,11 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
             runtime.log("QR generated but could not be written to a temp file.");
           }
 
-          const waited = await waitForZaloQrLogin({ profile: account.profile, timeoutMs: 180_000 });
+          const waited = await waitForZaloQrLogin({
+            profile: account.profile,
+            cfg,
+            timeoutMs: resolveTimeoutMs("plugin.zalouser.qr-wait", 180_000, cfg),
+          });
           if (!waited.connected) {
             throw new Error(waited.message || "Zalouser login failed");
           }
@@ -462,8 +476,8 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
         defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
         collectStatusIssues: collectZalouserStatusIssues,
         buildChannelSummary: ({ snapshot }) => buildPassiveProbedChannelStatusSummary(snapshot),
-        probeAccount: async ({ account, timeoutMs }) =>
-          (await loadZalouserChannelRuntime()).probeZalouser(account.profile, timeoutMs),
+        probeAccount: async ({ account, timeoutMs, cfg }) =>
+          (await loadZalouserChannelRuntime()).probeZalouser(account.profile, timeoutMs, cfg),
         resolveAccountSnapshot: ({ account }) => ({
           accountId: account.accountId,
           name: account.name,
@@ -480,7 +494,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
           const account = ctx.account;
           let userLabel = "";
           try {
-            const userInfo = await getZaloUserInfo(account.profile);
+            const userInfo = await getZaloUserInfo(account.profile, { cfg: ctx.cfg });
             if (userInfo?.displayName) {
               userLabel = ` (${userInfo.displayName})`;
             }
@@ -547,11 +561,12 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
         notify: async ({ cfg, id, message, accountId }) => {
           const { sendMessageZalouser } = await loadZalouserChannelRuntime();
           const account = resolveZalouserAccountSync({ cfg, accountId });
-          const authenticated = await checkZcaAuthenticated(account.profile);
+          const authenticated = await checkZcaAuthenticated(account.profile, { cfg });
           if (!authenticated) {
             throw new Error("Zalouser not authenticated");
           }
           await sendMessageZalouser(id, message, {
+            cfg,
             profile: account.profile,
           });
         },

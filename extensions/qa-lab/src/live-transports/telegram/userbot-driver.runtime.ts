@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type TelegramTextEntity = {
@@ -195,11 +196,14 @@ export class TelegramUserbotDriver {
     userDriverPath: string;
   }): Promise<TelegramUserbotDriver> {
     params.leaseHealth.assertHealthy();
+    const readyTimeoutMs = resolveTimeoutMs("plugin.qa-lab.telegram.userbot.ready", 120_000);
     const child = spawn(
       "python3",
       [
         params.userDriverPath,
         "serve",
+        "--timeout-ms",
+        String(readyTimeoutMs),
         "--chat",
         params.chatId,
         ...(params.observeChatIds ?? []).flatMap((chatId) => ["--observe-chat", chatId]),
@@ -218,9 +222,11 @@ export class TelegramUserbotDriver {
     const timer = setTimeout(
       () =>
         driver.fail(
-          new Error(`Telegram userbot (role=${params.role}) did not become ready within 120000ms.`),
+          new Error(
+            `Telegram userbot (role=${params.role}) did not become ready within ${readyTimeoutMs}ms.`,
+          ),
         ),
-      120_000,
+      readyTimeoutMs,
     );
     timer.unref?.();
     try {
@@ -343,12 +349,27 @@ export class TelegramUserbotDriver {
     }
     this.closing = true;
     this.child.stdin.end();
-    if (!(await waitForChildExit(this.child, 5_000))) {
+    if (
+      !(await waitForChildExit(
+        this.child,
+        resolveTimeoutMs("plugin.qa-lab.telegram.userbot.close", 5_000),
+      ))
+    ) {
       this.child.kill("SIGTERM");
     }
-    if (!(await waitForChildExit(this.child, 2_000))) {
+    if (
+      !(await waitForChildExit(
+        this.child,
+        resolveTimeoutMs("plugin.qa-lab.telegram.userbot.terminate", 2_000),
+      ))
+    ) {
       this.child.kill("SIGKILL");
-      if (!(await waitForChildExit(this.child, 2_000))) {
+      if (
+        !(await waitForChildExit(
+          this.child,
+          resolveTimeoutMs("plugin.qa-lab.telegram.userbot.kill", 2_000),
+        ))
+      ) {
         throw new Error("Telegram userbot process exit is unconfirmed.");
       }
     }

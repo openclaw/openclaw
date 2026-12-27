@@ -1,6 +1,7 @@
 import { startGatewayProbe } from "../api/gateway-browser-socket.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { refreshControlUiServiceWorker } from "./sw-refresh.ts";
 
@@ -91,7 +92,10 @@ export function startGatewayPageActivation(
     const client = owner;
     const checkedAtMs = Date.now();
     if (recoveryAllowed(true) && client?.needsReachabilityReconnect) {
-      const check = startGatewayProbe(client.gatewayUrl, 1_500);
+      const check = startGatewayProbe(
+        client.gatewayUrl,
+        resolveUiTimeoutMs("ui.gateway.reachability-probe", 1_500),
+      );
       probe = check;
       const reachable = (await check.result) === "live";
       if (probe !== check) {

@@ -15,6 +15,7 @@ import { readSourceConfigBestEffort } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -368,7 +369,12 @@ export async function waitForGatewayReachable(
     pollMs?: number;
   },
 ): Promise<{ ok: boolean; detail?: string }> {
-  const { deadlineMs = 15_000, pollMs = 400, probeTimeoutMs = 1500, ...probeParams } = params;
+  const {
+    deadlineMs = resolveTimeoutMs("commands.onboard.gateway-reachable", 15_000),
+    pollMs = 400,
+    probeTimeoutMs = resolveTimeoutMs("commands.onboard.probe", 1500),
+    ...probeParams
+  } = params;
   const pollDelayMs = resolveTimerTimeoutMs(pollMs, 400, 0);
   const startedAt = Date.now();
   let lastDetail: string | undefined;

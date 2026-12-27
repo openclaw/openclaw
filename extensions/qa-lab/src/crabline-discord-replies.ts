@@ -2,6 +2,8 @@ import { once } from "node:events";
 import { createServer, request, type IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
 import type { StartedOpenClawCrablineCorrelatedAdapter } from "@openclaw/crabline";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusInboundMessageInput,
   QaBusMessage,
@@ -154,11 +156,16 @@ export async function startCrablineDiscordReplies(params: {
       });
     });
   });
-  const waitForCompletedReply: NonNullable<QaTransportAdapter["waitForCompletedReply"]> = async ({
+  type ReplyInput = Parameters<NonNullable<QaTransportAdapter["waitForCompletedReply"]>>[0];
+  const waitForCompletedReply = async ({
     inbound,
     gateway,
-    timeoutMs = 60_000,
-  }) => {
+    timeoutMs = resolveTimeoutMs(
+      "plugin.qa-lab.crabline.discord-completed-reply",
+      60_000,
+      gateway.cfg,
+    ),
+  }: ReplyInput & { gateway: { cfg?: OpenClawConfig } }) => {
     const deadline = Date.now() + timeoutMs;
     await waitForQaTransportCondition(() => {
       const messages = state.getSnapshot().messages;

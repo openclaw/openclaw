@@ -9,6 +9,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode, isErrno } from "../infra/errno.js";
 import {
   decodeWindowsOutputBuffer,
@@ -194,7 +195,10 @@ async function runCommandWithOutputEncoding(
   }
   const resolvedKillGraceMs = resolveTimerTimeoutMs(
     killGraceMs,
-    COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+    resolveTimeoutMs(
+      "process.exec-spawn.command-process-tree-kill-grace",
+      COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+    ),
     0,
   );
 
@@ -396,7 +400,10 @@ async function runCommandWithOutputEncoding(
           return;
         }
         if (!eofGraceElapsed) {
-          eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
+          eofGraceTimer ??= setProcessTimeout(
+            () => cancel(reason, true),
+            resolveTimeoutMs("process.exit-stdio-grace", EXIT_STDIO_GRACE_MS),
+          );
           return;
         }
       }

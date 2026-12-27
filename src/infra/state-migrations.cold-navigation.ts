@@ -7,6 +7,7 @@ import {
 } from "../commands/doctor-postgres-migration.js";
 import { backfillSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { assertAgentDatabaseMaintenanceAuthority } from "../state/openclaw-agent-db-maintenance-authority.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
@@ -94,7 +95,10 @@ export async function migrateSessionColdNavigation(
   const signal = resolveSqliteInspectionSignal();
   const changes: string[] = [];
   const warnings: string[] = [];
-  let remainingWorkMs = COLD_NAVIGATION_WORK_BUDGET_MS;
+  let remainingWorkMs = resolveTimeoutMs(
+    "infra.cold-navigation-work-budget",
+    COLD_NAVIGATION_WORK_BUDGET_MS,
+  );
   signal?.throwIfAborted();
   const preparedTargets =
     params.preparedTargets && !agentEngineInput() && !storeReadsNeedCopies()

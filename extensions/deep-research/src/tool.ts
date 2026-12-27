@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
@@ -34,7 +35,10 @@ export function createResearchTool(
         try {
           const descriptor = await managedClient(api, context)(
             { version: 1, action: "describe" },
-            signal ?? AbortSignal.timeout(10_000),
+            signal ??
+              AbortSignal.timeout(
+                resolveTimeoutMs("plugin.deep-research.capabilities", 10_000, api.config),
+              ),
           );
           managed = descriptor.ok ? descriptor : { available: false, reason: descriptor.reason };
         } catch {

@@ -12,6 +12,7 @@ import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
@@ -179,7 +180,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
             agentId: params.agentId,
             selectModel: params.selectModel === true,
           },
-          timeoutMs: 25 * 60_000,
+          timeoutMs: resolveTimeoutMs("gateway.models-auth-login", 25 * 60_000),
         });
         return;
       }
@@ -317,7 +318,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 }
               }
             },
-            { timeoutMs: 25 * 60_000 },
+            { timeoutMs: resolveTimeoutMs("gateway.models-auth-login.session", 25 * 60_000) },
           ),
       });
     },

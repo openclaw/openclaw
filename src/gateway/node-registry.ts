@@ -6,6 +6,7 @@ import type {
   NodePluginToolDescriptor,
   NodeSkillDescriptor,
 } from "../../packages/gateway-protocol/src/schema/nodes.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
@@ -814,7 +815,10 @@ export class NodeRegistry {
     );
   }
 
-  async checkConnectivity(nodeId: string, timeoutMs = 2_000): Promise<NodeConnectivityResult> {
+  async checkConnectivity(
+    nodeId: string,
+    timeoutMs = resolveTimeoutMs("gateway.node-registry.check-connectivity", 2_000),
+  ): Promise<NodeConnectivityResult> {
     const node = this.getRegisteredSession(nodeId);
     if (!node) {
       return {

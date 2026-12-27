@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   gitMaintenanceEnvironment,
   gitMaintenanceEnvironmentExpression,
@@ -28,7 +29,8 @@ import {
 } from "./workspace-sync-helpers.js";
 import { REMOTE_WORKSPACE_MANIFEST_JS } from "./workspace-sync-scripts.js";
 
-const GIT_TIMEOUT_MS = 60_000;
+const getGitTimeoutMs = () =>
+  resolveTimeoutMs("gateway.node-worker-repository-preparation.git", 60_000);
 const MANIFEST_REF_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 export const WORKER_REPOSITORY_GIT_ARGS = ["-c", "credential.helper=", "-c", "core.askPass="];
 const workspaceSyncLog = createSubsystemLogger("gateway/worker-workspace");
@@ -120,7 +122,7 @@ export function createNodeWorkerRepositoryPreparation(
         disableLazyFetch: args[0] === "fetch",
       }),
       ...(resetWorkspace ? { resetWorkspace: true } : {}),
-      timeoutMs: GIT_TIMEOUT_MS,
+      timeoutMs: getGitTimeoutMs(),
       transportRetry: "never",
     });
   const capture = async (dir: string, base: string | null, reference?: string) =>
@@ -133,7 +135,7 @@ export function createNodeWorkerRepositoryPreparation(
         ...(base ? [base, "eligible"] : ["", "all"]),
         ...(reference ? [reference.slice("sha256:".length)] : []),
       ],
-      timeoutMs: GIT_TIMEOUT_MS,
+      timeoutMs: getGitTimeoutMs(),
       transportRetry: "idempotent",
     });
   const checkoutAndCapture = async (
@@ -210,9 +212,13 @@ export function createNodeWorkerRepositoryPreparation(
           commit: identity.commit,
           branch: identity.branch,
           workspaceDir: prepared.workspaceDir,
+          gitTimeoutMs: Math.min(
+            getGitTimeoutMs(),
+            resolveTimeoutMs("gateway.worker.repository-binding", 30_000),
+          ),
           author,
         }),
-        timeoutMs: GIT_TIMEOUT_MS,
+        timeoutMs: getGitTimeoutMs(),
         transportRetry: "never",
       });
       if (!succeeded(bound) || bound.workspaceDir !== prepared.workspaceDir) {
@@ -286,7 +292,7 @@ export function createNodeWorkerRepositoryPreparation(
         const applied = await exec({
           argv: ["openclaw-internal-workspace-seed"],
           seed: { action: "apply", key: seedKey },
-          timeoutMs: GIT_TIMEOUT_MS,
+          timeoutMs: getGitTimeoutMs(),
           transportRetry: "never",
         });
         if (succeeded(applied) && applied.stdout.trim() === "applied") {
@@ -340,7 +346,7 @@ export function createNodeWorkerRepositoryPreparation(
           const stored = await exec({
             argv: ["openclaw-internal-workspace-seed"],
             seed: { action: "store", key: seedKey, maxAgeMs: 6 * 60 * 60 * 1000 },
-            timeoutMs: 180_000,
+            timeoutMs: resolveTimeoutMs("gateway.node-worker.repository-prepare", 180_000),
             transportRetry: "never",
           });
           if (!succeeded(stored)) {
@@ -443,10 +449,11 @@ export async function restoreNodeWorkerRepositoryCheckpoint(params: {
       ...checkpoint,
       current: manifest,
     })) {
+      const timeoutMs = resolveTimeoutMs("gateway.node-worker.repository-check", 60_000);
       const publicationRestored = await exec({
-        argv: ["node", "-e", RESTORE_PUBLICATION_INDEX_JS, batch.action],
+        argv: ["node", "-e", RESTORE_PUBLICATION_INDEX_JS, batch.action, String(timeoutMs)],
         input: batch.input,
-        timeoutMs: 60_000,
+        timeoutMs,
         transportRetry: "never",
         assertCurrent: authorize,
       });

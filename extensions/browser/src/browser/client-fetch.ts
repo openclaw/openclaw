@@ -1,6 +1,6 @@
 import { parseBrowserHttpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
@@ -358,7 +358,10 @@ export async function fetchBrowserJson<T>(
   url: string,
   init?: RequestInit & { timeoutMs?: number },
 ): Promise<T> {
-  const timeoutMs = resolveTimerTimeoutMs(init?.timeoutMs, 5000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    init?.timeoutMs,
+    resolveTimeoutMs("plugin.browser.client.fetch", 5000),
+  );
   const scope = getBrowserRequestScope();
   let isDispatcherPath = false;
   try {

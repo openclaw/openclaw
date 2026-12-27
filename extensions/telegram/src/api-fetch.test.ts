@@ -27,30 +27,45 @@ it("returns null for oversized getChat JSON responses and cancels the stream", a
   expect(cancel).toHaveBeenCalledOnce();
 });
 
-it("keeps the getChat timeout active until the response body read settles", async () => {
-  vi.useFakeTimers();
-  let observedSignal: AbortSignal | undefined;
-  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
-    const signal = init?.signal;
-    observedSignal = signal ?? undefined;
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          signal?.addEventListener("abort", () => controller.error(signal.reason), {
-            once: true,
-          });
-        },
-      }),
-    );
-  });
+it.each([
+  [undefined, 15_000],
+  [400, 400],
+  [90_000, 90_000],
+] as const)(
+  "keeps the getChat deadline active until the response body settles (override %s)",
+  async (overrideMs, expectedMs) => {
+    vi.useFakeTimers();
+    let observedSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const signal = init?.signal;
+      observedSignal = signal ?? undefined;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            signal?.addEventListener("abort", () => controller.error(signal.reason), {
+              once: true,
+            });
+          },
+        }),
+      );
+    });
 
-  const lookup = getChat(fetchImpl);
+    const lookup = fetchTelegramChatId({
+      token: "abc",
+      chatId: "@user",
+      fetchImpl,
+      cfg:
+        overrideMs === undefined ? {} : { timeouts: { "plugin.telegram.api-request": overrideMs } },
+    });
 
-  await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(expectedMs - 1);
+    expect(observedSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
 
-  await expect(lookup).resolves.toBeNull();
-  expect(observedSignal?.aborted).toBe(true);
-});
+    await expect(lookup).resolves.toBeNull();
+    expect(observedSignal?.aborted).toBe(true);
+  },
+);
 it.each(["success", "transport failure"])(
   "lookupTelegramChatId closes its owned transport after %s",
   async (outcome) => {

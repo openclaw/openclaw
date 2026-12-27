@@ -47,6 +47,7 @@ import {
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../../../infra/plugin-approvals.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
@@ -623,7 +624,10 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
             return true;
           };
           toolAdmissionOperations.set(parsed.id, cancel);
-          deadline = setTimeout(() => cancel("timed_out"), WORKER_TOOL_ADMISSION_TIMEOUT_MS);
+          deadline = setTimeout(
+            () => cancel("timed_out"),
+            resolveTimeoutMs("approvals.worker-tool-admission", WORKER_TOOL_ADMISSION_TIMEOUT_MS),
+          );
           deadline.unref();
         } else {
           toolAdmissionOperations.set(parsed.id, () => false);

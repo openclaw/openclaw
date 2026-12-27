@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
 import { canAccess, pathMayExistSync } from "../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
@@ -51,7 +52,7 @@ function createReadPool(): CronReadPool {
     workerUrl: resolveRuntimeProcessEntrypointUrl("cronReadOnly"),
     workerClass: "singleton",
     sharedCompute: true,
-    idleTimeoutMs: 120_000,
+    idleTimeoutMs: resolveTimeoutMs("cron.read-only.idle", 120_000),
     validateResult(result: CronReadOnlyResult) {
       if (!result.ok) {
         throw restoreCronLoadError(result.error);

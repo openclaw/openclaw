@@ -68,7 +68,7 @@ final class GatewayConnectivityCoordinator {
                 let data = try await GatewayConnection.shared.request(
                     method: "gateway.suspend.prepare",
                     params: ["requestId": AnyCodable(requestID)],
-                    timeoutMs: 3000,
+                    timeoutMs: AppTimeouts.rpc("macos.gateway.suspend", default: 3000),
                     retryTransportFailures: false)
                 let response = try JSONDecoder().decode(GatewaySleepPrepareResponse.self, from: data)
                 guard response.status == "ready", let suspensionID = response.suspensionId else {
@@ -80,7 +80,7 @@ final class GatewayConnectivityCoordinator {
                 _ = try await GatewayConnection.shared.request(
                     method: "gateway.suspend.resume",
                     params: ["suspensionId": AnyCodable(suspensionID)],
-                    timeoutMs: 3000,
+                    timeoutMs: AppTimeouts.rpc("macos.gateway.suspend", default: 3000),
                     retryTransportFailures: false)
             },
             refresh: { await GatewayEndpointStore.shared.refresh() },

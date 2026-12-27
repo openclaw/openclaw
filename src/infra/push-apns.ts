@@ -7,6 +7,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "./device-identity-async.js";
 import { signDevicePayload } from "./device-identity.js";
@@ -649,7 +650,11 @@ async function sendApnsPush(
     environment,
     bearerToken,
     payload: params.payload,
-    timeoutMs: resolveTimerTimeoutMs(timeoutMs, DEFAULT_APNS_TIMEOUT_MS, 1000),
+    timeoutMs: resolveTimerTimeoutMs(
+      timeoutMs,
+      resolveTimeoutMs("infra.push-apns", DEFAULT_APNS_TIMEOUT_MS),
+      1000,
+    ),
     pushType: params.pushType,
     priority,
     ...lifecycleControls,

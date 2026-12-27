@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
+  resolveTimeoutSeconds,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
   parseDateStringTimestampMs,
@@ -51,8 +52,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_FIRECRAWL_BASE_URL = "https://api.firecrawl.dev";
-const DEFAULT_FIRECRAWL_SEARCH_TIMEOUT_SECONDS = 30;
-const DEFAULT_FIRECRAWL_SCRAPE_TIMEOUT_SECONDS = 60;
 const DEFAULT_FIRECRAWL_MAX_AGE_MS = 172_800_000;
 const FIRECRAWL_API_KEY_ENV_VAR = "FIRECRAWL_API_KEY";
 
@@ -392,7 +391,7 @@ export async function runFirecrawlSearch(params: {
   const count = resolveIntegerOption(params.count, DEFAULT_SEARCH_COUNT, { min: 1, max: 100 });
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
-    DEFAULT_FIRECRAWL_SEARCH_TIMEOUT_SECONDS,
+    resolveTimeoutSeconds("plugin.firecrawl.search", 30, params.cfg),
   );
   const scrapeResults = params.scrapeResults === true;
   const sources = params.sources?.filter(Boolean) ?? [];
@@ -526,7 +525,10 @@ export async function runFirecrawlScrape(params: {
   const fetch = resolveFirecrawlFetchConfig(params.cfg);
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
-    resolvePositiveTimeoutSeconds(fetch?.timeoutSeconds, DEFAULT_FIRECRAWL_SCRAPE_TIMEOUT_SECONDS),
+    resolvePositiveTimeoutSeconds(
+      fetch?.timeoutSeconds,
+      resolveTimeoutSeconds("plugin.firecrawl.scrape", 60, params.cfg),
+    ),
   );
   const onlyMainContent =
     asBoolean(params.onlyMainContent) ?? asBoolean(fetch?.onlyMainContent) ?? true;

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { withWorktreeAllocationLease } from "../../src/agents/worktrees/allocation.js";
 import { estimateWorktreeGitBytes } from "../../src/agents/worktrees/capacity.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../src/agents/worktrees/git.js";
@@ -236,7 +237,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         cwd: root,
         env: { ...env, GIT_NO_LAZY_FETCH: "1" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: resolveTimeoutMs("maintenance.worktree.git-inspect", 10_000, env),
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -335,13 +336,21 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       // Capacity rounds every blob up to 4 KiB. Allow 16 small files/second
       // on loaded disks, plus startup time, bounded to four hours per checkout.
       const checkoutBudget = {
-        timeoutMs: Math.min(
-          4 * 60 * 60_000,
-          WORKTREE_CHECKOUT_TIMEOUT_MS + Math.ceil(gitBytes / 65_536) * 1000,
+        timeoutMs: resolveTimeoutMs(
+          "maintenance.worktree.checkout",
+          Math.min(
+            4 * 60 * 60_000,
+            WORKTREE_CHECKOUT_TIMEOUT_MS + Math.ceil(gitBytes / 65_536) * 1000,
+          ),
+          env,
         ),
         // Deletion is cheaper than checkout, but Git must finish its signal cleanup
         // before the process owner escalates. Keep the same measured size input.
-        killGraceMs: Math.min(30 * 60_000, 30_000 + Math.ceil(gitBytes / 1024 ** 2) * 1000),
+        killGraceMs: resolveTimeoutMs(
+          "maintenance.worktree.shutdown",
+          Math.min(30 * 60_000, 30_000 + Math.ceil(gitBytes / 1024 ** 2) * 1000),
+          env,
+        ),
       };
       if (env.OPENCLAW_PR_LOCK_NOTIFY_FD === "3") {
         // The supervisor must keep this process alive while it joins Git and
@@ -397,7 +406,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
               cwd: root,
               env,
               encoding: "utf8",
-              timeout: 10_000,
+              timeout: resolveTimeoutMs("maintenance.worktree.git-inspect", 10_000, env),
               stdio: ["ignore", "pipe", "pipe"],
             },
           );

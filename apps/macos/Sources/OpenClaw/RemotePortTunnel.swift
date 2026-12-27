@@ -279,7 +279,7 @@ final class RemotePortTunnel: @unchecked Sendable {
         stderrReader: PipeReadStream,
         stderrCapture: PipeTextCapture) async throws
     {
-        let deadline = Date().addingTimeInterval(6)
+        let deadline = Date().addingTimeInterval(AppTimeouts.seconds("macos.remote.tunnelReady", default: 6))
         repeat {
             if !process.isRunning {
                 // The reader owns the entire pipe; wait for its final bytes instead

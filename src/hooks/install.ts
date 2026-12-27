@@ -2,6 +2,7 @@ import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   copyPackageDirInstallTransactionRequest,
   hasPackageRuntimeDependencies,
@@ -458,7 +459,7 @@ async function installHookFromDir(
   const runtime = await import("./install.runtime.js");
   const options = {
     ...runtime.resolveInstallModeOptions(params, defaultLogger),
-    timeoutMs: 120_000,
+    timeoutMs: resolveTimeoutMs("hooks.install.hook-from-dir", 120_000),
   };
   const { handlerEntry } = await validateHookDir(params.hookDir);
   const hookName = await resolveHookNameFromDir(params.hookDir);

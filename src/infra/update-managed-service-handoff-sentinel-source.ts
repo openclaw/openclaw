@@ -43,7 +43,7 @@ async function runSentinelOperation(operation) {
       pendingSentinel = { id, resolve, reject, timer: setTimeout(() => {
         pendingSentinel = undefined;
         reject(new Error("Parent sentinel owner did not reply"));
-      }, 10000) };
+      }, params.sentinelResponseTimeoutMs ?? 10000) };
       process.send({ type: "handoff-sentinel", requestId: id, request });
     });
   }

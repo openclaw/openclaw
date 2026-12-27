@@ -1,4 +1,5 @@
 import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canonicalizeBase64, rawDataToString } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { SpeechVoiceOption } from "openclaw/plugin-sdk/speech";
 import {
@@ -38,7 +39,7 @@ export async function listXaiTtsVoices(params: {
         ...xaiUserAgentHeaderFor(baseUrl),
       },
     },
-    timeoutMs: XAI_TTS_VOICE_LIST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.xai.voice-list", XAI_TTS_VOICE_LIST_TIMEOUT_MS),
     policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
     auditContext: "xai tts voices",
   });

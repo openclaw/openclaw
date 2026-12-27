@@ -250,7 +250,7 @@ final class ChatSessionSidebarChildren {
                         params["agentId"] = AnyCodable(agentID)
                     }
                     let read = owner.beginRead()
-                    let data = try await request(.init(method: "sessions.describe", params: params, timeoutMs: 15000))
+                    let data = try await request(.init(method: "sessions.describe", params: params))
                     guard isCurrent() else { return }
                     guard var described = try JSONDecoder().decode(Descriptor.self, from: data).session else { break }
                     described.agentId = described.agentId ?? agentID

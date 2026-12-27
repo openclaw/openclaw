@@ -1,4 +1,5 @@
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -94,7 +95,9 @@ async function updateCommandWithRuntime(
             root: prepared.discoveredRoot,
             channel: prepared.postCoreUpdateChannel,
             opts: inputOpts,
-            timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+            timeoutMs:
+              prepared.timeoutMs ??
+              resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
           }),
         ),
       ),
@@ -202,7 +205,9 @@ async function updateCommandInternal(
 ): Promise<void> {
   const admittedRun = opts.run!;
   const admissionStepTimeoutMs =
-    prepared.timeoutMs ?? admittedRun.defaultStepTimeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
+    prepared.timeoutMs ??
+    admittedRun.defaultStepTimeoutMs ??
+    resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS);
 
   const target =
     initialization?.target ??
@@ -231,7 +236,9 @@ async function updateCommandInternal(
     } = prepared;
     const run = opts.run!;
     const updateStepTimeoutMs =
-      timeoutMs ?? run.defaultStepTimeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
+      timeoutMs ??
+      run.defaultStepTimeoutMs ??
+      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS);
     const {
       root,
       mode,

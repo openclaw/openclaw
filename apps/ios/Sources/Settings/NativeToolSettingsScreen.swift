@@ -181,7 +181,7 @@ struct NativeToolSettingsScreen: View {
             onSetEnabled: { enabled, id in await self.setEnabled(enabled, id: id) })
     }
 
-    private func load() async {
+    private func load(deadline: Date? = nil) async {
         let loadID = UUID()
         self.inventory.loadID = loadID
         self.inventory.isLoading = true
@@ -220,6 +220,7 @@ struct NativeToolSettingsScreen: View {
             let data = try await gateway.request(
                 method: self.kind.readMethod,
                 params: params,
+                timeoutMs: deadline.map { max(1, $0.timeIntervalSinceNow * 1000) },
                 ifCurrentRoute: currentRoute)
             let supportsUpdate = await gateway.supportsServerMethod(
                 self.kind.updateMethod, ifCurrentRoute: currentRoute) == true
@@ -289,12 +290,18 @@ struct NativeToolSettingsScreen: View {
                 self.inventory.notice = messages.isEmpty ? nil : messages.joined(separator: "\n")
             }
             // The write can be acknowledged before the runtime configuration is reloaded.
-            for attempt in 0..<3 {
+            let deadline = NativeTimeouts.overrideMilliseconds("ios.tools.readback")
+                .map { Date().addingTimeInterval(Double($0) / 1000) }
+            var attempt = 0
+            while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 3) {
+                attempt += 1
                 guard self.connectionID == identity else { return }
-                await self.load()
+                await self.load(deadline: deadline)
                 guard self.connectionID == identity, self.inventory.failure == nil else { return }
                 if self.enabledState(for: id) == enabled { return }
-                if attempt < 2 { try await Task.sleep(for: .milliseconds(300)) }
+                if deadline != nil || attempt < 3 {
+                    try await Task.sleep(for: .seconds(max(0, min(0.3, deadline?.timeIntervalSinceNow ?? 0.3))))
+                }
             }
             if self.inventory.notice == nil {
                 self.inventory.notice = String(localized: "Saved. Status hasn’t updated yet.")

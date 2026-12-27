@@ -253,7 +253,7 @@ describe("gateway-cli coverage", () => {
     expectGatewayCall({
       method: "usage.cost",
       params: { days: 7, agentScope: "all" },
-      timeoutMs: 10_000,
+      timeoutMs: undefined,
     });
     const output = runtimeLogs.join("\n");
     const figures = "$0.10 · 100 tokens";

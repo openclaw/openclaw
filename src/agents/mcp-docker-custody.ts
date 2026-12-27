@@ -8,6 +8,7 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { z } from "zod";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
@@ -87,7 +88,7 @@ async function command(
   const result = await runExec(engine.command, args, {
     baseEnv: engine.env,
     cwd: engine.cwd,
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("agents.mcp-docker-custody.command", 10_000),
     logOutput: false,
     signal,
   });
@@ -201,7 +202,7 @@ async function settleRemovalError(engine: Engine, id: string, error: unknown): P
       baseEnv: engine.env,
       cwd: engine.cwd,
       input: "",
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("agents.mcp-docker-custody.settle-removal-error", 10_000),
       killProcessTree: true,
       requireProcessTreeExtinction: true,
       signal: stop.signal,

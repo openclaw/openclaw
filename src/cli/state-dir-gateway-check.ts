@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveGatewayNativeServiceIdentityConflict,
@@ -20,7 +21,7 @@ import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existe
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
-const STATE_DIR_CHECK_TIMEOUT_MS = 3_000;
+const getStateDirCheckTimeoutMs = () => resolveTimeoutMs("cli.state-dir-check", 3_000);
 export type GatewayHello = Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0];
 
 export type CliGatewayStateDirOutcome =
@@ -32,7 +33,7 @@ export const GATEWAY_SERVICE_PATHS_UNVERIFIED =
   "Installed Gateway service state and config paths could not be verified. Inspect the service environment with `openclaw gateway status --deep` before repairing plugin state.";
 
 export async function inspectInstalledGatewayStatePaths(
-  timeoutMs = STATE_DIR_CHECK_TIMEOUT_MS,
+  timeoutMs = getStateDirCheckTimeoutMs(),
 ): Promise<
   { kind: "known"; stateDir: string; configPath: string } | { kind: "absent" | "unknown" }
 > {
@@ -140,7 +141,7 @@ export async function checkCliGatewayStateDir(params: {
       params: { includeChannelSummary: false },
       scopes: [ADMIN_SCOPE],
       sharedStateMode: "read-only",
-      timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
+      timeoutMs: getStateDirCheckTimeoutMs(),
       signal,
       onHelloOk: (value) => {
         hello = value;
@@ -193,7 +194,7 @@ export async function checkCliGatewayStateDir(params: {
     const probe = await probeGateway({
       url: details.url,
       config: params.config,
-      timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
+      timeoutMs: getStateDirCheckTimeoutMs(),
       includeDetails: false,
       suppressStoredDeviceAuth: true,
       signal,

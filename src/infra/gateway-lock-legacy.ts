@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { listProcesses } from "@openclaw/proc-safe/inspect";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   GatewayLockError,
   readLockPayload,
@@ -50,7 +51,7 @@ export async function readLegacyGatewayLockIdentity(
       const [resident] = listProcesses({
         pids: [payload.pid],
         includeCommand: true,
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("infra.gateway-lock-legacy.legacy-gateway-lock-identity", 5000),
       });
       if (
         listeners.length &&

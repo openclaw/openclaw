@@ -1,5 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
@@ -66,7 +67,7 @@ export async function runGatewayHealthCheck(params: {
       password,
       ...(params.daemonSetupOutcome === "succeeded"
         ? resolveGatewayStartupTiming()
-        : { deadlineMs: 15_000 }),
+        : { deadlineMs: resolveTimeoutMs("commands.configure-gateway-health", 15_000) }),
     });
     if (!gatewayProbe.ok) {
       throw new Error(gatewayProbe.detail ?? `gateway did not become reachable at ${wsUrl}`);
@@ -74,7 +75,10 @@ export async function runGatewayHealthCheck(params: {
     await healthCommandNonExiting(
       {
         json: false,
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs(
+          "commands.configure-gateway-health.gateway-health-check",
+          10_000,
+        ),
         config: params.cfg,
         token,
         password,

@@ -1,6 +1,7 @@
 package ai.openclaw.app.node
 
 import ai.openclaw.app.hasPermission
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -369,7 +370,7 @@ class CameraCaptureManager(
 
         val finalizeEvent =
           try {
-            withTimeout(15_000) { finalized.await() }
+            withTimeout(OperationTimeout.CameraFinalize.millis) { finalized.await() }
           } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             throw IllegalStateException("UNAVAILABLE: camera clip finalize timed out")
           }

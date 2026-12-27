@@ -8,6 +8,7 @@ import {
   PACKAGE_LIFECYCLE_MARKER_CONTRACT_RELATIVE_PATH,
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
 import { sleep } from "../utils/sleep.js";
 import { asFsSafeFileLockRoot, createFileLockManager } from "./file-lock-manager.js";
@@ -18,7 +19,8 @@ import { resolveExternalPackageRuntimeEntrypointUrl } from "./runtime-process-ur
 import { resolveRuntimeArgs } from "./runtime-worker-url.js";
 
 const PACKAGE_LIFECYCLE_LOCK_RELATIVE_PATH = ".openclaw-lifecycle-lock";
-const DEFAULT_PACKAGE_LIFECYCLE_SCRIPT_TIMEOUT_MS = 20 * 60_000;
+const getDefaultPackageLifecycleScriptTimeoutMs = () =>
+  resolveTimeoutMs("infra.package-lifecycle-script", 20 * 60_000);
 const PACKAGE_LIFECYCLE_LOCK_POLL_MS = 100;
 const PACKAGE_LIFECYCLE_LOCK_WAIT_GRACE_MS = 20 * 60_000;
 const lifecycleLocks = createFileLockManager("openclaw.package-lifecycle");
@@ -150,7 +152,11 @@ async function acquireLifecycleLock(
   lockRoot?: LifecycleRoot,
 ) {
   const waitBudgetMs =
-    scriptTimeoutMs * PACKAGE_LIFECYCLE_SCRIPTS.length + PACKAGE_LIFECYCLE_LOCK_WAIT_GRACE_MS;
+    scriptTimeoutMs * PACKAGE_LIFECYCLE_SCRIPTS.length +
+    resolveTimeoutMs(
+      "infra.package-lifecycle-lock-wait-grace",
+      PACKAGE_LIFECYCLE_LOCK_WAIT_GRACE_MS,
+    );
   if (!Number.isFinite(scriptTimeoutMs) || scriptTimeoutMs < 0 || !Number.isFinite(waitBudgetMs)) {
     throw new RangeError("Package lifecycle script timeout must be finite and non-negative");
   }
@@ -295,7 +301,7 @@ export async function discardPendingPackageLifecycle(params: {
       }
       const lock = await acquireLifecycleLock(
         paths,
-        DEFAULT_PACKAGE_LIFECYCLE_SCRIPT_TIMEOUT_MS,
+        getDefaultPackageLifecycleScriptTimeoutMs(),
         false,
       );
       owned.push({ paths, packageDirectory, lock, retiredWork: false });
@@ -356,7 +362,7 @@ export async function completePendingPackageLifecycle(params: {
   timeoutMs?: number;
 }): Promise<void> {
   const packageRoot = path.resolve(params.packageRoot);
-  const scriptTimeoutMs = params.timeoutMs ?? DEFAULT_PACKAGE_LIFECYCLE_SCRIPT_TIMEOUT_MS;
+  const scriptTimeoutMs = params.timeoutMs ?? getDefaultPackageLifecycleScriptTimeoutMs();
   const paths = resolveLifecyclePaths(packageRoot);
   const packageDirectory = await bindLifecycleRoot(packageRoot);
   if (!packageDirectory) {

@@ -349,14 +349,19 @@ it("preserves the host's actionable transport error and the unsaved draft", asyn
 });
 
 it.each([
-  ["Save and publish", "Couldn’t confirm whether OpenClaw saved the profile."],
-  ["Import from relays", "Couldn’t confirm whether OpenClaw imported the profile."],
-])("times out and recovers %s", async (action, notice) => {
+  ["Save and publish", "Couldn’t confirm whether OpenClaw saved the profile.", undefined],
+  ["Save and publish", "Couldn’t confirm whether OpenClaw saved the profile.", 2_000],
+  ["Import from relays", "Couldn’t confirm whether OpenClaw imported the profile.", 60_000],
+] as const)("times out and recovers %s with budget %s", async (action, notice, ms) => {
   vi.useFakeTimers();
+  if (ms !== undefined) {
+    const account = { accountId: "default", profileRequestTimeoutMs: ms };
+    f.update({ accounts: [account] });
+  }
   const pending = f.pending(action);
   const { signal } = f.request.mock.calls[0]![0];
   signal.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
-  await vi.advanceTimersByTimeAsync(29_999);
+  await vi.advanceTimersByTimeAsync((ms ?? 30_000) - 1);
   expect(f.container.textContent).not.toContain(notice);
   expect(signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);

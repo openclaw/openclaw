@@ -1,6 +1,7 @@
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -515,7 +516,7 @@ export async function testFoundryConnection(params: {
         },
         body: JSON.stringify(requestBody),
       },
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("plugin.microsoft-foundry.deployment-probe", 15_000),
     });
     try {
       if (!res.ok) {

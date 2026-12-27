@@ -1,5 +1,6 @@
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -25,6 +26,7 @@ import {
 } from "./in-process-gateway.js";
 import { resolveSessionsSendReplyTarget } from "./sessions-delivery-target.js";
 import {
+  resolveSessionsSendGatewayTimeoutMs,
   resolveSessionsSendReply,
   SESSIONS_SEND_TRUNCATION_NOTE,
 } from "./sessions-send-helpers.js";
@@ -39,6 +41,7 @@ export async function runSessionsSendA2AFlow(params: {
   displayKey: string;
   runId: string;
   replyTimeoutMs: number;
+  gatewayTimeoutMs?: number;
   replyMode?: "self" | "one-way";
   requesterSessionKey?: string;
   requesterAgentId?: string;
@@ -58,7 +61,10 @@ export async function runSessionsSendA2AFlow(params: {
       params.reply ??
       (await waitForAgentRunReply({
         runId: params.runId,
-        timeoutMs: Math.min(params.replyTimeoutMs, 60_000),
+        timeoutMs: Math.min(
+          params.replyTimeoutMs,
+          resolveTimeoutMs("agents.sessions-send.announce-wait", 60_000),
+        ),
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
@@ -184,7 +190,8 @@ export async function runSessionsSendA2AFlow(params: {
               },
               params.requesterDeliveryGeneration,
             ),
-            timeoutMs: 10_000,
+            timeoutMs:
+              params.gatewayTimeoutMs ?? resolveSessionsSendGatewayTimeoutMs(getRuntimeConfig()),
           });
         } catch (err) {
           log.warn("sessions_send source reply delivery failed", {

@@ -15,6 +15,7 @@ import {
   type StatementSigner,
   type UnlinkClawResponse,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 
 export class DiscoveryRequestError extends Error {
   constructor(
@@ -27,7 +28,8 @@ export class DiscoveryRequestError extends Error {
   }
 }
 
-const REQUEST_DEADLINE_MS = 30_000;
+const getRequestDeadlineMs = () =>
+  resolveTimeoutMs("gateway.discovery-client.request-deadline", 30_000);
 
 export function createDiscoveryClient(params: {
   baseUrl: string;
@@ -43,7 +45,7 @@ export function createDiscoveryClient(params: {
     body?: unknown,
     query = "",
     signal?: AbortSignal,
-    deadlineMs = REQUEST_DEADLINE_MS,
+    deadlineMs = getRequestDeadlineMs(),
   ): Promise<T> => {
     const spec = DISCOVERY_ENDPOINTS[endpoint];
     const path =
@@ -120,7 +122,7 @@ export function createDiscoveryClient(params: {
         undefined,
         `?${new URLSearchParams({ ...(cursor ? { after: cursor } : {}), wait: String(waitSeconds) })}`,
         signal,
-        waitSeconds * 1000 + REQUEST_DEADLINE_MS,
+        waitSeconds * 1000 + getRequestDeadlineMs(),
       ),
     ackMail: (clawId: string, cursor: string) =>
       call<void>("ackMail", { claw_id: clawId }, { cursor }),

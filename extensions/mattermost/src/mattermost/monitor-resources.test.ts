@@ -101,33 +101,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("downloads media, preserves auth headers, and infers media kind", async () => {
-  const saved = {
-    path: "/tmp/file.png",
-    contentType: "image/png",
-    fileName: "original screenshot.png",
-  };
-  const saveRemoteMedia = vi.fn(async () => saved);
-  const resources = createResources({
-    client: mediaClient,
-    saveRemoteMedia,
-    mediaKindFromMime: () => "image",
-  });
+it.each([undefined, 90_000])(
+  "downloads media with configured idle budget (%s), auth headers and inferred kind",
+  async (idleMs) => {
+    const saved = {
+      path: "/tmp/file.png",
+      contentType: "image/png",
+      fileName: "original screenshot.png",
+    };
+    const saveRemoteMedia = vi.fn(async () => saved);
+    const resources = createResources({
+      cfg:
+        idleMs === undefined ? {} : { timeouts: { "plugin.mattermost.media-read-idle": idleMs } },
+      client: mediaClient,
+      saveRemoteMedia,
+      mediaKindFromMime: () => "image",
+    });
 
-  await expect(resources.resolveMattermostMedia([" file-1 "])).resolves.toEqual([
-    { ...saved, kind: "image" },
-  ]);
+    await expect(resources.resolveMattermostMedia([" file-1 "])).resolves.toEqual([
+      { ...saved, kind: "image" },
+    ]);
 
-  expect(saveRemoteMedia).toHaveBeenCalledWith({
-    url: "https://chat.example.com/api/v4/files/file-1",
-    requestInit: { headers: { Authorization: "Bearer bot-token" } },
-    filePathHint: "file-1",
-    maxBytes: 1024,
-    ssrfPolicy: { allowedHostnames: ["chat.example.com"] },
-    responseHeaderTimeoutMs: 120_000,
-    readIdleTimeoutMs: 30_000,
-  });
-});
+    expect(saveRemoteMedia).toHaveBeenCalledWith({
+      url: "https://chat.example.com/api/v4/files/file-1",
+      requestInit: { headers: { Authorization: "Bearer bot-token" } },
+      filePathHint: "file-1",
+      maxBytes: 1024,
+      ssrfPolicy: { allowedHostnames: ["chat.example.com"] },
+      responseHeaderTimeoutMs: 120_000,
+      readIdleTimeoutMs: idleMs ?? 30_000,
+    });
+  },
+);
 
 it("keeps partial download failures aligned with native media metadata", async () => {
   const saveRemoteMedia = vi
@@ -179,12 +184,11 @@ it("times out inbound media downloads when response headers never arrive", async
     () => {},
     async (baseUrl) => {
       const resources = createResources({
+        cfg: { timeouts: { "plugin.mattermost.media-response-headers": headerTimeoutMs } },
         client: { ...mediaClient, baseUrl, apiBaseUrl: `${baseUrl}/api/v4` },
         saveRemoteMedia: (params) =>
           saveRemoteMedia({
             ...params,
-            responseHeaderTimeoutMs: headerTimeoutMs,
-            readIdleTimeoutMs: 30_000,
             ssrfPolicy: { ...params.ssrfPolicy, dangerouslyAllowPrivateNetwork: true },
           }),
         mediaKindFromMime: (contentType) => (contentType ? "image" : null),

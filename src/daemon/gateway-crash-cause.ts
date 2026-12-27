@@ -1,10 +1,12 @@
 import { constants } from "node:os";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayCrashEvidence, GatewayCrashRecord } from "../infra/gateway-crash.js";
 import { execFileUtf8 } from "./exec-file.js";
 
 const PROCESS_EXIT_MESSAGE_ID = "98e322203f7a4ed290d09fe03c09fe15";
-const INSPECTION_TIMEOUT_MS = 1_000;
+const getInspectionTimeoutMs = () =>
+  resolveTimeoutMs("daemon.gateway-crash-cause.inspection", 1_000);
 
 export async function readGatewayCrashCause(
   crash: GatewayCrashRecord,
@@ -15,7 +17,7 @@ export async function readGatewayCrashCause(
   const externalInvocation =
     supervisor?.kind === "external" ? crash.systemdInvocationId : undefined;
   if (unitName || externalInvocation) {
-    const deadline = performance.now() + INSPECTION_TIMEOUT_MS;
+    const deadline = performance.now() + getInspectionTimeoutMs();
     const readRows = async (since: number, until: number, matches: string[]) => {
       const timeout = Math.floor(deadline - performance.now());
       if (timeout <= 0) {
@@ -110,11 +112,11 @@ export async function readGatewayCrashCause(
     const { readLaunchAgentRuntime, probeLaunchAgentState } = await import("./launchd-runtime.js");
     let runtime = await readLaunchAgentRuntime(
       { ...env, OPENCLAW_LAUNCHD_LABEL: supervisor.name },
-      { timeoutMs: INSPECTION_TIMEOUT_MS },
+      { timeoutMs: getInspectionTimeoutMs() },
     );
     const systemTarget = runtime.systemLaunchDaemon?.serviceTarget;
     if (systemTarget) {
-      const probe = await probeLaunchAgentState(systemTarget, INSPECTION_TIMEOUT_MS);
+      const probe = await probeLaunchAgentState(systemTarget, getInspectionTimeoutMs());
       if (probe.state === "running" || probe.state === "stopped") {
         runtime = { ...runtime, ...probe.runtime };
       }

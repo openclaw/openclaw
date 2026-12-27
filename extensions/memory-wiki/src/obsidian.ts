@@ -1,9 +1,9 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
+import type { OpenClawConfig } from "../api.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
-
-const OBSIDIAN_CLI_TIMEOUT_MS = 10_000;
 
 async function resolveCommandOnPath(command: string): Promise<string | null> {
   const pathValue = process.env.PATH ?? "";
@@ -68,6 +68,7 @@ export function assertOfficialObsidianCliSupported(config: ResolvedMemoryWikiCon
 
 export async function runObsidianAction(params: {
   config: ResolvedMemoryWikiConfig;
+  appConfig?: OpenClawConfig;
   action: (typeof OBSIDIAN_ACTIONS)[number];
   value?: string;
 }) {
@@ -83,7 +84,7 @@ export async function runObsidianAction(params: {
   ];
   const { stdout, stderr } = await runExec(probe.command, argv, {
     logOutput: false,
-    timeoutMs: OBSIDIAN_CLI_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.memory-wiki.obsidian-cli", 10_000, params.appConfig),
   });
   return {
     command: probe.command,

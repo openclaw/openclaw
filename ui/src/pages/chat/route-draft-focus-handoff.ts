@@ -1,6 +1,7 @@
 import { composerInputHasFocus, focusComposerInput } from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
 
@@ -88,7 +89,7 @@ export class RouteDraftComposerFocus {
 
   private maintain(sessionKey: string): void {
     this.cancelMaintenance?.();
-    const deadline = Date.now() + MAINTENANCE_MS;
+    const deadline = Date.now() + resolveUiTimeoutMs("ui.chat.focus-handoff", MAINTENANCE_MS);
     let ownedComposer: HTMLTextAreaElement | undefined;
     let timer: number | undefined;
     const doc = this.host.ownerDocument;
@@ -135,8 +136,9 @@ export class RouteDraftComposerFocus {
         return;
       }
 
-      if (Date.now() < deadline) {
-        timer = window.setTimeout(focusCurrentComposer, RETRY_MS);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs > 0) {
+        timer = window.setTimeout(focusCurrentComposer, Math.min(remainingMs, RETRY_MS));
       } else {
         cancel();
       }

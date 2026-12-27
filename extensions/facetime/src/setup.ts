@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { firstLine } from "./command-output.js";
@@ -46,6 +48,7 @@ export type FaceTimeSetupReport = {
 };
 
 type SetupParams = {
+  fullConfig?: OpenClawConfig;
   config: FaceTimeConfig;
   nativePackageReady: boolean;
   pluginRoot: string;
@@ -211,9 +214,7 @@ async function checkFocusMode(): Promise<FaceTimeSetupCheck> {
   }
 }
 
-async function checkNotificationsDuringSharing(
-  runCommandWithTimeout: RunCommandWithTimeout,
-): Promise<FaceTimeSetupCheck> {
+async function checkNotificationsDuringSharing(params: SetupParams): Promise<FaceTimeSetupCheck> {
   const script =
     "/usr/bin/defaults export com.apple.ncprefs - 2>/dev/null | " +
     "/usr/bin/plutil -extract dnd_prefs raw -o - - | " +
@@ -222,8 +223,12 @@ async function checkNotificationsDuringSharing(
   let ready = false;
   let message: string;
   try {
-    const result = await runCommandWithTimeout(["/bin/bash", "-c", script], {
-      timeoutMs: 5_000,
+    const result = await params.runCommandWithTimeout(["/bin/bash", "-c", script], {
+      timeoutMs: resolveTimeoutMs(
+        "plugin.facetime.setup.notification-check",
+        5_000,
+        params.fullConfig,
+      ),
     });
     const value = firstLine(result.stdout)?.toLowerCase();
     ready = result.code === 0 && value === "true";
@@ -246,12 +251,14 @@ async function checkNotificationsDuringSharing(
 }
 
 async function checkCommand(
-  runCommandWithTimeout: RunCommandWithTimeout,
+  params: SetupParams,
   argv: string[],
   readyMessage: (stdout: string) => string,
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    const result = await runCommandWithTimeout(argv, { timeoutMs: 5_000 });
+    const result = await params.runCommandWithTimeout(argv, {
+      timeoutMs: resolveTimeoutMs("plugin.facetime.setup.command", 5_000, params.fullConfig),
+    });
     return result.code === 0
       ? { ok: true, message: readyMessage(result.stdout ?? "") }
       : {
@@ -272,10 +279,7 @@ async function inspectDriver(params: SetupParams): Promise<{
 }> {
   try {
     return {
-      status: await inspectFaceTimeDriver({
-        pluginRoot: params.pluginRoot,
-        runCommandWithTimeout: params.runCommandWithTimeout,
-      }),
+      status: await inspectFaceTimeDriver(params),
     };
   } catch (error) {
     return { error: formatErrorMessage(error) };
@@ -286,8 +290,8 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
   const checks: FaceTimeSetupCheck[] = [];
 
   const [xcodeCompiler, xcodeSdk] = await Promise.all([
-    checkCommand(params.runCommandWithTimeout, ["/bin/test", "-x", XCODE_CLANG], () => XCODE_CLANG),
-    checkCommand(params.runCommandWithTimeout, ["/bin/test", "-d", XCODE_MACOS_SDK], () => {
+    checkCommand(params, ["/bin/test", "-x", XCODE_CLANG], () => XCODE_CLANG),
+    checkCommand(params, ["/bin/test", "-d", XCODE_MACOS_SDK], () => {
       return XCODE_MACOS_SDK;
     }),
   ]);
@@ -304,7 +308,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
   });
 
   const developerSecurity = await checkCommand(
-    params.runCommandWithTimeout,
+    params,
     ["/usr/sbin/DevToolsSecurity", "-status"],
     (stdout) => firstLine(stdout) ?? "Developer tools access enabled",
   );
@@ -321,11 +325,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
     ...(!developerSecurityEnabled ? { actionId: "enable-developer-tools" } : {}),
   });
 
-  const sip = await checkCommand(
-    params.runCommandWithTimeout,
-    ["/usr/bin/csrutil", "status"],
-    (stdout) => stdout.trim(),
-  );
+  const sip = await checkCommand(params, ["/usr/bin/csrutil", "status"], (stdout) => stdout.trim());
   const debuggingRestrictionsDisabled =
     sip.ok &&
     /^[\t ]*(?:System Integrity Protection status:|Debugging Restrictions:)[\t ]*disabled\.?[\t ]*\r?$/imu.test(
@@ -454,7 +454,7 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
   }
 
   checks.push(await checkFocusMode());
-  checks.push(await checkNotificationsDuringSharing(params.runCommandWithTimeout));
+  checks.push(await checkNotificationsDuringSharing(params));
 
   checks.push({
     id: "facetime-sign-in",

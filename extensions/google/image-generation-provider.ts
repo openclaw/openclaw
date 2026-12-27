@@ -5,6 +5,7 @@ import {
   type ImageGenerationProvider,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   postJsonResponse,
   sanitizeConfiguredModelProviderRequest,
@@ -42,7 +43,9 @@ export const googleImageGenerationProvider: ImageGenerationProvider = {
       headers,
       body: buildGoogleImageGenerationBody(req),
       signal: req.signal,
-      timeoutMs: req.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS,
+      timeoutMs:
+        req.timeoutMs ??
+        resolveTimeoutMs("plugin.google.image-generation", DEFAULT_IMAGE_TIMEOUT_MS, req.cfg),
       fetchFn: fetch,
       pinDns: false,
       allowPrivateNetwork,

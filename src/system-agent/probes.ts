@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
 export type LocalCommandProbe = {
@@ -16,7 +17,10 @@ export async function probeLocalCommand(
   args: string[] = ["--version"],
   opts: { timeoutMs?: number } = {},
 ): Promise<LocalCommandProbe> {
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 1_500);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("system-agent.probes.probe-local-command", 1_500),
+  );
   try {
     const result = await runCommandWithTimeout([command, ...args], {
       killProcessTree: true,
@@ -57,7 +61,10 @@ export async function probeGatewayUrl(
   const httpUrl = url.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
   const healthUrl = new URL("/healthz", httpUrl).toString();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 900);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs("system-agent.probes.probe-gateway-url", 900),
+  );
   let response: Response | undefined;
   try {
     response = await fetch(healthUrl, {

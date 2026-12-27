@@ -13,6 +13,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 
@@ -120,10 +121,11 @@ export function requestQuestionGateway(
   params: unknown,
   expiresAtMs?: number,
 ): Promise<unknown> {
+  const requestMs = resolveUiTimeoutMs("ui.question.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
   const timeoutMs =
     expiresAtMs === undefined
-      ? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
-      : Math.min(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, Math.max(0, expiresAtMs - Date.now()));
+      ? requestMs
+      : Math.min(requestMs, Math.max(0, expiresAtMs - Date.now()));
   if (method !== "question.list") {
     return client.request(method, params, { timeoutMs });
   }

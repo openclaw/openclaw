@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui.image
 
+import ai.openclaw.app.gateway.forOperation
+import ai.openclaw.wear.shared.OperationTimeout
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -32,7 +34,6 @@ import kotlin.math.max
 internal const val REMOTE_IMAGE_BODY_MAX_BYTES = 1024 * 1024
 internal const val REMOTE_IMAGE_MAX_DIMENSION = 600
 private const val SAFE_WEB_MAX_REDIRECTS = 3
-private const val SAFE_WEB_TIMEOUT_MILLIS = 6_000L
 private const val REMOTE_IMAGE_CACHE_MAX_BYTES = 8 * 1024 * 1024
 private const val REMOTE_IMAGE_CACHE_ENTRIES = 32
 private const val REMOTE_IMAGE_ACCEPT = "image/*"
@@ -48,8 +49,9 @@ internal data class SafeWebBody(
 
 internal class SafeWebFetcher(
   private val client: OkHttpClient = safePublicHttpClient,
-  private val timeoutMillis: Long = SAFE_WEB_TIMEOUT_MILLIS,
+  private val timeoutMillis: Long? = null,
   private val hostPolicy: (HttpUrl) -> Boolean = ::isPubliclyRoutableHost,
+  private val owner: OperationTimeout = OperationTimeout.PublicImage,
 ) {
   suspend fun fetch(
     originalUrl: String,
@@ -64,7 +66,8 @@ internal class SafeWebFetcher(
           .toHttpUrlOrNull()
           ?.takeIf(hostPolicy)
           ?: return@withContext null
-      val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+      val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis ?: owner.millis)
+      val transport = if (client === safePublicHttpClient) client.forOperation(owner) else client
       for (redirects in 0..SAFE_WEB_MAX_REDIRECTS) {
         val remainingNanos = deadlineNanos - System.nanoTime()
         if (remainingNanos <= 0L) return@withContext null
@@ -75,7 +78,7 @@ internal class SafeWebFetcher(
             .header("Accept", accept)
             .get()
             .build()
-        val call = client.newCall(request)
+        val call = transport.newCall(request)
         call.timeout().timeout(remainingNanos, TimeUnit.NANOSECONDS)
 
         val response = call.readCancellable(onCancelledResult = Response::close) { call.execute() } ?: return@withContext null

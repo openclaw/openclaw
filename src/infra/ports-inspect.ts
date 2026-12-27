@@ -7,6 +7,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { buildPortHints } from "./ports-format.js";
 import { resolveLsofCommand } from "./ports-lsof.js";
@@ -42,7 +43,7 @@ async function runCommandSafe(argv: string[], signal?: AbortSignal) {
   signal?.throwIfAborted();
   try {
     const res = await runCommandWithTimeout(argv, {
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("infra.ports-inspect.command-safe", 5_000),
       baseEnv: resolveDiagnosticProcessEnv(),
       ...(signal ? { signal } : {}),
     });

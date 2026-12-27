@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getMinimalServicePathPartsFromEnv } from "../daemon/service-env.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { statIfExists } from "./path-existence.js";
@@ -23,7 +24,7 @@ export async function resolveImmutableOperatorBuildAccount(descriptor: Immutable
     const lookup = async (key: string) => {
       const result = await runCommandWithTimeout(["/usr/bin/getent", "passwd", key], {
         cwd: descriptor.root,
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("infra.update-immutable-build-account.lookup", 5_000),
         baseEnv: {},
         env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
       });

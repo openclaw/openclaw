@@ -1,6 +1,7 @@
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
@@ -101,7 +102,9 @@ export class ImapAccountWatcher {
       auth: { user: account.user, pass: account.password },
       logger: false,
       maxIdleTime: 4 * 60_000,
-      socketTimeout: 3 * 60_000,
+      connectionTimeout: resolveTimeoutMs("plugin.imap.connect", 90_000),
+      greetingTimeout: resolveTimeoutMs("plugin.imap.greeting", 16_000),
+      socketTimeout: resolveTimeoutMs("plugin.imap.socket-idle", 3 * 60_000),
       missingIdleCommand: "NOOP",
       maxLiteralSize: MAX_SOURCE_BYTES + 8_192,
       maxResponseSize: MAX_SOURCE_BYTES + 32_768,

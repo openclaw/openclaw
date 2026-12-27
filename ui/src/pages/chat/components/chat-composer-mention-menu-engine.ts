@@ -8,6 +8,7 @@ import {
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -81,7 +82,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
         .request<UsersMentionableResult>(
           "users.mentionable",
           { ...source.params, query },
-          { timeoutMs: MENTION_REQUEST_TIMEOUT_MS },
+          { timeoutMs: resolveUiTimeoutMs("ui.chat.mention-request", MENTION_REQUEST_TIMEOUT_MS) },
         )
         .then((result) => {
           if (owner.directory === source) {
@@ -290,7 +291,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           source,
           target,
           host,
-          timeoutMs: MENTION_REQUEST_TIMEOUT_MS,
+          timeoutMs: resolveUiTimeoutMs("ui.chat.mention-request", MENTION_REQUEST_TIMEOUT_MS),
           invalidate: (email) => results.delete(email),
           insert,
         }),

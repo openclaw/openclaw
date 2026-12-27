@@ -1,5 +1,6 @@
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
@@ -109,6 +110,7 @@ export function resolveCodexStartupTimeoutMs(params: {
   timeoutMs?: number;
   requestTimeoutMs?: number;
   timeoutFloorMs?: number;
+  config?: OpenClawConfig;
 }): number {
   const timeoutFloorMs = resolveTimerTimeoutMs(
     params.timeoutFloorMs,
@@ -122,8 +124,13 @@ export function resolveCodexStartupTimeoutMs(params: {
           params.requestTimeoutMs * CODEX_APP_SERVER_STARTUP_REQUEST_TIMEOUT_MULTIPLE,
           turnTimeoutMs,
         );
+  const startupBudgetMs = resolveTimeoutMs(
+    "plugin.codex.app-server.startup",
+    requestBudgetMs,
+    params.config,
+  );
   return Math.max(
     timeoutFloorMs,
-    params.timeoutMs === undefined ? requestBudgetMs : Math.min(turnTimeoutMs, requestBudgetMs),
+    params.timeoutMs === undefined ? startupBudgetMs : Math.min(turnTimeoutMs, startupBudgetMs),
   );
 }

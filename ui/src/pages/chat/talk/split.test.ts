@@ -633,6 +633,7 @@ it.each(["started", "text before", "empty before", "text after"])(
     h.utterance();
     await sent.promise;
     if (sequence === "started") {
+      await vi.advanceTimersByTimeAsync(2_000);
       h.emit("chat", { runId: h.getRunId(), state: "final" });
     }
     await vi.advanceTimersByTimeAsync(0);
@@ -640,10 +641,14 @@ it.each(["started", "text before", "empty before", "text after"])(
       expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("thinking");
       if (sequence === "started") {
         expect(tracks).toHaveLength(1);
-        expect(h.request).toHaveBeenCalledWith("agent.wait", {
-          runId: h.getRunId(),
-          timeoutMs: 120_000,
-        });
+        expect(h.request).toHaveBeenCalledWith(
+          "agent.wait",
+          {
+            runId: h.getRunId(),
+            timeoutMs: 118_000,
+          },
+          { timeoutMs: 118_000, signal: expect.any(AbortSignal) },
+        );
       }
       h.answer("Already answered.");
       await vi.advanceTimersByTimeAsync(0);

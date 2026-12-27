@@ -1,14 +1,16 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { escapeHtml } from "openclaw/plugin-sdk/text-utility-runtime";
 
 export const TELEGRAM_MINIAPP_EXPIRED_MESSAGE =
   "This link expired. Run /controlui again in your bot chat.";
 
-const TELEGRAM_MINIAPP_AUTH_TIMEOUT_MS = 15_000;
 const PORTAL_HELP_DELAY_MS = 15_000;
 
 export function renderTelegramMiniAppPage(params: {
   accountId: string;
   scriptNonce: string;
+  cfg?: OpenClawConfig;
   portal?: boolean;
 }): string {
   const portal = params.portal === true;
@@ -74,7 +76,7 @@ export function renderTelegramMiniAppPage(params: {
       const authController = new AbortController();
       const authTimeout = setTimeout(function () {
         authController.abort();
-      }, ${TELEGRAM_MINIAPP_AUTH_TIMEOUT_MS});
+      }, ${resolveTimeoutMs("plugin.telegram.miniapp-auth-request", 15_000, params.cfg)});
       fetch("auth", {
         method: "POST",
         headers: { "content-type": "application/json" },

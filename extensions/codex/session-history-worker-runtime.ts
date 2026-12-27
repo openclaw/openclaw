@@ -5,6 +5,7 @@ import {
   SessionTranscriptReadFenceError,
   type CodexSessionContextReader,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -103,7 +104,10 @@ export async function projectCodexSettledHistoryInWorker(
             physicalSource,
             evidence,
           };
-          const result = await historyReads.run(input, { timeoutMs: 60_000, signal });
+          const result = await historyReads.run(input, {
+            timeoutMs: resolveTimeoutMs("plugin.codex.history.worker", 60_000),
+            signal,
+          });
           return { value: result.result, version: result.version };
         },
         signal,
@@ -124,7 +128,10 @@ export async function projectCodexSettledHistoryInWorker(
     sessionId: target.sessionId,
     evidence,
   };
-  const result = await historyReads.run(input, { timeoutMs: 60_000, signal });
+  const result = await historyReads.run(input, {
+    timeoutMs: resolveTimeoutMs("plugin.codex.history.worker", 60_000),
+    signal,
+  });
   signal?.throwIfAborted();
   return result.result;
 }

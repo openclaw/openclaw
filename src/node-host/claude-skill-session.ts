@@ -7,6 +7,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server, type CallToolResult } from "@modelcontextprotocol/server";
 import { Value } from "typebox/value";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readJsonBodyWithLimit } from "../infra/http-body.js";
 import {
   decodeNodeClaudeSkillInit,
@@ -176,7 +177,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
           });
           const body = await readJsonBodyWithLimit(req, {
             maxBytes: NODE_CLAUDE_WORKSHOP_CALL_BYTES,
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("node-host.claude-skill-session", 10_000),
           });
           assertCurrent();
           if (!body.ok) {

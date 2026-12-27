@@ -362,6 +362,13 @@ struct WatchInboxView: View {
                 Chat and approvals still use the iPhone.
                 """)))
 
+            NavigationLink {
+                NativeTimeoutSettings(font: WatchClawType.body(size: 13))
+            } label: {
+                WatchSecondaryLabel(title: "Operation timeouts")
+            }
+            .buttonStyle(.plain)
+
             if self.directNode.isConfigured {
                 Toggle(isOn: Binding(
                     get: { self.directNode.isEnabled },

@@ -12,7 +12,7 @@ import {
   sanitizeExecApprovalDisplayTextWithStatus,
   sanitizeExecApprovalWarningTextWithStatus,
 } from "../../infra/exec-approval-text-sanitize.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
+import { defaultExecApprovalTimeoutMs } from "../../infra/exec-approvals-core.js";
 import { formatExecCommand } from "../../infra/system-run-command.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./approval-shared.js";
@@ -27,7 +27,7 @@ export async function withCronStreamExecApproval<T>(params: {
   mutate: (approval?: CronStreamExecApproval) => Promise<T>;
   onApprovalCommitted?: (receipt: CronStreamExecApprovalReceipt) => void;
 }): Promise<T> {
-  const deadline = Date.now() + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
+  const deadline = Date.now() + defaultExecApprovalTimeoutMs();
   params.assertCurrent();
   let pendingError: unknown;
   try {

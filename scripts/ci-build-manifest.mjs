@@ -24,6 +24,19 @@ const fromTarget = (specifier) => pathToFileURL(path.resolve(process.cwd(), spec
 const escapeSummaryHtml = (value) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+let selectionSummaryBytes = 960 * 1024;
+function selectionDetails(markdown, rows) {
+  const bytes = Buffer.byteLength(markdown);
+  if (bytes <= selectionSummaryBytes) {
+    selectionSummaryBytes -= bytes;
+    return markdown;
+  }
+  for (const row of rows) {
+    console.log(`CI selection detail: ${JSON.stringify(row).replaceAll("#", "\\u0023")}`);
+  }
+  return "Full selection details are in the Build CI manifest log.\n\n";
+}
+
 const workflowEventName = process.env.OPENCLAW_CI_EVENT_NAME ?? "";
 const ordinaryPullRequest = workflowEventName === "pull_request";
 const ciQualification =
@@ -2538,7 +2551,9 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   if (runIosBuild) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
-      formatIosSimulatorSelectionSummary(iosSimulatorSelection),
+      selectionDetails(formatIosSimulatorSelectionSummary(iosSimulatorSelection), [
+        iosSimulatorSelection,
+      ]),
     );
   }
   if (uiE2eSelection) {
@@ -2557,16 +2572,19 @@ if (process.env.GITHUB_STEP_SUMMARY) {
         (parseCiEnvFlag(process.env.OPENCLAW_CI_UI_E2E_FULL)
           ? "- Full PR coverage requested by `OPENCLAW_CI_UI_E2E_FULL`.\n"
           : "") +
-        "\n| File | Reasons |\n| --- | --- |\n" +
-        uiE2eSelection.files
-          .map(
-            (file) =>
-              `| ${escapeSummaryCell(file)} | ${(uiE2eSelection.reasons[file] ?? [])
-                .map(escapeSummaryCell)
-                .join("; ")} |\n`,
-          )
-          .join("") +
-        "\n",
+        selectionDetails(
+          "\n| File | Reasons |\n| --- | --- |\n" +
+            uiE2eSelection.files
+              .map(
+                (file) =>
+                  `| ${escapeSummaryCell(file)} | ${(uiE2eSelection.reasons[file] ?? [])
+                    .map(escapeSummaryCell)
+                    .join("; ")} |\n`,
+              )
+              .join("") +
+            "\n",
+          uiE2eSelection.files.map((file) => [file, uiE2eSelection.reasons[file] ?? []]),
+        ),
     );
   }
   if (selectedTestTargets) {
@@ -2586,23 +2604,28 @@ if (process.env.GITHUB_STEP_SUMMARY) {
         reasons.set(file, rules);
       }
     }
+    const selectedDetails = selectedTestTargets.map(
+      (file) =>
+        `${file}\t${[...(reasons.get(file) ?? [])].toSorted((left, right) => left.localeCompare(right)).join(", ")}`,
+    );
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
       `### PR Node test selection (${nodeSelectionMode})\n\n` +
         `Selected ${selectedTestTargets.length} files; ${changedNodeTestShards?.filter((shard) => !shard.requiresDist).length ?? 0} Node rows. ` +
         "Set repository variable `OPENCLAW_CI_NODE_SELECTION=full` to restore the previous selection.\n\n" +
         (adaptiveOmissions.length
-          ? `Adaptive Markdown pilot omitted ${adaptiveOmissions.length} unchanged qualified tests. Scheduled and release runs retain the full suite.\n\n<details><summary>Omitted Markdown tests</summary>\n<pre>${adaptiveOmissions.map(escapeSummaryHtml).join("\n")}</pre>\n</details>\n\n`
+          ? `Adaptive Markdown pilot omitted ${adaptiveOmissions.length} unchanged qualified tests. Scheduled and release runs retain the full suite.\n\n` +
+            selectionDetails(
+              `<details><summary>Omitted Markdown tests</summary>\n<pre>${adaptiveOmissions.map(escapeSummaryHtml).join("\n")}</pre>\n</details>\n\n`,
+              adaptiveOmissions,
+            )
           : "") +
-        "<details><summary>Selected files and selection rules</summary>\n<pre>" +
-        selectedTestTargets
-          .map((file) =>
-            escapeSummaryHtml(
-              `${file}\t${[...(reasons.get(file) ?? [])].toSorted((left, right) => left.localeCompare(right)).join(", ")}`,
-            ),
-          )
-          .join("\n") +
-        "</pre>\n</details>\n\n",
+        selectionDetails(
+          "<details><summary>Selected files and selection rules</summary>\n<pre>" +
+            selectedDetails.map(escapeSummaryHtml).join("\n") +
+            "</pre>\n</details>\n\n",
+          selectedDetails,
+        ),
     );
   }
   appendFileSync(
@@ -2632,13 +2655,16 @@ if (
             process.env.GITHUB_STEP_SUMMARY,
             "### Native Bun qualification staleness\n\n" +
               `${staleEntries.length} recorded native qualifications are stale. Existing Vitest coverage is retained.\n\n` +
-              "Changed or unreadable inputs:\n\n<pre>" +
-              changedInputs
-                .map(({ file, reason }) => escapeSummaryHtml(`${file}\t${reason}`))
-                .join("\n") +
-              "</pre>\n\n<details><summary>Stale entries</summary>\n<pre>" +
-              staleEntries.map(escapeSummaryHtml).join("\n") +
-              "</pre>\n</details>\n\n",
+              selectionDetails(
+                "Changed or unreadable inputs:\n\n<pre>" +
+                  changedInputs
+                    .map(({ file, reason }) => escapeSummaryHtml(`${file}\t${reason}`))
+                    .join("\n") +
+                  "</pre>\n\n<details><summary>Stale entries</summary>\n<pre>" +
+                  staleEntries.map(escapeSummaryHtml).join("\n") +
+                  "</pre>\n</details>\n\n",
+                [...changedInputs, ...staleEntries],
+              ),
           );
           detail = "See the job summary for stale entries and changed inputs.";
         } catch {}

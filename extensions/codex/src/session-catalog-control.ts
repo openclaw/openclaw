@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveCodexAppServerLocalHomeDir } from "./app-server/auth-start-options.js";
 import { CODEX_CONTROL_METHODS } from "./app-server/capabilities.js";
 import type { CodexAppServerStartOptions } from "./app-server/config-contracts.js";
@@ -118,6 +119,7 @@ function createCodexCatalogRequestSnapshot(
 }
 
 function createCodexSessionCatalogControlFromRequests(params: {
+  getRuntimeConfig: () => OpenClawConfig | undefined;
   assertSourceCurrent?: () => void;
   forkContext?: CodexSessionCatalogControl["forkContext"];
   clientId?: string;
@@ -155,7 +157,10 @@ function createCodexSessionCatalogControlFromRequests(params: {
       const query = readPageParams(pageParams);
       return await withCodexCatalogListRequest(async (request) => {
         const requests = params.createRequestSnapshot();
-        const timeoutMs = Math.min(requests.requestTimeoutMs, 5_000);
+        const timeoutMs = Math.min(
+          requests.requestTimeoutMs,
+          resolveTimeoutMs("plugin.codex.catalog.page", 5_000, params.getRuntimeConfig()),
+        );
         const deadline = request.constrainDeadline(performance.now() + timeoutMs);
         const index = await requests.index();
         const page = await index.list(query, deadline);
@@ -354,6 +359,7 @@ export function createCodexSessionCatalogControl(params: {
       let nativeAttempt: ReturnType<CodexCatalogSourceBackoff["begin"]> | undefined;
       let nativePageLimit = Infinity;
       index = new CodexCatalogIndex({
+        config: requestOptions.config,
         homeId,
         requestTimeoutMs: runtime.requestTimeoutMs,
         runBackground: (run) => runBackground(run),
@@ -626,6 +632,7 @@ export function createCodexSessionCatalogControl(params: {
         );
         const pinnedControl: CodexSessionCatalogControl =
           createCodexSessionCatalogControlFromRequests({
+            getRuntimeConfig: () => runtimeConfig,
             assertSourceCurrent: source?.assertCurrent,
             forkContext: agentDir
               ? {
@@ -654,6 +661,7 @@ export function createCodexSessionCatalogControl(params: {
       }
     };
     const control = createCodexSessionCatalogControlFromRequests({
+      getRuntimeConfig: params.getRuntimeConfig,
       assertSourceCurrent: source?.assertCurrent,
       createRequestSnapshot: () => createRequestSnapshot(agentId, source),
       ...(source?.localSessionsRoot ? { localSessionsRoot: source.localSessionsRoot } : {}),

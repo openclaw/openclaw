@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchLiveProviderModelRows,
   readLiveModelCatalogStringField,
@@ -111,7 +112,10 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
         const rows = await fetchLiveProviderModelRows({
           providerId: "nvidia",
           endpoint: NVIDIA_FEATURED_MODELS_URL,
-          timeoutMs: FEATURED_MODEL_FETCH_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.nvidia.featured-model-discovery",
+            FEATURED_MODEL_FETCH_TIMEOUT_MS,
+          ),
           requireHttps: true,
           signal,
           policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(NVIDIA_FEATURED_MODELS_URL),

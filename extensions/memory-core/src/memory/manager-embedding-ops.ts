@@ -16,7 +16,7 @@ import {
   type MemorySearchDeadlineControl,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import {
   withMemoryWorkspaceLock,
@@ -357,9 +357,17 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       kind === "query"
         ? providerRuntime?.inlineQueryTimeoutMs
         : providerRuntime?.inlineBatchTimeoutMs;
-    return typeof runtimeTimeoutMs === "number" && runtimeTimeoutMs > 0
-      ? resolveTimerTimeoutMs(runtimeTimeoutMs, defaults.remote)
-      : defaults[provider?.id === "local" ? "local" : "remote"];
+    if (typeof runtimeTimeoutMs === "number" && runtimeTimeoutMs > 0) {
+      return resolveTimerTimeoutMs(runtimeTimeoutMs, defaults.remote);
+    }
+    if (kind === "query") {
+      return provider?.id === "local"
+        ? resolveTimeoutMs("plugin.memory-core.embedding-query-local", defaults.local, this.cfg)
+        : resolveTimeoutMs("plugin.memory-core.embedding-query-remote", defaults.remote, this.cfg);
+    }
+    return provider?.id === "local"
+      ? resolveTimeoutMs("plugin.memory-core.embedding-batch-local", defaults.local, this.cfg)
+      : resolveTimeoutMs("plugin.memory-core.embedding-batch-remote", defaults.remote, this.cfg);
   }
 
   protected async probeEmbeddingProvider(
@@ -404,6 +412,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     try {
       return await runMemoryEmbeddingRetryLoop({
         profile: "query",
+        cfg: this.cfg,
         run: async () => {
           signal?.throwIfAborted();
           const timeoutMs = this.resolveEmbeddingTimeout("query", provider, providerRuntime);
@@ -621,6 +630,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           settings,
           this.workspaceDir,
           signal,
+          this.cfg,
         );
         signal?.throwIfAborted();
         this.dirty ||= !prepared;

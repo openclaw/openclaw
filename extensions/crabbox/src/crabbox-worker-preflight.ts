@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { WorkerProviderError } from "openclaw/plugin-sdk/plugin-entry";
 import {
   isRecord,
@@ -19,7 +20,7 @@ export async function loadCrabboxConfigShow(params: {
     args: ["config", "show", "--json"],
     binary: params.binary,
     signal: params.signal,
-    timeoutMs: CRABBOX_CONFIG_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.crabbox.config-show", CRABBOX_CONFIG_TIMEOUT_MS),
   });
   return parseCrabboxJson(crabboxCommandOutput("config show", result), "config show");
 }

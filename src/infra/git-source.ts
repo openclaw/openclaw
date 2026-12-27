@@ -1,6 +1,7 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
@@ -31,8 +32,11 @@ export async function acquireGitSource(params: {
       ...params.commandEnv?.(),
       ...(cwd ? { cwd } : {}),
       timeoutMs: work
-        ? resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs ?? 120_000)
-        : (params.timeoutMs ?? 120_000),
+        ? resolveInstallWorkTimeoutMs(
+            params.workTimeoutMs,
+            params.timeoutMs ?? resolveTimeoutMs("infra.git-source", 120_000),
+          )
+        : (params.timeoutMs ?? resolveTimeoutMs("infra.git-source", 120_000)),
     });
   const failure = async (details: GitSourceFailure) => {
     await params.cleanupOnFailure?.();

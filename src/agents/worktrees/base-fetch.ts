@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import {
@@ -41,7 +42,7 @@ export async function fetchRemoteDefault(
     ? await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
         ...options,
         ...remoteProcessOptions,
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("agents.worktree.remote-default", 30_000),
       })
     : await runSanitizedLsRemote(transportRoot, remote, options);
   if (advertised.cleanup === "uncertain") {
@@ -90,7 +91,10 @@ export async function fetchRemoteDefault(
       remote,
       `+refs/heads/${branch}:${remoteRef}`,
     ];
-    const fetchOptions = { ...options, timeoutMs: 60_000 };
+    const fetchOptions = {
+      ...options,
+      timeoutMs: resolveTimeoutMs("agents.worktree.fetch-default", 60_000),
+    };
     const fetched = await fetchDefaultWithIsolatedRefs(
       repoRoot,
       remoteRef,
@@ -278,7 +282,7 @@ async function runSanitizedLsRemote(
     return await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
       ...options,
       ...remoteProcessOptions,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("agents.base-fetch.sanitized-ls-remote", 30_000),
       env: appendGitConfig(
         {
           ...options.env,

@@ -48,6 +48,7 @@ async function runChutesOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthRes
     });
 
     const creds = await loginChutes({
+      config: ctx.config,
       app: {
         clientId,
         clientSecret,
@@ -167,7 +168,10 @@ export default definePluginEntry({
             profileId: discoveryApiKey ? profileId : undefined,
             run: async () => ({
               provider: {
-                ...(await buildChutesProvider(discoveryApiKey, { discoveryMode: "strict" })),
+                ...(await buildChutesProvider(discoveryApiKey, {
+                  discoveryMode: "strict",
+                  config: ctx.config,
+                })),
                 apiKey,
               },
             }),
@@ -180,7 +184,7 @@ export default definePluginEntry({
           provider: buildStaticChutesProvider(),
         }),
       },
-      refreshOAuth: (credential) => refreshChutesOAuthCredential(credential),
+      refreshOAuth: refreshChutesOAuthCredential,
     });
   },
 });

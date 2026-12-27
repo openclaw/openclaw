@@ -19,7 +19,7 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
-import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { resolvePromptHistoryLimit, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { type HistoryEntry, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
@@ -110,7 +110,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
     const allowNameMatching = isDangerousNameMatchingEnabled(account.config);
 
     if (allowNameMatching && (allowFromEntries.length > 0 || groupAllowFromEntries.length > 0)) {
-      const friends = await listZaloFriends(profile);
+      const friends = await listZaloFriends(profile, { cfg: config });
       const byName = buildZaloNameIndex(friends, (friend) => friend.displayName);
       account = { ...account, config: { ...account.config } };
       for (const [key, entries, label] of [
@@ -146,7 +146,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
     const groupsConfig = account.config.groups ?? {};
     const groupKeys = Object.keys(groupsConfig).filter((key) => key !== "*");
     if (allowNameMatching && groupKeys.length > 0) {
-      const groups = await listZaloGroups(profile);
+      const groups = await listZaloGroups(profile, { cfg: config });
       const byName = buildZaloNameIndex(groups, (group) => group.name);
       const mapping: string[] = [];
       const unresolved: string[] = [];
@@ -178,7 +178,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
     runtime.log?.(`zalouser resolve failed; using config entries. ${String(err)}`);
   }
 
-  const ownUserId = await resolveZaloOwnUserId(account.profile);
+  const ownUserId = await resolveZaloOwnUserId(account.profile, config);
   const ingress = createZalouserIngressMonitor({
     accountId: account.accountId,
     ownUserId,
@@ -208,7 +208,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       const configuredGroupName = message.groupName?.trim() || "";
       const groupContext =
         isGroup && !configuredGroupName
-          ? await resolveZaloGroupContext(account.profile, chatId).catch((err: unknown) => {
+          ? await resolveZaloGroupContext(account.profile, chatId, config).catch((err: unknown) => {
               logVerbose(
                 core,
                 runtime,
@@ -223,6 +223,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (message.eventMessage) {
         try {
           const ack = {
+            cfg: config,
             profile: account.profile,
             isGroup,
             message: message.eventMessage,
@@ -358,7 +359,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
               logVerbose(core, runtime, `zalouser pairing request sender=${senderId}`);
             },
             sendPairingReply: async (text) => {
-              await sendMessageZalouser(chatId, text, { profile: account.profile });
+              await sendMessageZalouser(chatId, text, { cfg: config, profile: account.profile });
               statusSink?.({ lastOutboundAt: Date.now() });
             },
             onReplyError: (err) => {
@@ -583,9 +584,13 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             ssrfPolicy: {
               hostnameAllowlist: ["*.zdn.vn", "*.dlfl.vn", "*.flchat.vn", "*.dlmd.me"],
             },
-            responseHeaderTimeoutMs: 30_000,
-            readIdleTimeoutMs: 30_000,
-            timeoutMs: 120_000,
+            responseHeaderTimeoutMs: resolveTimeoutMs(
+              "plugin.zalouser.media-headers",
+              30_000,
+              config,
+            ),
+            readIdleTimeoutMs: resolveTimeoutMs("plugin.zalouser.media-read-idle", 30_000, config),
+            timeoutMs: resolveTimeoutMs("plugin.zalouser.media-fetch", 120_000, config),
             requestInit: { signal },
             assertCurrent: () => signal.throwIfAborted(),
             originalFilename: attachment.fileName,
@@ -691,6 +696,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         typing: {
           start: async () => {
             await sendZaloTypingEvent(chatId, {
+              cfg: config,
               profile: account.profile,
               isGroup,
             });
@@ -752,6 +758,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             const accepted: Awaited<ReturnType<typeof sendMessageZalouser>>[] = [];
             const sendReplyPart = async (text: string, mediaUrl?: string) => {
               await sendMessageZalouser(chatId, text, {
+                cfg: config,
                 profile,
                 mediaMaxBytes,
                 ...(mediaUrl
@@ -857,6 +864,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   let listener: Awaited<ReturnType<typeof startZaloListener>>;
   try {
     listener = await startZaloListener({
+      cfg: config,
       accountId: account.accountId,
       profile: account.profile,
       abortSignal,

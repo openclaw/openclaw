@@ -14,6 +14,7 @@ import {
   isInvalidConfigError,
 } from "../../config/io.invalid-config.js";
 import { normalizeStateDirEnv, resolveGatewayPort } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../../daemon/constants.js";
@@ -218,7 +219,10 @@ async function runGatewayLoopWithSupervisedLockRecovery(params: {
   }
 
   const retryMs = SUPERVISED_GATEWAY_LOCK_RETRY_MS;
-  const timeoutMs = GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "infra.gateway-lock.gateway-lifecycle-lock",
+    GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS,
+  );
   const startedAt = performance.now();
 
   for (;;) {
@@ -500,9 +504,9 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
               : undefined;
       const { killed, waitedMs, escalatedToSigkill } = await forceFreePortAndWait(port, {
         requiredHosts: bindProbeHost ? resolveGatewayRequiredListenHosts(bindProbeHost) : undefined,
-        timeoutMs: 2000,
+        timeoutMs: resolveTimeoutMs("cli.gateway.free-port", 2000),
         intervalMs: 100,
-        sigtermTimeoutMs: 700,
+        sigtermTimeoutMs: resolveTimeoutMs("cli.run.sigterm", 700),
         ...(interactive
           ? {}
           : {
@@ -528,7 +532,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         }
       }
       const bindWaitMs = await waitForPortBindable(port, {
-        timeoutMs: 3000,
+        timeoutMs: resolveTimeoutMs("cli.gateway.bind", 3000),
         intervalMs: 150,
         host: bindProbeHost,
       });

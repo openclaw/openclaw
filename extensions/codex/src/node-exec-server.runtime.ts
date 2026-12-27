@@ -3,8 +3,10 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginNodeHostCommandIo } from "openclaw/plugin-sdk/node-host";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createBoundedLineFramer, killProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -103,6 +105,7 @@ function createNodeExecServerProcessOwner(
   closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>,
   releaseResources: () => Promise<void>,
   activeProcesses: Set<() => Promise<void>>,
+  config?: OpenClawConfig,
 ): () => Promise<void> {
   let termination: Promise<void> | undefined;
   let hasClosed = false;
@@ -116,12 +119,21 @@ function createNodeExecServerProcessOwner(
   const terminate = async (): Promise<void> => {
     if (!hasClosed) {
       await (termination ??= (async () => {
+        const graceMs = resolveTimeoutMs(
+          "plugin.codex.node.exec-server-termination-grace",
+          CODEX_EXEC_SERVER_TERMINATION_GRACE_MS,
+          config,
+        );
         if (process.platform === "win32" && child.pid) {
-          killProcessTree(child.pid, { graceMs: CODEX_EXEC_SERVER_TERMINATION_GRACE_MS });
+          killProcessTree(child.pid, { graceMs });
         }
         const { exited } = await closeCodexAppServerTransportAndWait(child, {
-          forceKillDelayMs: CODEX_EXEC_SERVER_TERMINATION_GRACE_MS,
-          exitTimeoutMs: CODEX_EXEC_SERVER_REAP_TIMEOUT_MS,
+          forceKillDelayMs: graceMs,
+          exitTimeoutMs: resolveTimeoutMs(
+            "plugin.codex.node.exec-server-exit",
+            CODEX_EXEC_SERVER_REAP_TIMEOUT_MS,
+            config,
+          ),
         });
         if (!exited) {
           throw new Error("Codex node exec-server process tree did not terminate.");
@@ -135,6 +147,7 @@ function createNodeExecServerProcessOwner(
 }
 
 export async function runCodexNodeExecServer(params: {
+  config?: OpenClawConfig;
   assertExecAuthorized: () => void;
   workspace: import("openclaw/plugin-sdk/node-host").OpenClawPluginNodeWorkspaceLease & {
     repositoryReadiness?: { wait(signal: AbortSignal): Promise<void>; assertCurrent(): void };
@@ -242,6 +255,7 @@ export async function runCodexNodeExecServer(params: {
           exit.promise,
           releaseResources,
           params.activeProcesses,
+          params.config,
         );
         output = relayNodeExecServerOutput(spawned, async (message) => {
           await frames.send(

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { asOptionalRecord, isStringRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "../infra/gateway-shutdown-budget.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -223,14 +224,17 @@ function normalizePlist(source: string | Uint8Array): PlistConversion {
 async function convertPlist({ args, input }: PlistConversion, timeoutMs: number): Promise<string> {
   const { stdout } = await runExec("/usr/bin/plutil", args, {
     input,
-    timeoutMs: Math.max(1, Math.min(timeoutMs, 5_000)),
+    timeoutMs: Math.max(1, timeoutMs),
     maxBuffer: 1024 * 1024,
     logOutput: false,
   });
   return stdout;
 }
 
-export function normalizeLaunchdPlistXml(contents: Uint8Array, timeoutMs = 5_000): Promise<string> {
+export function normalizeLaunchdPlistXml(
+  contents: Uint8Array,
+  timeoutMs = resolveTimeoutMs("daemon.launchd-plist.normalize-launchd-plist-xml", 5_000),
+): Promise<string> {
   return convertPlist(normalizePlist(contents), timeoutMs);
 }
 
@@ -290,10 +294,15 @@ function* launchdPlistMetadata(
 
 export async function decodeLaunchdPlistMetadata(
   contents: Uint8Array,
-  timeoutMs = 5_000,
+  timeoutMs = resolveTimeoutMs("daemon.launchd-plist.decode-launchd-plist-metadata", 5_000),
   checkDeadline?: () => number,
 ): Promise<Record<string, unknown> | undefined> {
-  const deadline = performance.now() + Math.min(timeoutMs, 5_000);
+  const deadline =
+    performance.now() +
+    Math.min(
+      timeoutMs,
+      resolveTimeoutMs("daemon.launchd-plist.decode-launchd-plist-metadata", 5_000),
+    );
   const decoder = launchdPlistMetadata(contents);
   let step = decoder.next();
   while (!step.done) {

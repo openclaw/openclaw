@@ -1,5 +1,6 @@
 import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
@@ -227,9 +228,12 @@ async function fetchManagedImageBlob(
   if (!artifactDownload && requesterSessionKey) {
     headers.set("x-openclaw-requester-session-key", requesterSessionKey);
   }
-  const timeout = globalThis.setTimeout(() => {
-    controller.abort(new DOMException("managed outgoing image fetch timed out", "TimeoutError"));
-  }, MANAGED_OUTGOING_IMAGE_FETCH_TIMEOUT_MS);
+  const timeout = globalThis.setTimeout(
+    () => {
+      controller.abort(new DOMException("managed outgoing image fetch timed out", "TimeoutError"));
+    },
+    resolveUiTimeoutMs("ui.chat.image-fetch", MANAGED_OUTGOING_IMAGE_FETCH_TIMEOUT_MS),
+  );
   try {
     const response = await fetchControlUiResource(requestUrl, {
       method: "GET",

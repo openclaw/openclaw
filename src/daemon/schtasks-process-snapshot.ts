@@ -3,6 +3,7 @@ import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   resolveGitReleaseEntrypointForForwardingTree,
   resolveGitReleaseEntrypointForLauncher,
@@ -233,7 +234,10 @@ export function readWindowsProcessSnapshot(
   }
   const processTimeoutMs = resolveIntegerOption(
     timeoutMs,
-    WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "infra.windows-powershell-cold-spawn",
+      WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+    ),
   );
   const detail = purpose === "ancestors" ? "ParentProcessId" : "Name";
   const processSnapshot = spawnSync(

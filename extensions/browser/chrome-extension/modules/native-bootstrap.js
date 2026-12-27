@@ -55,7 +55,13 @@ function isHostMissing(error) {
   return RETRYABLE_HOST_ERRORS.some((candidate) => message.includes(candidate));
 }
 
-function sendNativeBootstrap(chromeApi, request) {
+async function sendNativeBootstrap(chromeApi, request) {
+  const settings = await chromeApi.storage?.local?.get(["nativeBootstrapTimeoutMs"]);
+  const configuredMs = settings?.nativeBootstrapTimeoutMs;
+  const timeoutMs =
+    Number.isSafeInteger(configuredMs) && configuredMs > 0 && configuredMs <= 2_147_000_000
+      ? configuredMs
+      : NATIVE_MESSAGE_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
     let settled = false;
@@ -68,10 +74,7 @@ function sendNativeBootstrap(chromeApi, request) {
       port.disconnect();
       callback(value);
     };
-    const timeoutId = setTimeout(
-      () => finish(reject, NATIVE_MESSAGE_TIMEOUT),
-      NATIVE_MESSAGE_TIMEOUT_MS,
-    );
+    const timeoutId = setTimeout(() => finish(reject, NATIVE_MESSAGE_TIMEOUT), timeoutMs);
     port.onMessage.addListener((response) => finish(resolve, response));
     port.onDisconnect.addListener(() => {
       const message = chromeApi.runtime.lastError?.message;

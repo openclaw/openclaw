@@ -1,4 +1,5 @@
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 export const DISCORD_DEFAULT_LISTENER_TIMEOUT_MS = 120_000;
@@ -6,6 +7,21 @@ export const DISCORD_DEFAULT_INBOUND_WORKER_TIMEOUT_MS = 30 * 60_000;
 
 export const DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS = 60_000;
 export const DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS = 120_000;
+
+export function resolveDiscordAttachmentTimeouts(cfg: OpenClawConfig) {
+  return {
+    readIdleTimeoutMs: resolveTimeoutMs(
+      "plugin.discord.attachment-read-idle",
+      DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
+      cfg,
+    ),
+    totalTimeoutMs: resolveTimeoutMs(
+      "plugin.discord.attachment-total",
+      DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+      cfg,
+    ),
+  };
+}
 
 /** @deprecated Discord listener timeouts are compatibility-only. */
 export function normalizeDiscordListenerTimeoutMs(raw: number | undefined): number {

@@ -5,6 +5,26 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatGatewayRequestTests {
+    @Test func `RPC requests use only their method preference unless the caller owns the budget`() throws {
+        let suite = "ChatGatewayRequestTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (setting, expected) in [(nil, 15000), (250, 250), (90000, 90000), (-1, 15000)] as [(Int?, Double)] {
+            var values = ["chat.rpc.sessions.list": 7000]
+            values["chat.rpc.chat.history"] = setting
+            defaults.set(values, forKey: "timeouts")
+            let history = OpenClawChatGatewayRequest(method: "chat.history", defaults: defaults)
+            #expect(history.timeoutMs == expected)
+            let sessions = OpenClawChatGatewayRequest(method: "sessions.list", defaults: defaults)
+            #expect(sessions.timeoutMs == 7000)
+            for explicit in [0.0, 42.5] {
+                let overridden = OpenClawChatGatewayRequest(
+                    method: "chat.history", overrideTimeoutMs: explicit, defaults: defaults)
+                #expect(overridden.timeoutMs == explicit)
+            }
+        }
+    }
+
     @Test(arguments: [nil, "research"] as [String?])
     func `full message requests preserve the shared wire contract`(agentID: String?) {
         let request = OpenClawChatGatewayRequests.fullMessage(
@@ -934,6 +954,9 @@ struct ChatGatewayRequestTests {
     @Test func `long running requests share exact gateway timeout margins`() {
         #expect(OpenClawChatGatewayRequests.agentWait(runID: "run-1", timeoutMs: 1).timeoutMs == 5001)
         #expect(OpenClawChatGatewayRequests.agentWait(runID: "run-1", timeoutMs: 30000).timeoutMs == 35000)
+        let wait = OpenClawChatGatewayRequests.agentWait(runID: "run-1", timeoutMs: 30000, requestGraceMs: 50)
+        #expect(wait.params["timeoutMs"]?.value as? Int == 30000)
+        #expect(wait.timeoutMs == 30050)
         #expect(OpenClawChatGatewayRequests.compactSession(
             sessionKey: "main",
             agentID: nil).timeoutMs == 0)

@@ -215,6 +215,7 @@ export async function resolveSlackThreadContextData(params: {
       const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
       params.assertHistoryCurrent?.();
       const attachmentContent = await resolveSlackAttachmentContent({
+        cfg: params.ctx.cfg,
         files: starter.files,
         attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,

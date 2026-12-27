@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { CommandProcessCleanupError, readCommandProcessCleanup } from "../process/exec-result.js";
@@ -51,7 +52,7 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
     runOutsideCommandProcessScope(() =>
       runUtf8CommandWithTimeout([process.execPath, ...resolveRuntimeWorkerArgv(workerUrl)], {
         input: "",
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("commands.doctor-process", 120_000),
         signal: signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal,
         cwd: process.cwd(),
         baseEnv: process.env,

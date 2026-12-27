@@ -4,6 +4,7 @@ import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { parseByteSize } from "../cli/parse-bytes.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { callGateway, isImplicitLocalGatewayTarget } from "../gateway/call.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -68,7 +69,9 @@ export async function exportTrajectoriesCommand(
         config: cfg,
         method,
         requiredMethods: [method],
-        ...(opts.status ? { timeoutMs: 30_000 } : {}),
+        ...(opts.status
+          ? { timeoutMs: resolveTimeoutMs("commands.export-trajectories", 30_000) }
+          : {}),
         params: cursor === undefined ? { agentId } : { agentId, cursor },
       });
       if (opts.json || opts.status) {

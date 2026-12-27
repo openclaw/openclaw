@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 
 const HEADER = "#!/bin/sh\n# OpenClaw Bun launcher\n";
@@ -88,11 +89,14 @@ export function resolveBunGlobalBinDir(params) {
   if (!isAbsolute(params.bunPath)) {
     throw new Error("Bun CLI launcher requires an absolute Bun executable");
   }
+  const { resolvePackageLifecycleTimeoutMs } = createRequire(import.meta.url)(
+    "./package-lifecycle-marker.mjs",
+  );
   const result = spawnSync(params.bunPath, ["pm", "bin", "-g"], {
     cwd: params.cwd,
     env: params.env ?? process.env,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: resolvePackageLifecycleTimeoutMs("install.bun.bin-discovery", 10_000, params.env),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const binDir = result.stdout?.trim();

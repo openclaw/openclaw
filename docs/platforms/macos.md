@@ -198,6 +198,7 @@ folders. Requests cannot override `PATH`.
 
 ## Related
 
+- [Apple client timeouts](/platforms/apple-timeouts)
 - [Platforms](/platforms)
 - [Onboarding](/start/onboarding)
 - [Gateway](/gateway)

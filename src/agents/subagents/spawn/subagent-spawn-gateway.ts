@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
 import { withInProcessAgentRuntimeIdentity } from "../../../gateway/in-process-agent-runtime-identity.js";
 import {
@@ -39,7 +40,8 @@ import {
   resolveLeastPrivilegeOperatorScopesForMethod,
 } from "./subagent-spawn.runtime.js";
 
-const DEFAULT_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS = 60_000;
+const getDefaultSubagentAgentGatewayTimeoutMs = () =>
+  resolveTimeoutMs("agents.subagent-agent-gateway", 60_000);
 const MAX_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS = 300_000;
 const SUBAGENT_AGENT_RECONCILE_INTERVAL_MS = 800;
 const SUBAGENT_AGENT_RECONCILE_TIMEOUT_MS = 6_400;
@@ -274,7 +276,9 @@ async function reconcileSubagentAgentDispatch(
     if (!isGatewayRpcUnavailableError(error)) {
       throw error;
     }
-    const deadline = monotonicNow() + SUBAGENT_AGENT_RECONCILE_TIMEOUT_MS;
+    const deadline =
+      monotonicNow() +
+      resolveTimeoutMs("agents.subagent-agent-reconcile", SUBAGENT_AGENT_RECONCILE_TIMEOUT_MS);
     while (true) {
       const remainingMs = deadline - monotonicNow();
       if (remainingMs <= 0) {
@@ -337,10 +341,10 @@ export function resolveSubagentAgentGatewayTimeoutMs(runTimeoutSeconds: number):
   const runTimeoutMs =
     finiteSecondsToTimerSafeMilliseconds(runTimeoutSeconds, { floorSeconds: true }) ?? 0;
   if (runTimeoutMs <= 0) {
-    return DEFAULT_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS;
+    return getDefaultSubagentAgentGatewayTimeoutMs();
   }
   return Math.min(
-    MAX_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS,
-    Math.max(DEFAULT_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS, runTimeoutMs + 5_000),
+    resolveTimeoutMs("agents.max-subagent-agent-gateway", MAX_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS),
+    Math.max(getDefaultSubagentAgentGatewayTimeoutMs(), runTimeoutMs + 5_000),
   );
 }

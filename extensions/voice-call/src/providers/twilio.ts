@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
@@ -32,6 +33,7 @@ import { resolveTwilioApiBaseUrl, type TwilioRegion } from "./twilio-region.js";
 import { TwilioApiError, createTwilioApi } from "./twilio/api.js";
 
 export interface TwilioProviderOptions {
+  cfg?: OpenClawConfig;
   allowNgrokFreeTierLoopbackBypass?: boolean;
   publicUrl?: string;
   streamPath?: string;
@@ -128,6 +130,7 @@ export class TwilioProvider implements VoiceCallProvider {
     this.authToken = config.authToken;
     this.record = config.record === true;
     const api = createTwilioApi({
+      cfg: options.cfg,
       accountSid: config.accountSid,
       authToken: config.authToken,
       baseUrl: resolveTwilioApiBaseUrl({ accountSid: config.accountSid, region: config.region }),

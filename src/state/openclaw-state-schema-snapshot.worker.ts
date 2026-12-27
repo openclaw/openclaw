@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import type { SqliteReadOnlyOperationContext } from "../infra/sqlite-readonly-operation-types.js";
 import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
@@ -22,7 +23,7 @@ export async function inspectStateSchemaSnapshotInProcess(
       readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
       return inspectStateDatabaseSchema(database, input);
     },
-    { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+    { timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS) },
   );
   readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
   return inspection;

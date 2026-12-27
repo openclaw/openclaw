@@ -1008,7 +1008,7 @@ extension OpenClawChatViewModel {
         force: Bool,
         sessionSnapshot: SessionSnapshot? = nil,
         refreshSessionsOnReconnect: Bool = true,
-        timeoutMs: Int = 5000) async
+        timeoutMs: Int = NativeTimeouts.milliseconds("chat.rpc.health", default: 5000)) async
     {
         if !force, let last = lastHealthPollAt, Date().timeIntervalSince(last) < 10 {
             return
@@ -1093,6 +1093,7 @@ extension OpenClawChatViewModel {
         let unsent = Set(initial.filter { $0.status == .queued || $0.status == .sending }.map(\.id))
         guard !unsent.isEmpty else { return .idle }
         guard await waitForRoute(Int(deadline.timeIntervalSinceNow * 1000)) else { return .noRoute }
+        let healthTimeout = NativeTimeouts.milliseconds("chat.rpc.health", default: 5000)
         var forceHealthPoll = true
         while !Task.isCancelled, Date() < deadline {
             let remainingMs = Int(deadline.timeIntervalSinceNow * 1000)
@@ -1101,7 +1102,7 @@ extension OpenClawChatViewModel {
                 // edge starts the outbox's own flush; the drain never flushes
                 // directly, so retry backoff and attempt limits stay in charge.
                 // The probe gets only the time left, so it cannot outlast the wake.
-                await self.pollHealthIfNeeded(force: forceHealthPoll, timeoutMs: min(5000, remainingMs))
+                await self.pollHealthIfNeeded(force: forceHealthPoll, timeoutMs: min(healthTimeout, remainingMs))
                 forceHealthPoll = false
             }
             if self.outboxFlushTask == nil, let commands = await outbox.loadCommandStatusesIfAvailable() {

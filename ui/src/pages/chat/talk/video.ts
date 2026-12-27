@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 
 export type RealtimeTalkVideoFrame = {
   data: string;
@@ -58,7 +59,7 @@ async function waitForRealtimeTalkVideoData(video: HTMLVideoElement): Promise<vo
   const ready = Promise.withResolvers<void>();
   const removeListener = listen(video, "loadeddata", () => ready.resolve());
   try {
-    await raceWithTimeout(ready.promise, 5_000, () => {
+    await raceWithTimeout(ready.promise, resolveUiTimeoutMs("ui.talk.camera-ready", 5_000), () => {
       throw new Error("Camera preview did not become ready");
     });
   } finally {

@@ -43,6 +43,7 @@ function createSessionProxy(
   options: {
     node?: Partial<Parameters<typeof createBrowserNodeProxyRequest>[0]["nodeTarget"]>;
     fallback?: boolean;
+    cfg?: Parameters<typeof createBrowserNodeProxyRequest>[0]["cfg"];
     signal?: AbortSignal;
   } = {},
 ) {
@@ -54,6 +55,7 @@ function createSessionProxy(
       ...node,
     },
     allowAutomaticHostFallback: fallback,
+    cfg: options.cfg,
     signal,
   });
 }
@@ -228,6 +230,44 @@ it("explains when remote upload transfer is awaiting node command approval", asy
   await expect(proxy(uploadRequest)).rejects.toThrow("remote upload transfer is pending approval");
   expect(runtime.callGatewayTool).not.toHaveBeenCalled();
   expect(uploads.prepareBrowserProxyUploadRequest).not.toHaveBeenCalled();
+});
+
+it.each([
+  [250, undefined, 250],
+  [90_000, undefined, 90_000],
+  [90_000, 1_234, 1_234],
+  [-1, undefined, 20_000],
+] as const)(
+  "passes the configured proxy budget %i and override %s through both watchdogs",
+  async (configured, timeoutMs, expected) => {
+    await createSessionProxy({
+      cfg: {
+        timeouts: {
+          "plugin.browser.proxy.request": configured,
+          "plugin.browser.startup": 2_000,
+          "plugin.browser.proxy.transport-grace": 50,
+        },
+      },
+    })({ ...snapshot, timeoutMs });
+    expect(runtime.callGatewayTool.mock.lastCall).toMatchObject([
+      "node.invoke",
+      { timeoutMs: expected + 2_100 },
+      { timeoutMs: expected + 2_050, params: { timeoutMs: expected } },
+      expect.anything(),
+    ]);
+  },
+);
+
+it("keeps the proxy watchdogs alive through an extended startup", async () => {
+  await createSessionProxy({ cfg: { timeouts: { "plugin.browser.local-launch": 180_000 } } })(
+    snapshot,
+  );
+  expect(runtime.callGatewayTool.mock.lastCall).toMatchObject([
+    "node.invoke",
+    { timeoutMs: 270_000 },
+    { timeoutMs: 265_000, params: { timeoutMs: 20_000 } },
+    expect.anything(),
+  ]);
 });
 
 it("reserves both Node-safe watchdog windows for a saturated timeout", async () => {

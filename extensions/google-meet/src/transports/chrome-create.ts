@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   asMeetingBrowserTabs,
   callMeetingBrowserProxyOnNode,
@@ -6,6 +7,7 @@ import {
   type MeetingBrowserCandidateTab,
   type MeetingBrowserRequestParams,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -22,8 +24,6 @@ import { forceMeetEnglishUi } from "./google-meet-urls.js";
 import type { GoogleMeetChromeHealth } from "./types.js";
 
 const GOOGLE_MEET_NEW_URL = "https://meet.google.com/new";
-const GOOGLE_MEET_BROWSER_CREATE_TIMEOUT_MS = 60_000;
-const GOOGLE_MEET_BROWSER_STEP_TIMEOUT_MS = 10_000;
 const GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS = 1_000;
 const GOOGLE_MEET_BROWSER_POLL_MS = 500;
 
@@ -164,23 +164,31 @@ const CREATE_MEET_FROM_BROWSER_SCRIPT = `async () => {
 export async function createMeetWithBrowserProxyOnNode(params: {
   runtime: PluginRuntime;
   config: GoogleMeetConfig;
+  fullConfig?: OpenClawConfig;
 }): Promise<GoogleMeetBrowserCreateResult> {
   const nodeId = await resolveMeetingBrowserNode({
     runtime: params.runtime,
     requestedNode: params.config.chromeNode.node,
     adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
   });
-  const timeoutMs = Math.max(
-    GOOGLE_MEET_BROWSER_CREATE_TIMEOUT_MS,
-    params.config.chrome.joinTimeoutMs,
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.google-meet.browser.create",
+    Math.max(60_000, params.config.chrome.joinTimeoutMs),
+    params.fullConfig,
   );
-  const stepTimeoutMs = Math.min(timeoutMs, GOOGLE_MEET_BROWSER_STEP_TIMEOUT_MS);
-  const callBrowser = (request: Omit<MeetingBrowserRequestParams, "timeoutMs">) =>
+  const stepTimeoutMs = Math.min(
+    timeoutMs,
+    resolveTimeoutMs("plugin.google-meet.browser.create-step", 10_000, params.fullConfig),
+  );
+  const callBrowser = (
+    request: Omit<MeetingBrowserRequestParams, "timeoutMs">,
+    requestTimeoutMs = stepTimeoutMs,
+  ) =>
     callMeetingBrowserProxyOnNode({
       ...request,
       runtime: params.runtime,
       nodeId,
-      timeoutMs: stepTimeoutMs,
+      timeoutMs: requestTimeoutMs,
       adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
     });
   let openedByPlugin = false;
@@ -228,17 +236,26 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   const notes = new Set<string>();
   let lastError: unknown;
   const deadline = performance.now() + timeoutMs;
-  while (performance.now() <= deadline) {
+  const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
+  while (true) {
+    const requestTimeoutMs = Math.min(stepTimeoutMs, remainingMs());
+    if (requestTimeoutMs === 0) {
+      break;
+    }
     try {
-      const evaluated = await callBrowser({
-        method: "POST",
-        path: "/act",
-        body: {
-          kind: "evaluate",
-          targetId,
-          fn: CREATE_MEET_FROM_BROWSER_SCRIPT,
+      const evaluated = await callBrowser(
+        {
+          method: "POST",
+          path: "/act",
+          body: {
+            kind: "evaluate",
+            timeoutMs: requestTimeoutMs,
+            targetId,
+            fn: CREATE_MEET_FROM_BROWSER_SCRIPT,
+          },
         },
-      });
+        requestTimeoutMs,
+      );
       const result = readBrowserCreateResult(evaluated);
       for (const note of result.notes ?? []) {
         notes.add(note);
@@ -267,13 +284,13 @@ export async function createMeetWithBrowserProxyOnNode(params: {
           },
         });
       }
-      await sleep(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS);
+      await sleep(Math.min(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS, remainingMs()));
     } catch (error) {
       lastError = error;
       if (!isBrowserNavigationInterruption(error)) {
         throw error;
       }
-      await sleep(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS);
+      await sleep(Math.min(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS, remainingMs()));
     }
   }
   throw new Error(

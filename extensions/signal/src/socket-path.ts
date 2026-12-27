@@ -4,6 +4,8 @@ import { createConnection } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 
 const execFileAsync = promisify(execFile);
 
@@ -101,13 +103,17 @@ export async function assertSignalSocketEndpoint(socketPath: string): Promise<vo
   await assertDarwinAclSafe(socketPath, stat.uid, false);
 }
 
-async function isStaleSocket(socketPath: string, abortSignal?: AbortSignal): Promise<boolean> {
+async function isStaleSocket(
+  socketPath: string,
+  abortSignal?: AbortSignal,
+  cfg?: OpenClawConfig,
+): Promise<boolean> {
   abortSignal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath);
     const timer = setTimeout(
       () => finish(new Error("Signal socket ownership check timed out")),
-      1_000,
+      resolveTimeoutMs("plugin.signal.socket-ownership-check", 1_000, cfg),
     );
     const onAbort = () => finish(new Error("Signal socket ownership check aborted"));
     function finish(error?: Error, stale = false) {
@@ -135,6 +141,7 @@ async function isStaleSocket(socketPath: string, abortSignal?: AbortSignal): Pro
 export async function prepareSignalSocketPath(
   socketPath: string,
   abortSignal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ): Promise<void> {
   const uid = socketOwner(socketPath);
   abortSignal?.throwIfAborted();
@@ -163,7 +170,7 @@ export async function prepareSignalSocketPath(
     if (
       existing.isSocket() &&
       existing.uid === uid &&
-      (await isStaleSocket(socketPath, abortSignal))
+      (await isStaleSocket(socketPath, abortSignal, cfg))
     ) {
       await validateSignalSocketPath(socketPath);
       const current = await lstat(socketPath);

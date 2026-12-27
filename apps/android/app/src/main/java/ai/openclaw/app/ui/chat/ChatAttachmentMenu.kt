@@ -6,6 +6,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.LocationCaptureManager
 import ai.openclaw.app.node.LocationDisclosure
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -201,7 +202,7 @@ internal fun LocationAttachment(
           disclosure
             .getLocation(
               maxAgeMs = 60_000,
-              timeoutMs = 15_000,
+              timeoutMs = OperationTimeout.LocationAttachment.millis,
             ).location
         if (admit()) {
           onLocation(String.format(Locale.ROOT, "https://www.google.com/maps?q=%.6f,%.6f", location.latitude, location.longitude))

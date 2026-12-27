@@ -3,6 +3,7 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { resolveSessionAgentIdsStrict } from "../agents/agent-scope.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
@@ -137,7 +138,10 @@ export async function runPluginForkedTurn<T>(
           authorizeModelOverride: deps.authorizeModelOverride,
           operatorAuthority: execution.operatorAuthority,
           runId,
-          timeoutMs: resolveTimerTimeoutMs(params.timeoutMs, 120_000),
+          timeoutMs: resolveTimerTimeoutMs(
+            params.timeoutMs,
+            resolveTimeoutMs("gateway.server-plugin-forked-turn", 120_000),
+          ),
           ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
           abortSignal: AbortSignal.any(
             [params.signal, runtimeLifetime, execution.signal, sessionLifetime?.signal].filter(

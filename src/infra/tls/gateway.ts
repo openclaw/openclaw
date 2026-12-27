@@ -6,6 +6,7 @@ import tls from "node:tls";
 import { ensureDurableDirectory, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { GatewayTlsConfig } from "../../config/types.gateway.js";
 import { runExec } from "../../process/exec.js";
 import { CONFIG_DIR, resolveUserPath, shortenHomeInString } from "../../utils.js";
@@ -132,7 +133,10 @@ async function generateSelfSignedCert(params: {
       ],
       {
         logOutput: false,
-        timeoutMs: GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "infra.gateway.tls-cert-generation",
+          GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS,
+        ),
       },
     );
     await Promise.all([fs.chmod(stagedKeyPath, 0o600), fs.chmod(stagedCertPath, 0o600)]);

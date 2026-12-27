@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { constants as zlibConstants, createGzip } from "node:zlib";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveHttpContentEncodings } from "../../infra/http-content-encoding.js";
 import { readWorkspaceTransferBody } from "../../worker/node-workspace-transfer-body.js";
 import { NODE_WORKSPACE_TRANSFER_PATH } from "../../worker/node-workspace-transfer-protocol.js";
@@ -128,7 +129,7 @@ export function createNodeWorkspaceTransferHttpCallback(
         const signal = AbortSignal.any([
           service.authorizationSignal(authorization),
           clientAbort.signal,
-          AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+          AbortSignal.timeout(resolveTimeoutMs("gateway.workspace.transfer", TRANSFER_TIMEOUT_MS)),
         ]);
         const abortTransfer = () => {
           res.destroy(signal.reason instanceof Error ? signal.reason : undefined);

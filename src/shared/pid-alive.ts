@@ -3,12 +3,13 @@ import fsSync from "node:fs";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { listProcesses } from "@openclaw/proc-safe/inspect";
+import { resolveTimeoutMs } from "../config/timeout-defaults.ts";
 import { isErrno } from "../infra/errno.ts";
 import { resolveDiagnosticProcessEnv } from "../infra/process-env.ts";
 import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.ts";
 import { readFreeBsdProcessStartTime } from "./freebsd-process-identity.ts";
 
-const PROCESS_START_TIMEOUT_MS = 1000;
+const getProcessStartTimeoutMs = () => resolveTimeoutMs("shared.pid-alive.process-start", 1000);
 declare const SEALED_RUNTIME_BUILD: boolean;
 function readDarwinNativeIdentity(
   pid: number,
@@ -63,7 +64,7 @@ function readNativeLiveness(pid: number, probe: SignalProbe): boolean | undefine
     }
     if (probe === "EPERM" && process.platform === "win32" && error.code === "access-denied") {
       try {
-        return listProcesses({ pids: [pid], timeoutMs: PROCESS_START_TIMEOUT_MS }).length > 0;
+        return listProcesses({ pids: [pid], timeoutMs: getProcessStartTimeoutMs() }).length > 0;
       } catch {}
     }
     return true;
@@ -167,7 +168,7 @@ function getDarwinProcessStartTime(
   }
   const remainingMs =
     timeoutMs === undefined
-      ? PROCESS_START_TIMEOUT_MS
+      ? getProcessStartTimeoutMs()
       : Math.ceil(timeoutMs - (performance.now() - started));
   if (remainingMs <= 0) {
     return null;

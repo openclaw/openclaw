@@ -74,6 +74,25 @@ describe("registerWorkboardCli", () => {
     }
   });
 
+  it("passes the configured dispatch deadline unless the command overrides it", async () => {
+    program = new Command().exitOverride();
+    registerWorkboardCli({
+      program,
+      config: { timeouts: { "plugin.workboard.dispatch": 75_000 } },
+      withStore: (action) => action(store),
+    });
+    gatewayRuntime.callGatewayFromCli.mockResolvedValue({ started: [], startFailures: [] });
+    for (const [flags, expected] of [
+      [[], "75000"],
+      [["--timeout", "30000"], "30000"],
+    ] as const) {
+      await captureCli("dispatch", ...flags);
+      expect(gatewayRuntime.callGatewayFromCli.mock.lastCall?.[1]).toMatchObject({
+        timeout: expected,
+      });
+    }
+  });
+
   it.each([false, true])("reports each dispatch failure with JSON=%s", async (json) => {
     const result = {
       started: [{ cardId: "started-card", runId: "run-started" }],

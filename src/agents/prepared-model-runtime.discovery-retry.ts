@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import type {
   PreparedModelCatalogInventory,
@@ -18,7 +19,15 @@ export function waitForDiscovery(
 ): Promise<ModelCatalogSnapshot> {
   return wait
     ? discovery
-    : raceWithTimeout(discovery, MODEL_CATALOG_FOREGROUND_WAIT_MS, readPublished, { ref: false });
+    : raceWithTimeout(
+        discovery,
+        resolveTimeoutMs(
+          "agents.prepared-model-runtime-discovery-retry.model-catalog-foreground-wait",
+          MODEL_CATALOG_FOREGROUND_WAIT_MS,
+        ),
+        readPublished,
+        { ref: false },
+      );
 }
 
 function failedDiscoveryFacts(previous: PreparedModelCatalogProviderFacts | undefined) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseFiniteNumber as readFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { TalkDictationRecoveryResult } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
@@ -27,7 +28,8 @@ import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "./sessi
 
 const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
-const FILE_RECOVERY_FINAL_DRAIN_MS = 120_000;
+const getFileRecoveryFinalDrainMs = () =>
+  resolveTimeoutMs("gateway.file-recovery-final-drain", 120_000);
 const DICTATION_RECOVERY_TTL_MS = 30 * 60_000;
 const MAX_DICTATION_RECOVERIES = 64;
 const MAX_DICTATION_RECOVERY_TEXT_LENGTH = 32_768;
@@ -266,7 +268,7 @@ function closeTalkTranscriptionRelaySessionsForConnection(connId: string): Promi
         return finishTranscriptionSession(session);
       }
       if ("finish" in session.sttSession) {
-        scheduleTranscriptionFinalizationTimeout(session, FILE_RECOVERY_FINAL_DRAIN_MS);
+        scheduleTranscriptionFinalizationTimeout(session, getFileRecoveryFinalDrainMs());
       }
     },
     onCloseError: (error, session) => {
@@ -570,7 +572,7 @@ function finishTranscriptionSession(session: TranscriptionRelaySession): void | 
   clearTimeout(session.cleanupTimer);
   if ("finish" in session.sttSession) {
     if (session.detached) {
-      scheduleTranscriptionFinalizationTimeout(session, FILE_RECOVERY_FINAL_DRAIN_MS);
+      scheduleTranscriptionFinalizationTimeout(session, getFileRecoveryFinalDrainMs());
     }
     return session.sttSession.finish().then(
       () => closeTranscriptionSession(session, "completed"),
@@ -583,7 +585,13 @@ function finishTranscriptionSession(session: TranscriptionRelaySession): void | 
       },
     );
   }
-  scheduleTranscriptionFinalizationTimeout(session, TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS);
+  scheduleTranscriptionFinalizationTimeout(
+    session,
+    resolveTimeoutMs(
+      "gateway.transcription-provider-final-drain",
+      TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS,
+    ),
+  );
   try {
     session.sttSession.close();
   } catch (error) {

@@ -3,6 +3,7 @@ import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { PinnedDispatcherPolicy } from "openclaw/plugin-sdk/ssrf-dispatcher";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { resolveMatrixLocalTimeoutMs } from "../sdk/client-support.js";
 import type { MatrixResolvedConfig } from "./types.js";
 
@@ -28,6 +29,7 @@ export async function retryMatrixAuthRequest<T>(
 type MatrixWhoamiIdentity = { user_id?: string; device_id?: string };
 
 export async function fetchMatrixWhoamiIdentity(params: {
+  cfg?: MatrixTimeoutConfig;
   homeserver: string;
   accessToken: string;
   ssrfPolicy?: MatrixResolvedConfig["ssrfPolicy"];
@@ -49,7 +51,7 @@ export async function fetchMatrixWhoamiIdentity(params: {
       const identity = await client.requestJson({
         method: "GET",
         endpoint: "/_matrix/client/v3/account/whoami",
-        timeoutMs: resolveMatrixLocalTimeoutMs(undefined),
+        timeoutMs: resolveMatrixLocalTimeoutMs(undefined, params.cfg),
       });
       if (!isRecord(identity)) {
         throw new Error("Matrix whoami returned an invalid identity");

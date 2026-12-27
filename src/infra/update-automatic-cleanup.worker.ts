@@ -6,6 +6,7 @@ import {
 import { retireOwnedSessionSqliteRecovery } from "../commands/doctor-session-sqlite-retirement.js";
 import { cleanupCompletedUpdateRecovery } from "../commands/update-automatic-cleanup.js";
 import { createConfigIO } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withSqliteSnapshotReuse } from "./sqlite-snapshot-reuse.js";
 import {
   requestSqliteWorkerOperationAdmission,
@@ -29,7 +30,7 @@ serveWorkerTasks<UpdateStepResult | RecoveryCleanupReport | undefined, Automatic
         requestSqliteWorkerOperationAdmission({
           stage: "transaction",
           facts: undefined,
-          deadlineMs: 30_000,
+          deadlineMs: resolveTimeoutMs("infra.update-automatic-cleanup", 30_000),
         }),
       );
     };

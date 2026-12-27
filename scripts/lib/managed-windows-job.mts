@@ -5,6 +5,7 @@ import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isSupported, WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.ts";
+import { resolveTimeoutMs } from "./managed-cleanup-handoff.mts";
 import { resolveManagedWindowsJobEntrypointUrl } from "./managed-windows-job-entrypoint.mts";
 
 export type WindowsJobSetupFailureReason = "job-create-failed" | "job-admission-failed";
@@ -124,7 +125,8 @@ export function spawnWindowsJobChild(
     },
     stop: () => {
       stopped = true;
-      stopDeadline ??= performance.now() + 4_000;
+      stopDeadline ??=
+        performance.now() + resolveTimeoutMs("process.windows-job-extinction", 4_000);
       try {
         if (closed) {
           return;

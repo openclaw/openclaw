@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchXService } from "./fetch.js";
 
@@ -97,9 +98,9 @@ export function createXGitHubReader(options: { token: string }) {
         "Configure verifiedFromGitHub.token with a GitHub credential that can list repository collaborators.",
       );
     }
-    const requestSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-      : AbortSignal.timeout(30_000);
+    const timeoutMs = resolveTimeoutMs("plugin.x.github-request", 30_000);
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${options.token}`,
@@ -131,7 +132,7 @@ export function createXGitHubReader(options: { token: string }) {
       const { readResponseWithLimit } = await import("openclaw/plugin-sdk/response-limit-runtime");
       const bytes = await readResponseWithLimit(response, 2_000_000, {
         signal: requestSignal,
-        timeoutMs: 30_000,
+        timeoutMs,
       });
       body = JSON.parse(bytes.toString());
     } catch {

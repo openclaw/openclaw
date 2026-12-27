@@ -1,6 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getDatabaseEngineSelection,
   type DatabaseEngineSelection,
@@ -138,7 +139,9 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
   }
 
   private async drainAndClose(reason: Error): Promise<void> {
-    const deadline = AbortSignal.timeout(CATALOG_WORKER_RETIREMENT_TIMEOUT_MS);
+    const deadline = AbortSignal.timeout(
+      resolveTimeoutMs("agents.catalog-worker-retirement", CATALOG_WORKER_RETIREMENT_TIMEOUT_MS),
+    );
     try {
       const receipt = await super.run("retire", { signal: deadline });
       if (receipt !== "retired") {

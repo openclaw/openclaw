@@ -433,20 +433,100 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it.each([{ sessionKey: targetSessionKey }, { label: "synthetic-label" }])(
-    "returns a schema-valid result when admission outlives its deadline: %o",
-    async (target) => {
+  it.each([
+    { configured: undefined, expected: 10_000 },
+    { configured: 2_000, expected: 2_000 },
+    { configured: 75_000, expected: 75_000 },
+  ])("uses a $expected ms Gateway deadline for label lookup and delivery", async (testCase) => {
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      config: { ...config, gateway: { callTimeoutMs: testCase.configured } },
+      callGateway,
+    });
+    const { details } = await tool.execute("send-by-label", {
+      label: "synthetic-label",
+      message: "Continue the task",
+      mode: "followup",
+      timeoutSeconds: 0,
+    });
+    expect(details).toMatchObject({ status: "accepted", runId });
+    for (const method of ["sessions.resolve", "agent"]) {
+      expect(callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({ method, timeoutMs: testCase.expected }),
+      );
+    }
+    expect(requestParams(callGateway, "agent.wait")).toEqual([]);
+  });
+
+  it("uses the configured Gateway deadline when ensuring a configured agent main", async () => {
+    const main = "agent:worker:main";
+    const cfg: OpenClawConfig = {
+      ...config,
+      agents: { ...config.agents, entries: { ...config.agents.entries, worker: {} } },
+      gateway: { callTimeoutMs: 75_000 },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
+      switch (request.method) {
+        case "sessions.resolve":
+          return {};
+        case "sessions.create":
+          await replaceSessionEntry(
+            { agentId: "worker", sessionKey: main },
+            { sessionId: "new-main", updatedAt: Date.now() },
+          );
+          return {};
+        case "agent":
+          return { runId };
+        default:
+          return unexpectedRequest(request);
+      }
+    });
+    const { details } = await execute(
+      createTool({
+        agentSessionKey: targetSessionKey,
+        config: cfg,
+        callGateway,
+      }),
+      "ensure-main",
+      { sessionKey: main },
+    );
+    expect(details).toMatchObject({ status: "accepted" });
+    expect(callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.create", timeoutMs: 75_000 }),
+    );
+  });
+
+  it.each([
+    { target: { sessionKey: targetSessionKey }, configured: undefined, expected: 30_000, wait: 0 },
+    { target: { label: "synthetic-label" }, configured: 2_000, expected: 2_000, wait: 60 },
+    { target: { label: "synthetic-label" }, configured: 75_000, expected: 75_000, wait: 0 },
+    {
+      target: { sessionKey: targetSessionKey },
+      configured: 2_147_000_000,
+      expected: 2_147_000_000,
+      wait: 1200,
+    },
+  ])(
+    "returns a schema-valid result at the $expected ms admission deadline (reply wait: $wait s)",
+    async ({ target, configured, expected, wait }) => {
       const execution = vi
         .spyOn(sessionsSendExecutor, "executeSessionsSend")
         .mockReturnValue(new Promise(() => {}));
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       try {
-        const tool = createTool();
+        const tool = createTool({ config: { ...config, gateway: { callTimeoutMs: configured } } });
         const pending = tool.execute("admission-deadline", {
           ...target,
           message: "Continue the task",
+          timeoutSeconds: wait,
         });
-        await vi.advanceTimersByTimeAsync(30_000);
+        const settled = vi.fn();
+        void pending.then(settled);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledOnce();
         const { details } = await pending;
         expect(details).toMatchObject({
           runId,
@@ -693,9 +773,12 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it.each([1, 1200])(
-    "preserves a %s-second reply wait after slow admission",
-    async (timeoutSeconds) => {
+  it.each([
+    { timeoutSeconds: 1, configured: 45_000, admissionDelay: 31_000 },
+    { timeoutSeconds: 1200, configured: undefined, admissionDelay: 2_000 },
+  ])(
+    "preserves a $timeoutSeconds-second reply wait after $admissionDelay ms of admission",
+    async ({ timeoutSeconds, configured, admissionDelay }) => {
       await putSession(targetSessionKey, {
         sessionId: "target-session",
         updatedAt: 1,
@@ -734,7 +817,7 @@ describe("sessions_send dispatch admission", () => {
         return { runId, status: "accepted" };
       }, true);
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const deadline = Date.now() + 30_000 + timeoutSeconds * 1000;
+      const deadline = Date.now() + (configured ?? 30_000) + timeoutSeconds * 1000;
       const pending = liveness
         .run(() =>
           inOperatorScope(context, owner, source, async () => {
@@ -754,7 +837,10 @@ describe("sessions_send dispatch admission", () => {
                 () => {
                   invocationStarted = true;
                   return execute(
-                    createTool({ agentSessionKey: requesterSessionKey, callGateway }),
+                    createTool({
+                      config: { ...config, gateway: { callTimeoutMs: configured } },
+                      callGateway,
+                    }),
                     "send-followup",
                     { timeoutSeconds },
                   );
@@ -772,7 +858,7 @@ describe("sessions_send dispatch admission", () => {
       try {
         await assertPendingAtGate(capturing.promise, pending, "Reply-source capture");
         expect.soft(liveness.view.deadlineAtMs).toBe(deadline);
-        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(admissionDelay);
         expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
         allowCapture.resolve();
         await assertPendingAtGate(admitted.promise, pending, "Child admission");
@@ -853,7 +939,7 @@ describe("sessions_send dispatch admission", () => {
         agentChannel: originalRoute.channel,
         agentAccountId: originalRoute.accountId,
         currentMessagingTarget: originalRoute.to,
-        config,
+        config: { ...config, gateway: { callTimeoutMs: 65_000 } },
         disableMessageTool: true,
         disablePluginTools: true,
         wrapBeforeToolCallHook: false,
@@ -877,6 +963,9 @@ describe("sessions_send dispatch admission", () => {
       expect
         .soft(requestParams(callGateway, "send"))
         .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
+      expect(callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({ method: "send", timeoutMs: 65_000 }),
+      );
       const [sendParams] = requestParams(callGateway, "send");
       expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
         agentId: "main",

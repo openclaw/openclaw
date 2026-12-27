@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { RawData } from "ws";
@@ -94,7 +95,7 @@ export async function closeOpenAILiveSocket(
         );
       const timeout = setTimeout(
         () => finish(new Error("GPT-Live session.closed timed out; finalization is unconfirmed")),
-        15_000,
+        resolveTimeoutMs("plugin.openai.quicksilver-finalize", 15_000),
       ).unref();
       socket.on("message", onMessage);
       socket.on("close", onClose);

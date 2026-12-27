@@ -1,4 +1,5 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { compactionWatchdogs } from "../../context-engine/compaction-watchdog.js";
 import type { CompactResult, ContextEngine } from "../../context-engine/types.js";
@@ -6,14 +7,15 @@ import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 
-const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
+const getEmbeddedCompactionTimeoutMs = () =>
+  resolveTimeoutMs("agents.embedded-compaction", 180_000);
 const COMPACTION_CEILING_WINDOWS = 10;
 
 export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   return (
     finiteSecondsToTimerSafeMilliseconds(cfg?.agents?.defaults?.compaction?.timeoutSeconds, {
       floorSeconds: true,
-    }) ?? EMBEDDED_COMPACTION_TIMEOUT_MS
+    }) ?? getEmbeddedCompactionTimeoutMs()
   );
 }
 
@@ -23,7 +25,7 @@ export function compactionDeadlineAt(timeoutMs: number): number {
 
 export async function compactWithSafetyTimeout<T>(
   compact: (abortSignal: AbortSignal | undefined, resetTimeout: () => void) => Promise<T>,
-  timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
+  timeoutMs: number = getEmbeddedCompactionTimeoutMs(),
   opts?: {
     abortSignal?: AbortSignal;
     onCancel?: () => void;
@@ -79,7 +81,7 @@ type ContextEngineCompactParams = Parameters<ContextEngine["compact"]>[0];
 export function compactContextEngineWithSafetyTimeout(
   contextEngine: Pick<ContextEngine, "compact" | "info">,
   params: ContextEngineCompactParams,
-  timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
+  timeoutMs: number = getEmbeddedCompactionTimeoutMs(),
   abortSignal?: AbortSignal,
 ): Promise<CompactResult> {
   const deadlineAt = compactionDeadlineAt(timeoutMs);

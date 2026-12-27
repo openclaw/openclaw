@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -335,7 +336,10 @@ export async function migrateLegacyMeetingTranscripts(params: {
       allowInTests: true,
       env: { ...env, OPENCLAW_STATE_DIR: params.stateDir },
       role: "sqlite-maintenance",
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs(
+        "infra.state-migrations-meeting-transcripts.migrate-legacy-meeting-transcripts",
+        5_000,
+      ),
     });
   } catch (error) {
     return {

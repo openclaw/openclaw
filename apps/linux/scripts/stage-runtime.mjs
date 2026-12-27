@@ -40,9 +40,10 @@ export async function stageWindowsRuntime(work, target, pin) {
     console.warn(`No pinned ${key} Bun runtime; local setup will require an updated app with a signed Windows runtime. Remote Gateways remain available.`);
     return false;
   }
+  const runtimeEnv = await import("../../../node-runtime-env.mjs");
   const download = async (name) => {
     const url = `https://github.com/openclaw/bun/releases/download/${encodeURIComponent(pin.tag)}/${encodeURIComponent(name)}`;
-    const options = { signal: AbortSignal.timeout(300_000) };
+    const options = { signal: AbortSignal.timeout(runtimeEnv.resolveTimeoutMs("build.linux.stage-runtime", 300_000)) };
     let response = await fetch(url, options);
     if (response.status === 618) {
       // GitHub can serve a cached redirect whose release-asset JWT has expired.
@@ -164,7 +165,9 @@ export async function stageRuntime(triple, { runtimeOnly = false, flavor = runti
           files[file.destination] = digest(fs.readFileSync(path.join(work, file.destination)));
         }
       }
-      if (target.platform === "linux") fs.writeFileSync(executablePath, resourceBytes(executable));
+      if (target.platform === "linux") {
+        fs.writeFileSync(executablePath, resourceBytes(executable));
+      }
       fs.chmodSync(executablePath, 0o644);
       fs.writeFileSync(path.join(work, "manifest.json"), `${JSON.stringify({
         tag: pin.tag, commit: pin.commit, revision: pin.revision, ...target, files,

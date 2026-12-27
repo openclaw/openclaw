@@ -4,6 +4,7 @@ import os from "node:os";
 import { format } from "node:util";
 import type { CiaoLogger, CiaoService } from "@homebridge/ciao/native.js";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
   registerUncaughtExceptionHandler,
@@ -163,7 +164,9 @@ function acceptsLoopbackConnections(port: number): Promise<boolean> {
       socket.destroy();
       resolve(accepted);
     };
-    socket.setTimeout(1_000, () => settle(false));
+    socket.setTimeout(resolveTimeoutMs("plugin.bonjour.loopback-probe", 1_000), () =>
+      settle(false),
+    );
     socket.once("connect", () => settle(true));
     socket.once("error", () => settle(false));
   });

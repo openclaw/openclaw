@@ -7,6 +7,7 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { valid as validSemver } from "semver";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { BUNDLED_RUNTIME_SIDECAR_PATHS } from "../plugins/runtime-sidecar-paths.js";
 import { pathExists } from "../utils.js";
 import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
@@ -1091,7 +1092,8 @@ export async function cleanupGlobalRenameDirs(params: {
     return { removed };
   }
   const prefix = `.${name}-`;
-  const inspectionDeadline = Date.now() + PKG_INSPECTION_TIMEOUT_MS;
+  const inspectionDeadline =
+    Date.now() + resolveTimeoutMs("infra.pkg-inspection", PKG_INSPECTION_TIMEOUT_MS);
   let entries: string[];
   try {
     entries = await fs.readdir(root);

@@ -5,10 +5,11 @@ import {
   expandSessionRowFacts,
   SESSION_ROWS_DELTA_PREFIX,
 } from "../../../../packages/gateway-protocol/src/session-row-fields.js";
-import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
+import { SESSION_ARCHIVE_REQUEST_TIMEOUT_MS } from "../../../../src/shared/session-archive-timeout.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
 import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionPatch } from "./patch.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import type {
@@ -320,7 +321,9 @@ export function requestSessionPatch(
     ...patch,
   };
   return patch.archived === true
-    ? client.request<SessionsPatchResult>("sessions.patch", params, SESSION_ARCHIVE_REQUEST_OPTIONS)
+    ? client.request<SessionsPatchResult>("sessions.patch", params, {
+        timeoutMs: resolveUiTimeoutMs("ui.sessions.archive", SESSION_ARCHIVE_REQUEST_TIMEOUT_MS),
+      })
     : client.request<SessionsPatchResult>("sessions.patch", params);
 }
 

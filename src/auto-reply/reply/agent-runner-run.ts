@@ -7,6 +7,7 @@ import {
 import { isUserInitiatedAgentRunAbortReason } from "../../agents/run-termination.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { logVerbose } from "../../globals.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -246,7 +247,9 @@ export async function runReplyAgent(
       opts?.forceToolResultProgress && opts.onToolResult
         ? () => true
         : createShouldEmitToolResult(toolResultOptions);
-    const blockReplyTimeoutMs = opts?.blockReplyTimeoutMs ?? BLOCK_REPLY_SEND_TIMEOUT_MS;
+    const blockReplyTimeoutMs =
+      opts?.blockReplyTimeoutMs ??
+      resolveTimeoutMs("auto-reply.block-reply-send", BLOCK_REPLY_SEND_TIMEOUT_MS);
     const touchActiveSessionEntry = () =>
       touchQueuedReplySessionActivity(
         { ...params, sessionStore: activeSessionStore },

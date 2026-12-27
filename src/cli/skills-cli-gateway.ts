@@ -11,6 +11,7 @@ import {
 } from "../agents/agent-scope.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
@@ -37,7 +38,10 @@ export async function callSkillsGateway<T>(params: {
 }): Promise<T> {
   const { callGateway } = await import("../gateway/call.js");
   return await callGateway<T>({
-    timeoutMs: GATEWAY_SKILLS_STATUS_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "cli.skills-cli-gateway.gateway-skills-status",
+      GATEWAY_SKILLS_STATUS_TIMEOUT_MS,
+    ),
     clientName: GATEWAY_CLIENT_NAMES.CLI,
     mode: GATEWAY_CLIENT_MODES.CLI,
     ...params,
@@ -89,7 +93,14 @@ export async function routeSkillsCliRequest<T>(params: {
       config,
       method: params.method,
       params: agentId === undefined ? params.params : { agentId, ...params.params },
-      ...(params.mutation ? { timeoutMs: GATEWAY_SKILLS_MUTATION_TIMEOUT_MS } : {}),
+      ...(params.mutation
+        ? {
+            timeoutMs: resolveTimeoutMs(
+              "cli.skills-cli-gateway.gateway-skills-mutation",
+              GATEWAY_SKILLS_MUTATION_TIMEOUT_MS,
+            ),
+          }
+        : {}),
     });
   const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
   if (!(await isImplicitLocalGatewayTarget({ config }))) {
@@ -110,7 +121,10 @@ export async function routeSkillsCliRequest<T>(params: {
       allowInTests: true,
       port: resolveGatewayPort(config, process.env),
       role: "sqlite-maintenance",
-      timeoutMs: GATEWAY_SKILLS_OFFLINE_LOCK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "cli.skills-cli-gateway.gateway-skills-offline-lock",
+        GATEWAY_SKILLS_OFFLINE_LOCK_TIMEOUT_MS,
+      ),
     }).catch(() => undefined);
     if (!lock) {
       return request(workspace.agentId);

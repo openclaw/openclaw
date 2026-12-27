@@ -7,6 +7,7 @@ import {
   UPDATE_POST_ACTIVATION_INSPECTIONS_REPORT_MODE,
 } from "../../commands/doctor/shared/update-phase.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -217,7 +218,7 @@ export async function continueMigratedUpdateInFreshProcess(
       },
       killProcessTree: true,
       requireProcessTreeExtinction: true,
-      killGraceMs: 500,
+      killGraceMs: resolveTimeoutMs("cli.update-command-migrated.kill-grace", 500),
     };
     if (run.executorFence || run.completionOwner) {
       assertCurrent();

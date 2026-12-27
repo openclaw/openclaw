@@ -22,6 +22,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { updatePreparedSessionProfileInvolvement } from "./session-accessor.sqlite-involvement.worker.js";
 import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
@@ -332,7 +333,10 @@ export function bindSqliteWorkerBackend(
           },
           {
             operationLabel: `sessions.${command.type}`,
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
             databaseLabel: context.databasePath,
           },
         ),

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
@@ -47,7 +48,7 @@ export async function checkTelegramWidget(
       sharedCompute: true,
     });
     const result = await pool.run(async () => ({ ...input, wasm: await getQuickJsWasm() }), {
-      timeoutMs: CHECK_TASK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.telegram.widget-check", CHECK_TASK_TIMEOUT_MS),
       inputBytes: input.source.length * 2,
     });
     if (result.unavailable) {

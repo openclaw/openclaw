@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { appLauncherNeedsRepair } from "../infra/git-release-paths.js";
@@ -30,7 +31,10 @@ export async function publishAppRelease(
     throw new Error("Only a release seeded by its desktop app can replace its Gateway's release.");
   }
   const runId = randomUUID();
-  const lock = await store.acquireUpdateLock({ runId, deadlineMs: PREPARE_DEADLINE_MS }, prefix);
+  const lock = await store.acquireUpdateLock(
+    { runId, deadlineMs: resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS) },
+    prefix,
+  );
   if (!lock.acquired) {
     throw new Error(`Update ${lock.lock.runId} is already running.`);
   }
@@ -68,7 +72,12 @@ export async function publishAppRelease(
       await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
       release = await store.publishStaging(staging);
     }
-    const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
+    const verdict = await runCheckRelease(
+      release,
+      process.execPath,
+      env,
+      resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS),
+    );
     if (!verdict.ok) {
       throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
     }

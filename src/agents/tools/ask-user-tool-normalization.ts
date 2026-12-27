@@ -6,6 +6,7 @@ import {
   QuestionRequestQuestionSchema,
   type QuestionRequestQuestion,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "../../config/timeout-defaults.js";
 import { questionShapeError } from "../../gateway/question-validation.js";
 import { ToolInputError } from "./common.js";
 
@@ -106,12 +107,19 @@ export function normalizeQuestionTimeoutSeconds(rawTimeoutSeconds: unknown): num
   }
   return Math.min(
     MAX_ASK_USER_TIMEOUT_SECONDS,
-    Math.max(MIN_ASK_USER_TIMEOUT_SECONDS, rawTimeoutSeconds ?? DEFAULT_ASK_USER_TIMEOUT_SECONDS),
+    Math.max(
+      MIN_ASK_USER_TIMEOUT_SECONDS,
+      rawTimeoutSeconds ??
+        resolveTimeoutSeconds("agents.question", DEFAULT_ASK_USER_TIMEOUT_SECONDS),
+    ),
   );
 }
 
 export function resolveQuestionTimeoutMs(rawTimeoutSeconds: unknown): number {
-  return normalizeQuestionTimeoutSeconds(rawTimeoutSeconds) * 1_000 + QUESTION_RPC_GRACE_MS;
+  return (
+    normalizeQuestionTimeoutSeconds(rawTimeoutSeconds) * 1_000 +
+    resolveTimeoutMs("agents.question-rpc-grace", QUESTION_RPC_GRACE_MS)
+  );
 }
 
 const AskUserQuestionSchema = Type.Object(

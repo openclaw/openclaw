@@ -67,7 +67,9 @@ export default definePluginEntry({
             "List or change the voice of the active realtime Talk call (browser, iOS, or Android) or Discord voice call in this conversation. Use list to see its provider, model, current voice, available voice IDs, and whether it can change. Use set with an available voice ID to reconnect the active call, preserving conversation and ongoing agent work. Success means the replacement call is ready. Saved voice defaults stay unchanged.",
           parameters: TALK_VOICE_PARAMETERS,
           execute: async (...args) =>
-            await (await loadTool()).executeTalkVoiceTool(sessionKey, ...args),
+            await (
+              await loadTool()
+            ).executeTalkVoiceTool(sessionKey, ctx.runtimeConfig ?? ctx.config, ...args),
         };
       },
       { name: "talk_voice" },

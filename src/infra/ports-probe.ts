@@ -1,4 +1,5 @@
 import net from "node:net";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isErrno, toErrorObject } from "./errors.js";
 import type { PortUsageStatus } from "./ports-types.js";
 
@@ -63,7 +64,10 @@ export async function probeTcpListener(
   deadlineMs?: number,
 ): Promise<PortUsageStatus> {
   signal?.throwIfAborted();
-  const timeoutMs = deadlineMs === undefined ? 250 : deadlineMs - Date.now();
+  const timeoutMs =
+    deadlineMs === undefined
+      ? resolveTimeoutMs("infra.ports-probe.probe-tcp-listener", 250)
+      : deadlineMs - Date.now();
   if (timeoutMs <= 0) {
     return "unknown";
   }

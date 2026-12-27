@@ -5,6 +5,7 @@ import path from "node:path";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { extractAgentRunTerminalError, extractAgentRunText } from "../agents/agent-run-result.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CommandLane } from "../process/lanes.js";
 import {
   SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT,
@@ -115,8 +116,14 @@ async function runConfiguredSystemAgentText(params: {
     const timeoutMs =
       params.timeoutMs ??
       (isLocalSystemAgentRoute(route)
-        ? SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS
-        : SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS);
+        ? resolveTimeoutMs(
+            "system-agent.system-agent-assistant-local",
+            SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS,
+          )
+        : resolveTimeoutMs(
+            "system-agent.system-agent-assistant",
+            SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS,
+          ));
     preparedRunAdmission = prepareSystemAgentRunAdmission(
       route.runConfig,
       runId,

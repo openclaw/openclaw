@@ -28,6 +28,27 @@ describe("Codex native login discovery", () => {
   beforeEach(() => void run.mockReset().mockResolvedValue(loginResult()));
 
   it.each([
+    [undefined, 3_000],
+    [0, 3_000],
+    [350, 350],
+    [12_000, 12_000],
+  ])(
+    "passes the configured status-probe deadline to the subprocess (%s)",
+    async (value, expected) => {
+      await probeCodexNativeAuth({
+        config: {
+          ...config,
+          timeouts: value === undefined ? {} : { "plugin.codex.native-auth.probe": value },
+        },
+      });
+      expect(run).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
+  it.each([
     "Logged in using an API key - sk-synthetic***11111",
     "API key configured - sk-synthetic***11111\nAuthentication is checked when you send a request.",
   ])("projects API key status as a native-only fact: %s", async (stderr) => {

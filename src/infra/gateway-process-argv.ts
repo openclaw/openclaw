@@ -5,6 +5,7 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   isBunRuntime,
   isNodeRuntime,
@@ -129,7 +130,10 @@ export function readProcessWorkingDirectories(pids: readonly number[]): Map<numb
         ["-a", "-p", [...requested].join(","), "-d", "cwd", "-F0pn"],
         {
           encoding: "utf8",
-          timeout: 5_000,
+          timeout: resolveTimeoutMs(
+            "infra.gateway-process-argv.process-working-directories",
+            5_000,
+          ),
           maxBuffer: 4 * 1024 * 1024,
           env: resolveDiagnosticProcessEnv(),
         },

@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatGatewayPendingCloseSteps } from "../../gateway/restart-trace.js";
 import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -22,7 +23,7 @@ export async function waitForLaunchdRestartHandoff(handoffSpawned?: Promise<bool
 
 export async function flushGatewayLogsBeforeExit(
   logger: { warn: (message: string) => void },
-  timeoutMs = 4_000,
+  timeoutMs = resolveTimeoutMs("cli.run-loop-exit.flush-gateway-logs-before-exit", 4_000),
 ) {
   flushDiagnosticsTimeline();
   const completion = flushLogger();

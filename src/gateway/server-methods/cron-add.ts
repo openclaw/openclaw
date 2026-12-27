@@ -8,6 +8,7 @@ import {
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -237,7 +238,14 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   ) {
     const operatorAuthority = creatorAuthority;
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), CRON_ADD_NAMING_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => timeout.abort(),
+      resolveTimeoutMs(
+        "gateway.cron-add-naming",
+        resolveTimeoutMs("session-title", CRON_ADD_NAMING_TIMEOUT_MS, cfg),
+        cfg,
+      ),
+    );
     const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
     try {
       const name = await racePromiseWithAbortSignal(async () => {

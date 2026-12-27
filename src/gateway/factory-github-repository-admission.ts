@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { GitHubRepositoryAdmissionRequest } from "../agents/github-credential-reader.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import type { FactoryGitHubProofClaim } from "./factory-github-proof.js";
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -31,7 +32,12 @@ export async function readFactoryRepositoryAdmission(params: {
   if (!proof || !password || !Number.isSafeInteger(actorId) || actorId <= 0) {
     throw new Error("Factory repository admission authority is unavailable.");
   }
-  const signal = AbortSignal.timeout(15_000);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs(
+      "gateway.factory-github-repository-admission.factory-repository-admission",
+      15_000,
+    ),
+  );
   try {
     const response = await fetch("http://127.0.0.1:8080/__factory__/github/repository-admission", {
       method: "GET",

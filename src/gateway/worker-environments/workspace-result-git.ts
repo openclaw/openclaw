@@ -8,6 +8,7 @@ import {
   prepareSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { enqueueGitRefMutation, gitCommandArgv } from "../../infra/git-exec.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -67,7 +68,10 @@ export async function readWorkspaceResultGit(
     "workspace.result",
     () =>
       runGitBuffered(root, args, {
-        timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.workspace-result-git",
+          WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        ),
         ...options,
       }),
     "default",
@@ -126,7 +130,10 @@ export async function requireWorkspaceResultGit(
     "workspace.result",
     () =>
       runCommandWithTimeout(workspaceResultGitCommand(cwd, args), {
-        timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.workspace-result-git",
+          WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        ),
         maxOutputBytes: 1024 * 1024,
         baseEnv: options.baseEnv,
         input: options.input,

@@ -4,6 +4,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { unsubscribeCodexAppServerLiveThread } from "./client-runtime.js";
 import {
@@ -25,7 +26,25 @@ import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
 export const CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS = 5_000;
 export const CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
-const CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS = 5_000;
+export function resolveCodexInterruptTimeoutMs(
+  config?: EmbeddedRunAttemptParams["config"],
+): number {
+  return resolveTimeoutMs(
+    "plugin.codex.turn.interrupt",
+    CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+    config,
+  );
+}
+
+export function resolveCodexUnsubscribeTimeoutMs(
+  config?: EmbeddedRunAttemptParams["config"],
+): number {
+  return resolveTimeoutMs(
+    "plugin.codex.thread.unsubscribe",
+    CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+    config,
+  );
+}
 const CODEX_NO_ACTIVE_TURN_ERROR_CODE = -32_600;
 const CODEX_NO_ACTIVE_TURN_ERROR_MESSAGE = "no active turn to interrupt";
 
@@ -95,13 +114,14 @@ export async function interruptCodexTurnAndWaitBestEffort(
     threadId: string;
     turnId: string;
     timeoutMs?: number;
+    config?: EmbeddedRunAttemptParams["config"];
     assertCurrent?: () => void;
   },
 ): Promise<boolean> {
   const timeoutMs =
     params.timeoutMs && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
       ? params.timeoutMs
-      : CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS;
+      : resolveCodexInterruptTimeoutMs(params.config ?? client.timeoutConfig);
   const requestParams = { threadId: params.threadId, turnId: params.turnId };
   let request: "not-sent" | "unconfirmed" | "acknowledged" | "rejected" = "not-sent";
   const unconfirmed = (stage: "interrupt-request" | "terminal-notification") => {
@@ -200,10 +220,12 @@ export async function terminateCodexBackgroundTerminals(
   oneShotCliRun = false,
   waitForNativeItems?: (signal: AbortSignal) => Promise<void>,
   assertCurrent?: () => void,
+  config?: EmbeddedRunAttemptParams["config"],
 ): Promise<void> {
+  const timeoutMs = resolveCodexInterruptTimeoutMs(config ?? client.timeoutConfig);
   const options = {
-    timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
-    signal: AbortSignal.timeout(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS),
+    timeoutMs,
+    signal: AbortSignal.timeout(timeoutMs),
     assertCurrent,
   };
   try {
@@ -268,12 +290,20 @@ export async function unsubscribeCodexThreadBestEffort(
 async function canCodexClientServeOtherThreads(
   client: CodexAppServerClient,
   signal: AbortSignal,
+  config?: EmbeddedRunAttemptParams["config"],
 ): Promise<boolean> {
   try {
     await client.request(
       "config/read",
       { includeLayers: false },
-      { timeoutMs: CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS, signal },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "plugin.codex.startup.refusal-check",
+          5_000,
+          config ?? client.timeoutConfig,
+        ),
+        signal,
+      },
     );
     return true;
   } catch (error) {
@@ -286,6 +316,7 @@ export async function shouldRetireCodexStartupClient(
   error: unknown,
   spawnedBy: EmbeddedRunAttemptParams["spawnedBy"],
   signal: AbortSignal,
+  config?: EmbeddedRunAttemptParams["config"],
 ): Promise<boolean> {
   const cause = codexPrewriteRejectionCause(error);
   if (
@@ -304,7 +335,9 @@ export async function shouldRetireCodexStartupClient(
     refusal instanceof CodexNativeSkillDiscoveryError
   ) {
     return (
-      !spawnedBy && client !== undefined && !(await canCodexClientServeOtherThreads(client, signal))
+      !spawnedBy &&
+      client !== undefined &&
+      !(await canCodexClientServeOtherThreads(client, signal, config))
     );
   }
   return (

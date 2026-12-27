@@ -160,6 +160,8 @@ openclaw secrets reload
 If the Gateway is not running yet, start it after applying the plan
 instead of running `openclaw secrets reload`.
 
+The standalone Vault resolver waits 5 seconds per fetch. To change that limit, set `secrets.providers.vault.env.OPENCLAW_TIMEOUTS` to a JSON **string** such as `'{"plugin.vault.fetch":15000}'`. Replace `vault` with your provider alias. The resolver does not inherit the Gateway environment by default. Allow enough time in that provider’s `timeoutMs` and `noOutputTimeoutMs` for authentication and all reads in the batch.
+
 ## Configure more provider keys
 
 `--openai-id`, `--anthropic-id`, and `--openrouter-id` are shortcuts. Combine them in one plan:

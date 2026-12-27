@@ -5,7 +5,10 @@ import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
 defineDiscordVoiceTests((h) => {
   const { expect, it, vi } = h;
-  const recording = async (voice: { captureSilenceGraceMs?: number } = {}) => {
+  const recording = async (
+    voice: { captureSilenceGraceMs?: number } = {},
+    timeouts?: Record<string, number>,
+  ) => {
     h.decodeOpusStreamChunksMock.mockImplementation(async (input, callbacks) => {
       for await (const packet of input) {
         await callbacks.onChunk(packet, packet);
@@ -13,7 +16,7 @@ defineDiscordVoiceTests((h) => {
     });
     const decode = h.decodeOpusStreamChunksMock.getMockImplementation()!;
     const connection = h.useConnection();
-    const manager = h.createManager(h.makeVoiceConfig(voice));
+    const manager = h.createManager(h.makeVoiceConfig(voice), undefined, { timeouts });
     await manager.join({ guildId: "g1", channelId: "1001" });
     const sink = vi.fn();
     await h.startTranscripts(manager, sink);
@@ -69,29 +72,35 @@ defineDiscordVoiceTests((h) => {
       }
     },
   );
-  it("keeps normal packets with a grace shorter than the SDK silence window", async () => {
-    vi.useFakeTimers();
-    const { connection, entry, begin } = await recording({ captureSilenceGraceMs: 10 });
-    const stream = new PassThrough({ objectMode: true });
-    connection.receiver.subscribe.mockReturnValueOnce(stream);
-    const receiving = begin();
-    try {
-      for (let frame = 0; frame < 10; frame++) {
-        stream.write(Buffer.alloc(3_840));
-        await vi.advanceTimersByTimeAsync(20);
-        expect(stream.destroyed).toBe(false);
+  it.each([true, false])(
+    "keeps normal packets with a grace shorter than the SDK silence window (discord override=%s)",
+    async (specific) => {
+      vi.useFakeTimers();
+      const { connection, entry, begin } = await recording(
+        specific ? { captureSilenceGraceMs: 10 } : {},
+        { "plugin.discord.voice-capture-silence": specific ? 2_000 : 10 },
+      );
+      const stream = new PassThrough({ objectMode: true });
+      connection.receiver.subscribe.mockReturnValueOnce(stream);
+      const receiving = begin();
+      try {
+        for (let frame = 0; frame < 10; frame++) {
+          stream.write(Buffer.alloc(3_840));
+          await vi.advanceTimersByTimeAsync(20);
+          expect(stream.destroyed).toBe(false);
+        }
+        connection.receiver.speaking.emit("end", "u1");
+        await vi.advanceTimersByTimeAsync(10);
+        await receiving;
+        await entry.processingQueue;
+        expect(entry.capture.size).toBe(0);
+      } finally {
+        stream.destroy();
+        await receiving;
+        vi.useRealTimers();
       }
-      connection.receiver.speaking.emit("end", "u1");
-      await vi.advanceTimersByTimeAsync(10);
-      await receiving;
-      await entry.processingQueue;
-      expect(entry.capture.size).toBe(0);
-    } finally {
-      stream.destroy();
-      await receiving;
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it("retains the reservation until the SDK source closes after decoded EOF", async () => {
     const releaseClose = createDeferred<void>();

@@ -31,6 +31,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const [cwd, baseCommit, output] = process.argv.slice(1);
+const publicationGitTimeoutMs = Number(process.argv[4] ?? 60000);
+if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw Error("Invalid Git timeout");
 const maxFile = ${MAX_RECONCILIATION_FILE_BYTES};
 const maxTotal = ${MAX_RECONCILIATION_TOTAL_BYTES};
 const maxEntries = ${MAX_RECONCILIATION_ENTRIES};
@@ -42,7 +44,7 @@ const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_ATTR_NOSYSTEM: "1
 function git(args, options = {}) {
   const result = spawnSync("git", ["-c", "core.hooksPath=" + gitNullPath, "-c",
     "core.fsmonitor=false", "-c", "core.attributesFile=" + gitNullPath, ...args], {
-    cwd, env, timeout: 60000, maxBuffer: maxFile + 1, ...options,
+    cwd, env, timeout: publicationGitTimeoutMs, maxBuffer: maxFile + 1, ...options,
   });
   if (result.error || result.status !== 0) throw new Error("Publication snapshot Git command failed");
   return result.stdout;

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { parseGitHubSearchParams } from "./src/search-params.js";
@@ -86,7 +87,11 @@ export default definePluginEntry({
             const document = await api.runtime.gateway.request(
               "tools.github.read",
               { ...parsed.target, refresh: parsed.refresh },
-              { scopes: ["operator.sessions.read"], timeoutMs: 120_000, signal },
+              {
+                scopes: ["operator.sessions.read"],
+                timeoutMs: resolveTimeoutMs("plugin.github.read", 120_000, api.config),
+                signal,
+              },
             );
             return wrappedGitHubResult(document, context, signal);
           },
@@ -114,7 +119,7 @@ export default definePluginEntry({
             }
             const result = await api.runtime.gateway.request("tools.github.search", params, {
               scopes: ["operator.sessions.read"],
-              timeoutMs: 120_000,
+              timeoutMs: resolveTimeoutMs("plugin.github.search", 120_000, api.config),
               signal,
             });
             return wrappedGitHubResult(result, context, signal);

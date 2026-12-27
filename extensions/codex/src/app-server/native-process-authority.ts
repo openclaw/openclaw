@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
+import { resolveCodexInterruptTimeoutMs } from "./attempt-client-cleanup.js";
 import {
   isCodexAppServerLiveThreadBackgroundOnly,
   protectCodexAppServerLiveThread,
@@ -307,7 +307,10 @@ export class CodexNativeProcessClient {
           const result = await this.client.request(
             "thread/backgroundTerminals/terminate",
             { threadId, processId },
-            { timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS, assertCurrent },
+            {
+              timeoutMs: resolveCodexInterruptTimeoutMs(this.client.timeoutConfig),
+              assertCurrent,
+            },
           );
           if (!result.terminated) {
             throw new Error(`Codex native command ${command.itemId} termination was not confirmed`);

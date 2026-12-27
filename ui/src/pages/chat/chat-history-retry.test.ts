@@ -1,9 +1,8 @@
-// @vitest-environment node
 import {
   GatewayProtocolRequestTimeoutError,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
@@ -13,6 +12,8 @@ import {
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
+// @vitest-environment node
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -135,6 +136,23 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it.each([1_250, 90_000])(
+    "passes only the remainder of a %s ms older-history budget on retry",
+    async (budget) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.chat.history-retry" ? budget : undefined)),
+      );
+      const handler = vi.fn().mockRejectedValueOnce(timeout()).mockResolvedValue({ messages: [] });
+      const state = makeChatHost({ requestHandlers: { "chat.history": handler } });
+      const read = loadOlderChatHistoryPage(state, { cursor: "older-80" });
+      await vi.advanceTimersByTimeAsync(500);
+      await read;
+      expect(state.request.mock.calls.map((call) => call[2]?.timeoutMs)).toEqual([
+        budget,
+        budget - 500,
+      ]);
+    },
+  );
   it.each([
     ["older", "recover"],
     ["older", "retire"],

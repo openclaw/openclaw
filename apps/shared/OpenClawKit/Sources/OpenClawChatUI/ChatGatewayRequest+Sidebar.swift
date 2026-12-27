@@ -94,7 +94,6 @@ extension OpenClawChatGatewayRequests {
             method: "sessions.search",
             params: [
                 "query": AnyCodable(query.search), "limit": AnyCodable(25), "scope": AnyCodable(scope),
-            ],
-            timeoutMs: request.timeoutMs)
+            ])
     }
 }

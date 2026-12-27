@@ -1,4 +1,5 @@
 import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -88,7 +89,7 @@ export async function connectMcpClient(params: {
                 ? "streamable-http"
                 : "sse",
         },
-        Math.min(params.timeoutMs, 1_000),
+        Math.min(params.timeoutMs, resolveTimeoutMs("agents.mcp-client-lifecycle.close", 1_000)),
       );
       throw new McpClientConnectTimeoutError(
         `MCP server connection timed out after ${params.timeoutMs}ms`,
@@ -141,7 +142,7 @@ export async function ensureMcpSessionConnected(
 
 export async function disposeMcpClient(
   session: LifecycleSession,
-  timeoutMs = 5_000,
+  timeoutMs = resolveTimeoutMs("agents.mcp-client-lifecycle.dispose-mcp-client", 5_000),
 ): Promise<"closed" | "uncertain"> {
   let failed = false;
   const markFailed = () => {

@@ -349,6 +349,7 @@ async function prepareCodexInferenceRoute(params: {
           return createCodexInferenceProxy({
             upstream: target,
             configurationIdentity: key,
+            config: client.timeoutConfig,
             assertCurrent: assertClient,
             oauth: owner.oauth,
             preserveAzureUrlFeatures,

@@ -6,6 +6,7 @@ import {
   WorkspaceAccessUnavailableError,
   type AgentWorkspaceAccess,
 } from "../../agents/workspace-access.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
 import { isDefaultClawHubBaseUrl } from "../../infra/clawhub-client.js";
@@ -161,7 +162,7 @@ async function resolveBrewBinDir(
   fallbackDirs: readonly string[] = ["/opt/homebrew/bin", "/usr/local/bin"],
 ): Promise<string | undefined> {
   const prefixResult = await runCommandSafely([brewExe, "--prefix"], {
-    timeoutMs: Math.min(timeoutMs, 30_000),
+    timeoutMs: Math.min(timeoutMs, resolveTimeoutMs("skills.install.brew-prefix", 30_000)),
   });
   if (prefixResult.code === 0) {
     const prefix = prefixResult.stdout.trim();
@@ -270,7 +271,7 @@ async function resolveAptCommandAccess(): Promise<AptCommandAccess> {
   }
   for (const argv of SUDO_APT_GO_CHECK_ARGVS) {
     const sudoCheck = await runCommandSafely(argv, {
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("skills.install.apt-command-access", 5_000),
       env: { LC_ALL: "C" },
     });
     if (sudoCheck.code !== 0) {
@@ -313,7 +314,7 @@ async function installGoViaApt(timeoutMs: number): Promise<SkillInstallResult | 
     timeoutMs,
   });
   const policy = await runCommandSafely(APT_GO_POLICY_ARGV, {
-    timeoutMs: Math.min(timeoutMs, 10_000),
+    timeoutMs: Math.min(timeoutMs, resolveTimeoutMs("skills.install.apt-policy", 10_000)),
     env: { LC_ALL: "C" },
   });
   if (policy.code !== 0) {
@@ -356,7 +357,7 @@ function parseGoVersion(match: RegExpExecArray | null): GoVersion | undefined {
 
 async function isGoUsableForAutoInstall(): Promise<boolean> {
   const versionResult = await runCommandSafely(GO_VERSION_ENV_ARGV, {
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs("skills.install.is-go-usable-for-auto-install", 5_000),
     env: { GOTOOLCHAIN: "local" },
   });
   if (versionResult.code !== 0) {
@@ -394,7 +395,13 @@ export async function resolveInstallerKindReadiness(kind: string): Promise<Skill
       } else if (brewOnPath) {
         ready = true;
       } else if (brewExe) {
-        ready = Boolean(await resolveBrewBinDir(10_000, brewExe, []));
+        ready = Boolean(
+          await resolveBrewBinDir(
+            resolveTimeoutMs("skills.install.brew-probe", 10_000),
+            brewExe,
+            [],
+          ),
+        );
       } else {
         ready = hasBinary("apt-get") && (await resolveAptCommandAccess()).available;
       }
@@ -406,7 +413,10 @@ export async function resolveInstallerKindReadiness(kind: string): Promise<Skill
 }
 
 export async function installSkill(params: SkillInstallRequest): Promise<SkillInstallResult> {
-  const timeoutMs = Math.min(Math.max(params.timeoutMs ?? 300_000, 1_000), 900_000);
+  const timeoutMs = Math.min(
+    Math.max(params.timeoutMs ?? resolveTimeoutMs("skills.install.skill", 300_000), 1_000),
+    resolveTimeoutMs("skills.install.maximum", 900_000),
+  );
   const workspaceDir = resolveUserPath(params.workspaceDir);
   const entries = await prepareWorkspaceSkills(workspaceDir, {
     config: params.config,
@@ -532,7 +542,10 @@ export async function installSkillDependencies(
   params: Parameters<WorkspaceSkillLifecycle["installSkillDependencies"]>[0],
 ): Promise<SkillInstallResult> {
   const { skillKey, spec, preferences: prefs } = params;
-  const timeoutMs = Math.min(Math.max(params.timeoutMs, 1_000), 900_000);
+  const timeoutMs = Math.min(
+    Math.max(params.timeoutMs, 1_000),
+    resolveTimeoutMs("skills.install.maximum", 900_000),
+  );
   if (spec.kind === "download") {
     return installDownloadSpec({ skillKey, spec, timeoutMs });
   }

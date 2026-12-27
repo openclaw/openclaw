@@ -64,7 +64,7 @@ export function resolveZalouserAccountSync(params: {
 
 export async function checkZcaAuthenticated(
   profile: string,
-  options?: { credentialPersistence?: "persist" | "read-only" },
+  options?: { cfg?: OpenClawConfig; credentialPersistence?: "persist" | "read-only" },
 ): Promise<boolean> {
   return await (await loadZalouserAccountsRuntime()).checkZaloAuthenticated(profile, options);
 }

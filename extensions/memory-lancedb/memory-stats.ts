@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerEnv,
@@ -22,8 +23,10 @@ export async function readMemoryTable(
   agentId: string,
   page?: { cursor?: string; directory: string },
   signal?: AbortSignal,
+  config?: { timeouts?: Record<string, number> },
 ) {
   const operation = page ? "import" : "statistics";
+  const timeoutMs = resolveTimeoutMs("plugin.memory-lancedb.table-reader", 60_000, config);
   const moduleUrl = resolveRuntimeWorkerUrl(memoryStatsRuntimeEntrypoint);
   const result = await runUtf8CommandWithTimeout(
     [process.execPath, ...resolveRuntimeWorkerArgv(moduleUrl)],
@@ -35,7 +38,7 @@ export async function readMemoryTable(
         tableName: MEMORY_TABLE_NAME,
         predicate: memoryAgentPredicate(agentId),
       }),
-      timeoutMs: 60_000,
+      timeoutMs,
       killProcessTree: true,
       requireProcessTreeExtinction: true,
       signal,
@@ -49,7 +52,7 @@ export async function readMemoryTable(
   }
   if (result.termination === "timeout") {
     throw new Error(
-      `memory-lancedb: ${operation} timed out after 60 seconds; the reader was stopped. Check database availability, then retry.`,
+      `memory-lancedb: ${operation} timed out after ${timeoutMs / 1000} seconds; the reader was stopped. Check database availability, then retry.`,
     );
   }
   if (result.code !== 0 || result.termination !== "exit") {
@@ -64,8 +67,12 @@ export async function readMemoryTable(
   return reply;
 }
 
-export async function readMemoryStats(source: MemoryStatsSource, agentId: string): Promise<number> {
-  const reply = await readMemoryTable(source, agentId);
+export async function readMemoryStats(
+  source: MemoryStatsSource,
+  agentId: string,
+  config?: { timeouts?: Record<string, number> },
+): Promise<number> {
+  const reply = await readMemoryTable(source, agentId, undefined, undefined, config);
   if (reply?.legacy === true) {
     throw legacyMemorySchemaError();
   }

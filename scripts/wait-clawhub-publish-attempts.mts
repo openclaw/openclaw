@@ -4,12 +4,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { isClawHubPublishAttemptId } from "./lib/clawhub-publication-state.mjs";
 
-const WAIT_TIMEOUT_MS = 30 * 60_000;
 const POLL_INTERVAL_MS = 10_000;
-const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 export type ClawHubPublishReceipt = {
@@ -47,7 +46,12 @@ async function waitForAttempt(
     let body: string | undefined;
     let retryable = true;
     try {
-      const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const signal = AbortSignal.timeout(
+        Math.max(
+          1,
+          Math.min(resolveTimeoutMs("release.clawhub.attempt-read", 60_000), deadline - now()),
+        ),
+      );
       const response = await fetchImpl(url, {
         headers: { accept: "application/json", authorization: `Bearer ${token}` },
         redirect: "error",
@@ -103,7 +107,8 @@ export async function waitForClawHubPublishAttempts(
   receipts: ClawHubPublishReceipt[],
   options: WaitOptions,
 ): Promise<void> {
-  const deadline = (options.now ?? Date.now)() + WAIT_TIMEOUT_MS;
+  const deadline =
+    (options.now ?? Date.now)() + resolveTimeoutMs("release.clawhub.attempts-wait", 30 * 60_000);
   const failures: string[] = [];
   for (const receipt of receipts) {
     if (receipt.publicationStatus === "published" || receipt.attemptId === undefined) {

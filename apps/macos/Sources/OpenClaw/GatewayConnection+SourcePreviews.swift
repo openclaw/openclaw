@@ -51,7 +51,7 @@ extension GatewayConnection {
     {
         let bearer = try await sourceResourceBearer(ifCurrentServerLease: lease)
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = AppTimeouts.seconds("macos.gateway.sourcePreview", default: 15)
         request.setValue("application/json, image/*", forHTTPHeaderField: "Accept")
         for (name, value) in try lease.route.browserSession?.headers(for: url) ?? [:] {
             request.setValue(value, forHTTPHeaderField: name)

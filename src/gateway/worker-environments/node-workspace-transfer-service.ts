@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { generateSecureToken } from "../../infra/secure-random.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import type { NodeWorkspaceTransferHttpRoute } from "./node-workspace-transfer-http-contract.js";
@@ -26,7 +27,7 @@ import {
   computeWorkspaceFileSnapshot,
 } from "./workspace-manifest-worker.js";
 
-const TRANSFER_TIMEOUT_MS = 10 * 60_000;
+const getTransferTimeoutMs = () => resolveTimeoutMs("gateway.workspace.transfer", 10 * 60_000);
 const MANIFEST_REF_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 
 type TransferBinding = {
@@ -185,7 +186,7 @@ export function createNodeWorkspaceTransferService(options: {
       direction: "download",
       token,
       manifestRef,
-      expiresAtMs: now() + TRANSFER_TIMEOUT_MS,
+      expiresAtMs: now() + getTransferTimeoutMs(),
       isAuthorized,
       ...(signal ? { signal } : {}),
     });
@@ -293,7 +294,7 @@ export function createNodeWorkspaceTransferService(options: {
           snapshot = await prepareNodeWorkspaceTransferSnapshot({
             localPath: params.localPath,
             temporaryRoot: context.temporaryRoot,
-            signal: AbortSignal.any([context.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]),
+            signal: AbortSignal.any([context.signal, AbortSignal.timeout(getTransferTimeoutMs())]),
           });
           assertCurrent();
           context.snapshots.set(snapshot.manifestRef, snapshot);
@@ -381,7 +382,7 @@ export function createNodeWorkspaceTransferService(options: {
         token,
         baseManifestRef,
         ...(resultVersion ? { resultVersion } : {}),
-        expiresAtMs: now() + TRANSFER_TIMEOUT_MS,
+        expiresAtMs: now() + getTransferTimeoutMs(),
         state: "ready",
         isAuthorized: () => isOperationAuthorized(authorize),
         abortController: new AbortController(),
@@ -541,7 +542,7 @@ export function createNodeWorkspaceTransferService(options: {
           root: context.localPath,
           baseCommit,
           temporaryRoot: context.temporaryRoot,
-          signal: AbortSignal.any([context.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]),
+          signal: AbortSignal.any([context.signal, AbortSignal.timeout(getTransferTimeoutMs())]),
         }).catch((error: unknown) => {
           context.pack = undefined;
           throw error;

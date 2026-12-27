@@ -1737,6 +1737,18 @@
         setManualRecovery(false);
         var rawDelay = Number(fallback.getAttribute("data-openclaw-mount-timeout-ms"));
         var delay = Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 12000;
+        var probeDelay = delay;
+        try {
+          var deadlines = JSON.parse(
+            document.documentElement.getAttribute("data-openclaw-bootstrap-config") || "{}",
+          ).timeouts;
+          function deadlineFor(key, fallbackMs) {
+            var value = deadlines && deadlines[key];
+            return Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? value : fallbackMs;
+          }
+          delay = deadlineFor("ui.document.mount", delay);
+          probeDelay = deadlineFor("ui.document.mount-probe", probeDelay);
+        } catch (e) {}
         var maxRecoveryNavigations = 3;
         var timer;
         var recoveryTimer;
@@ -1822,7 +1834,7 @@
           recoveryController = controller;
           var requestTimer = window.setTimeout(function () {
             controller.abort();
-          }, delay);
+          }, probeDelay);
           window
             .fetch(documentUrl.href, {
               cache: "no-store",

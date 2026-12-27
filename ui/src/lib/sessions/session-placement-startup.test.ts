@@ -13,6 +13,7 @@ import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
 } from "../../test-helpers/gateway-frames.test-support.ts";
+import { bindUiTimeouts } from "../ui-timeouts.ts";
 import { sessionRequest as gatewayRequest } from "./hydration-family.test-support.ts";
 import {
   deleteSessionPlacementDraft,
@@ -123,6 +124,36 @@ function pendingSend(
 }
 
 describe("session placement startup", () => {
+  it("shares the remaining reconciliation deadline with reads and the last polling wait", async () => {
+    fakeTimers();
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.sessions.placement-reconcile" ? 375 : undefined)),
+    );
+    const rpc = clientWith(vi.fn());
+    const observed: Array<number | undefined> = [];
+    rpc.describe = async (_params, options) => {
+      observed.push(options?.timeoutMs);
+      throw gatewayRequestError("UNAVAILABLE", "Gateway restarting", {
+        retryable: true,
+        details: { reason: "gateway-restarting" },
+      });
+    };
+    let settled = false;
+    const result = startSessionPlacementInitialTurn(
+      rpc,
+      { ...params, mode: "recover" },
+      () => true,
+    ).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(374);
+    expect(observed).toEqual([375, 125]);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ status: "cleanup-rejected" });
+    expect(rpc.client.request).not.toHaveBeenCalled();
+  });
+
   it.each([
     { waitMs: 45_000, cancel: false },
     { waitMs: 240_000, cancel: false },

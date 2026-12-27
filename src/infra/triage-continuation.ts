@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   CONTROL_PLANE_UPDATE_SENTINEL_META_ENV,
   UPDATE_RUN_ID_ENV,
@@ -16,7 +17,7 @@ import {
   type UpdateRequesterAuthority,
 } from "./update-requester-authority.js";
 
-const TRIAGE_HANDOFF_GRACE_MS = 30_000;
+const getTriageHandoffGraceMs = () => resolveTimeoutMs("infra.triage-handoff-grace", 30_000);
 
 const continuationSchema = z.strictObject({
   type: z.literal("triage"),
@@ -69,7 +70,7 @@ async function exchangeWithParent(message: object, signal?: AbortSignal): Promis
     const aborted = () => finish(new Error("automatic triage admission cancelled"));
     const timer = setTimeout(
       () => finish(new Error("automatic triage admission timed out")),
-      TRIAGE_HANDOFF_GRACE_MS,
+      getTriageHandoffGraceMs(),
     );
     process.once("message", received).once("disconnect", disconnected);
     signal?.addEventListener("abort", aborted, { once: true });
@@ -116,7 +117,7 @@ export async function acceptTriageContinuation() {
       } finally {
         process.kill(process.pid, "SIGKILL");
       }
-    }, TRIAGE_HANDOFF_GRACE_MS);
+    }, getTriageHandoffGraceMs());
     shutdown.unref();
   };
   const cancel = (reason?: unknown) => {

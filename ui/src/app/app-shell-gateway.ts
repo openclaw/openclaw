@@ -14,6 +14,7 @@ import { rememberSessionPanelToggle } from "../components/session-panel-toggle-b
 import { i18n, isSupportedLocale, t } from "../i18n/index.ts";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { currentDisplayConfig } from "../lib/config/config-state-model.ts";
+import { OperationRetryWindow } from "../lib/operation-retry-window.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
 import { retireSessionPaneHandoffs } from "../pages/chat/chat-pane-handoff-lifecycle.ts";
@@ -101,6 +102,7 @@ export class ShellGatewayOwner {
     generation: number;
     failed: boolean;
     retryAttempt: number;
+    retryWindow: OperationRetryWindow;
     waitingForReply?: Promise<boolean>;
     retryTimer?: ReturnType<typeof globalThis.setTimeout>;
     promise: Promise<void>;
@@ -645,6 +647,7 @@ export class ShellGatewayOwner {
     context: ApplicationContext,
     force = false,
     retryAttempt = 0,
+    retryWindow?: OperationRetryWindow,
   ): Promise<void> {
     const { client, selfUser, phase, hello } = context.gateway.snapshot;
     const profileId = selfUser?.id;
@@ -676,6 +679,11 @@ export class ShellGatewayOwner {
       generation: this.preferenceGeneration,
       failed: false,
       retryAttempt: !force && sameSource ? previous.retryAttempt : retryAttempt,
+      retryWindow:
+        retryWindow ??
+        (!force && sameSource
+          ? previous.retryWindow
+          : new OperationRetryWindow("ui.profile.appearance-retry")),
       promise: Promise.resolve(),
     };
     this.profileAppearanceSource = source;
@@ -695,14 +703,23 @@ export class ShellGatewayOwner {
       this.preferenceGeneration === generation;
     const retry = () => {
       source.failed = true;
-      const delay = PROFILE_APPEARANCE_RETRY_DELAYS_MS[source.retryAttempt];
-      if (delay === undefined || source.invalidationId !== profilePreferencesState.invalidationId) {
+      const delays = PROFILE_APPEARANCE_RETRY_DELAYS_MS;
+      const delay = delays[Math.min(source.retryAttempt, delays.length - 1)]!;
+      if (
+        !source.retryWindow.admits(delay, source.retryAttempt < delays.length) ||
+        source.invalidationId !== profilePreferencesState.invalidationId
+      ) {
         return;
       }
       source.retryTimer = globalThis.setTimeout(() => {
         source.retryTimer = undefined;
         if (remainsCurrent()) {
-          void this.refreshProfileAppearancePrefs(context, true, source.retryAttempt + 1);
+          void this.refreshProfileAppearancePrefs(
+            context,
+            true,
+            source.retryAttempt + 1,
+            source.retryWindow,
+          );
         }
       }, delay);
     };
@@ -710,7 +727,12 @@ export class ShellGatewayOwner {
       source.waitingForReply = reply;
       void reply.then((resume) => {
         if (resume && remainsCurrent()) {
-          void this.refreshProfileAppearancePrefs(context, true, source.retryAttempt);
+          void this.refreshProfileAppearancePrefs(
+            context,
+            true,
+            source.retryAttempt,
+            source.retryWindow,
+          );
         }
       });
       return source.promise;

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 type InstallMode = "install" | "update";
 
 type InstallModeOptions<TLogger> = {
@@ -45,7 +46,9 @@ export function resolveTimedInstallModeOptions<TLogger>(
 } {
   return {
     ...resolveInstallModeOptions(params, defaultLogger),
-    timeoutMs: params.timeoutMs ?? 120_000,
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs("infra.install-mode-options.timed-install-mode-options", 120_000),
     workTimeoutMs:
       params.workTimeoutMs !== undefined
         ? params.workTimeoutMs

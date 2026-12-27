@@ -238,7 +238,13 @@ it("exchanges the local callback code and keeps listening after a refusal", asyn
 
 it("completes local sign-in from paste when the loopback receives no request", async () => {
   const { ctx, text, openUrl } = context(false);
-  await expect(login(ctx)).resolves.toMatchObject({ defaultModel: "openrouter/auto" });
+  const signal = new AbortController().signal;
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(signal);
+  await expect(
+    login({ ...ctx, config: { timeouts: { "plugin.openrouter.oauth-key-exchange": 45_000 } } }),
+  ).resolves.toMatchObject({ defaultModel: "openrouter/auto" });
+  expect(timeout).toHaveBeenCalledWith(45_000);
+  expect(fetchImpl.mock.calls[0]?.[1]?.signal).toBe(signal);
   expect(text).toHaveBeenCalledOnce();
   expect(openUrl).toHaveBeenCalledOnce();
   expect(requestBody().code).toBe("AUTHCODE");

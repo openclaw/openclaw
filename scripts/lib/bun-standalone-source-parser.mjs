@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as nodeModule from "node:module";
 import { parse } from "@babel/parser";
 import { parse as parseJavaScript } from "acorn";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { createStandaloneParser } from "./bun-standalone-parser.mjs";
 
 const stripSource =
@@ -16,7 +17,7 @@ function eraseTypesForAnalysis(contents) {
     input: contents,
     encoding: "utf8",
     maxBuffer: Buffer.byteLength(contents) + (1 << 20),
-    timeout: 30_000,
+    timeout: resolveTimeoutMs("build.bun.strip-types", 30_000),
   });
   if (result.error || result.status !== 0) {
     throw new Error(

@@ -345,7 +345,7 @@ pub(crate) fn select_cli(
 
 /// Read-only: safe to use while displaying or refreshing the runtime action.
 pub(crate) fn inspect(cli: &OpenClawCli) -> Result<Observation, String> {
-    capture(cli, false)
+    capture(cli, false, None)
 }
 
 /// Explicit first-run setup records an existing managed launcher only after successful health checks.
@@ -408,7 +408,7 @@ pub(crate) fn fresh(
         &confirmed,
         true,
         is_current,
-        Duration::from_secs(600),
+        openclaw_gateway_client::operation_timeout("desktop.gateway.activation-health", 600_000),
     )?;
     if let Some(launcher) = launcher {
         check_current(is_current)?;
@@ -436,7 +436,7 @@ pub(crate) fn activate(
         confirmed,
         false,
         is_current,
-        Duration::from_secs(600),
+        openclaw_gateway_client::operation_timeout("desktop.gateway.activation-health", 600_000),
     )?;
     if let Some(launcher) = launcher {
         check_current(is_current)?;
@@ -461,16 +461,21 @@ fn perform(
     check_current(is_current)?;
     let result = install(cli, runtime, confirmed).and_then(|()| {
         let deadline = Instant::now() + health_timeout;
+        let probe_deadline =
+            openclaw_gateway_client::configured_timeout("desktop.gateway.activation-health")
+                .map(|_| deadline);
         loop {
             check_current(is_current)?;
-            let observed = capture(cli, true)?;
+            let observed = capture(cli, true, probe_deadline)?;
             if observed.check_health(runtime, fresh)? {
                 return Ok(observed);
             }
             if Instant::now() >= deadline {
                 return Err(UNHEALTHY.into());
             }
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     });
     result.map_err(|error| match error {
@@ -631,12 +636,22 @@ fn container_refusal(stdout: &[u8]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
+fn capture(
+    cli: &OpenClawCli,
+    probe: bool,
+    deadline: Option<Instant>,
+) -> Result<Observation, String> {
     let mut command = cli
         .command(["gateway", "status", "--deep", "--json"])
         .map_err(|error| error.to_string())?;
     if !probe {
         command.arg("--no-probe");
+    } else if let Some(end) = deadline {
+        let remaining = end
+            .checked_duration_since(Instant::now())
+            .filter(|time| !time.is_zero())
+            .ok_or(UNHEALTHY)?;
+        command.args(["--timeout", &remaining.as_millis().max(1).to_string()]);
     }
     let output = checked_output(command, "Gateway runtime inspection")?;
     let state: Value = serde_json::from_slice(&output.stdout)

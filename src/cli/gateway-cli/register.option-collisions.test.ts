@@ -130,10 +130,29 @@ describe("gateway register option collisions", () => {
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });
 
+  it.each(["health", "openclaw.setup.detect"])(
+    "leaves the Gateway deadline unset for %s when no timeout flag is supplied",
+    async (method) => {
+      await parse("call", method, "--json");
+      expect(callGatewayCli).toHaveBeenCalledExactlyOnceWith(
+        method,
+        expect.not.objectContaining({ timeout: expect.anything() }),
+        {},
+        { defaultTimeoutMs: "gateway", sharedStateMode: "read-only" },
+      );
+    },
+  );
+
   it.each([
     {
-      name: "gives setup detection enough transport grace",
-      argv: ["call", "openclaw.setup.detect", "--json"],
+      name: "keeps an explicit timeout even when it equals the built-in default",
+      argv: ["call", "health", "--timeout", "10000", "--json"],
+      method: "health",
+      opts: { timeout: "10000" },
+    },
+    {
+      name: "keeps an explicit deadline for setup detection",
+      argv: ["call", "openclaw.setup.detect", "--timeout", "40000", "--json"],
       method: "openclaw.setup.detect",
       opts: { timeout: "40000" },
     },
@@ -273,7 +292,7 @@ describe("gateway register option collisions", () => {
       "health",
       expect.objectContaining({ json: true }),
       undefined,
-      { defaultTimeoutMs: 10_000, sharedStateMode: "read-only" },
+      { defaultTimeoutMs: "gateway", sharedStateMode: "read-only" },
     );
     expectCallCount(0, loadGatewayHealthModule, loadHealthStyleModule);
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });

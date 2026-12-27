@@ -28,7 +28,7 @@ function createClient(model: Model<"google-vertex">, options?: GoogleVertexOptio
     vertexai: true,
     ...credentials,
     apiVersion: API_VERSION,
-    httpOptions: buildGoogleHttpOptions(model, options?.headers, "vertex"),
+    httpOptions: buildGoogleHttpOptions(model, options?.headers, "vertex", options?.timeoutMs),
   });
 }
 

@@ -2,6 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readDirectoryEntriesSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildChromeLaunchEnv } from "./chrome.launch-env.js";
@@ -18,7 +19,7 @@ export async function getBrowserExecutableError(
   try {
     await execFileAsync(executablePath, ["--version"], {
       env: buildChromeLaunchEnv(),
-      timeout: BROWSER_VERSION_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("plugin.browser.executable.version", BROWSER_VERSION_TIMEOUT_MS),
       encoding: "utf8",
       maxBuffer: 64 * 1024,
       signal,
@@ -43,7 +44,7 @@ const WINDOWS_FILE_METADATA_TIMEOUT_MS = 4000;
 export function execBrowserProbe(
   command: string,
   args: string[],
-  timeoutMs = 1200,
+  timeoutMs = resolveTimeoutMs("plugin.browser.executable.probe", 1200),
   maxBuffer = 1024 * 1024,
   extraEnv?: Record<string, string>,
 ): string | null {
@@ -73,7 +74,11 @@ export function readBrowserVersion(executablePath: string): string | null {
     return readWindowsBrowserVersion(executablePath);
   }
 
-  const output = execBrowserProbe(executablePath, ["--version"], BROWSER_VERSION_TIMEOUT_MS);
+  const output = execBrowserProbe(
+    executablePath,
+    ["--version"],
+    resolveTimeoutMs("plugin.browser.executable.version", BROWSER_VERSION_TIMEOUT_MS),
+  );
   if (!output) {
     return null;
   }
@@ -89,7 +94,7 @@ function readMacBundleBrowserVersion(executablePath: string): string | null {
   return execBrowserProbe(
     "/usr/libexec/PlistBuddy",
     ["-c", "Print :CFBundleShortVersionString", plistPath],
-    MAC_PLISTBUDDY_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.executable.plist-version", MAC_PLISTBUDDY_TIMEOUT_MS),
   );
 }
 
@@ -116,7 +121,7 @@ function readWindowsBrowserVersion(executablePath: string): string | null {
       "-Command",
       "[System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:OPENCLAW_BROWSER_EXECUTABLE_PATH).ProductVersion",
     ],
-    WINDOWS_FILE_METADATA_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.executable.windows-version", WINDOWS_FILE_METADATA_TIMEOUT_MS),
     undefined,
     { OPENCLAW_BROWSER_EXECUTABLE_PATH: executablePath },
   );

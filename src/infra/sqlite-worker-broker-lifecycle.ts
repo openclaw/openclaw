@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -170,7 +171,7 @@ export function createSqliteWorkerLifecycle({
               ),
             ),
           ),
-          SQLITE_WORKER_ADMISSION_TIMEOUT_MS,
+          resolveTimeoutMs("infra.sqlite-worker-admission", SQLITE_WORKER_ADMISSION_TIMEOUT_MS),
           () => {
             throw new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
           },

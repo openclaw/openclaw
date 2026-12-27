@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { PageRetryWindow } from "../page-retry-window.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
@@ -10,7 +11,10 @@ export class DraftEnvironmentInventory {
   #request: object | undefined;
   #complete: Promise<void> = Promise.resolve();
   #refresh: Promise<void> | undefined;
-  #retryAttempt = 0;
+  #retryWindow = new PageRetryWindow(
+    "ui.new-session.environment-retry",
+    CLOUD_PROFILE_RETRY_DELAYS_MS,
+  );
   #retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 
   constructor(
@@ -60,21 +64,19 @@ export class DraftEnvironmentInventory {
           : environments.filter((env) => !env.id.startsWith("node:ssh:"));
         this.ready = true;
         this.#status = "complete";
-        this.#retryAttempt = 0;
+        this.#retryWindow.reset();
       })
       .catch(() => {
         if (this.#request !== request) {
           return;
         }
         this.#status = "error";
-        if (this.#retryAttempt < CLOUD_PROFILE_RETRY_DELAYS_MS.length) {
-          this.#retryTimer = globalThis.setTimeout(
-            () => {
-              this.#retryTimer = undefined;
-              void this.start();
-            },
-            CLOUD_PROFILE_RETRY_DELAYS_MS[this.#retryAttempt++],
-          );
+        const delayMs = this.#retryWindow.nextDelay();
+        if (delayMs !== undefined) {
+          this.#retryTimer = globalThis.setTimeout(() => {
+            this.#retryTimer = undefined;
+            void this.start();
+          }, delayMs);
         }
       })
       .finally(() => {
@@ -113,6 +115,6 @@ export class DraftEnvironmentInventory {
     }
     globalThis.clearTimeout(this.#retryTimer);
     this.#retryTimer = undefined;
-    this.#retryAttempt = 0;
+    this.#retryWindow.reset();
   }
 }

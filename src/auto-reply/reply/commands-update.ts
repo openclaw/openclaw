@@ -6,6 +6,7 @@ import {
   getInProcessGatewayToolContext,
 } from "../../agents/tools/in-process-gateway.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveUpdateNoticeDetails } from "../../gateway/update-run-notice-links.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
@@ -37,7 +38,7 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
       const gatewayOptions = {
         resolveGatewayContext:
           readChannelContextGatewayContextResolver(params.ctx) ?? getInProcessGatewayToolContext,
-        timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("gateway.update-run-summary.update", DEFAULT_UPDATE_TIMEOUT_MS),
       };
       let response: Record<string, unknown>;
       try {

@@ -3,6 +3,7 @@ import type {
   ControlUiLinkReaderDocument,
   ControlUiLinkReaderDetailParams,
 } from "openclaw/plugin-sdk/control-ui-link-reader";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchPullChecks } from "./detail-checks.js";
 import {
@@ -55,7 +56,6 @@ const COMMENT_MAX_CHARS = 4 * 1024;
 const FILE_LIMIT = 30;
 const PATCH_MAX_CHARS = 16 * 1024;
 const PATCH_TOTAL_MAX_CHARS = 96 * 1024;
-const AVATAR_BUDGET_MS = 500;
 const SUCCESS_CACHE_MS = 5 * 60_000;
 const PARTIAL_CACHE_MS = 30_000;
 const CACHE_LIMIT = 32;
@@ -422,7 +422,11 @@ async function loadGitHubDetailWithIdentity(
       const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(parsed, value);
       const avatar =
         section === undefined || section === "overview"
-          ? fetchAvatarDataUrl(avatarUrl, fetchImpl, AbortSignal.timeout(AVATAR_BUDGET_MS))
+          ? fetchAvatarDataUrl(
+              avatarUrl,
+              fetchImpl,
+              AbortSignal.timeout(resolveTimeoutMs("plugin.github.detail-avatar", 500)),
+            )
           : undefined;
       const content = markdownBody(value.body, BODY_MAX_CHARS);
       const discussionCount = includeDiscussion ? requiredCount(value, "comments") : 0;

@@ -277,6 +277,22 @@ it("preserves settings, isolation, and complete output", async () => {
   await expect(fs.stat(path.dirname(cwd!))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it.each([
+  [250, 250],
+  [12_000, 12_000],
+  [0, 5_000],
+])(
+  "uses the configured reviewer kill grace %i at the process boundary",
+  async (value, expected) => {
+    context.runtimeConfig = {
+      ...context.runtimeConfig,
+      timeouts: { "plugin.autoreview.reviewer-kill-grace": value },
+    };
+    await execute();
+    expect(command.mock.calls[0]?.[1]).toMatchObject({ killGraceMs: expected });
+  },
+);
+
 const substituted = "substituted prepared pass";
 const invalidArguments = "Invalid Auto Review arguments";
 it.each([

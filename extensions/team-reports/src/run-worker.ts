@@ -1,11 +1,11 @@
 import { WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
-import {
-  REPORT_RUN_TIMEOUT_MS,
-  type ReportRunRequest,
-  type ReportWorkerInput,
-  type ReportWorkerRequest,
-  type ReportWorkerResponse,
+import type {
+  ReportRunRequest,
+  ReportWorkerInput,
+  ReportWorkerRequest,
+  ReportWorkerResponse,
 } from "./run-worker-contract.js";
+import { reportRunTimeoutMs, sourceRequestTimeoutMs } from "./timeouts.js";
 import type { SourceStatus } from "./types.js";
 
 export class TeamReportsRunner {
@@ -21,18 +21,20 @@ export class TeamReportsRunner {
   }
 
   async run(params: ReportRunRequest): Promise<Record<string, SourceStatus>> {
-    const deadline = performance.now() + REPORT_RUN_TIMEOUT_MS;
+    const timeoutMs = params.timeoutMs ?? reportRunTimeoutMs();
+    const deadline = performance.now() + timeoutMs;
     try {
       return await this.pool.run(
         {
           config: params.config,
+          requestTimeoutMs: params.runtime.requestTimeoutMs ?? sourceRequestTimeoutMs(),
           resolved: params.resolved,
           periods: params.periods,
           reuseCollectedDays: params.reuseCollectedDays,
         },
         {
           signal: params.runtime.signal,
-          timeoutMs: REPORT_RUN_TIMEOUT_MS,
+          timeoutMs,
           onRequest: (value, { signal }) => {
             // SAFETY: The private worker owns this protocol; source responses never dispatch host calls.
             const request = value as ReportWorkerRequest;

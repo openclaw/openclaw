@@ -378,7 +378,7 @@ Timeouts and errors can follow delivery. Check `sessions_history` before resendi
 </Warning>
 
 A peer's reply comes back only while you wait. After that, read it with
-`sessions_history`. Accepting a message takes at most 30 seconds; `timeoutSeconds` limits
+`sessions_history`. [`gateway.callTimeoutMs`](/gateway/config-gateway#gateway-field-details) limits acceptance (default 30 seconds); `timeoutSeconds` limits
 only the wait for the reply. The Gateway RPC `sessions.send` is different: its `timeoutMs`
 limits how long the receiver runs. See
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).

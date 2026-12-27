@@ -4,6 +4,7 @@ import {
   getImageMetadata,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createBrowserTabObservation } from "../../browser-runtime-state.js";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
 import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
@@ -247,7 +248,10 @@ export function registerBrowserAgentSnapshotRoutes(
     const element = toStringOrEmpty(body.element) || undefined;
     const labels = toBoolean(body.labels) ?? false;
     const type = body.type === "jpeg" ? "jpeg" : "png";
-    let timeoutMs = DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS;
+    let timeoutMs = resolveTimeoutMs(
+      "plugin.browser.screenshot",
+      DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    );
     try {
       const timeoutMsRaw = readRoutePositiveInteger(body.timeoutMs, "timeoutMs");
       if (timeoutMsRaw !== undefined) {
@@ -661,7 +665,9 @@ export function registerBrowserAgentSnapshotRoutes(
               if (!cdpRoleWsUrl) {
                 return null;
               }
-              cdpCaptureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
+              cdpCaptureDeadlineMs =
+                performance.now() +
+                (plan.timeoutMs ?? resolveTimeoutMs("plugin.browser.snapshot", 5_000));
               const snapshot = await snapshotRoleViaCdp({
                 wsUrl: cdpRoleWsUrl,
                 ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
@@ -749,7 +755,9 @@ export function registerBrowserAgentSnapshotRoutes(
               assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
           } else {
-            const captureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
+            const captureDeadlineMs =
+              performance.now() +
+              (plan.timeoutMs ?? resolveTimeoutMs("plugin.browser.snapshot", 5_000));
             resolved = await snapshotAria({
               wsUrl: tab.wsUrl ?? "",
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),

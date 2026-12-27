@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
@@ -51,7 +51,7 @@ async function releaseSessionSubscription(
   if (!released && isIncognitoSessionKey(sessionKey)) {
     const unsubscribed = await unsubscribeCodexThreadBestEffort(client, {
       threadId: binding.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(client.timeoutConfig),
       assertCurrent,
     });
     assertCurrent?.();

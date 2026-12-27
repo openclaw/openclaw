@@ -2,6 +2,7 @@ import type { SystemInfoResult } from "../../../packages/gateway-protocol/src/in
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 export const SYSTEM_INFO_POLL_INTERVAL_MS = 10_000;
 
@@ -63,7 +64,7 @@ export async function readSystemInfo(
         {},
         {
           signal: controller.signal,
-          timeoutMs: SYSTEM_INFO_POLL_INTERVAL_MS,
+          timeoutMs: resolveUiTimeoutMs("ui.system-info.request", SYSTEM_INFO_POLL_INTERVAL_MS),
         },
       )
       .then((value) => ({ value, at: Date.now(), roundTripMs: performance.now() - startedAt }));

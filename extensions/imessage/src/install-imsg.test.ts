@@ -71,7 +71,24 @@ it.each([false, true])("installs with Homebrew (upgrade=%s)", async (upgrade) =>
     "",
     `${brewPrefix}\n`,
   );
-  expect(await install(upgrade)).toEqual({ ok: true, cliPath });
+  const result = await installIMessageCli(createRuntimeSpies(), {
+    upgrade,
+    ...(upgrade
+      ? {
+          cfg: {
+            timeouts: {
+              "plugin.imessage.brew-probe": 225,
+              "plugin.imessage.brew-update": 303_000,
+              "plugin.imessage.brew-install": 800_000,
+            },
+          },
+        }
+      : {}),
+  });
+  expect(result).toEqual({ ok: true, cliPath });
+  expect(runCommandMock.mock.calls.map(([command]) => command.timeoutMs)).toEqual(
+    upgrade ? [225, 225, 225, 303_000, 800_000, 225] : [900_000, 10_000],
+  );
   expect(commands().slice(upgrade ? 3 : 0, -1)).toEqual(
     (upgrade ? [["update"], ["upgrade", "imsg"]] : [["install", "steipete/tap/imsg"]]).map((args) =>
       ["/opt/homebrew/bin/brew"].concat(args),
