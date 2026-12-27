@@ -404,6 +404,7 @@ export async function runBridgeRequest(params: {
           binding.id === "openclaw:core:agents_wait" &&
           params.completionRequired &&
           isRecord(input) &&
+          input.awaitResults === undefined &&
           input.timeoutSeconds === undefined
         ) {
           input = { ...input, awaitResults: true };
