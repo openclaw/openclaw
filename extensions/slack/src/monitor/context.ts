@@ -52,6 +52,7 @@ import {
   updateSlackSuggestedPrompts,
 } from "./suggested-prompts.js";
 import { createSlackSystemEventRouteResolver } from "./system-event-session.js";
+import { isTransientSlackApiError } from "./transient-api-error.js";
 
 export { buildSlackAssistantThreadMetadata } from "./assistant-thread-context.js";
 export type { SlackAssistantThreadContext } from "./assistant-thread-context.js";
@@ -81,7 +82,13 @@ type SlackChannelInfo = {
   type?: SlackMessageEvent["channel_type"];
   topic?: string;
   purpose?: string;
-  lookupFailureCategory?: "rate_limited" | "not_found" | "permission" | "network" | "other";
+  lookupFailureCategory?:
+    | "rate_limited"
+    | "not_found"
+    | "permission"
+    | "network"
+    | "unavailable"
+    | "other";
 };
 
 function classifySlackChannelLookupFailure(
@@ -91,11 +98,12 @@ function classifySlackChannelLookupFailure(
     return "rate_limited";
   }
   if (error instanceof WebAPIHTTPError) {
-    return error.statusCode === 429
-      ? "rate_limited"
-      : error.statusCode === 404
-        ? "not_found"
-        : "other";
+    if (error.statusCode === 429) {
+      return "rate_limited";
+    }
+    if (error.statusCode === 404) {
+      return "not_found";
+    }
   }
   if (error instanceof WebAPIPlatformError) {
     if (error.data.error === "ratelimited") {
@@ -113,7 +121,7 @@ function classifySlackChannelLookupFailure(
       ? "rate_limited"
       : "network";
   }
-  return "other";
+  return isTransientSlackApiError(error) ? "unavailable" : "other";
 }
 
 type SlackChannelPolicyContext = {

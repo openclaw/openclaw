@@ -16,6 +16,7 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "./launchd-restart-handoff.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   isLaunchctlAlreadyLoaded,
   isUnsupportedGuiDomain,
@@ -34,6 +35,7 @@ import {
   isSystemLaunchDaemonOwnershipError,
 } from "./launchd-system.js";
 import { formatLine } from "./output.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import { inspectLaunchdProcessMembershipSync } from "./service-process-membership.js";
@@ -82,14 +84,15 @@ export async function repairLaunchAgentBootstrap(args: {
   const serviceTarget = `${domain}/${label}`;
   try {
     await assertNoSystemLaunchDaemonOwnership(label);
+    await assertNotMacAppLoginItem(env);
   } catch (error) {
-    if (!isSystemLaunchDaemonOwnershipError(error)) {
+    if (!(error instanceof ServiceOwnershipRefusalError)) {
       throw error;
     }
     return {
       ok: false as const,
       status:
-        error.ownership.status === "unverifiable"
+        isSystemLaunchDaemonOwnershipError(error) && error.ownership.status === "unverifiable"
           ? ("system-launchdaemon-unverifiable" as const)
           : ("system-launchdaemon-conflict" as const),
       detail: error.message,
@@ -284,6 +287,7 @@ async function prepareLaunchAgentActivation(
   const serviceTarget = `${domain}/${label}`;
   const reportMutation = createGatewayLifecycleMutationReporter(args.onMutation);
   await assertNoSystemLaunchDaemonOwnership(label);
+  await assertNotMacAppLoginItem(serviceEnv);
   const bootstrap = {
     domain,
     serviceTarget,
