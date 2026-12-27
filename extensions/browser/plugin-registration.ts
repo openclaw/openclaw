@@ -517,6 +517,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         res.writeHead(426, { "Content-Type": "text/plain" });
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },
+      reportsUpgradeAcceptance: true,
       handleUpgrade: async (...args) => {
         await loadOwnedRuntime();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();

@@ -45,6 +45,13 @@ export function markWebSocketUpgradeAccepted(socket: Duplex) {
   upgrades.get(socket)?.finish(101, false);
 }
 
+export function finishUnreportedWebSocketUpgrade(socket: Duplex) {
+  const observer = upgrades.get(socket);
+  if (observer && !observer.rejection && !socket.writableEnded) {
+    observer.finish(undefined, socket.destroyed);
+  }
+}
+
 export function rejectWebSocketUpgrade(
   socket: Pick<Duplex, "end" | "destroy">,
   params: WebSocketUpgradeRejection,

@@ -21,6 +21,7 @@ import type { PluginHttpRouteRegistration, PluginRegistry } from "../../plugins/
 import { withPluginGatewayRequestAuthority } from "../../plugins/runtime/gateway-request-authority.js";
 import type { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
+  finishUnreportedWebSocketUpgrade,
   markWebSocketUpgradeAccepted,
   rejectWebSocketUpgrade,
 } from "../../shared/websocket-upgrade-reject.js";
@@ -520,6 +521,9 @@ export function createGatewayPluginUpgradeHandler(params: {
             )) !== false,
         );
         if (handled) {
+          if (!route.reportsUpgradeAcceptance) {
+            finishUnreportedWebSocketUpgrade(socket);
+          }
           return true;
         }
       } catch (err) {
