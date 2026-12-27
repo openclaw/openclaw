@@ -15,6 +15,7 @@ Run the OpenClaw Gateway on any Linux server or cloud VPS.
 <CardGroup cols={2}>
   <Card title="Azure" href="/install/azure">Linux VM</Card>
   <Card title="Boat" href="/install/boat">Ubuntu sandbox with private SSH forwarding</Card>
+  <Card title="boxd" href="/install/boxd">VM with HTTPS URL and systemd</Card>
   <Card title="Daytona" href="/install/daytona">Cloud sandbox with preview URLs</Card>
   <Card title="DigitalOcean" href="/install/digitalocean">Simple paid VPS</Card>
   <Card title="exe.dev" href="/install/exe-dev">VM with HTTPS proxy</Card>
