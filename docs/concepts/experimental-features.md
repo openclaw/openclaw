@@ -300,7 +300,7 @@ If status reports `keys_missing` or `key_mismatch`, for example after a restore 
 
 ### Owner alerts
 
-Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. You can approve only on an owner device.
+Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. On v2, uses of the owner's own kit don't appear in **Notifications**. You can approve only on an owner device.
 
 ### Membership
 

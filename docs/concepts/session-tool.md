@@ -345,23 +345,24 @@ For channel posts, use `message`.
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |
 
-A `mode: "followup"` send to a child that paused with `waitFor: "message"` answers it, and
-the task ends without an announcement. `mode: "resume"` does not accept a positive wait.
-A resumed task returns the new `runId`, the original `taskRunId`, and
-`completion: "task"`; its result arrives once, when the task ends.
+A `followup` answers a child paused with `waitFor: "message"`, ending the task without announcement.
+`resume` requires zero wait and returns a new `runId`, the original `taskRunId` and
+`completion: "task"`. The result arrives once at completion.
 
 Some targets behave differently:
 
-- **Your own busy child:** the message joins its run, whatever the timeout is.
-- **The sending session itself:** starts a new turn, unless you pass `mode: "steer"`.
-- **A target with broader permissions than the sender:** the message starts its own turn. See [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
-- **A supervised child to its parent:** never starts a parent turn and returns no reply. The parent reads the message in its current or next turn.
+- **Your busy child:** joins its run regardless of timeout.
+- **Your own session:** starts a turn unless you specify `steer`.
+- **[A target with broader permissions](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session):** starts a separate turn.
+- **Supervised child to parent:** no new turn or reply. The parent reads it this turn or next.
 - **[Swarm collectors](/tools/swarm#how-collector-children-behave):** refuse `sessions_send`. Collect their results with `agents_wait`.
-- **Thread sessions (`:thread:<id>`):** refused unless `tools.sessions.allowThreadTargets: true`. Use the parent channel session.
+- **Threads and topics:** require [`tools.sessions.allowThreadTargets: true`](/gateway/config-tools/sessions-and-subagents), even for a follow-up in the same thread.
 - **Scheduled jobs:** `cron:<jobId>` reaches only the latest run. See [isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 - **Archived or replaced sessions**, and sessions you cannot see: refused.
 
 ### Read the result
+
+Look for `status: "accepted"` and `targetDisposition: "queued"`. Even rejections can have a `runId`.
 
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |

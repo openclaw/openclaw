@@ -28,6 +28,7 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { resolveBootRecordAuth } from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -119,6 +120,7 @@ const REPEATABLE_REQUESTS = new Set([
   "sessions.messages.unsubscribe",
   "sessions.processes.list",
   "sessions.subscribe",
+  "sessions.viewers.set",
   "system.info",
   "talk.catalog",
   "talk.config",
@@ -300,7 +302,15 @@ export class GatewayBrowserClient {
         }
         return plan;
       },
-      buildConnectParams: (plan) => plan.params,
+      buildConnectParams: ({ params }) => {
+        const { authMethod: method, credential } = this.#opts.offlineRecoveryAuth ?? {};
+        const { token, deviceToken } = params.auth ?? {};
+        this.#credentialMatches =
+          Boolean(credential) &&
+          !(token && deviceToken) &&
+          credential === resolveBootRecordAuth({ method, deviceToken }, token)?.credential;
+        return params;
+      },
       onConnectPlanError: (error) => {
         if (this.#opts.nativeConnectAuth) {
           this.#localConnectError =
@@ -560,8 +570,17 @@ export class GatewayBrowserClient {
     return this.#offlineStorageRetired;
   }
 
-  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+  inheritReconnectState(previous: GatewayBrowserClient) {
     this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
+    if (this.offlineRecoveryScope) {
+      this.#opts.offlineRecoveryAuth = previous.#opts.offlineRecoveryAuth;
+    }
+  }
+
+  #credentialMatches = false;
+
+  get canPipelineHistory() {
+    return !this.offlineRecoveryScope || this.#credentialMatches;
   }
 
   get offlineRecoveryScope(): string | undefined {
@@ -606,6 +625,7 @@ export class GatewayBrowserClient {
     }
     this.#recovery.value = hello.auth?.recoveryScope ?? "";
     this.#opts.offlineRecoveryScope = hello.auth?.recoveryScope;
+    this.#opts.offlineRecoveryAuth = resolveBootRecordAuth(hello.auth, plan.explicitGatewayToken);
     this.#offlineStorageRetired = false;
     this.#initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.#deviceTokenRetry = undefined;
