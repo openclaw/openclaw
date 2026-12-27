@@ -4,6 +4,7 @@ import {
   adoptBootComposer,
   retireBootComposer,
   takeBootComposer,
+  ROUTE_TRANSCRIPT_DRAWN_EVENT,
 } from "../../app/boot-composer.ts";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
