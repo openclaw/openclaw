@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -65,12 +66,15 @@ function restoreCopiedClear(
   const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
   const configured = bodyTemplate ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
-  const keepTop =
-    Object.hasOwn(body, "enable_thinking") && payload.enable_thinking === body.enable_thinking;
+  // Compare only configured reasoning controls. A deep copy loses object
+  // identity, and a newly injected field still needs full provider cleanup.
+  const retained = ["enable_thinking", "thinking", "reasoning"].filter(
+    (key) => Object.hasOwn(body, key) && isDeepStrictEqual(payload[key], body[key]),
+  );
   return (original: Record<string, unknown>, checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
-    if (keepTop && Object.hasOwn(checked, "enable_thinking")) {
-      checked.enable_thinking = body.enable_thinking;
+    for (const key of retained) {
+      checked[key] = body[key];
     }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {

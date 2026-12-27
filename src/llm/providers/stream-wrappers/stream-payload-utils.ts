@@ -71,12 +71,13 @@ export function streamWithPayloadPatch(
             patchPayload(validated);
             if (restore && edited) {
               restore(edited, validated);
-              if (reconcileEdit) {
-                // Later tool wrappers must respect the provider's final decision.
-                reconcileEdit(validated, () => patchPayload(validated));
-                overrides?.delete(replacement);
-              }
               applyValidatedPayload(replacement, validated);
+              if (reconcileEdit) {
+                // Run the same final edits, including key ordering, as an in-place
+                // hook. Later tool wrappers must not reverse the provider's decision.
+                overrides?.delete(replacement);
+                reconcileEdit(replacement, () => patchPayload(replacement));
+              }
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
