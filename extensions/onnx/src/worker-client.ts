@@ -6,7 +6,6 @@ import {
   spawnOomScoreAdjusted as spawn,
 } from "openclaw/plugin-sdk/process-runtime";
 import { Guard } from "typebox/guard";
-import { getEmbeddingModel } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 import type { ClassificationInput, ClassificationResult } from "./models/types.js";
 import { OnnxWorkerError, type WorkerReply, type WorkerRequest } from "./protocol.js";
@@ -97,9 +96,8 @@ export class InferenceWorkerClient {
     return reply.results;
   }
 
-  async embed(text: string, signal: AbortSignal) {
-    const reply = await this.enqueue({ kind: "embed", text }, signal);
-    return reply.vector;
+  async prepareEmbeddings(signal: AbortSignal): Promise<void> {
+    await this.enqueue({ kind: "prepare-embeddings" }, signal);
   }
 
   async warm(models: string[], signal: AbortSignal): Promise<void> {
@@ -122,16 +120,12 @@ export class InferenceWorkerClient {
   }
 
   private enqueue(
-    request: Extract<Operation, { kind: "embed" }>,
-    signal: AbortSignal,
-  ): Promise<Extract<OperationReply, { kind: "vector" }>>;
-  private enqueue(
     request: Extract<Operation, { kind: "classify" }>,
     signal: AbortSignal,
     isAdmissible?: () => boolean,
   ): Promise<Extract<OperationReply, { kind: "results" }>>;
   private enqueue(
-    request: Extract<Operation, { kind: "warm" }>,
+    request: Extract<Operation, { kind: "warm" | "prepare-embeddings" }>,
     signal: AbortSignal,
   ): Promise<Extract<OperationReply, { kind: "warmed" }>>;
   private enqueue(
@@ -226,7 +220,8 @@ export class InferenceWorkerClient {
     };
     child.on("error", onFailure);
     child.once("disconnect", onFailure);
-    child.once("close", () => {
+    const completion = request.kind === "prepare-embeddings" && child.pid ? "exit" : "close";
+    child.once(completion, () => {
       if (this.worker === worker) {
         this.worker = undefined;
         const task = this.active;
@@ -294,13 +289,19 @@ export class InferenceWorkerClient {
     }
     worker.retiring = true;
     worker.failure = failure;
-    worker.child.kill("SIGKILL");
+    if (this.active?.request.kind === "prepare-embeddings" && worker.child.connected) {
+      worker.child.disconnect();
+      const forceStop = setTimeout(() => worker.child.kill("SIGKILL"), 5_000);
+      forceStop.unref();
+      void worker.closed.then(() => clearTimeout(forceStop));
+    } else {
+      worker.child.kill("SIGKILL");
+    }
   }
 }
 
 export function startLocalEmbeddings(
   client: InferenceWorkerClient,
-  modelDir: string,
   onFailure: (message: string) => void,
 ) {
   const current = new AbortController();
@@ -309,15 +310,8 @@ export function startLocalEmbeddings(
     "preparing";
 
   async function prepare() {
-    const { downloadModel } = await import("./artifacts.js");
-    signal.throwIfAborted();
-    await downloadModel(modelDir, getEmbeddingModel(), signal);
-    signal.throwIfAborted();
     try {
-      const vector = await client.embed("OpenClaw", signal);
-      if (vector.length !== 384 || !vector.every(Number.isFinite)) {
-        throw new OnnxWorkerError("runtime");
-      }
+      await client.prepareEmbeddings(signal);
     } finally {
       await client.stop();
     }
@@ -325,19 +319,10 @@ export function startLocalEmbeddings(
     state = "ready";
   }
 
-  const preparation = prepare().catch(async (error: unknown) => {
-    const { constants } = await import("node:os");
+  const preparation = prepare().catch((error: unknown) => {
     if (!signal.aborted) {
-      const reason =
-        error instanceof OnnxWorkerError
-          ? (error.accessCode ?? error.code)
-          : error instanceof Error &&
-              "code" in error &&
-              typeof error.code === "string" &&
-              Object.hasOwn(constants.errno, error.code)
-            ? error.code
-            : undefined;
-      if (reason === "EACCES" || reason === "EPERM" || reason === "EROFS") {
+      const reason = error instanceof OnnxWorkerError ? error.code : undefined;
+      if (reason === "permission") {
         state = "permission";
       } else if (reason === "model-integrity" || reason === "model-missing") {
         state = "damaged";

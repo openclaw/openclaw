@@ -4,19 +4,20 @@ import type { ClassificationInput, ClassificationResult } from "./models/types.j
 export type WorkerRequest =
   | { kind: "init"; config: WorkerConfig }
   | { kind: "classify"; model: string; inputs: ClassificationInput[] }
-  | { kind: "embed"; text: string }
+  | { kind: "prepare-embeddings" }
   | { kind: "warm"; models: string[] };
 
 export type WorkerErrorCode =
   | "unsupported-input"
   | "model-missing"
   | "model-integrity"
+  | "permission"
+  | "download"
   | "dependency-unavailable"
   | "runtime";
 
 export type WorkerReply =
   | { kind: "results"; results: ClassificationResult[] }
-  | { kind: "vector"; vector: number[] }
   | { kind: "warmed" }
   | { kind: "error"; code: WorkerErrorCode };
 

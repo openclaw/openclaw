@@ -61,7 +61,6 @@ export default definePluginEntry({
         if (context.config.agents?.defaults?.experimental?.localEmbeddings) {
           embeddings = startLocalEmbeddings(
             new InferenceWorkerClient({ workerUrl, config }),
-            config.modelDir,
             (error) => context.serviceHealth?.reportFailure(error),
           );
         }

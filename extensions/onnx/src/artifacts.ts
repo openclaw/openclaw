@@ -239,3 +239,21 @@ export async function downloadModel(
     }
   }
 }
+
+export async function downloadEmbeddingModel(root: string, signal: AbortSignal): Promise<void> {
+  try {
+    await downloadModel(root, getEmbeddingModel(), signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    const code =
+      error instanceof OnnxWorkerError
+        ? error.accessCode
+        : error instanceof Error && "code" in error
+          ? error.code
+          : undefined;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+      throw new OnnxWorkerError("permission");
+    }
+    throw error instanceof OnnxWorkerError ? error : new OnnxWorkerError("download");
+  }
+}

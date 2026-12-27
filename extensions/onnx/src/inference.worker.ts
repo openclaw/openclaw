@@ -5,6 +5,7 @@ import { OnnxWorkerError, type WorkerReply, type WorkerRequest } from "./protoco
 
 let config: WorkerConfig;
 let cache: ModelCache | undefined;
+let preparation: AbortController | undefined;
 let stopping = false;
 let finalExitCode = 0;
 let activeTask: Promise<void> | undefined;
@@ -17,6 +18,7 @@ function stop(code: number): void {
     return;
   }
   stopping = true;
+  preparation?.abort();
   process.off("message", onMessage);
   void Promise.resolve(activeTask)
     .catch(() => undefined)
@@ -67,15 +69,20 @@ process.on("message", onMessage);
 
 async function handle(request: Exclude<WorkerRequest, { kind: "init" }>): Promise<void> {
   try {
-    if (!cache || request.kind === "embed") {
+    if (!cache || request.kind === "prepare-embeddings") {
       let implementation;
       try {
         implementation = await import("./model-loader.js");
       } catch {
         throw new OnnxWorkerError("dependency-unavailable");
       }
-      if (request.kind === "embed") {
-        send({ kind: "vector", vector: await implementation.embed(config, request.text) });
+      if (request.kind === "prepare-embeddings") {
+        if (stopping) {
+          return;
+        }
+        preparation = new AbortController();
+        await implementation.prepareEmbeddings(config, preparation.signal);
+        send({ kind: "warmed" });
         return;
       }
       cache = new implementation.ModelCache(config);

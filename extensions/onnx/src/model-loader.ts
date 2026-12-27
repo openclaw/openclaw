@@ -1,6 +1,6 @@
 import { Tokenizer } from "@huggingface/tokenizers";
 import { InferenceSession, Tensor } from "onnxruntime-node";
-import { readModelArtifact, resolveModelFiles } from "./artifacts.js";
+import { downloadEmbeddingModel, readModelArtifact, resolveModelFiles } from "./artifacts.js";
 import { findModel, getEmbeddingModel } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 import { encodeModelText } from "./models/tokenize.js";
@@ -27,16 +27,21 @@ function jsonObject(data: Buffer): object {
   return parsed;
 }
 
-export async function embed(config: WorkerConfig, text: string) {
+export async function prepareEmbeddings(config: WorkerConfig, signal: AbortSignal) {
+  await downloadEmbeddingModel(config.modelDir, signal);
+  signal.throwIfAborted();
   const model = getEmbeddingModel();
-  const read = (name: string) =>
-    readModelArtifact(
+  const read = async (name: string) => {
+    const data = await readModelArtifact(
       config.modelDir,
       model,
       model.source.files.find((f) => f.name === name)!,
     );
+    signal.throwIfAborted();
+    return data;
+  };
   const tokenizer = new Tokenizer(jsonObject(await read("tokenizer.json")), {});
-  const { ids } = tokenizer.encode(text);
+  const { ids } = tokenizer.encode("OpenClaw");
   const engine = await InferenceSession.create(await read("model.onnx"), {
     executionProviders: ["cpu"],
     intraOpNumThreads: config.threads,
@@ -49,6 +54,7 @@ export async function embed(config: WorkerConfig, text: string) {
   const feeds: Record<string, Tensor> = {};
   const outputs: Tensor[] = [];
   try {
+    signal.throwIfAborted();
     for (const [i, name] of engine.inputNames.entries()) {
       const data =
         name === "input_ids"
@@ -77,7 +83,6 @@ export async function embed(config: WorkerConfig, text: string) {
     if (!Number.isFinite(norm) || !norm) {
       throw new Error("Empty embedding");
     }
-    return Array.from(vector, (value) => value / norm);
   } finally {
     for (const tensor of [...outputs, ...Object.values(feeds)]) {
       tensor.dispose();

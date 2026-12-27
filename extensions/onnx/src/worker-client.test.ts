@@ -9,7 +9,6 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import * as artifacts from "./artifacts.js";
 import { createOnnxProvider } from "./decisions.js";
 import { InferenceWorkerClient, startLocalEmbeddings } from "./worker-client.js";
 
@@ -30,7 +29,9 @@ afterAll(() => receipts.close());
 
 type FixtureEvent = { kind: string; pid: number; text?: string };
 
-function fixture(options: { holdInit?: boolean; embedError?: string } = {}) {
+function fixture(
+  options: { holdInit?: boolean; embedError?: string; holdPreparation?: boolean } = {},
+) {
   const dir = tempDirs.make("openclaw-onnx-client-");
   const entry = path.join(dir, "worker.mjs");
   const eventsPath = path.join(dir, "events.jsonl");
@@ -46,15 +47,19 @@ const record = (event) => {
   fs.appendFileSync(eventsPath, JSON.stringify({ ...event, pid: process.pid }) + '\\n');
   if (event.text === 'wait') sendReceipt(eventsPath, 'classify wait');
 };
-process.on('disconnect', () => process.exit(0));
+process.on('disconnect', () => {
+  if (eventsPath && ${options.holdPreparation === true}) record({ kind: 'cleanup' });
+  process.exit(0);
+});
 process.on('message', async (request) => {
   if (request.kind !== 'classify') {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
     record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-    if (request.kind === 'embed') process.send(${Boolean(options.embedError)}
+    if (request.kind === 'prepare-embeddings' && ${options.holdPreparation === true}) return;
+    if (request.kind === 'prepare-embeddings') process.send(${Boolean(options.embedError)}
       ? { kind: 'error', code: ${JSON.stringify(options.embedError)} }
-      : { kind: 'vector', vector: Array(384).fill(1) });
+      : { kind: 'warmed' });
     if (request.kind === 'warm') process.send({ kind: 'warmed' });
     return;
   }
@@ -114,68 +119,49 @@ process.on('message', async (request) => {
   };
 }
 
-it.each(["mkdir", "open"])(
-  "reports %s denial without publishing the host path",
-  async (operation) => {
-    const { config, client } = fixture();
-    const folder = path.join(config.modelDir, "hs-embed-1");
-    if (operation === "open") {
-      fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, "tokenizer.json"), "cached");
-    }
-    const failure = Object.assign(new Error(`${operation} ${folder}`), { code: "EACCES" });
-    const mock =
-      operation === "open"
-        ? vi.spyOn(fs.promises, "open").mockRejectedValueOnce(failure)
-        : vi.spyOn(artifacts, "downloadModel").mockRejectedValue(failure);
-    const report = Promise.withResolvers<string>();
-    const model = startLocalEmbeddings(client, config.modelDir, report.resolve);
-    try {
-      expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
-      expect(model.status()).toBe("permission");
-    } finally {
-      mock.mockRestore();
-      await model.stop();
-    }
-  },
-);
-
-it.skipIf(process.platform === "win32")("reports and preserves broken model links", async () => {
-  const { config, client } = fixture();
-  const folder = path.join(config.modelDir, "hs-embed-1");
-  fs.mkdirSync(folder);
-  const link = path.join(folder, "tokenizer.json");
-  fs.symlinkSync("moved.json", link);
-  const report = Promise.withResolvers<string>();
-  const model = startLocalEmbeddings(client, config.modelDir, report.resolve);
-  await report.promise;
-  expect(model.status()).toBe("damaged");
-  expect(fs.readlinkSync(link)).toBe("moved.json");
+it.each([
+  [undefined, "ready"],
+  ["dependency-unavailable", "runtime"],
+  ["runtime", "runtime"],
+  ["model-missing", "damaged"],
+  ["permission", "permission"],
+  ["download", "failed"],
+] as const)("reports %s after the preparation worker exits", async (embedError, status) => {
+  const { client, events } = fixture({ embedError });
+  const report = vi.fn();
+  const model = startLocalEmbeddings(client, report);
+  expect(model.status()).toBe("preparing");
+  await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });
+  expectDead(events("prepare-embeddings")[0]!.pid);
+  expect(report).toHaveBeenCalledTimes(embedError ? 1 : 0);
   await model.stop();
+  expect(model.status()).toBe("off");
 });
 
-it.each([undefined, "dependency-unavailable", "runtime"])(
-  "reports the worker result after exit (%s)",
-  async (embedError) => {
-    const { config, client, events } = fixture({ embedError });
-    const status = embedError ? "runtime" : "ready";
-    const download = Promise.withResolvers<void>();
-    const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
-    const model = startLocalEmbeddings(client, config.modelDir, vi.fn());
-    try {
-      expect(model.status()).toBe("preparing");
-      download.resolve();
-      await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });
-      expectDead(events("embed")[0]!.pid);
-      await model.stop();
-      expect(model.status()).toBe("off");
-    } finally {
-      mock.mockRestore();
-      download.resolve();
-      await model.stop();
+it.each([false, true])("joins interrupted preparation (blocked init: %s)", async (holdInit) => {
+  const { client, events, waitFor } = fixture({ holdPreparation: true, holdInit });
+  const report = vi.fn();
+  const model = startLocalEmbeddings(client, report);
+  const started = await waitFor((event) =>
+    holdInit ? event.kind === "init" : event.kind === "prepare-embeddings",
+  );
+  if (holdInit) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  }
+  try {
+    const stopped = model.stop();
+    if (holdInit) {
+      vi.runOnlyPendingTimers();
     }
-  },
-);
+    await stopped;
+  } finally {
+    vi.useRealTimers();
+  }
+  expectDead(started.pid);
+  expect(events("cleanup")).toHaveLength(holdInit ? 0 : 1);
+  expect(model.status()).toBe("off");
+  expect(report).not.toHaveBeenCalled();
+});
 
 it.each([false, true])("selects standalone ONNX mode (embedded: %s)", async (embedded) => {
   vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");

@@ -6,7 +6,13 @@ import path from "node:path";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { downloadModel, readModelArtifact, resolveModelFiles, verifyModel } from "./artifacts.js";
+import {
+  downloadEmbeddingModel,
+  downloadModel,
+  readModelArtifact,
+  resolveModelFiles,
+  verifyModel,
+} from "./artifacts.js";
 import type { ModelPreset } from "./catalog.js";
 
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: vi.fn() }));
@@ -52,6 +58,40 @@ beforeEach(() => {
   root = tempDirs.make("models-");
   destination = path.join(root, model.id);
   target = path.join(destination, file.name);
+});
+
+it.each(["mkdir", "open"] as const)(
+  "reports %s denial without exposing the model path",
+  async (operation) => {
+    const folder = path.join(root, "hs-embed-1");
+    if (operation === "open") {
+      await fs.mkdir(folder);
+      await fs.writeFile(path.join(folder, "tokenizer.json"), "cached");
+    }
+    const failure = Object.assign(new Error(`${operation} ${folder}`), { code: "EACCES" });
+    const mock = vi.spyOn(fs, operation).mockRejectedValueOnce(failure);
+    try {
+      await expect(
+        downloadEmbeddingModel(root, new AbortController().signal),
+      ).rejects.toMatchObject({
+        code: "permission",
+        message: expect.not.stringContaining(folder),
+      });
+    } finally {
+      mock.mockRestore();
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")("reports and preserves broken model links", async () => {
+  const folder = path.join(root, "hs-embed-1");
+  await fs.mkdir(folder);
+  const link = path.join(folder, "tokenizer.json");
+  await fs.symlink("moved.json", link);
+  await expect(downloadEmbeddingModel(root, new AbortController().signal)).rejects.toMatchObject({
+    code: "model-missing",
+  });
+  expect(await fs.readlink(link)).toBe("moved.json");
 });
 
 it.each(
