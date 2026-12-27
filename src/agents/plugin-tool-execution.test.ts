@@ -160,9 +160,15 @@ it("checks a native attestation before launching a command for the selected sour
   const sourceRoot = { realPath: "/managed/autoreview", dev: "1", ino: "2" };
   snapshot.resolvedSkills![0]!.resourceRootIdentity = sourceRoot;
   const changed = new Error("Installation changed");
-  const assertCommand = vi.fn().mockRejectedValue(changed);
+  const attestation = {
+    changed,
+    async assertCommand() {
+      throw this.changed;
+    },
+  };
+  const assertCommand = vi.spyOn(attestation, "assertCommand");
   terminate.mockRejectedValue(new Error("No launched process"));
-  const attest = vi.fn(async () => ({ assertCommand }));
+  const attest = vi.fn(async () => attestation);
   sandbox.backend!.capabilities = {};
   sandbox.backend!.attestInstalledSkill = attest;
   sandbox.attestedSkills = await attestInstalledSkills(sandbox, snapshot);
