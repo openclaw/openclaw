@@ -280,8 +280,12 @@ export async function startOrResumeThread(
       }
       assertReplacementAllowed(operation);
       assert();
-      replacementPredecessor = current;
       binding = undefined;
+      if (params.params.trustedInternalHandoff?.kind === "subagent-completion") {
+        preserveExistingBinding = true;
+        return;
+      }
+      replacementPredecessor = current;
     };
     const rotateStaleBinding = (
       current: CodexAppServerThreadBinding,
@@ -452,7 +456,7 @@ export async function startOrResumeThread(
         "codex app-server configured MCP ownership changed; starting a new thread",
         { threadId: predecessorBinding.threadId },
       );
-      preserveExistingBinding = false;
+      preserveExistingBinding = replacementPredecessor === undefined;
     }
     if (binding?.restrictedThreadConfigFingerprint && params.nativeCodeModeEnabled !== false) {
       stageBindingReplacement("rotating a native-tool-disabled thread binding");
@@ -603,13 +607,12 @@ export async function startOrResumeThread(
       ) {
         assertReplacementAllowed("changing the dynamic tool catalog");
         preserveExistingBinding =
-          params.params.trustedInternalHandoff?.kind === "subagent-completion" ||
-          (params.params.pluginHarnessToolPolicyScope !== "conversation" &&
-            params.nativeCodeModeEnabled !== false &&
-            shouldStartTransientNoToolThread({
-              previous: binding.dynamicToolsFingerprint,
-              nextHasDynamicTools: params.dynamicTools.length > 0,
-            }));
+          params.params.pluginHarnessToolPolicyScope !== "conversation" &&
+          params.nativeCodeModeEnabled !== false &&
+          shouldStartTransientNoToolThread({
+            previous: binding.dynamicToolsFingerprint,
+            nextHasDynamicTools: params.dynamicTools.length > 0,
+          });
         if (preserveExistingBinding) {
           embeddedAgentLog.debug(
             "codex app-server dynamic tools unavailable for turn; starting transient thread",

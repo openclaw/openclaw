@@ -2871,38 +2871,52 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
   });
 
-  it("keeps the chat's thread when a helper result arrives with a different tool catalog", async () => {
-    const { sessionFile, workspaceDir } = createPaths();
-    const params = createParams(sessionFile, workspaceDir);
-    const { client, endTurn } = await createSequentialLifecycleHarness(() =>
-      threadStartResult("thread-1"),
-    );
-    await startOrResumeThread({
-      client,
-      params: { ...params, pluginHarnessToolPolicyScope: "conversation" },
-      dynamicTools: [createNamedDynamicTool("read"), createNamedDynamicTool("message")],
-    });
-    await endTurn("thread-1");
-    const result = await startOrResumeThread({
-      client,
-      params: {
-        ...params,
-        pluginHarnessToolPolicyScope: "conversation",
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey: "agent:main:subagent:helper",
-          targetSessionKey: "agent:main:session-1",
-          targetSessionId: params.sessionId,
-          provider: params.provider,
-          model: params.modelId,
+  it.each([
+    {
+      change: "a different tool catalog",
+      before: () => [createNamedDynamicTool("read"), createNamedDynamicTool("message")],
+      after: () => [createNamedDynamicTool("read")],
+    },
+    {
+      change: "a different tool loading mode",
+      before: () => [createDeferredNamedDynamicTool("message")],
+      after: () => [createNamedDynamicTool("message")],
+    },
+  ])(
+    "keeps the chat's thread when a helper result arrives with $change",
+    async ({ before, after }) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const params = createParams(sessionFile, workspaceDir);
+      const { client, endTurn } = await createSequentialLifecycleHarness(() =>
+        threadStartResult("thread-1"),
+      );
+      await startOrResumeThread({
+        client,
+        params: { ...params, pluginHarnessToolPolicyScope: "conversation" },
+        dynamicTools: before(),
+      });
+      await endTurn("thread-1");
+      const result = await startOrResumeThread({
+        client,
+        params: {
+          ...params,
+          pluginHarnessToolPolicyScope: "conversation",
+          trustedInternalHandoff: {
+            kind: "subagent-completion",
+            sourceSessionKey: "agent:main:subagent:helper",
+            targetSessionKey: "agent:main:session-1",
+            targetSessionId: params.sessionId,
+            provider: params.provider,
+            model: params.modelId,
+          },
         },
-      },
-      dynamicTools: [createNamedDynamicTool("read")],
-    });
+        dynamicTools: after(),
+      });
 
-    expect(result.threadId).not.toBe("thread-1");
-    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
-  });
+      expect(result.threadId).not.toBe("thread-1");
+      expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
+    },
+  );
 
   it("starts a fresh Codex thread when dynamic tools switch from deferred to direct", async () => {
     let starts = 0;
