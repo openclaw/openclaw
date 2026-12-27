@@ -11,7 +11,11 @@ import {
 import type { TSchema } from "typebox";
 import { cleanSchemaForGemini, type GeminiToolSchemaPolicy } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
-import { retainEvaluationScope, stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
+import {
+  retainConditionalAssertion,
+  retainEvaluationScope,
+  stripUnsupportedSchemaKeywords,
+} from "./schema-keyword-strip.js";
 import {
   inheritToolSchemaTruncation,
   reportToolSchemaTruncation,
@@ -111,15 +115,15 @@ function extractEnumValues(schema: unknown, requireAllVariants = false): unknown
   return undefined;
 }
 
-function allowsObjectType(type: unknown): boolean {
-  return type === undefined || (Array.isArray(type) ? type.includes("object") : type === "object");
+function allowsType(type: unknown, kind: "array" | "object"): boolean {
+  return type === undefined || (Array.isArray(type) ? type.includes(kind) : type === kind);
 }
 
 function acceptsEveryToolObject(branch: unknown): boolean {
   return (
     branch === true ||
     (isSchemaRecord(branch) &&
-      allowsObjectType(branch.type) &&
+      allowsType(branch.type, "object") &&
       hasOnlyFieldDeclarations(branch) &&
       (!isSchemaRecord(branch.properties) || !Object.keys(branch.properties).length) &&
       !filterStringEntries(branch.required).length)
@@ -131,7 +135,7 @@ function canMatchToolObject(branch: unknown): boolean {
     return branch === true;
   }
   return (
-    allowsObjectType(branch.type) &&
+    allowsType(branch.type, "object") &&
     (!("const" in branch) || isSchemaRecord(branch.const)) &&
     (!Array.isArray(branch.enum) || branch.enum.some(isSchemaRecord)) &&
     !acceptsEveryToolObject(branch.not) &&
@@ -208,32 +212,47 @@ function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet
   if (rule === undefined || schema.items !== undefined) {
     return false;
   }
-  let declaresArray = schema.type === "array";
-  let dynamic = "contains" in schema;
-  function inspect(branch: unknown) {
-    if (!isSchemaRecord(branch) || dynamic) {
-      return;
+  let declaresArray = false;
+  function evaluatedPrefix(branch: unknown): number | undefined {
+    if (!isSchemaRecord(branch)) {
+      return 0;
     }
-    if (branch !== schema) {
-      declaresArray ||= branch.type === "array";
-      dynamic = ["items", "prefixItems", "contains", "unevaluatedItems"].some(
-        (key) => key in branch,
-      );
+    declaresArray ||= branch.type === "array";
+    if (
+      "contains" in branch ||
+      (branch !== schema && ("items" in branch || "unevaluatedItems" in branch))
+    ) {
+      return undefined;
     }
+    let count = Array.isArray(branch.prefixItems) ? branch.prefixItems.length : 0;
     for (const key of EVALUATING_BRANCH_KEYS) {
       const value = branch[key];
-      if (Array.isArray(value)) {
-        value.forEach(inspect);
-      } else if (value) {
-        inspect(value);
+      if (!value) {
+        continue;
+      }
+      let common = Array.isArray(value) ? undefined : 0;
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (child === false || (isSchemaRecord(child) && !allowsType(child.type, "array"))) {
+          continue;
+        }
+        const prefix = evaluatedPrefix(child);
+        if (
+          prefix === undefined ||
+          (key !== "allOf" && common !== undefined && common !== prefix)
+        ) {
+          return undefined;
+        }
+        common = prefix;
+        count = Math.max(count, prefix);
       }
     }
+    return count;
   }
-  inspect(schema);
+  const count = evaluatedPrefix(schema);
   if (!declaresArray) {
     return false;
   }
-  if (dynamic) {
+  if (count === undefined) {
     if (schema.type !== "array") {
       return false;
     }
@@ -259,10 +278,16 @@ function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet
     return true;
   }
   if (rule === false && !excluded.has("maxItems")) {
-    const count = Array.isArray(schema.prefixItems) ? schema.prefixItems.length : 0;
     schema.maxItems =
       typeof schema.maxItems === "number" ? Math.min(count, schema.maxItems) : count;
   } else if (rule !== true) {
+    const prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+    if (prefix.length < count) {
+      schema.prefixItems = [
+        ...prefix,
+        ...Array.from({ length: count - prefix.length }, () => ({})),
+      ];
+    }
     schema.items = rule;
     delete schema.unevaluatedItems;
   }
@@ -289,14 +314,23 @@ function normalizeArraySchemaItems(
   const normalized: Record<string, unknown> = { ...schema };
   const projected = wireExclusions !== undefined && projectArrayRule(normalized, wireExclusions);
   const checksItems = parentChecksItems || (!projected && "unevaluatedItems" in schema);
-  const missingItems =
-    mode !== "omit" && !checksItems && schema.type === "array" && normalized.items === undefined;
-  let changed = missingItems || projected;
-  if (missingItems) {
-    if (mode === "add") {
+  let changed = projected;
+  if (schema.type === "array" && normalized.items === undefined) {
+    if (mode === "add" && !checksItems) {
       normalized.items = {};
-    } else {
-      delete normalized.items;
+      changed = true;
+    } else if (
+      checksItems &&
+      wireExclusions &&
+      !wireExclusions.has("not") &&
+      (normalized.not === undefined || !wireExclusions.has("anyOf"))
+    ) {
+      delete normalized.type;
+      Object.assign(
+        normalized,
+        assertInSeparateScope({ type: "array", items: {} }, normalized.not),
+      );
+      changed = true;
     }
   }
   const allowsArray =
@@ -551,6 +585,9 @@ function normalizeToolParameterSchemaForPolicy(
     }
   }
 
+  const varyingRequirements = [...requiredCounts.values()].some(
+    (count) => count !== variants.length,
+  );
   const names = (map: Record<string, unknown>) =>
     Object.fromEntries(Object.keys(map).map((key) => [key, true]));
   const dynamic =
@@ -596,7 +633,7 @@ function normalizeToolParameterSchemaForPolicy(
       if (declared) {
         continue;
       }
-      if (acceptsAnyObject && !evaluatesNames) {
+      if ((acceptsAnyObject || varyingRequirements) && !evaluatesNames) {
         const hint = alternatives.find(isSchemaRecord);
         const examples = uniqueValues(
           alternatives.flatMap((option) => extractEnumValues(option) ?? []),
@@ -642,6 +679,18 @@ function normalizeToolParameterSchemaForPolicy(
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
+  const openChoice =
+    varyingRequirements &&
+    !acceptsAnyObject &&
+    base.unevaluatedProperties === undefined &&
+    (base.additionalProperties === undefined || base.additionalProperties === true);
+  if (openChoice) {
+    for (const name of requiredCounts.keys()) {
+      if (!Object.hasOwn(rootProperties, name) && !Object.hasOwn(mergedProperties, name)) {
+        setOwnSchemaProperty(mergedProperties, name, {});
+      }
+    }
+  }
   const required = Array.from(requiredCounts)
     .filter(([, count]) => count === variants.length)
     .map(([key]) => key);
@@ -651,6 +700,7 @@ function normalizeToolParameterSchemaForPolicy(
     ...(required.length > 0 ? { required } : {}),
   });
   if (
+    (varyingRequirements && !acceptsAnyObject) ||
     (acceptsAnyObject && flattenableVariantKey === "oneOf") ||
     (evaluatesNames &&
       (dynamic ||
@@ -658,8 +708,17 @@ function normalizeToolParameterSchemaForPolicy(
         [...requiredCounts.keys()].some((key) => !propertyAlternatives.has(key)) ||
         flattenableVariantKey === "oneOf"))
   ) {
-    const scope = { ...schemaRecord, properties: names(rootProperties) };
-    Object.assign(projected, assertInSeparateScope(scope));
+    if (
+      !openChoice ||
+      !retainConditionalAssertion(
+        projected,
+        { [flattenableVariantKey]: variants },
+        unsupportedToolSchemaKeywords,
+      )
+    ) {
+      const scope = { ...schemaRecord, properties: names(rootProperties) };
+      Object.assign(projected, assertInSeparateScope(scope));
+    }
   }
   if (unevaluatedProperties !== undefined && !dynamic) {
     projected.unevaluatedProperties = unevaluatedProperties;

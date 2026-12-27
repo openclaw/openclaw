@@ -230,6 +230,32 @@ it.each(["anyOf", "oneOf"])("ignores false when counting required %s fields", (k
   expect(() => validate(parameters, {})).toThrow(/city/);
 });
 
+it.each(["anyOf", "oneOf"])(
+  "checks a required-only branch of an open root %s before dispatch",
+  (keyword) => {
+    const schema = {
+      type: "object",
+      [keyword]: [required({ city: { type: "string" } }), { required: ["country"] }],
+    };
+    const parameters = normalize(schema);
+    expect(() => validate(parameters, {})).toThrow();
+    for (const args of [{ city: "Oslo" }, { country: "NO" }]) {
+      expect(validate(parameters, args)).toEqual(args);
+    }
+    const validator = Compile(parameters);
+    expect(validator.Check({ city: "Oslo", country: "NO" })).toBe(keyword === "anyOf");
+    expect(validator.Check({ city: 1, country: "NO" })).toBe(true);
+    const [tool] = convertTools([{ name: "weather", description: "", parameters }]);
+    expect(tool).toHaveProperty("parameters.properties.city");
+    expect(tool).toHaveProperty("parameters.properties.country");
+    expect(tool).not.toHaveProperty("parameters." + keyword);
+    const filtered = normalize(parameters, {
+      modelCompat: { unsupportedToolSchemaKeywords: ["allOf", "not"] },
+    });
+    expect(Compile(filtered).Check({})).toBe(false);
+  },
+);
+
 it("keeps the difference between one and multiple matching object alternatives", () => {
   const place = required({ city: { type: "string" } });
   for (const alternative of [{}, true, { type: ["object", "null"] }]) {
@@ -801,6 +827,73 @@ it("keeps unevaluatedProperties scoped to the definition that declared it", () =
   }
   expect(extended.Check(input)).toBe(true);
   expect(extended.Check({ weather: { unit: "C" } })).toBe(false);
+});
+
+it("declares array items without consuming the index tested by another alternative", () => {
+  const text = { type: "string" };
+  const schemas = [[text], [text, { type: "number" }]];
+  const tags = {
+    anyOf: schemas.map((prefixItems) => ({ type: "array", prefixItems })),
+    unevaluatedItems: false,
+  };
+  const [tool] = convertTools([{ name: "tag", description: "", parameters: required({ tags }) }]);
+  assert(tool?.parameters);
+  const declarations: unknown[] = [];
+  JSON.stringify(tool.parameters, (_key, value: unknown) => {
+    if (isRecord(value) && value.type === "array") {
+      declarations.push(value.items);
+    }
+    return value;
+  });
+  expect(declarations).toEqual([{}, {}]);
+  const validator = Compile(tool.parameters);
+  expect(validator.Check({ tags: ["A", 1] })).toBe(true);
+  expect(validator.Check({ tags: ["A", "B"] })).toBe(false);
+  expect(validator.Check({ tags: ["A", 1, 2] })).toBe(false);
+});
+
+it("preserves the definition's evaluated properties at a second closure", () => {
+  const place = required({ city: { type: "string" } });
+  for (const rule of [true, false, { type: "number" }]) {
+    const schema = {
+      ...required({ weather: { ...reference("place"), unevaluatedProperties: false } }),
+      $defs: { place: { ...place, unevaluatedProperties: rule } },
+    };
+    const [tool] = convertTools([{ name: "weather", description: "", parameters: schema }]);
+    assert(tool?.parameters);
+    for (const parameters of [normalize(schema), tool.parameters]) {
+      const validator = Compile(parameters);
+      expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);
+      expect(validator.Check({ weather: {} })).toBe(false);
+      expect(validator.Check({ weather: { city: "Oslo", extra: 1 } })).toBe(rule !== false);
+      expect(validator.Check({ weather: { city: "Oslo", extra: "x" } })).toBe(rule === true);
+    }
+  }
+});
+
+it.each([
+  [{}, true],
+  [{ const: "en" }, false],
+  [{ enum: ["en"] }, false],
+  [{ enum: ["en", null] }, true],
+] as const)("makes the referenced enum nullable while honoring %j", (constraints, allowsNull) => {
+  const schema = {
+    ...required({ language: { ...reference("locale"), nullable: true, ...constraints } }),
+    $defs: { locale: { type: "string", enum: ["en", "zh"] } },
+  };
+  const local = normalize(schema);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters: schema }]);
+  assert(tool?.parameters);
+  for (const parameters of [local, tool.parameters]) {
+    const validator = Compile(parameters);
+    expect(validator.Check({ language: null })).toBe(allowsNull);
+    expect(validator.Check({ language: "en" })).toBe(true);
+    expect(validator.Check({ language: "zh" })).toBe(Object.keys(constraints).length === 0);
+    expect(validator.Check({ language: "fr" })).toBe(false);
+  }
+  if (allowsNull) {
+    expect(validate(local, { language: null })).toEqual({ language: null });
+  }
 });
 
 const lengths = { anyOf: [{ maxLength: 2 }, { maxLength: 3 }] };

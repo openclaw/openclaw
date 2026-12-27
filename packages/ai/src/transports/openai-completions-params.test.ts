@@ -1188,6 +1188,24 @@ describe("OpenAI completions compatibility and tools", () => {
     );
   });
 
+  it.each([{}, { type: "array" }])(
+    "declares items on a tuple alternative closed by its parent %j",
+    (parent) => {
+      const text = { type: "string" };
+      const tuple = { type: "array", prefixItems: [text] };
+      const tags = { ...parent, anyOf: [tuple, text], unevaluatedItems: false };
+      const parameters = objectSchema({ tags });
+      for (const excluded of [[], ["allOf"]]) {
+        const projected = responsesSchema(parameters, excluded);
+        expect(projected).toHaveProperty("properties.tags.anyOf.0.items", {});
+        expect(projected).toHaveProperty("properties.tags.anyOf.0.prefixItems", [text]);
+        expect(projected).toHaveProperty("properties.tags.maxItems", 1);
+      }
+      expect(responsesSchema(parameters, ["items"])).toHaveProperty("properties.tags", tags);
+      expect(tuple).not.toHaveProperty("items");
+    },
+  );
+
   it("declares items without opening an unfiltered Responses array", () => {
     const text = { type: "string" };
     const tags = { type: "array", unevaluatedItems: false };

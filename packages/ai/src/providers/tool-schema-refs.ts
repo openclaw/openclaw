@@ -488,6 +488,21 @@ function scopeReferencedAssertions(
   return result;
 }
 
+function normalizeReferenceConstraints(constraints: Record<string, unknown>) {
+  if (constraints.nullable !== true) {
+    return constraints;
+  }
+  const { enum: allowed, const: literal, ...rest } = constraints;
+  const nullable = applyOpenApiNullable(rest);
+  if (allowed !== undefined) {
+    nullable.enum = allowed;
+  }
+  if (literal !== undefined) {
+    nullable.const = literal;
+  }
+  return nullable;
+}
+
 export function intersectToolSchemas(
   reference: Record<string, unknown>,
   constraints: Record<string, unknown>,
@@ -497,9 +512,7 @@ export function intersectToolSchemas(
       ? applyOpenApiNullable(reference)
       : reference;
   const target = exposeEvaluatedFields(normalized);
-  const siblings = exposeEvaluatedFields(
-    constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints,
-  );
+  const siblings = exposeEvaluatedFields(normalizeReferenceConstraints(constraints));
   const flat = flattenRefSiblings(target, siblings);
   if (flat) {
     return flat;

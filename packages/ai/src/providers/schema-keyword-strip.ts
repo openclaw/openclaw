@@ -19,6 +19,14 @@ export function retainEvaluationScope(
       return true;
     }
   }
+  return retainConditionalAssertion(parent, assertion, excluded);
+}
+
+export function retainConditionalAssertion(
+  parent: Record<string, unknown>,
+  assertion: unknown,
+  excluded: ReadonlySet<string>,
+): boolean {
   if (
     !excluded.has("if") &&
     !excluded.has("then") &&
