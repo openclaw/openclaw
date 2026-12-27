@@ -244,6 +244,12 @@ function nativeCallArguments(text: string, python: boolean) {
 }
 
 const commandOptions = new Map([
+  ["env", /^(?:-[uCS]|--(?:unset|chdir|split-string))$/u],
+  [
+    "sudo",
+    /^(?:-[ughrptCDRT]|--(?:user|group|host|role|prompt|type|chdir|chroot|command-timeout))$/u,
+  ],
+  ["nice", /^(?:-n|--adjustment)$/u],
   [
     "curl",
     /^(?:-[fsSLkqvNIOi046g]*[aAbcCdDeEFhHKmoPQrtTuUwxXyYz]|--(?:data(?:-\w+)?|form(?:-string)?|json|header|output|url(?:-query)?|user(?:-agent)?|config|request|cookie|referer|proxy|upload-file|write-out|connect-timeout|max-time))$/u,
@@ -281,17 +287,24 @@ async function shellScanner(resources: DisposableStack) {
           };
         });
         let wrapper = true;
+        let wrapperOption: RegExp | undefined;
         let shell = false;
         let takesValue: RegExp | undefined;
         let script = false;
         let operand = false;
         for (const { value, start } of words) {
           if (wrapper) {
+            if (operand) {
+              operand = false;
+              continue;
+            }
             if (/^(?:-|\w+=)/u.test(value)) {
+              operand = wrapperOption?.test(value) ?? false;
               continue;
             }
             const executable = value.slice(value.lastIndexOf("/") + 1);
             if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
+              wrapperOption = commandOptions.get(executable);
               continue;
             }
             if (/^(?:echo|printf)$/u.test(executable)) {
@@ -715,6 +728,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         node.kind === ts.SyntaxKind.TrueKeyword ||
         node.kind === ts.SyntaxKind.FalseKeyword ||
         node.kind === ts.SyntaxKind.NullKeyword ||
+        (ts.isBinaryExpression(node) &&
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+          hasJsonValue(node.right)) ||
         fixedValue(node) !== undefined)
     );
   }
@@ -812,13 +828,41 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           collectOptions(property.expression, keys, seen, properties, include, form);
         } else {
           const name = getPropertyNameText(property.name);
-          if (name && !keys.has(name) && (!include || include(name))) {
+          if (name && keys.has(name)) {
+            otherProperties.add(property);
+          } else if (name && (!include || include(name))) {
             keys.set(name, optionValue(property));
             properties.add(property);
           }
         }
       }
     }
+  }
+  const axiosImports = new Set<ts.Node>();
+  for (const statement of source.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      statement.moduleSpecifier.text === "axios" &&
+      statement.importClause?.name
+    ) {
+      axiosImports.add(statement.importClause);
+    }
+  }
+  function isAxios(node: ts.Expression) {
+    if (!ts.isIdentifier(node)) {
+      return false;
+    }
+    if (node.text === "axios") {
+      return true;
+    }
+    return (
+      axiosImports.size > 0 &&
+      checker.getSymbolAtLocation(node)?.declarations?.some((declaration) => {
+        const resolved = declaration.resolve();
+        return resolved !== undefined && axiosImports.has(resolved);
+      })
+    );
   }
   function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
@@ -831,6 +875,17 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (ts.isNewExpression(node)) {
       return clientType.test(method) ? last : -1;
     }
+    if (method === "exec" || method === "execSync") {
+      return 1;
+    }
+    if (
+      method === "execFile" ||
+      method === "execFileSync" ||
+      method === "spawn" ||
+      method === "spawnSync"
+    ) {
+      return [1, 2];
+    }
     if (ts.isPropertyAccessExpression(callee)) {
       const owner = unwrapExpression(callee.expression);
       if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
@@ -839,7 +894,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       if (/^(?:get|delete|head|options)$/u.test(method)) {
         return 1;
       }
-      if (method === "create" && ts.isIdentifier(owner) && owner.text === "axios") {
+      if (method === "create" && isAxios(owner)) {
         return 0;
       }
       if (
@@ -854,7 +909,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
     return operation.test(method) ||
-      /^(?:execa|execFile|exec|axios|callGateway|fetchWithTimeout|runWithTimeout)$/u.test(method)
+      isAxios(callee) ||
+      /^(?:execa|callGateway|fetchWithTimeout|runWithTimeout)$/u.test(method)
       ? last
       : -1;
   }
@@ -866,7 +922,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           argument,
           new Map(),
           new Set(),
-          position === options ? requestProperties : otherProperties,
+          (typeof options === "number" ? position === options : options.includes(position))
+            ? requestProperties
+            : otherProperties,
         );
       }
     }

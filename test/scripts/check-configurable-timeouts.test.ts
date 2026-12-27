@@ -26,6 +26,39 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["ts", "callback", "exec(command, {timeout:5000}, callback)", true],
+    ["ts", "exec-file", "execFile(file,args,{timeout:5000}, callback)", true],
+    ["ts", "exec-simple", "childProcess.execFile(file,{timeout:5000}, cb)", true],
+    ["ts", "exec-overrides", "exec(cmd, {timeout:cfg.timeout ?? 5000}, callback)", null],
+    [
+      "ts",
+      "json-overrides",
+      "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:cfg.timeoutMs ?? 5000}))})",
+      false,
+    ],
+    [
+      "ts",
+      "json-omission",
+      "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:undefined}))})",
+      true,
+    ],
+    ["ts", "alias-factory", 'import http from "axios";http.create({timeout:5000})', true],
+    [
+      "ts",
+      "alias-shadow",
+      'import http from "axios";function render(http){http.create({timeout:5000})}',
+      false,
+    ],
+    ["ts", "alias-direct", 'import api from "axios";api({timeout:5000})', true],
+    ["sh", "sudo", "sudo -u service curl --max-time 30 https://example.test", true],
+    ["sh", "env", "env -u HTTP_PROXY curl --max-time 30 https://example.test", true],
+    [
+      "sh",
+      "wrappers",
+      "sudo -u service env --unset VAR /usr/bin/curl --max-time 30 example.test",
+      true,
+    ],
+    ["sh", "shell-print", "env -u var printf '%s' '--max-time=30'", false],
     ["sh", "boolean-before", "wget --spider --timeout 30 https://example.test", true],
     ["sh", "non-network", "logger --timeout=30", false],
     ["sh", "network-flag", "wget --no-verbose --read-timeout=31 example.test", true],
@@ -321,7 +354,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     const hits = (messages: string[]) =>
       messages.filter((message) => message.startsWith(file + ":"));
     expect.soft(hits(findings), file).toHaveLength(blocks ? 1 : 0);
-    expect.soft(hits(warnings), file).toHaveLength(blocks ? 0 : 1);
+    expect.soft(hits(warnings), file).toHaveLength(blocks === false ? 1 : 0);
   }
 });
 
