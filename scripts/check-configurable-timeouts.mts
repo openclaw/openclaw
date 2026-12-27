@@ -63,15 +63,82 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
   return cancels(callback) || Boolean(visit(callback));
 }
 
-function isObjectFreeze(callee: ts.Expression) {
+function objectMethod(callee: ts.Expression) {
   const node = unwrapExpression(callee);
-  return (
-    ts.isPropertyAccessExpression(node) &&
+  return ts.isPropertyAccessExpression(node) &&
     ts.isIdentifier(node.expression) &&
-    node.expression.text === "Object" &&
-    node.name.text === "freeze"
+    node.expression.text === "Object"
+    ? node.name.text
+    : undefined;
+}
+
+function inspectsData(callee: ts.Expression): boolean {
+  const node = unwrapExpression(callee);
+  if (!ts.isPropertyAccessExpression(node)) {
+    return false;
+  }
+  const owner = node.expression;
+  const method = node.name.text;
+  if (ts.isIdentifier(owner)) {
+    switch (owner.text) {
+      case "Object":
+        return /^(?:keys|entries|values|fromEntries|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
+          method,
+        );
+      case "Reflect":
+        return method === "ownKeys" || method === "has" || method === "isExtensible";
+      case "console":
+        return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
+    }
+  }
+  return (
+    method === "call" &&
+    ts.isPropertyAccessExpression(owner) &&
+    /^(?:hasOwnProperty|propertyIsEnumerable|isPrototypeOf|toString)$/u.test(owner.name.text) &&
+    ts.isPropertyAccessExpression(owner.expression) &&
+    owner.expression.name.text === "prototype" &&
+    ts.isIdentifier(owner.expression.expression) &&
+    owner.expression.expression.text === "Object"
   );
 }
+
+function entryFilter(predicate: ts.Expression | undefined): ((key: string) => boolean) | undefined {
+  if (!predicate || !ts.isArrowFunction(predicate)) {
+    return undefined;
+  }
+  const body = predicate.body;
+  if (body.kind === ts.SyntaxKind.TrueKeyword || body.kind === ts.SyntaxKind.FalseKeyword) {
+    return () => body.kind === ts.SyntaxKind.TrueKeyword;
+  }
+  const pattern = predicate.parameters[0]?.name;
+  const binding = pattern && ts.isArrayBindingPattern(pattern) ? pattern.elements[0] : undefined;
+  if (
+    !binding ||
+    !ts.isBindingElement(binding) ||
+    binding.dotDotDotToken ||
+    !binding.name ||
+    !ts.isIdentifier(binding.name) ||
+    !ts.isBinaryExpression(body)
+  ) {
+    return undefined;
+  }
+  const { left, operatorToken, right } = body;
+  if (!ts.isIdentifier(left) || left.text !== binding.name.text || !ts.isStringLiteral(right)) {
+    return undefined;
+  }
+  switch (operatorToken.kind) {
+    case ts.SyntaxKind.EqualsEqualsEqualsToken:
+    case ts.SyntaxKind.EqualsEqualsToken:
+      return (key) => key === right.text;
+    case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+    case ts.SyntaxKind.ExclamationEqualsToken:
+      return (key) => key !== right.text;
+    default:
+      return undefined;
+  }
+}
+
+type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
 function fixedTimeouts(source: ts.SourceFile) {
   const constants = new Map<string, ts.Expression>();
@@ -109,7 +176,15 @@ function fixedTimeouts(source: ts.SourceFile) {
     excludeAmbiguousBindings(source);
   }
   const requestProperties = new Set<ts.Node>();
-  function collectOptions(value: ts.Expression, keys: Set<string>, seen: Set<ts.Node>) {
+  const otherProperties = new Set<ts.Node>();
+  function collectOptions(
+    value: ts.Expression,
+    keys: Set<string>,
+    seen: Set<ts.Node>,
+    properties: Set<ts.Node>,
+    include?: (key: string) => boolean,
+    entries = false,
+  ) {
     const node = unwrapExpression(value);
     if (seen.has(node)) {
       return;
@@ -118,43 +193,86 @@ function fixedTimeouts(source: ts.SourceFile) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
-        collectOptions(initializer, keys, seen);
+        collectOptions(initializer, keys, seen, properties, include, entries);
       }
-    } else if (ts.isCallExpression(node) && isObjectFreeze(node.expression) && node.arguments[0]) {
-      collectOptions(node.arguments[0], keys, seen);
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const method = objectMethod(node.expression);
+      const first = node.arguments?.[0];
+      if (
+        first &&
+        (method === "freeze" ||
+          (entries &&
+            ts.isNewExpression(node) &&
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === "Map"))
+      ) {
+        collectOptions(first, keys, seen, properties, include, entries);
+      } else if (first && method === (entries ? "entries" : "fromEntries")) {
+        collectOptions(first, keys, seen, properties, include, !entries);
+      } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
+        const keep = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
+        collectOptions(
+          node.expression.expression,
+          keep ? keys : new Set(keys),
+          new Set(seen),
+          properties,
+          keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
+          true,
+        );
+      }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen);
+      collectOptions(node.expression, keys, seen, properties, include, entries);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, new Set(seen));
-      collectOptions(node.whenFalse, right, new Set(seen));
+      collectOptions(node.whenTrue, left, new Set(seen), properties, include, entries);
+      collectOptions(node.whenFalse, right, new Set(seen), properties, include, entries);
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
         }
       }
-    } else if (ts.isObjectLiteralExpression(node)) {
+    } else if (entries && ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements.toReversed()) {
+        if (ts.isSpreadElement(element)) {
+          collectOptions(element.expression, keys, seen, properties, include, true);
+          continue;
+        }
+        const pair = unwrapExpression(element);
+        const key = ts.isArrayLiteralExpression(pair) ? pair.elements[0] : undefined;
+        if (
+          key &&
+          ts.isStringLiteral(key) &&
+          !keys.has(key.text) &&
+          (!include || include(key.text))
+        ) {
+          keys.add(key.text);
+          properties.add(pair);
+        }
+      }
+    } else if (!entries && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen);
+          collectOptions(property.expression, keys, seen, properties, include, entries);
         } else {
           const name = getPropertyNameText(property.name);
-          if (name && !keys.has(name)) {
+          if (name && !keys.has(name) && (!include || include(name))) {
             keys.add(name);
-            requestProperties.add(property);
+            properties.add(property);
           }
         }
       }
     }
   }
   function collectRequestObjects(node: ts.Node): void {
+    const inspection = ts.isCallExpression(node) && inspectsData(node.expression);
     if (
-      (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
+      (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
       ts.isNewExpression(node)
     ) {
+      const properties = inspection ? otherProperties : requestProperties;
       for (const argument of node.arguments ?? []) {
-        collectOptions(argument, new Set(), new Set());
+        collectOptions(argument, new Set(), new Set(), properties);
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -176,25 +294,36 @@ function fixedTimeouts(source: ts.SourceFile) {
     }
     return undefined;
   }
-  const hits: { key: string; line: number }[] = [];
-  function check(name: string, value: ts.Expression | undefined) {
+  const hits: TimeoutHit[] = [];
+  function check(name: string, value: ts.Expression | undefined, advisory = false) {
     const fixed = value && fixedValue(value);
     if (value && fixed) {
-      hits.push({ key: name + ": " + fixed, line: toLine(source, value) });
+      hits.push({ key: name + ": " + fixed, line: toLine(source, value), advisory });
     }
   }
   function visit(node: ts.Node) {
-    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
-      if (!requestProperties.has(node)) {
+    if (
+      ts.isPropertyAssignment(node) ||
+      ts.isShorthandPropertyAssignment(node) ||
+      ts.isArrayLiteralExpression(node)
+    ) {
+      const advisory = !requestProperties.has(node);
+      if (advisory && !otherProperties.has(node)) {
         node.forEachChild(visit);
         return;
       }
-      const name = getPropertyNameText(node.name);
+      const name = ts.isArrayLiteralExpression(node)
+        ? node.elements[0] && ts.isStringLiteral(node.elements[0])
+          ? node.elements[0].text
+          : undefined
+        : getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
-        if (ts.isPropertyAssignment(node)) {
-          check(name, node.initializer);
+        if (ts.isArrayLiteralExpression(node)) {
+          check(name, node.elements[1], advisory);
+        } else if (ts.isPropertyAssignment(node)) {
+          check(name, node.initializer, advisory);
         } else if (ts.isIdentifier(node.name)) {
-          check(name, node.name);
+          check(name, node.name, advisory);
         }
       }
     } else if (ts.isCallExpression(node)) {
@@ -229,7 +358,11 @@ function fixedTimeouts(source: ts.SourceFile) {
   return hits;
 }
 
-export function findNewFixedTimeouts(root: string, argv: string[]) {
+export function findNewFixedTimeouts(
+  root: string,
+  argv: string[],
+  onAdvisory?: (message: string) => void,
+) {
   const options = parseRatchetArgs(argv);
   const base = resolveRatchetBase(root, options);
   if (!base || options.prune) {
@@ -293,15 +426,22 @@ export function findNewFixedTimeouts(root: string, argv: string[]) {
       continue;
     }
     const prior = previous && before.get(previous);
-    const scan = (source: string) =>
+    const scan = (source: string): TimeoutHit[] =>
       jsSource.test(file)
         ? fixedTimeouts(parser.parseSourceFile(file, source))
         : nativeTimeouts(source);
-    const existing = prior ? scan(prior).map((hit) => hit.key) : [];
+    const existing = prior ? scan(prior) : [];
     for (const hit of scan(text)) {
-      const index = existing.indexOf(hit.key);
+      const index = existing.findIndex(
+        (old) => old.key === hit.key && old.advisory === hit.advisory,
+      );
       if (index === -1) {
-        findings.push(file + ":" + hit.line + " fixed " + hit.key);
+        const message = file + ":" + hit.line + " fixed " + hit.key;
+        if (hit.advisory) {
+          onAdvisory?.(message);
+        } else {
+          findings.push(message);
+        }
       } else {
         existing.splice(index, 1);
       }
@@ -311,7 +451,9 @@ export function findNewFixedTimeouts(root: string, argv: string[]) {
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  const findings = findNewFixedTimeouts(process.cwd(), process.argv.slice(2));
+  const findings = findNewFixedTimeouts(process.cwd(), process.argv.slice(2), (message) =>
+    console.warn("Check whether this value reaches a deadline: " + message),
+  );
   if (findings.length) {
     console.error(findings.join("\n"));
     console.error(
