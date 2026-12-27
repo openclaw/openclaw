@@ -4,6 +4,8 @@ import type { CronJobExecutionResult } from "./types.js";
 
 export function settleLearningReport(result: CronJobExecutionResult, progress: LearningProgress) {
   result.nextCheck = undefined;
+  result.learningSaved = progress.saved;
+  result.throughputRetryAt = progress.throughputRetryAt;
   if (
     result.status !== "ok" ||
     result.executionStarted === false ||

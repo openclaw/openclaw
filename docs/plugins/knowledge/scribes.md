@@ -305,9 +305,11 @@ work from recent runs. **Disable** pauses learning.
 For temporary token or request throttling, the scribe waits at least as
 long as the provider asks and retries from saved progress. Repeated limits
 increase the wait up to an hour, or longer if the provider requires it.
-Quota, billing or unclear limits pause learning. Throttled runs count toward
-the failure streak but do not pause learning on their own. A different failure
-pauses learning if it brings the streak to three or more. Check the reason before **Enable**.
+Learning pauses after three consecutive throttled batches that save no chats.
+Saving a chat resets that count, but not the retry delay. Check whether a
+single request exceeds the provider limit before choosing **Enable**.
+Billing, quota and unclear limits pause learning immediately. Other failures
+pause learning if they bring the normal failure streak to three or more.
 
 <a id="example-prompt" />
 

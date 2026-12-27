@@ -1,10 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import {
-  isBillingErrorMessage,
-  isRateLimitErrorMessage,
-} from "../../agents/failover/message-patterns.js";
-import { resolveThroughputRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -67,23 +62,35 @@ type CronTriggerOwnership = "current" | "stale";
 
 function learningLimitOutcome(
   result: CronJobRunResult,
-  reason: CronJob["state"]["lastErrorReason"],
+  state: CronStoredJob["state"],
   attempts: number,
 ) {
-  const { error = "", endedAt, rateLimitResetAt } = result;
-  if (reason === "billing" || isBillingErrorMessage(error)) {
+  const { endedAt, rateLimitResetAt, throughputRetryAt } = result;
+  if (state.lastErrorReason === "billing") {
     return "Paused: restore provider billing or quota before enabling learning.";
   }
   const pause = "Paused: check the provider limit in Recent runs before enabling learning.";
-  if (reason !== "rate_limit") {
-    return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? pause : undefined;
+  if (state.lastErrorReason !== "rate_limit") {
+    return rateLimitResetAt !== undefined || throughputRetryAt !== undefined ? pause : undefined;
   }
-  const delay = resolveThroughputRetryAfterMs(error, endedAt);
-  if (delay === undefined || result.deliveryError || result.errorKind === "delivery-target") {
+  if (throughputRetryAt == null || result.deliveryError || result.errorKind === "delivery-target") {
     return pause;
   }
-  const due = Math.max(rateLimitResetAt ?? 0, endedAt + Math.max(errorBackoffMs(attempts), delay));
-  return asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined ? pause : due;
+  const due = Math.max(
+    throughputRetryAt,
+    rateLimitResetAt ?? 0,
+    endedAt + errorBackoffMs(attempts),
+  );
+  if (asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined) {
+    return pause;
+  }
+  if (!result.learningSaved) {
+    state.learningEmptyThrottles = normalizeConsecutiveErrors(state.learningEmptyThrottles) + 1;
+    if (state.learningEmptyThrottles >= 3) {
+      return "Paused: three throttled batches saved no chats. Check the provider limit and request size before enabling learning.";
+    }
+  }
+  return due;
 }
 
 function resolveCronRunScheduleOwnership(params: {
@@ -240,9 +247,12 @@ export function applyJobResult(
     !result.parentUnavailable &&
     !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  if (result.learningSaved || (learning && result.status === "ok")) {
+    delete job.state.learningEmptyThrottles;
+  }
   const learningLimit =
     learning && runFailed
-      ? learningLimitOutcome(result, job.state.lastErrorReason, previousConsecutiveErrors + 1)
+      ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1)
       : undefined;
   const computeNaturalNext = (
     restartInterval: boolean,

@@ -205,6 +205,8 @@ export type CronRunOutcome = {
   diagnostics?: CronRunDiagnostics;
   parentUnavailable?: CronParentUnavailable;
   rateLimitResetAt?: number;
+  learningSaved?: boolean;
+  throughputRetryAt?: number | null;
 };
 
 export type CronParentUnavailable = {
@@ -304,6 +306,7 @@ export type CronJobState = Omit<
     remainingTimeoutMs?: number;
   };
   pacedNextRunAtMs?: number;
+  learningEmptyThrottles?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
   exposedNoticeThroughMs?: number;

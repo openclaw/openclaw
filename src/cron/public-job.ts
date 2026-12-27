@@ -43,6 +43,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.restartResume;
   clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
+  delete state.learningEmptyThrottles;
   delete state.forcePreservedNextRunAtMs;
   delete state.unreadNoticeThroughMs;
   delete state.exposedNoticeThroughMs;

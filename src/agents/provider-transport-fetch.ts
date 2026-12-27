@@ -10,6 +10,7 @@ import {
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -30,6 +31,7 @@ import {
 } from "../proxy-capture/env.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
+import { learningProgress } from "./knowledge-scribe-scope.js";
 import {
   formatProviderErrorPayload,
   ProviderHttpError,
@@ -205,6 +207,59 @@ function resolveMaxSdkRetryWaitSeconds(): number | undefined {
       max: Number.MAX_SAFE_INTEGER,
     }) ?? DEFAULT_MAX_SDK_RETRY_WAIT_SECONDS
   );
+}
+
+export async function observeLearningResponse(response: Response) {
+  const progress = learningProgress.getStore();
+  if (!progress) {
+    return;
+  }
+  if (response.ok) {
+    if (progress.throughputRetryAt === null) {
+      progress.conflictingFailure = true;
+    }
+    progress.throughputRetryAt = undefined;
+    return;
+  }
+  if (response.status !== 429) {
+    progress.conflictingFailure = true;
+    progress.throughputRetryAt = undefined;
+    return;
+  }
+  if (progress.conflictingFailure || progress.throughputRetryAt === null) {
+    progress.throughputRetryAt = null;
+    return;
+  }
+  const previous = progress.throughputRetryAt ?? 0;
+  progress.throughputRetryAt = null;
+  const now = Date.now();
+  const headers = response.headers;
+  const retry = headers.get("x-should-retry");
+  if (retry !== null && retry.toLowerCase() !== "true") {
+    return;
+  }
+  const delay = parseRetryAfterSeconds(
+    { "retry-after": headers.get("retry-after"), "retry-after-ms": headers.get("retry-after-ms") },
+    now,
+  );
+  if (!delay || !Number.isFinite(delay)) {
+    return;
+  }
+  try {
+    const body = await readResponseTextLimited(response.clone(), 16 * 1024, {
+      signal: AbortSignal.timeout(1000),
+    });
+    const envelope = asOptionalRecord(JSON.parse(body));
+    const error = asOptionalRecord(envelope?.error);
+    if (
+      error?.code === "rate_limit_exceeded" &&
+      (error.type === "tokens" || error.type === "requests")
+    ) {
+      progress.throughputRetryAt = Math.max(previous, now + Math.ceil(delay * 1000));
+    }
+  } catch {
+    progress.throughputRetryAt = null;
+  }
 }
 
 function shouldBypassLongSdkRetry(response: Response): boolean {
@@ -466,6 +521,9 @@ export function buildGuardedModelFetch(
       );
     } else {
       emitModelTransportDebug(log, responseMessage);
+    }
+    if (learningProgress.getStore()) {
+      await observeLearningResponse(response);
     }
     if (shouldBypassLongSdkRetry(response)) {
       const headers = new Headers(response.headers);

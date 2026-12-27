@@ -365,6 +365,10 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+          const progress = learningProgress.getStore();
+          if (progress) {
+            progress.saved = true;
+          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }

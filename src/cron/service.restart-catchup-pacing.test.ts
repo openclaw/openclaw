@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { keepsLearning, learningProgress } from "../agents/knowledge-scribe-scope.js";
+import { observeLearningResponse } from "../agents/provider-transport-fetch.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -66,91 +67,116 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
     },
   });
-  it("backs off throughput limits and resumes learning after possible writes", async () => {
+  const throttle = (code = "rate_limit_exceeded", extra: Record<string, string> = {}) =>
+    observeLearningResponse(
+      Response.json(
+        { error: { type: "tokens", code } },
+        {
+          status: 429,
+          headers: {
+            "retry-after-ms": "235",
+            "retry-after": "1",
+            "x-ratelimit-limit-tokens": "40000000",
+            "x-ratelimit-remaining-tokens": "141768",
+            "x-ratelimit-reset-tokens": "59.787s",
+            ...extra,
+          },
+        },
+      ),
+    );
+  it("stops a request that never fits after three empty throttles across restart", async () => {
     const { storePath } = await makeStorePath();
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({
-        status: "error",
-        provider: "openai",
-        error:
-          "Rate limit (RPM). Requested 1, Limit 30. Try again in 1.25 SECS, then continue. Retry-After:\n45 seconds.",
-      })
-      .mockResolvedValueOnce({
-        status: "error",
-        provider: "openai",
-        error:
-          "Provider says to retry in 2 minutes.\nError details: Rate limit reached on requests per minute (RPM). Try again in 128ms.; Retry-After: 70 seconds | 429",
-        rateLimitResetAt: FIRST_RUN_AT + 135000,
-      })
-      .mockResolvedValue({
-        status: "error",
-        provider: "openai",
-        error:
-          "Rate limit reached for model in organization example on tokens per min (TPM): Limit 10000, Used 9800, Requested 400. Please try again in 128ms.",
-        hadPotentialSideEffects: true,
+    const { original, restarted } = pacedServices(storePath, async () => {
+      await throttle();
+      return { status: "error", provider: "openai", error: "429 Too Many Requests" };
+    });
+    try {
+      await original.start();
+      const job = await original.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 30000);
+      original.stop();
+      await restarted.start();
+      for (const offset of [30000, 90000]) {
+        vi.setSystemTime(FIRST_RUN_AT + offset);
+        await restarted.run(job.id, "due");
+      }
+      expect(await restarted.readJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { consecutiveErrors: 3, lastError: expect.stringContaining("saved no chats") },
       });
-    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    } finally {
+      original.stop();
+      restarted.stop();
+    }
+  });
+  it("a checkpoint before throttling resets only the empty streak", async () => {
+    const { storePath } = await makeStorePath();
+    let runs = 0;
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => {
+        if (++runs === 2) {
+          const progress = learningProgress.getStore();
+          if (progress) {
+            progress.saved = true;
+          }
+        }
+        await throttle(undefined, runs === 1 ? { "retry-after": "95" } : {});
+        return {
+          status: "error",
+          provider: "openai",
+          error: "429 Too Many Requests",
+          hadPotentialSideEffects: true,
+        };
+      },
+    });
     try {
       await cron.start();
       const job = await cron.add(learning);
       let due = FIRST_RUN_AT;
-      for (const gap of [45000, 90000, 300000]) {
+      for (const gap of [95000, 60000, 300000, 900000]) {
         vi.setSystemTime(due);
         await cron.run(job.id, "due");
         due += gap;
         expect(await cron.readJob(job.id)).toMatchObject({
           enabled: true,
-          state: { nextRunAtMs: due },
+          state: { nextRunAtMs: due, consecutiveErrors: runs },
         });
       }
-      run.mockImplementationOnce(productiveRun());
-      vi.setSystemTime(due);
-      await cron.run(job.id, "due");
-      expect((await cron.readJob(job.id))?.state).toMatchObject({
-        consecutiveErrors: 0,
-        nextRunAtMs: due + 2000,
-      });
     } finally {
       cron.stop();
     }
   });
-  it.each([
-    "HTTP 429 Too Many Requests",
-    "429 requests per month. See RPM limits for details.",
-    "All models failed (2): first: rate limit TPM | second: 429 Too Many Requests",
-    "insufficient_quota: You exceeded your current quota",
-    "Rate limit (RPM): Limit 30, Requested 1. TPM: Limit 100, Requested 200.",
-    "Rate limit (RPM). Try again in 1m + 30.5s.",
-    "Rate limit (TPM). Retry-After: 9007199254741 seconds",
-  ])("pauses on %s", async (error) => {
-    const { storePath } = await makeStorePath();
-    const cron = restartService(storePath, {
-      runIsolatedAgentJob: async () => ({
-        status: "error",
-        provider: error.startsWith("HTTP") ? undefined : "openai",
-        error,
-      }),
-    });
-    try {
-      await cron.start();
-      const job = await cron.add(learning);
-      vi.setSystemTime(FIRST_RUN_AT);
-      await cron.run(job.id, "due");
-      expect(await cron.readJob(job.id)).toMatchObject({
-        enabled: false,
-        state: {
-          lastError: expect.stringContaining(
-            error.startsWith("insufficient_quota")
-              ? "restore provider billing or quota"
-              : "check the provider limit",
-          ),
+  it.each(["insufficient_quota", "unknown", "no-retry"])(
+    "pauses on %s despite retry headers",
+    async (kind) => {
+      const { storePath } = await makeStorePath();
+      const cron = restartService(storePath, {
+        runIsolatedAgentJob: async () => {
+          if (kind === "no-retry") {
+            await throttle(undefined, { "x-should-retry": "false" });
+          } else {
+            await throttle(kind);
+          }
+          return {
+            status: "error",
+            provider: "openai",
+            error: "429 Too Many Requests. See RPM limits. Retry-After: 95 seconds.",
+          };
         },
       });
-    } finally {
-      cron.stop();
-    }
-  });
+      try {
+        await cron.start();
+        const job = await cron.add(learning);
+        vi.setSystemTime(FIRST_RUN_AT);
+        await cron.run(job.id, "due");
+        expect((await cron.readJob(job.id))?.enabled).toBe(false);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
   it("settles callback-only writes before webhook delivery and failure alerts", async () => {
     const { storePath } = await makeStorePath();
     const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
