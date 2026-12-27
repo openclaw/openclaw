@@ -1330,25 +1330,19 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           duration &&
           ts.isNumericLiteral(duration) &&
           Number(duration.text) === 0);
+      const scope = blockOf(registration);
+      const cleanup =
+        removal &&
+        ts.isBlock(scope) &&
+        ts.isTryStatement(scope.parent) &&
+        scope.parent.finallyBlock === scope;
       if (
         functionOwner(registration) !== owner ||
-        (exit && registration.pos >= exit.end) ||
-        (suspension !== undefined && registration.pos >= suspension)
+        (suspension !== undefined && registration.pos >= suspension) ||
+        (!cleanup && (!direct || (exit && registration.pos >= exit.end)))
       ) {
         uncertain = true;
         continue;
-      }
-      if (!direct) {
-        const scope = blockOf(registration);
-        if (
-          !removal ||
-          !ts.isBlock(scope) ||
-          !ts.isTryStatement(scope.parent) ||
-          scope.parent.finallyBlock !== scope
-        ) {
-          uncertain = true;
-          continue;
-        }
       }
       if (removal) {
         if (!key) {
