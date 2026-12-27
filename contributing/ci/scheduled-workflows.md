@@ -258,41 +258,42 @@ release is needed to activate it.
 
 ## Nightly Full Release Validation
 
-`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) runs
-every 3 hours at minute 7 UTC (`7 */3 * * *`) so release readiness stays current
-as commits land, with the `stable` profile, soak and blocking performance,
-`reuse_evidence=true`, `rerun_group=all`, and `main-qualification` purpose.
-It checks out the scheduler's exact main SHA and runs the SHA-pinned helper
-(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main`),
-explicitly retaining the scheduled, non-publishing main-qualification route. It
-uses that SHA as both Validation and Tooling SHA and dispatches from an immutable
-`release-ci/<sha12>-<id>` transport ref. A raw dispatch from `main` fails once
-`main` moves, because the parent refuses to dispatch children from a moved
-workflow ref. A still-active parent for the same SHA shares the SHA-specific
-Full Release Validation concurrency group and queues this dispatch; a completed
-one is validated again and adopts its own exact-target evidence through reuse.
-The parent automatically uses `OPENCLAW_RELEASE_RUNNER_GROUP` when configured.
-The scheduled job runs on the same runner selection and 720-minute budget as the
-parent's `release_decision` waiter, matching the helper's 720-minute watch.
+`Full Release Validation Nightly` (`full-release-validation-nightly.yml`) qualifies
+`main` at 06:07 and 18:07 UTC when `OPENCLAW_CI_RUNNER_BACKEND=boat`. The six
+other daily triggers skip provisioning and validation in a separate concurrency
+group so they cannot displace a pending run. Other backends still qualify
+`main` every three hours at minute 7 UTC. You can dispatch a full run or a
+runner canary manually at any time.
 
-The job watches the parent through its Release Decision and evidence
-verification, so its conclusion is the validation result. One concurrency group
-covers scheduled and manual runs without cancellation: while a job still watches
-its parent, the next trigger waits, and GitHub keeps only the newest pending run,
-so runs never overlap and the latest waiting trigger's SHA runs next.
-Child reuse is exact-target: when `main` has not moved since the previous run,
-`reuse_evidence=true` lets each child adopt that run's receipt instead of running
-again, while a new SHA dispatches fresh children. The job log prints the
-parent run URL; the uploaded `full-release-validation-nightly-request` artifact
-holds the helper's request record for
+Scheduled Boat runs send npm preflight to GitHub-hosted Ubuntu runners.
+Manual runs retain their usual npm preflight runners. Each validation uses the
+`stable` profile with soak and blocking performance, `reuse_evidence=true`,
+`rerun_group=all`, and `main-qualification` purpose. The workflow pins the
+same commit for validation and tooling. It runs the helper
+(`pnpm ci:full-release --sha <sha> --workflow-sha <sha> --trusted-workflow-ref main --fail-on-blocked`),
+to dispatch a non-publishing parent from an immutable `release-ci/<sha12>-<id>`
+ref so that new commits on `main` cannot change the child workflows. The
+parent queues behind an active validation with the same target and tooling
+SHAs, profile, rerun group and soak setting. Only eligible child receipts
+with a matching target and dispatch inputs can be reused.
+
+The nightly watcher has a 720-minute budget. It fails as soon as it verifies
+a `blocked_diagnostics_running` decision. The parent keeps running diagnostics
+and consuming runner time. Follow the parent URL in the watcher log to check the
+final result. Use `pnpm frv status --run <parent-id>` to inspect blockers.
+Without `--fail-on-blocked`, the local helper still exits successfully at this
+point and prints the command to resume watching.
+While the watcher runs, GitHub keeps only the newest pending validation in the
+shared scheduled and manual group. The `full-release-validation-nightly-request`
+artifact holds the helper's request record for
 `node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>`.
 After a failure the helper keeps both transport refs for reruns and diagnosis.
-To list nightly parents, filter on the transport branch:
+Publication candidates also use `release-ci/*` refs. To find scheduled runs,
+start with the nightly workflow and follow its parent link.
 
 ```bash
-gh run list --workflow full-release-validation.yml --event workflow_dispatch \
-  --json databaseId,headBranch,headSha,status,conclusion \
-  --jq '.[] | select(.headBranch | startswith("release-ci/"))'
+gh run list --workflow full-release-validation-nightly.yml --event schedule \
+  --json databaseId,headSha,status,conclusion,url
 ```
 
 ## OpenClaw Performance

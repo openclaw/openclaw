@@ -230,8 +230,10 @@ function classifyRequestStart(
       (params?.includeApprovals === true || params?.initialHistory !== undefined));
   const interrupt =
     frameBytes <= MAX_CONTROL_FRAME_BYTES && (request.method === "sessions.abort" || browserStop);
+  const healthPing = frameBytes <= MAX_CONTROL_FRAME_BYTES && request.method === "health.ping";
   const priority =
     interrupt ||
+    healthPing ||
     (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
       (request.method === "gateway.suspend.prepare" ||
         request.method === "gateway.suspend.status" ||
@@ -241,6 +243,7 @@ function classifyRequestStart(
         request.method === "update.status" ||
         request.method === "update.run"));
   const independentRead =
+    healthPing ||
     (request.method === "health" && params?.probe !== true) ||
     request.method === "models.list" ||
     request.method === "chat.history" ||

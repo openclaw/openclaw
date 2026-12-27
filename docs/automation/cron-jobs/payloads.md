@@ -62,7 +62,7 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
 - A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
-- Scheduled turns can inspect and remove their own job, and no other.
+- Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
 
 For Codex Gateway shell access, use `--tools exec,process`; Codex shows these as `gateway_exec` and `gateway_process`. Naming `exec` cannot widen the creator's access or move the command to another host.
@@ -142,7 +142,7 @@ Clear scratch with `--unset`. Use `--expected-revision <n>` to avoid overwriting
 
 - `scratch_get` returns content and its revision. For large content, continue with the returned `nextRead` until `nextOffset` is null. If a page is truncated, retry the same offset with a smaller `maxChars`. If the revision changes, start again.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile.
-- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
+- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. [`stop: true`](/automation/cron-jobs/managing-jobs#when-plans-change) turns it off. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence. `blocked` and `needs_attention` stay visible in Automations until a later `progress` or `done`. The last meaningful result is included in the next prompt. `HEARTBEAT.md` is not read.
 
@@ -181,9 +181,9 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored overrides; repeat every variable to keep.
 
-Delivery sends stdout, or stderr if stdout is empty, or a labeled block if both are present. Output of only `NO_REPLY` posts nothing. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
+Delivery sends stdout, stderr if stdout is empty, or a labeled block for both. Stdout of only `NO_REPLY` posts nothing to chat, even on failure or with stderr. History keeps stderr, as do completion webhooks for successful runs. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
 
-On Linux, child processes left behind by the command are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the command is not run again. Scheduled backups on Linux require the full Gateway install; see [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
+On Linux, leftover child processes are stopped after the command exits (services started with `setsid` keep running). If the Gateway crashes mid-command, the command is not rerun. Scheduled Linux backups need the [full Gateway install](/platforms/linux#cli-and-ssh-alternative).
 
 ### Script payloads
 
@@ -274,7 +274,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     A completed model run does not prove the task succeeded. A reply that says the task is blocked is ordinary output and does not trigger retries or failure alerts. See [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 
-    A trusted job's instructions can ask for a question or plan, and the agent may remove a job that is no longer needed. External hook turns cannot.
+    A trusted job's instructions can ask for a question or plan, and the agent may turn off finished jobs. External hook turns cannot.
 
   </Accordion>
   <Accordion title="Subagent and Discord delivery">

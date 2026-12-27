@@ -25,7 +25,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   hasForkRowsStoredBeforeParents,
-  iterateForkCodeModeStoreRows,
+  iterateForkCustomRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -49,6 +49,8 @@ import {
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
@@ -108,9 +110,30 @@ function readUnindexedLogicalParents(
   return parents;
 }
 
+function createHeldSequenceLookup(
+  held: HeldTranscriptEntries | undefined,
+  projection: CurrentTranscriptProjection,
+): ((seq: number) => boolean) | undefined {
+  if (
+    !held?.ranges.length ||
+    projection.hasUnindexedPrefix ||
+    !sameSessionTranscriptContextVersion(held.version, projection.version)
+  ) {
+    return undefined;
+  }
+  const sequences = new Set<number>();
+  for (const [first, last] of held.ranges) {
+    for (let seq = first; seq <= last; seq++) {
+      sequences.add(seq);
+    }
+  }
+  return (seq) => sequences.has(seq);
+}
+
 function readIndexedLogicalParents(
   projection: CurrentTranscriptProjection,
   contextSequences: number[],
+  onEntry?: (seq: number, entry: { id: string; parentId: string | null; type?: string }) => unknown,
 ): Map<string, string | null> {
   const actor = readSessionActorTransactionState(projection.database, projection.resolved);
   if (actor?.transcript.complete) {
@@ -159,16 +182,34 @@ function readIndexedLogicalParents(
                 .onRef("parent.seq", "=", "previous.event_seq"),
             )
             .select(["entry.event_id", "parent.event_id as parent_id"])
+            .$if(onEntry !== undefined, (query) =>
+              query.select([
+                "entry.seq",
+                "entry.event_type",
+                "entry.parent_id as stored_parent_id",
+              ]),
+            )
             .where("active.session_id", "=", projection.resolved.sessionId)
             .where("active.event_seq", "in", transcriptPositionSet(projection, contextSequences)),
         ).rows
-    ).map((row) => [row.event_id, row.parent_id]),
+    ).map((row) => {
+      if (onEntry && row.seq !== undefined) {
+        onEntry(row.seq, {
+          id: row.event_id,
+          parentId: row.stored_parent_id ?? null,
+          type: row.event_type ?? undefined,
+        });
+      }
+      return [row.event_id, row.parent_id];
+    }),
   );
 }
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
+  carryCustomEntries?: boolean;
   ignoreReadFence?: boolean;
+  held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
   onRead?: (
     projection: CurrentTranscriptProjection,
@@ -200,7 +241,11 @@ export function createSessionTranscriptActiveContextReader(
           database: projection.database,
           ...projection.resolved,
         });
-    const requiresFullFork = forkFrom !== undefined && hasForkRowsStoredBeforeParents(projection);
+    const requiresFullFork =
+      forkFrom !== undefined &&
+      ((options.carryCustomEntries &&
+        (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
+        hasForkRowsStoredBeforeParents(projection));
     const fence =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
@@ -515,7 +560,11 @@ export function createSessionTranscriptActiveContextReader(
     }
     const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
     if (limits || forkFrom) {
-      for (const type of ["model_change", "thinking_level_change"]) {
+      for (const type of [
+        "model_change",
+        "thinking_level_change",
+        ...(options.carryCustomEntries ? ["session_info"] : []),
+      ]) {
         const rows =
           forkFrom && projection.hasUnindexedPrefix
             ? iterateUnindexedForkRows(projection, type, fence?.beforeRawSeq)
@@ -560,7 +609,11 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
+      for (const row of iterateForkCustomRows(
+        projection,
+        fence?.beforeRawSeq,
+        options.carryCustomEntries,
+      )) {
         settings.push(row);
       }
     }
@@ -607,12 +660,30 @@ export function createSessionTranscriptActiveContextReader(
     if (injectedBoundarySeq !== undefined && !contextSequences.includes(injectedBoundarySeq)) {
       injectedBoundarySeq = undefined;
     }
-    const payloadSequences = header ? [header.seq, ...contextSequences] : contextSequences;
+    const isHeld = materializeEvents
+      ? createHeldSequenceLookup(options.held, projection)
+      : undefined;
+    const heldEntries = new Map<number, TranscriptEvent>();
+    let indexedParents: Map<string, string | null> | undefined;
+    if (isHeld) {
+      const identities = new Map<number, TranscriptEvent>();
+      indexedParents = readIndexedLogicalParents(projection, contextSequences, (seq, entry) =>
+        identities.set(seq, entry),
+      );
+      const anchorSeq = selectedRows.findLast((row) => identities.has(row.event_seq))?.event_seq;
+      for (const [seq, entry] of identities) {
+        if (seq !== anchorSeq && isHeld(seq)) {
+          heldEntries.set(seq, entry);
+        }
+      }
+    }
+    const missingSequences = contextSequences.filter((seq) => !heldEntries.has(seq));
+    const payloadSequences = header ? [header.seq, ...missingSequences] : missingSequences;
     const sizes = new Map(fitted.rows.map((row) => [row.seq, row.serialized_bytes]));
     if (header) {
       sizes.set(header.seq, headerBytes);
     }
-    const payloads = new Map<number, TranscriptEvent>();
+    const payloads = new Map(heldEntries);
     let firstSelected: (typeof selectedRows)[number] | undefined;
     let anchorEntry: Record<string, unknown> | undefined;
     let injectedEntry: Record<string, unknown> | undefined;
@@ -670,8 +741,9 @@ export function createSessionTranscriptActiveContextReader(
     }
     const parents = projection.hasUnindexedPrefix
       ? readUnindexedLogicalParents(projection, contextSequences, payloads)
-      : readIndexedLogicalParents(projection, contextSequences);
-    const events = materializeEvents && header ? [payloads.get(header.seq)!] : [];
+      : (indexedParents ?? readIndexedLogicalParents(projection, contextSequences));
+    const events: TranscriptEvent[] =
+      materializeEvents && header ? [payloads.get(header.seq)!] : [];
     const rows = contextSequences.map((seq) => ({ event: payloads.get(seq)!, seq }));
     const opaqueParents = new Map<string, string | null>();
     let previousId: unknown;
@@ -690,7 +762,7 @@ export function createSessionTranscriptActiveContextReader(
         previousId = entry.id;
       }
       if (materializeEvents) {
-        events.push(event);
+        events.push(heldEntries.has(seq) ? undefined : event);
       }
     }
 

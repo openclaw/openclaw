@@ -250,6 +250,55 @@ it("resolves the saved requester without accepting caller-supplied principal fie
     }),
   );
 });
+it.each([
+  ["agent:main:telegram:group:dev", undefined, false],
+  ["agent:main:fork:room", "dev", false],
+  ["agent:main:fork:room", "other", true],
+  ["agent:main:telegram:group:other", "dev", true],
+])("applies the tool policy of the room behind %s forked from %s", async (key, room, allowed) => {
+  const { resolveGroupToolPolicy } = await vi.importActual<
+    typeof import("../agents/agent-tools.policy.js")
+  >("../agents/agent-tools.policy.js");
+  mocks.group.mockImplementation(resolveGroupToolPolicy);
+  f.cfg = {
+    ...f.cfg,
+    channels: { telegram: { groups: { dev: { tools: { deny: ["bundle-mcp"] } }, other: {} } } },
+  };
+  f.job.owner = { agentId: "main", sessionKey: key, accountId: "default" };
+  f.job.scheduledToolPolicy = {
+    version: 1,
+    mode: "account",
+    ownerSessionKey: key,
+    ownerAccountId: "default",
+  };
+  f.job.toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "external", channel: "telegram" },
+    channelRequester: {
+      version: 1,
+      channel: "telegram",
+      accountId: "default",
+      senderId: "alice",
+    },
+  };
+  mocks.entry = {
+    sessionId: "creator-session",
+    updatedAt: 1,
+    ...(room && {
+      forkSource: {
+        sessionKey: `agent:main:telegram:group:${room}`,
+        sessionId: "room-session",
+        conversationScope: { channel: "telegram", kind: "group", id: room },
+      },
+    }),
+  } as SessionEntry;
+  if (allowed) {
+    await expect(prepare()).resolves.toBeDefined();
+  } else {
+    await expect(prepare()).rejects.toThrow("unavailable under the creator's policy");
+  }
+});
 it.each(["oauth", "resolver"])(
   "never falls back to shared credentials for a requester %s server",
   async (mode) => {

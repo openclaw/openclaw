@@ -28,6 +28,7 @@ import {
   getChatPendingInputs,
   isPendingInputDismissHidden,
   mutateChatPendingInput,
+  pageOrderedQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
@@ -128,9 +129,6 @@ export type ChatProps = Omit<
     errorDetail?: unknown;
     diskSpace?: SessionPlacementDiskSpace;
     workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
-    participantApproval?:
-      | import("./session-approval-projection.ts").ParticipantApprovalNotice
-      | null;
     inlineApproval?: ExecApprovalRequest | null;
     approvalBusy?: boolean;
     approvalCanGrant: boolean;
@@ -197,7 +195,7 @@ export function createChatViewFrame(
         ...pendingInputs.page.items.filter(
           (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
         ),
-        ...pendingInputs.queuedInputs,
+        ...pageOrderedQueuedInputs(pendingInputs),
       ]
     : undefined;
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();

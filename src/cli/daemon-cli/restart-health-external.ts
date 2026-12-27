@@ -40,6 +40,7 @@ export async function waitForGatewayHealthyListener(params: {
   const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
 
   let attempt = 0;
+  let port = params.port;
   let expectedListenerPid: number | undefined;
   if (previousLockIdentity) {
     const waitIndefinitelyForPreviousOwner = params.waitIndefinitelyForPreviousOwner === true;
@@ -68,6 +69,7 @@ export async function waitForGatewayHealthyListener(params: {
         !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
       ) {
         attempt = attemptsUsed;
+        port = currentLockIdentity.port;
         expectedListenerPid = currentLockIdentity.pid;
         break;
       }
@@ -95,17 +97,30 @@ export async function waitForGatewayHealthyListener(params: {
   for (;;) {
     params.signal?.throwIfAborted();
     const snapshot = await inspectGatewayPortHealth({
-      port: params.port,
+      port,
       auth: probeContext.auth,
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
+      requireVerifiedListener: port !== params.port,
       signal: params.signal,
     });
     params.signal?.throwIfAborted();
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
       await sleep(delayMs, params.signal);
+      if (previousLockIdentity) {
+        const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
+          () => null,
+        );
+        if (
+          currentLockIdentity &&
+          !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
+        ) {
+          port = currentLockIdentity.port;
+          expectedListenerPid = currentLockIdentity.pid;
+        }
+      }
       continue;
     }
     return snapshot;

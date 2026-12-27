@@ -8,6 +8,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import * as receipts from "../../state/github-personal-publication-lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -52,7 +53,7 @@ vi.mock("./disk-budget.js", async (importOriginal) => {
   };
 });
 
-import { runSessionsCleanup } from "./cleanup-service.js";
+import { runSessionsCleanup, serializeSessionCleanupResult } from "./cleanup-service.js";
 import {
   applySessionEntryLifecycleMutation,
   loadSessionEntry,
@@ -61,6 +62,7 @@ import {
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.js";
+import * as archiveStore from "./session-accessor.sqlite-archive-store.js";
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { SessionEntry } from "./types.js";
@@ -169,6 +171,136 @@ it.each(["age", "count"] as const)(
         wouldMutate: false,
       });
       expect(loadTranscriptEventsSync(conversation)).toEqual(history);
+    });
+  },
+);
+
+it("counts committed removals when receipt settlement fails", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const run = await configuredCleanup(state, { mode: "warn", pruneAfter: "30d" });
+    const scope = sessionScope(path.join(state.sessionsDir(), "sessions.json"), "hook:stale");
+    replaceSessionEntrySync(scope, { sessionId: "stale", updatedAt: Date.now() - 31 * 86400000 });
+    vi.spyOn(receipts, "preparePersonalGitHubSessionReceiptDeletion").mockResolvedValue(
+      async () => {
+        throw new Error("receipt write failed");
+      },
+    );
+    const result = await run();
+    expect(loadSessionEntry(scope)).toBeUndefined();
+    expect(result.failure?.message).toContain("receipt write failed");
+    expect(result.failure?.summary).toMatchObject({ beforeCount: 1, afterCount: 0, pruned: 1 });
+    expect(result.failure?.message).toContain("1 of 1");
+  });
+});
+
+it.each(["delete", "publish"] as const)(
+  "reports the final outcome across maintenance batches after a %s failure",
+  async (fault) => {
+    await withOpenClawTestState({}, async (state) => {
+      const run = await configuredCleanup(state, {
+        mode: "warn",
+        pruneAfter: "30d",
+        maxDiskBytes: false,
+      });
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const old = Date.now() - 31 * 24 * 60 * 60_000;
+      const scope = (index: number) => sessionScope(storePath, `hook:stale-${index}`);
+      if (fault === "delete") {
+        setCleanupDeleteFault({
+          databasePath: resolveSqliteTargetFromSessionStorePath(storePath).path,
+          sessionId: "stale-64",
+          message: "refused stale session deletion",
+        });
+      } else {
+        vi.spyOn(archiveStore, "publishSessionStateArchives").mockRejectedValueOnce(
+          new Error("temporary archive failure"),
+        );
+      }
+      for (let index = 0; index < 65; index++) {
+        const entry = { ...scope(index), sessionId: `stale-${index}` };
+        replaceSessionEntrySync(entry, { sessionId: entry.sessionId, updatedAt: old + index });
+        if (fault === "publish" && index === 0) {
+          appendTranscriptEventSync(entry, { type: "proof", content: "event" });
+        }
+      }
+      const result = await run();
+      if (fault === "publish") {
+        expect(result.failure).toBeUndefined();
+        expect(result.appliedSummaries).toMatchObject([
+          { applied: true, pruned: 65, afterCount: 0 },
+        ]);
+        expect(
+          (await fs.readdir(state.sessionsDir())).some((name) =>
+            name.startsWith("stale-0.jsonl.deleted."),
+          ),
+        ).toBe(true);
+        return;
+      }
+      expect(activeCount(storePath)).toBe(1);
+      expect(loadSessionEntry(scope(64))).toBeDefined();
+      expect(result.appliedSummaries).toEqual([]);
+      expect(result.failure).toMatchObject({
+        lifecycleCommitted: true,
+        message: expect.stringContaining("refused stale session deletion"),
+        summary: { beforeCount: 65, afterCount: 1, pruned: 64, wouldMutate: true },
+      });
+      expect(result.failure?.message).toContain("64 of 65");
+      expect(result.failure?.summary?.applied).toBeUndefined();
+      expect(
+        serializeSessionCleanupResult({
+          ...result,
+          summaries: result.appliedSummaries,
+          dryRun: false,
+        }),
+      ).toMatchObject({
+        allAgents: true,
+        stores: [],
+        partialError: {
+          failingAgentId: "main",
+          summary: { beforeCount: 65, afterCount: 1, pruned: 64 },
+        },
+      });
+    });
+  },
+);
+
+it.each([true, false])(
+  "reports the final archive outcome after an explicit retry (recovered=%s)",
+  async (recovered) => {
+    await withOpenClawTestState({}, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const old = Date.now() - 31 * 24 * 60 * 60_000;
+      for (const name of ["hook:stale", "discord:direct:unbound"]) {
+        const scope = { ...sessionScope(storePath, name), sessionId: name.replaceAll(":", "-") };
+        replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: old });
+        appendTranscriptEventSync(scope, { type: "proof", content: "event" });
+      }
+      const publish = vi
+        .spyOn(archiveStore, "publishSessionStateArchives")
+        .mockRejectedValueOnce(new Error("maintenance archive unavailable"));
+      if (!recovered) {
+        publish.mockRejectedValueOnce(new Error("explicit archive unavailable"));
+      }
+      const result = await runSessionsCleanup({
+        cfg: {},
+        opts: { enforce: true, fixDmScope: true },
+        targets: [{ agentId: "main", storePath }],
+      });
+      expect(activeCount(storePath)).toBe(0);
+      const counts = { beforeCount: 2, afterCount: 0, pruned: 1, dmScopeRetired: 1 };
+      if (recovered) {
+        expect(result.failure).toBeUndefined();
+        expect(result.appliedSummaries).toMatchObject([{ ...counts, applied: true }]);
+        expect(
+          (await fs.readdir(state.sessionsDir())).some((name) =>
+            name.startsWith("hook-stale.jsonl.deleted."),
+          ),
+        ).toBe(true);
+      } else {
+        expect(result.failure?.summary).toMatchObject(counts);
+        expect(result.failure?.message).toContain("maintenance archive unavailable");
+        expect(result.failure?.message).toContain("explicit archive unavailable");
+      }
     });
   },
 );
