@@ -1,4 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { UserModelAccount } from "@openclaw/gateway-protocol";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type {
@@ -20,7 +19,7 @@ import {
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
-import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { gatewayRequestTimeouts } from "../../lib/ui-timeouts.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
   prefetchChatModelAccounts,
@@ -63,8 +62,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private metadataState = createEmptyDraftModelMetadata();
   private readonly metadataReader: ModelCatalogReader;
   private readonly recordingReader = new ModelCatalogReader(this.notify, {
-    requestBudget: () =>
-      resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+    requestBudget: gatewayRequestTimeouts,
   });
   metadataRead: Promise<ModelCatalogResult | undefined> | undefined;
   private metadataClient: NewSessionMetadataClient | undefined;
@@ -126,8 +124,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         }
       },
       {
-        requestBudget: () =>
-          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+        requestBudget: gatewayRequestTimeouts,
         onRead: (read) => {
           this.metadataRead = read;
         },

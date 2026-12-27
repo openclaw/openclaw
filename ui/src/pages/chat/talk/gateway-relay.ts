@@ -1,4 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import {
   validateTalkSessionCancelOutputResult,
   type TalkCatalogResult,
@@ -8,7 +7,11 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import {
+  resolveUiRequestTimeoutMs,
+  resolveUiTimeoutMs,
+  gatewayRequestTimeouts,
+} from "../../../lib/ui-timeouts.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
 import {
   floatToPcm16,
@@ -102,7 +105,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           provider: this.session.provider,
           ...(this.session.model ? { model: this.session.model } : {}),
         },
-        resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+        gatewayRequestTimeouts(),
       )
       .catch(() => undefined);
     if (this.closed) {

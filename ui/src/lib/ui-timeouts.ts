@@ -1,3 +1,5 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../../packages/gateway-client/src/timeouts.ts";
+
 type UiTimeoutKey = "session-title" | `ui.${string}`;
 type UiTimeouts = Readonly<Record<string, number>> | undefined;
 type TimeoutSource = (key: UiTimeoutKey) => number | undefined;
@@ -37,4 +39,8 @@ export function resolveUiRequestTimeoutMs(key: UiTimeoutKey, fallbackMs: number)
   return configured === undefined
     ? { timeoutMs: fallbackMs, defaultTimeout: true as const }
     : { timeoutMs: configured };
+}
+
+export function gatewayRequestTimeouts() {
+  return resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
 }

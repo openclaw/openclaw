@@ -12,7 +12,7 @@ import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
-import { resolveUiRequestTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, gatewayRequestTimeouts } from "../../../lib/ui-timeouts.ts";
 import type { ChatAbortRequestResult } from "../chat-abort-request.ts";
 import { RealtimeTalkInputOwner } from "./capture.ts";
 import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
@@ -367,7 +367,7 @@ export class RealtimeTalkSession {
           sessionKey: this.sessionKey,
           ...options,
         },
-        resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+        gatewayRequestTimeouts(),
       );
     } catch (error) {
       if (
@@ -382,7 +382,7 @@ export class RealtimeTalkSession {
         result = await this.client.request<TalkConfigResult>(
           "talk.config",
           {},
-          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+          gatewayRequestTimeouts(),
         );
       } catch {
         throw error;
@@ -416,7 +416,7 @@ export class RealtimeTalkSession {
         brain: "agent-consult",
         capabilities: ["voice-selection"],
       },
-      resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+      gatewayRequestTimeouts(),
     );
   }
 
@@ -514,11 +514,7 @@ export class RealtimeTalkSession {
   ): void {
     if (transport === "gateway-relay") {
       void this.client
-        .request(
-          "talk.session.close",
-          { sessionId: voiceSessionId },
-          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-        )
+        .request("talk.session.close", { sessionId: voiceSessionId }, gatewayRequestTimeouts())
         .catch(() => undefined)
         .finally(owner.release);
       return;

@@ -1,6 +1,5 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { ApplicationContext } from "../../app/context.ts";
-import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { gatewayRequestTimeouts } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -73,7 +72,7 @@ export async function checkQuietRunHistory(
   const ownsConnection = captureChatConnectionOwner(state);
   const budget = beforeDeadline
     ? { timeoutMs: normalDeadline - now, defaultTimeout: true as const }
-    : resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+    : gatewayRequestTimeouts();
   previous.readAfter = Infinity;
   const result = await sessions
     .describe({ key: sessionKey, agentId }, { client, refresh: true, ...budget })

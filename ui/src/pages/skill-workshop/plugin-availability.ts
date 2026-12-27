@@ -1,15 +1,15 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  ErrorCodes,
-  isGatewayProtocolResponseError,
-} from "@openclaw/gateway-client/browser";
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import type { PluginsListResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
-import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import {
+  resolveUiRequestTimeoutMs,
+  resolveUiTimeoutMs,
+  gatewayRequestTimeouts,
+} from "../../lib/ui-timeouts.ts";
 
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 
@@ -122,7 +122,7 @@ export class WorkshopPluginAvailabilityOwner {
       const { plugins } = await client.request<PluginsListResult>(
         "plugins.list",
         {},
-        resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+        gatewayRequestTimeouts(),
       );
       const entry = plugins.find((plugin) => plugin.id === SKILL_WORKSHOP_PLUGIN_ID);
       next = !entry
