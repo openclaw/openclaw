@@ -496,7 +496,14 @@ it.each(mediaUpgradeCases)(
         return;
       }
       if (folder) {
+        // Search serves in-scope results while the new scope publishes in the background.
         expect(await manager.search("alpha")).toEqual(alphaResult);
+        await vi.waitFor(
+          () => expect(withDatabase(dbPath, readMeta).scopeHash).not.toBe(before.scopeHash),
+          { timeout: 30_000, interval: 50 },
+        );
+        expect(await manager.search("alpha")).toEqual(alphaResult);
+        expect((await manager.statusAsync()).custom?.indexIdentity).toEqual({ status: "valid" });
         await closeManager(manager);
         const rows = withDatabase(dbPath, (db) =>
           db
@@ -1127,10 +1134,12 @@ it("fails strict media indexing on an empty index when local preparation refuses
 it("forwards deep status cancellation to cold embedding provider preparation", async () => {
   fixture.createConfig({ provider: "local", fallback: "none" });
   const controller = new AbortController();
+  let interruptedBy: unknown;
   using create = vi
     .spyOn(embeddings, "createEmbeddingProvider")
-    .mockImplementationOnce(async () => {
+    .mockImplementationOnce(async ({ signal }) => {
       controller.abort(new Error("status interrupted"));
+      interruptedBy = signal?.reason;
       throw controller.signal.reason;
     });
   await runMemoryStatus(
@@ -1138,5 +1147,6 @@ it("forwards deep status cancellation to cold embedding provider preparation", a
     { runInBackgroundContext: runInMemoryTestBackgroundContext },
     controller.signal,
   );
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(interruptedBy).toBe(controller.signal.reason);
 });
