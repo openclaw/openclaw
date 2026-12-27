@@ -1914,6 +1914,17 @@ describe("capability cli", () => {
 
   it("uses the selected agent's memory embedding model when a custom provider has no default", async () => {
     mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "embedding" } } });
+    mocks.getMemoryEmbeddingProvider.mockImplementation((id) =>
+      id === "embedding"
+        ? {
+            id: "openai-compatible",
+            transport: "remote",
+            create: async () => {
+              throw new Error("not used");
+            },
+          }
+        : undefined,
+    );
     vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
       provider: "embedding",
       model: "bge-m3",
@@ -1932,6 +1943,124 @@ describe("capability cli", () => {
       provider: "embedding",
       model: "bge-m3",
       outputDimensionality: 1024,
+    });
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps OpenAI's standalone default for --provider auto when memory selects OpenAI with another model", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "openai" } } });
+    mocks.getMemoryEmbeddingProvider.mockImplementation((id) =>
+      id === "openai"
+        ? {
+            id: "openai",
+            defaultModel: "text-embedding-3-small",
+            transport: "remote",
+            create: async () => {
+              throw new Error("not used");
+            },
+          }
+        : undefined,
+    );
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValue({
+      provider: "openai",
+      model: "text-embedding-3-large",
+      remote: { baseUrl: "http://memory.invalid/v1" },
+      outputDimensionality: 3072,
+    });
+    await runCapability("embedding", "create", "--provider", "auto", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "auto", model: "" });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("remote");
+    expect(mocks.resolveMemorySearchConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps Copilot's runtime embedding default even when memory selects Copilot with another model", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({
+      memory: { search: { provider: "github-copilot" } },
+    });
+    mocks.getMemoryEmbeddingProvider.mockImplementation((id) =>
+      id === "github-copilot"
+        ? {
+            id: "github-copilot",
+            transport: "remote",
+            create: async () => {
+              throw new Error("not used");
+            },
+          }
+        : undefined,
+    );
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValue({
+      provider: "github-copilot",
+      model: "text-embedding-3-large",
+      remote: { baseUrl: "http://memory.invalid/v1" },
+      outputDimensionality: 3072,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "github-copilot",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "github-copilot", model: "" });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("remote");
+    expect(mocks.resolveMemorySearchConfig).not.toHaveBeenCalled();
+  });
+
+  it("does not reuse a separately configured Gemini memory route for --provider google", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "gemini" } } });
+    mocks.getMemoryEmbeddingProvider.mockImplementation((id) =>
+      id === "google" || id === "gemini"
+        ? {
+            id: "openai-compatible",
+            transport: "remote",
+            create: async () => {
+              throw new Error("not used");
+            },
+          }
+        : undefined,
+    );
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValue({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      remote: { baseUrl: "http://gemini-memory.invalid/v1" },
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--provider", "google", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({ provider: "google", model: "" });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("remote");
+    expect(mocks.resolveMemorySearchConfig).not.toHaveBeenCalled();
+  });
+
+  it("reuses the matching custom memory route when a generic provider id is selected", async () => {
+    mocks.resolveAgentConfig.mockReturnValue({ memory: { search: { provider: "google" } } });
+    mocks.getMemoryEmbeddingProvider.mockImplementation((id) =>
+      id === "google"
+        ? {
+            id: "openai-compatible",
+            transport: "remote",
+            create: async () => {
+              throw new Error("not used");
+            },
+          }
+        : undefined,
+    );
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "google",
+      model: "custom-google-embed",
+      remote: { baseUrl: "http://google-memory.invalid/v1" },
+      outputDimensionality: 512,
+    });
+    await runCapability("embedding", "create", "--provider", "google", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "google",
+      model: "custom-google-embed",
+      remote: { baseUrl: "http://google-memory.invalid/v1" },
+      outputDimensionality: 512,
     });
     expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
   });

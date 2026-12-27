@@ -58,29 +58,33 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         if (!modelRef && !flagProvider) {
           memorySearch = await import("../../agents/memory-search.js");
         } else if (!modelRef && flagProvider) {
-          const { getMemoryEmbeddingProvider } = await import(
-            "../../plugins/memory-embedding-provider-runtime.js"
-          );
-          if (!getMemoryEmbeddingProvider(flagProvider, cfg)?.defaultModel) {
+          const [{ getMemoryEmbeddingProvider }, { OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID }] =
+            await Promise.all([
+              import("../../plugins/memory-embedding-provider-runtime.js"),
+              import("../../plugins/embedding-provider-config.js"),
+            ]);
+          const resolvedProvider = flagProvider.toLowerCase() === "auto" ? "openai" : flagProvider;
+          const requestedAdapter = getMemoryEmbeddingProvider(resolvedProvider, cfg);
+          if (
+            requestedAdapter?.id === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
+            !requestedAdapter.defaultModel
+          ) {
             const candidate = await import("../../agents/memory-search.js");
             const { resolveAgentConfig } = await import("../../agents/agent-scope.js");
             const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
             const selectedProvider = candidate.resolveMemorySearchProviderId(
               overrides?.provider ?? cfg.memory?.search?.provider,
             );
-            if (candidate.isSameMemorySearchProvider(flagProvider, selectedProvider)) {
+            if (
+              selectedProvider !== "none" &&
+              selectedProvider.trim().toLowerCase() === flagProvider.trim().toLowerCase()
+            ) {
               memorySearch = candidate;
             }
           }
         }
         const memory = memorySearch?.resolveMemorySearchConfig(cfg, agentId);
-        const resolvedMemory = memory?.provider === "none" ? undefined : memory;
-        const configuredMemory =
-          resolvedMemory &&
-          flagProvider &&
-          !memorySearch?.isSameMemorySearchProvider(flagProvider, resolvedMemory.provider)
-            ? undefined
-            : resolvedMemory;
+        const configuredMemory = memory?.provider === "none" ? undefined : memory;
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
