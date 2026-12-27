@@ -1,9 +1,11 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { downloadBrowserDocument } from "../components/browser/browser-client.ts";
 import { requestDevicePairJoinSetup } from "../lib/device-pair-setup.ts";
 import { requestSessionPatch } from "../lib/sessions/session-requests.ts";
-import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
+import { bindUiTimeouts, resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
+import { waitForChatResult } from "../pages/chat/talk/shared.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -511,6 +513,97 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         expect(await result).toEqual({ done: true });
         client.stop();
       }
+    },
+  );
+
+  describe.each(["agent.wait", "browser.request"])(
+    "UI long-operation receipts for %s",
+    (method) => {
+      it.each(["legacy", "accepted", "missing", "missing with override"])("%s", async (receipt) => {
+        const talk = method === "agent.wait";
+        const key = talk ? "ui.talk.chat-reply" : "ui.browser.document-download";
+        const override = receipt === "missing with override" ? 90_000 : undefined;
+        onTestFinished(bindUiTimeouts((name) => (name === key ? override : undefined)));
+        const client = createClient();
+        const ws = await connect(
+          client,
+          30_000,
+          receipt === "legacy" ? [] : ["long-operation-receipts-v1"],
+        );
+        const runId = "run-1";
+        const sessionKey = "agent:main:demo";
+        const url = "https://assets.example.test/report";
+        const operation = talk
+          ? waitForChatResult({
+              client,
+              runId,
+              sessionKey,
+              ...resolveUiRequestTimeoutMs("ui.talk.chat-reply", 120_000),
+            })
+          : downloadBrowserDocument(client, "tab-a", url, new AbortController().signal);
+        const result = operation.catch((error: unknown) => error);
+        if (talk) {
+          ws.emitMessage({
+            type: "event",
+            event: "chat",
+            payload: { runId, sessionKey, state: "final" },
+          });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        const { id, method: sentMethod, params } = JSON.parse(ws.sent.at(-1)!);
+        expect(sentMethod).toBe(method);
+        expect(params).toEqual(
+          talk
+            ? { runId, timeoutMs: override ?? 120_000 }
+            : {
+                method: "POST",
+                path: "/download",
+                body: {
+                  targetId: "tab-a",
+                  currentDocument: true,
+                  expectedUrl: url,
+                  timeoutMs: override ?? 120_000,
+                },
+                timeoutMs: override === undefined ? 150_000 : 120_000,
+              },
+        );
+        if (receipt === "accepted") {
+          ws.emitMessage(gatewaySuccessFrame(id, { status: "accepted" }));
+        }
+        const deadline = override === undefined ? 60_000 : talk ? 90_000 : 120_000;
+        for (let elapsed = 3_000; elapsed < deadline; elapsed += 3_000) {
+          await vi.advanceTimersByTimeAsync(3_000);
+          ws.emitMessage({ type: "event", event: "tick" });
+        }
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(ws.lastClose).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        if (receipt === "missing" || receipt === "missing with override") {
+          expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+          await vi.advanceTimersByTimeAsync(1);
+          expect(wsInstances).toHaveLength(2);
+          await result;
+          return;
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(ws.lastClose).toBeNull();
+        ws.emitMessage(
+          gatewaySuccessFrame(
+            id,
+            talk
+              ? {
+                  runId,
+                  status: "ok",
+                  terminalReply: { disposition: "visible", text: "Complete." },
+                }
+              : { download: { path: "/managed/report.pdf", suggestedFilename: "Report.pdf" } },
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        expect(await result).toEqual(
+          talk ? "Complete." : { path: "/managed/report.pdf", filename: "Report.pdf" },
+        );
+      });
     },
   );
 
