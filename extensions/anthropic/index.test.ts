@@ -433,6 +433,31 @@ describe("anthropic provider replay hooks", () => {
   it.each([
     [makeModel("claude-mythos-preview"), { thinkingLevelMap: { max: "max" } }],
     [
+      makeModel("deployment-sonnet", {
+        maxTokens: 32_768,
+        params: { canonicalModelId: "anthropic/claude-sonnet-5-5" },
+      }),
+      { maxTokens: 32_768 },
+      providerConfig([makeModel("deployment-sonnet", { maxTokens: 32_768 })]),
+    ],
+    [
+      makeModel("deployment-sonnet", {
+        maxTokens: 32_768,
+        params: { canonicalModelId: "anthropic/claude-sonnet-4-6" },
+      }),
+      { maxTokens: 32_768 },
+      providerConfig([makeModel("deployment-sonnet", { maxTokens: 32_768 })]),
+    ],
+    [
+      makeModel("deployment-sonnet", {
+        maxTokens: 32_768,
+        maxTokensSource: "discovered",
+        params: { canonicalModelId: "anthropic/claude-sonnet-5-5" },
+      }),
+      { maxTokens: 128_000 },
+      providerConfig([makeModel("deployment-sonnet", { maxTokens: 32_768 })]),
+    ],
+    [
       makeModel("claude-sonnet-4-6", { maxTokens: 128, maxTokensSource: "configured" }),
       { maxTokens: 128, maxTokensSource: "configured" },
     ],
@@ -444,9 +469,12 @@ describe("anthropic provider replay hooks", () => {
       makeModel("claude-opus-4-7[1m]", { provider: "claude-cli", contextTokens: 200_000 }),
       modernLimits,
     ],
-  ] as const)("normalizes model-specific limits and thinking for $0.id", (model, fields) => {
-    expectFields(normalizeModel(model) ?? model, fields);
-  });
+  ] as const)(
+    "normalizes model-specific limits and thinking for $0.id",
+    (model, fields, config?: Config) => {
+      expectFields(normalizeModel(model, config) ?? model, fields);
+    },
+  );
 
   it("does not normalize numeric successors as known Claude contracts", () => {
     expect(normalizeModel(makeModel("claude-opus-4-60", { input: ["text"] }))).toBeUndefined();

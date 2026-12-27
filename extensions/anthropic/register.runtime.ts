@@ -286,11 +286,10 @@ function supportsAnthropicNativeMaxEffort(modelId: string): boolean {
 }
 
 function hasConfiguredModelOverride(
-  config: ProviderNormalizeResolvedModelContext["config"],
-  provider: string,
-  modelId: string,
-  override: "context" | "cost",
+  ctx: ProviderNormalizeResolvedModelContext,
+  override: "context" | "cost" | "maxTokens",
 ): boolean {
+  const { config, provider, modelId } = ctx;
   const providers = config?.models?.providers;
   if (!providers) {
     return false;
@@ -305,7 +304,9 @@ function hasConfiguredModelOverride(
           normalizeLowercaseStringOrEmpty(model?.id) === normalizedModelId &&
           (override === "cost"
             ? model?.cost !== undefined
-            : (model.contextTokens ?? 0) > 0 || (model.contextWindow ?? 0) > 0),
+            : override === "maxTokens"
+              ? (model.maxTokens ?? 0) > 0 && model.maxTokens === ctx.model.maxTokens
+              : (model.contextTokens ?? 0) > 0 || (model.contextWindow ?? 0) > 0),
       ),
   );
 }
@@ -349,7 +350,8 @@ function normalizeAnthropicResolvedModel(
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS) &&
+    (model.maxTokensSource === "discovered" || !hasConfiguredModelOverride(ctx, "maxTokens"))
   ) {
     patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
   }
@@ -382,10 +384,7 @@ function normalizeAnthropicResolvedModel(
     }
   }
   const fixedContextWindow = resolveAnthropicFixedContextWindow(ctx.provider, contractModelId);
-  if (
-    fixedContextWindow !== undefined &&
-    !hasConfiguredModelOverride(ctx.config, ctx.provider, ctx.modelId, "context")
-  ) {
+  if (fixedContextWindow !== undefined && !hasConfiguredModelOverride(ctx, "context")) {
     const contextWindow = exactContextWindow
       ? fixedContextWindow
       : Math.max(model.contextWindow ?? 0, fixedContextWindow);
@@ -400,7 +399,7 @@ function normalizeAnthropicResolvedModel(
   const cost = resolveAnthropicModelCost(contractModelId);
   if (
     provider === PROVIDER_ID &&
-    !hasConfiguredModelOverride(ctx.config, ctx.provider, ctx.modelId, "cost") &&
+    !hasConfiguredModelOverride(ctx, "cost") &&
     cost &&
     !modelCostsEqual(model.cost, cost)
   ) {

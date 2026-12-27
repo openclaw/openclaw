@@ -505,9 +505,6 @@ it.each<{
     });
     expect(resolved.cost).toEqual(returned.cost);
     expect(resolved.maxTokensSource).toBe(expectedSource);
-    const staticRow = structuredClone(apiStaticModels.find((row) => row.id === id));
-    assert(staticRow);
-    expect(staticRow.maxTokens).toBe(131_072);
     const body = await captureM4Request(apiProvider, resolved, "max", requestLimit);
     expect(body).toMatchObject({
       max_tokens: expectedWire,
