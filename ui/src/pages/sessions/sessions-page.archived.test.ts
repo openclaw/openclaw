@@ -8,6 +8,8 @@ import { undoHeldArchive } from "../../components/session-archive-hold.ts";
 import { sessionRequest as mockSessionRequests } from "../../lib/sessions/hydration-family.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import "../../lib/toast-host.tsx";
+import { closeArchiveUndoToast } from "../../test-helpers/archive-undo-window.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { selectMenuValue } from "../../test-helpers/session-menu.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -47,6 +49,296 @@ afterEach(() => {
   vi.mocked(showConfirmDialog).mockReset();
   vi.restoreAllMocks();
 });
+function toolbarButtons(page: HTMLElement) {
+  return [...page.querySelectorAll<HTMLButtonElement>(".sessions-controls--selecting button")];
+}
+
+function toolbarNames(page: HTMLElement) {
+  return toolbarButtons(page).map(
+    (button) => button.getAttribute("aria-label") ?? button.textContent,
+  );
+}
+
+function selectionToolbarButton(page: HTMLElement, name: string) {
+  const names = toolbarNames(page);
+  expect(names, "selection toolbar actions").toContain(name);
+  return toolbarButtons(page)[names.indexOf(name)]!;
+}
+
+async function mountArchivedSelection(
+  patchMany: () => Promise<{ outcomes: unknown[] }>,
+  rows: () => GatewaySessionRow[],
+) {
+  const request = mockSessionRequests({
+    "sessions.list": () => sessionsResult(rows()),
+    "sessions.subscribe": () => ({ subscribed: true }),
+    "sessions.patchMany": patchMany,
+  });
+  const { sessions, context } = createLiveSessionContext({
+    request,
+  } as unknown as GatewayBrowserClient);
+  onTestFinished(() => sessions.dispose());
+  const page = await createRenderedPage(context, sessionsResult(rows()), "archived");
+  page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+  await page.updateComplete;
+  const writes = () =>
+    request.mock.calls.filter(
+      ([method]) => method === "sessions.patch" || method === "sessions.patchMany",
+    );
+  return { page, writes };
+}
+
+describe("sessions page bulk lifecycle actions", () => {
+  const first = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
+  const second = { ...archived("agent:main:plan"), sessionId: "plan-id", label: "Plan" };
+  const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
+  const legacy = archived("agent:main:legacy");
+
+  it.each([
+    { outcome: "accepted", selectAnother: false },
+    { outcome: "accepted", selectAnother: true },
+    { outcome: "refused", selectAnother: false },
+    { outcome: "refused", selectAnother: true },
+  ] as const)(
+    "restores only the selected Archived sessions from the selection toolbar ($outcome, newer selection: $selectAnother)",
+    async ({ outcome, selectAnother }) => {
+      let rows: GatewaySessionRow[] = [first, second, sibling, legacy];
+      const response = createDeferred();
+      onTestFinished(() => response.resolve());
+      const { page, writes } = await mountArchivedSelection(
+        async () => {
+          await response.promise;
+          rows = outcome === "accepted" ? [sibling, legacy] : [second, sibling, legacy];
+          return {
+            outcomes: [
+              { key: first.key, ok: true },
+              outcome === "accepted"
+                ? { key: second.key, ok: true }
+                : {
+                    key: second.key,
+                    ok: false,
+                    error: { code: "INVALID_REQUEST", message: "Restore not permitted" },
+                  },
+            ],
+          };
+        },
+        () => rows,
+      );
+      selectRows(page, first, second);
+      await page.updateComplete;
+
+      expect(toolbarNames(page)).not.toContain("Archive");
+      selectionToolbarButton(page, "Restore").click();
+
+      await waitForFast(() => expect(writes()).toHaveLength(1));
+      expect(writes()[0]?.[0]).toBe("sessions.patchMany");
+      expect(writes()[0]?.[1]).toEqual(
+        expect.objectContaining({
+          targets: [
+            expect.objectContaining({ key: first.key, expectedSessionId: first.sessionId }),
+            expect.objectContaining({ key: second.key, expectedSessionId: second.sessionId }),
+          ],
+          patch: { archived: false },
+        }),
+      );
+      if (selectAnother) {
+        page.onToggleSelect(sibling.key);
+        await page.updateComplete;
+        expect(page.selectedSessions.size).toBe(3);
+      }
+      response.resolve();
+
+      const visibleKeys = () => page.result?.sessions.map(({ key }) => key);
+      const expectedSelection = [
+        ...(outcome === "refused" ? [second.key] : []),
+        ...(selectAnother ? [sibling.key] : []),
+      ];
+      if (outcome === "accepted") {
+        await waitForFast(() => expect(visibleKeys()).toEqual([sibling.key, legacy.key]));
+      } else {
+        await waitForFast(() =>
+          expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+            "Restore not permitted",
+          ),
+        );
+        await waitForFast(() =>
+          expect(visibleKeys()).toEqual([second.key, sibling.key, legacy.key]),
+        );
+      }
+      await waitForFast(() =>
+        expect([...page.selectedSessions.keys()].toSorted()).toEqual(expectedSelection.toSorted()),
+      );
+      if (expectedSelection.length === 0) {
+        await waitForFast(() =>
+          expect(page.querySelector(".sessions-controls--selecting")).toBeNull(),
+        );
+      } else {
+        await waitForFast(() =>
+          expect(page.querySelector(".sessions-selection__count")?.textContent).toBe(
+            `${expectedSelection.length} selected`,
+          ),
+        );
+      }
+      expect(writes()).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "restores the valid selection when a selected row has no session ID (valid rows: %s)",
+    async (withValidRows) => {
+      const draft = { ...archived("agent:main:draft"), label: "Draft" };
+      let rows: GatewaySessionRow[] = [first, second, draft, sibling];
+      const { page, writes } = await mountArchivedSelection(
+        async () => {
+          rows = [draft, sibling];
+          return {
+            outcomes: [
+              { key: first.key, ok: true },
+              { key: second.key, ok: true },
+            ],
+          };
+        },
+        () => rows,
+      );
+      selectRows(page, ...(withValidRows ? [first, second, draft] : [draft]));
+      await page.updateComplete;
+
+      selectionToolbarButton(page, "Restore").click();
+
+      const visibleKeys = () => page.result?.sessions.map(({ key }) => key);
+      if (withValidRows) {
+        await waitForFast(() => expect(writes()).toHaveLength(1));
+        expect(writes()[0]?.[0]).toBe("sessions.patchMany");
+        expect(writes()[0]?.[1]).toEqual(
+          expect.objectContaining({
+            targets: [
+              expect.objectContaining({ key: first.key, expectedSessionId: first.sessionId }),
+              expect.objectContaining({ key: second.key, expectedSessionId: second.sessionId }),
+            ],
+            patch: { archived: false },
+          }),
+        );
+        await waitForFast(() => expect(visibleKeys()).toEqual([draft.key, sibling.key]));
+      }
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "This action needs a saved session.",
+        ),
+      );
+      expect(visibleKeys()).toContain(draft.key);
+      expect(page.selectedSessions.has(draft.key)).toBe(!withValidRows);
+      expect(page.selectedSessions.has(first.key)).toBe(false);
+      expect(page.selectedSessions.has(second.key)).toBe(false);
+      expect(page.querySelector(".sessions-controls--selecting")).not.toBeNull();
+      expect(writes()).toHaveLength(withValidRows ? 1 : 0);
+    },
+  );
+
+  it("shows a Gateway refusal and the missing session ID message together", async () => {
+    const draft = { ...archived("agent:main:draft"), label: "Draft" };
+    let rows: GatewaySessionRow[] = [first, second, draft, sibling];
+    const { page, writes } = await mountArchivedSelection(
+      async () => {
+        rows = [second, draft, sibling];
+        return {
+          outcomes: [
+            { key: first.key, ok: true },
+            {
+              key: second.key,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message: "Restore not permitted" },
+            },
+          ],
+        };
+      },
+      () => rows,
+    );
+    selectRows(page, first, second, draft);
+    await page.updateComplete;
+
+    selectionToolbarButton(page, "Restore").click();
+
+    const alert = () => page.querySelector('[role="alert"]')?.textContent ?? "";
+    await waitForFast(() => expect(alert()).toContain("This action needs a saved session."));
+    expect(alert()).toContain("Plan: Restore not permitted");
+    expect(page.selectedSessions.get(second.key)?.sessionId).toBe(second.sessionId);
+    expect(page.selectedSessions.has(first.key)).toBe(false);
+    expect(page.result?.sessions.map(({ key }) => key)).toEqual([
+      second.key,
+      draft.key,
+      sibling.key,
+    ]);
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("sends one Restore for a double click while the first is pending", async () => {
+    let rows: GatewaySessionRow[] = [first, second, sibling];
+    const response = createDeferred();
+    onTestFinished(() => response.resolve());
+    const { page, writes } = await mountArchivedSelection(
+      async () => {
+        await response.promise;
+        rows = [sibling];
+        return {
+          outcomes: [
+            { key: first.key, ok: true },
+            { key: second.key, ok: true },
+          ],
+        };
+      },
+      () => rows,
+    );
+    selectRows(page, first, second);
+    await page.updateComplete;
+
+    selectionToolbarButton(page, "Restore").click();
+    await waitForFast(() => expect(writes()).toHaveLength(1));
+    await page.updateComplete;
+    selectionToolbarButton(page, "Restore").click();
+    await page.updateComplete;
+    response.resolve();
+    await waitForFast(() => expect(page.querySelector(".sessions-controls--selecting")).toBeNull());
+    expect(page.selectedSessions.size).toBe(0);
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each(["active", "all"] as const)(
+    "keeps Archive with Undo for a selection in the %s view",
+    async (statusFilter) => {
+      const notes = { key: "agent:main:notes", kind: "direct" as const, sessionId: "notes-id" };
+      const plan = { key: "agent:main:plan", kind: "direct" as const, sessionId: "plan-id" };
+      const rows: GatewaySessionRow[] = [notes, plan];
+      const request = mockSessionRequests({
+        "sessions.list": () => sessionsResult(rows),
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.patchMany": () => ({
+          outcomes: rows.map(({ key }) => ({ key, ok: true })),
+        }),
+      });
+      const { sessions, context } = createLiveSessionContext({
+        request,
+      } as unknown as GatewayBrowserClient);
+      onTestFinished(() => sessions.dispose());
+      const page = await createRenderedPage(context, sessionsResult(rows), statusFilter);
+      page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+      await page.updateComplete;
+      selectRows(page, notes, plan);
+      await page.updateComplete;
+
+      expect(toolbarNames(page)).not.toContain("Restore");
+      selectionToolbarButton(page, "Archive").click();
+      const patchMany = () =>
+        request.mock.calls.filter(([method]) => method === "sessions.patchMany");
+      await closeArchiveUndoToast();
+      await waitForFast(() => expect(patchMany()).toHaveLength(1));
+      expect(patchMany()[0]?.[1]).toMatchObject({
+        targets: [{ key: notes.key }, { key: plan.key }],
+        patch: { archived: true },
+      });
+    },
+  );
+});
+
 it.each(["success", "rejection", "replacement"] as const)(
   "hides only the held Archived row before Restore settles (%s)",
   async (outcome) => {

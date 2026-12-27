@@ -92,6 +92,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     onDeleteSelected: () => undefined,
     onArchive: async () => undefined,
     onArchiveSelected: async () => undefined,
+    onRestoreSelected: async () => undefined,
     onOpenSessionMenu: () => undefined,
   };
 }
