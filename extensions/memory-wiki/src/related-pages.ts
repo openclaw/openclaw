@@ -74,8 +74,8 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
         const alias = normalizeLowercaseStringOrEmpty(keys.alias);
         if (literalAliases.has(alias)) {
           pushPosition(positionsByAlias, alias, position);
-        } else {
-          pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
+        } else if (keys.slug) {
+          pushPosition(positionsByTitleSlug, keys.slug, position);
         }
       }
     }

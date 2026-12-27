@@ -107,7 +107,11 @@ export function normalizeWikiAlias(value: string): string {
 }
 
 export function wikiLiteralAliases(page: WikiPageSummary) {
-  return [normalizeWikiAlias(page.title), page.id, ...(page.aliases ?? []).map(normalizeWikiAlias)]
+  return [
+    normalizeWikiFilename(page.title),
+    page.id,
+    ...(page.aliases ?? []).map(normalizeWikiFilename),
+  ]
     .map((value) => normalizeLowercaseStringOrEmpty(value))
     .filter(Boolean);
 }
@@ -134,16 +138,22 @@ export function wikiPathKeys(raw: string) {
 
 export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
   if (resolvedMarkdown) {
-    return { path: normalizeWikiFilename(raw), alias: "" };
+    return { path: normalizeWikiFilename(raw), alias: "", slug: "" };
   }
-  const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim().replace(/^\.\/+/, "");
+  const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim();
   const pathPart = (target.split("?")[0] ?? "").trim();
   const filename = normalizeWikiFilename(pathPart);
   const hasQuery = target.includes("?");
-  const explicit = (hasQuery ? pathPart : filename).includes("/") || /\.md$/i.test(filename);
+  const qualified = (hasQuery ? pathPart : filename).includes("/");
+  const extension = /\.md$/i.test(filename);
+  const alias =
+    qualified || (extension && (hasQuery || pathPart.includes("/")))
+      ? ""
+      : normalizeWikiFilename(target);
   return {
-    path: explicit || !hasQuery ? filename : "",
-    alias: explicit ? "" : normalizeWikiFilename(target),
+    path: qualified || extension || !hasQuery ? filename : "",
+    alias,
+    slug: alias && !extension ? slugifyWikiSegment(alias) : "",
   };
 }
 

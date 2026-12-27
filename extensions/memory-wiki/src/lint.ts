@@ -135,7 +135,7 @@ function hasValidWikiLinkTarget(
   }
   return (
     index.aliasTargets.has(normalizeLowercaseStringOrEmpty(alias)) ||
-    index.aliasTargets.has(slugifyWikiSegment(alias))
+    (keys.slug !== "" && index.aliasTargets.has(keys.slug))
   );
 }
 

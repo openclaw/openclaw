@@ -163,6 +163,7 @@ describe("lintMemoryWikiVault", () => {
 
   it.each([
     ["[[Plan]]", "Plan!"],
+    ["[[./Plan?rev=1]]", "Plan!"],
     ["[[/Plan?rev=1]]", "Plan!"],
     ["[[Plan.md #Intro]]", "Plan MD"],
   ])("prefers the exact file over a title alias for %s", async (link, title) => {
@@ -199,6 +200,25 @@ describe("lintMemoryWikiVault", () => {
     const result = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(result, "entities/indexer.md")).not.toContain("broken-wikilink");
     expect(await read("sources/imported-note.md")).toContain("Indexer");
+  });
+
+  it("does not treat the hash in a stored title or alias as a link fragment", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/c-language.md", { pageType: "entity", id: "entity.c", title: "C" });
+    await page("entities/csharp-language.md", {
+      pageType: "entity",
+      id: "entity.cs",
+      title: "C#",
+      aliases: ["C# language"],
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[C#Intro]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/c-language.md")).toContain("Indexer");
+    expect(await read("entities/csharp-language.md")).not.toContain("Indexer");
   });
 
   it("checks the case of the Markdown extension", async () => {
@@ -282,6 +302,7 @@ describe("lintMemoryWikiVault", () => {
     ["/alpha", "/alpha", true],
     ["/alpha", "alpha/", true],
     ["Quarterly Plan", "./Quarterly Plan", true],
+    ["Unsafe Local Import: alpha.md", "Unsafe Local Import: alpha.md", true],
     ["Release #1", "release-1", false],
     ["Alpha Database", "Alpha-Database.md", false],
   ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {
