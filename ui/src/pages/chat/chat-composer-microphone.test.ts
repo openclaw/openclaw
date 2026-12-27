@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import type { TalkConfigResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -92,10 +93,9 @@ async function mountPicker(
 function catalogClient(realtime: boolean, transcription: boolean, speech?: boolean) {
   const request = vi.fn(async (method: string) => {
     if (method === "talk.config") {
-      return {
-        config:
-          speech === undefined ? {} : { talk: { provider: "test", realtime: { mode: "stt-tts" } } },
-      };
+      const config: TalkConfigResult["config"] =
+        speech === undefined ? {} : { talk: { provider: "test", realtime: { mode: "stt-tts" } } };
+      return { config };
     }
     if (method === "talk.catalog") {
       return {
@@ -394,7 +394,15 @@ function scopedVoice() {
   const change = (agentId: string) => emit("chat.metadata.changed", { agentId, authChanged: true });
   const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway: gateway };
   const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
-  return { props, request, change, listen: vi.spyOn(gateway, "subscribeEvents"), focus, update };
+  return {
+    props,
+    request,
+    emit,
+    change,
+    listen: vi.spyOn(gateway, "subscribeEvents"),
+    focus,
+    update,
+  };
 }
 
 type Picker = Awaited<ReturnType<typeof mountPicker>>;
@@ -431,6 +439,71 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   await focus();
   expect(v.all(".chat-send-btn--talk-idle")).toHaveLength(0);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks unavailable automatic Talk after its original deadline", async () => {
+  const { props, request, focus } = scopedVoice();
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  onTestFinished(() => clock.mockRestore());
+  const v = await mountPicker(props);
+  const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
+  await expectEventually(state, [1, 2]);
+  request.mockImplementation(catalogClient(false, true).request);
+  clock.mockReturnValue(start + 30_000);
+  await focus();
+  await expectEventually(state, [0, 4]);
+  request.mockImplementation(catalogClient(true, true).request);
+  clock.mockReturnValue(start + 59_999);
+  await Promise.all([focus(), focus()]);
+  expect(state()).toEqual([0, 4]);
+  v.props.draft = "Notes";
+  v.draw();
+  clock.mockReturnValue(start + 60_000);
+  await focus();
+  expect(state()).toEqual([0, 4]);
+  v.props.draft = "";
+  v.draw();
+  await Promise.all([focus(), focus()]);
+  await expectEventually(state, [1, 6]);
+  await focus();
+  expect(state()).toEqual([1, 6]);
+});
+
+it("lets the microphone menu replace invalidated speech discovery", async () => {
+  const { props, request, emit, focus } = scopedVoice();
+  const speech = createDeferred<never>();
+  request
+    .mockImplementationOnce(catalogClient(false, true, true).request)
+    .mockResolvedValueOnce({ config: { talk: { realtime: { mode: "stt-tts" } } } })
+    .mockReturnValueOnce(speech.promise);
+  const v = await mountPicker(props);
+  await expectEventually(
+    () => request.mock.calls.map(([method]) => method),
+    ["talk.catalog", "talk.config", "tts.status"],
+  );
+  onTestFinished(() => speech.reject(new Error("Retired")));
+  v.props.draft = "Notes";
+  v.draw();
+  await focus();
+  emit("config.changed", {});
+  await focus();
+  expect(request).toHaveBeenCalledTimes(3);
+  const current = createDeferred<Awaited<ReturnType<typeof request>>>();
+  request.mockReturnValueOnce(current.promise);
+  await v.open();
+  await expectEventually(() => request.mock.calls.length, 5);
+  await v.escape();
+  await v.open();
+  expect(request).toHaveBeenCalledTimes(5);
+  current.resolve(await catalogClient(false, true).request("talk.catalog"));
+  const row = () => v.root.querySelector('[data-chat-talk-capability="realtime"]')?.textContent;
+  await waitForSolid(() => expect(row()).toContain(copy("realtimeTalkProviderUnavailable")));
+  speech.reject(new Error("Retired"));
+  await focus();
+  expect(row()).toContain(copy("realtimeTalkProviderUnavailable"));
+  expect(v.props.draft).toBe("Notes");
+  expect(request).toHaveBeenCalledTimes(5);
 });
 
 it("skips automatic voice discovery when the composer retires in the same update", async () => {

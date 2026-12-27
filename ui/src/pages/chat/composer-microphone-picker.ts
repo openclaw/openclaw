@@ -18,11 +18,11 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-const READY_REFRESH_MS = 30_000;
-const readyRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
+const READINESS_REFRESH_MS = 30_000;
+const readinessRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
 
 function hasFreshReadiness(read: Promise<TalkCatalogResult> | null | undefined): boolean {
-  return read != null && Date.now() < (readyRefreshAt.get(read) ?? 0);
+  return read != null && Date.now() < (readinessRefreshAt.get(read) ?? 0);
 }
 
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
@@ -121,6 +121,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
   }
 
   invalidateCatalog() {
+    this.catalogRequest++;
+    this.#automaticRead = undefined;
     this.catalogRead = null;
     this.realtimeStatus = this.dictationStatus = "unknown";
     queueMicrotask(this.refreshOnFocus);
@@ -272,10 +274,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     }
     const managed = this.#idle !== undefined;
-    const settled =
-      !this.#retry &&
-      this.realtimeStatus !== "unknown" &&
-      (this.realtimeStatus !== "ready" || hasFreshReadiness(this.catalogRead));
+    const settled = !this.#retry && hasFreshReadiness(this.catalogRead);
     if (managed && (this.#automaticRead || (automatic && (!this.#idle || settled)))) {
       return;
     }
@@ -312,7 +311,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
           ? client.request<TalkConfigResult>("talk.config", {})
           : Promise.resolve(null),
       ]);
-      if (request !== this.catalogRequest || this.catalogRead === null) {
+      if (request !== this.catalogRequest) {
         return;
       }
       const talk = config?.config?.talk;
@@ -351,7 +350,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
             (provider) => provider.id === status.provider && provider.configured,
           ) || status.fallbackProviders.length > 0;
       }
-      if (request === this.catalogRequest && this.catalogRead !== null) {
+      if (request === this.catalogRequest) {
         if (!this.apiKeyProviders.talk) {
           this.apiKeyProviders.speech = keyed(catalog.speech, speechReady, speechProvider);
         }
@@ -378,10 +377,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
     } finally {
       if (request === this.catalogRequest) {
         this.#automaticRead = undefined;
-        if (this.catalogRead === null) {
-          this.refreshOnFocus();
-        } else if (this.catalogRead && !this.#retry && this.realtimeStatus === "ready") {
-          readyRefreshAt.set(this.catalogRead, Date.now() + READY_REFRESH_MS);
+        if (this.catalogRead && !this.#retry) {
+          readinessRefreshAt.set(this.catalogRead, Date.now() + READINESS_REFRESH_MS);
         }
         this.notify();
       }
