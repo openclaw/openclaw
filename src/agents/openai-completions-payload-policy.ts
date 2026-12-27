@@ -75,6 +75,14 @@ function restoreCopiedClear(
     }
     const output = asOptionalRecord(payload.chat_template_kwargs);
     if (keepTemplate && output) {
+      // Applying the selected off state can remove the nested effort even
+      // when the copy retained an explicit template and its thinking switch.
+      if (
+        Object.hasOwn(configured, "reasoning_effort") &&
+        input.reasoning_effort === configured.reasoning_effort
+      ) {
+        output.reasoning_effort = configured.reasoning_effort;
+      }
       if (Object.hasOwn(configured, "enable_thinking")) {
         output.enable_thinking = enabled;
       } else if (bodyTemplate) {
@@ -112,6 +120,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
+    // Provider wrappers reapply their policy after this hook returns a copy.
+    // Carry only clears the copy retained, scoped to this request and object.
     const copiedClears =
       extraBody?.reasoning_effort === null && options?.onPayload
         ? new WeakMap<object, () => void>()

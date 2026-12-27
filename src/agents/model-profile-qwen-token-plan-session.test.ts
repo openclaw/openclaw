@@ -633,6 +633,14 @@ it.each([
     { ...templateOff, ...clearEffort },
   ],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    { ...clearEffort, chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } },
+  ],
   ["qwen-token-plan", "qwen4-max", "high", "extra_body", binaryTemplate, templateWithClear],
   [
     "qwen-token-plan",
