@@ -21,7 +21,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import {
@@ -103,7 +103,7 @@ const loopback = (bearer = "b1") => ({
 let testState: OpenClawTestState;
 const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", timestamp: 1 }];
 
-beforeEach(async () => {
+async function setUpAttempt() {
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
@@ -147,14 +147,26 @@ beforeEach(async () => {
       },
     }),
   );
-});
+}
 
-afterEach(async () => {
+async function tearDownAttempt() {
   vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
   await testState.cleanup();
+}
+
+beforeAll(async () => {
+  await setUpAttempt();
+  try {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(makeInput());
+  } finally {
+    await tearDownAttempt();
+  }
 });
+beforeEach(setUpAttempt);
+afterEach(tearDownAttempt);
 
 function usageUpdate(used: number): AcpRuntimeEvent {
   return { type: "status", text: "usage updated", tag: "usage_update", used, size: 1_048_576 };
