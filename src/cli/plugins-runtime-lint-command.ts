@@ -7,6 +7,7 @@ import {
   type PluginRuntimeCompatibilityReport,
 } from "../plugins/plugin-runtime-compatibility.js";
 import { defaultRuntime } from "../runtime.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 export type PluginsRuntimeLintOptions = {
   root?: string;
@@ -14,6 +15,9 @@ export type PluginsRuntimeLintOptions = {
 };
 
 export async function runPluginsRuntimeLintCommand(opts: PluginsRuntimeLintOptions): Promise<void> {
+  if (opts.root === "") {
+    throwExpectedCliError("--root must not be empty.");
+  }
   const packageDir = path.resolve(opts.root ?? process.cwd());
   let report: PluginRuntimeCompatibilityReport;
   try {

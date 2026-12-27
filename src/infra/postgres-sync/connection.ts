@@ -59,6 +59,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
   isTransaction = false;
   mutationRevision = 0;
+  traceStore?: string;
   readonly advisoryLockKey: bigint;
   private bridge?: PostgresBridge;
   private idleCheckout?: "reconnect" | "validate";
@@ -230,6 +231,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (postgres && request.operation === "query") {
       request.trace = {
         ...postgres.trace,
+        store: this.traceStore,
         remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
       };
     }

@@ -14,6 +14,8 @@ import * as mediaActivity from "./media-generation-activity.js";
 import {
   buildRuntimeFactsContext,
   omitCarriedSnapshots,
+  REMINDER_OFFERS_OFF,
+  REMINDER_OFFERS_ON,
   pendingUpdateExecHint,
 } from "./runtime-facts-prompt.js";
 
@@ -205,6 +207,18 @@ it.each([undefined, "   "])("does not read media without a session: %j", async (
     ),
   );
   expect(read).not.toHaveBeenCalled();
+});
+it("sends the reminder-offer state only when it changes", () => {
+  const instruction = (text: string) => ({ kind: "runtime-instruction" as const, text });
+  const on = [instruction(REMINDER_OFFERS_ON)];
+  const off = [instruction(REMINDER_OFFERS_OFF)];
+  const carrying = (fragments: typeof on) => [
+    buildRuntimeContextCustomMessage("ignored", fragments),
+  ];
+  expect(omitCarriedSnapshots([])(off)).toEqual([]);
+  expect(omitCarriedSnapshots([])(on)).toEqual(on);
+  expect(omitCarriedSnapshots(carrying(on))(on)).toEqual([]);
+  expect(omitCarriedSnapshots(carrying(on))(off)).toEqual(off);
 });
 it("omits snapshots the request already carries unchanged, in either stored carrier form", async () => {
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([task("image")]);

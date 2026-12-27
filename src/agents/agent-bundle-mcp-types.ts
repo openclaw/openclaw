@@ -52,7 +52,7 @@ export type McpFollowedTask<Result = CallToolResult> = {
     signal?: AbortSignal;
     onStatus?: (message: string) => void;
   }) => Promise<Result>;
-  cancel: () => Promise<void>;
+  cancel: () => Promise<Result | undefined>;
 };
 
 export type McpTaskFollower = (
