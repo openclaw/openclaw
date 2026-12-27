@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderAssistantFormatFailureCopy } from "./assistant-request-failure-copy.js";
+import { classifyFailoverSignal } from "./classify.js";
 import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -171,6 +172,20 @@ describe("failover user copy", () => {
     expect(billingCopy({})).toBe(
       "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
     );
+  });
+
+  it("renders Google's depleted prepayment 402 as billing, not a rate limit", () => {
+    const error =
+      'Google Interactions API error HTTP 402: {"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.","status":"RESOURCE_EXHAUSTED"}}';
+    expect(classifyFailoverSignal({ provider: "google", status: 402, message: error })).toEqual({
+      kind: "reason",
+      reason: "billing",
+    });
+    const copy = billingCopy({
+      attempts: [{ provider: "google", model: "gemini-3.8-flash", reason: "billing", error }],
+    });
+    expect(copy).toMatch(/billing/i);
+    expect(copy).not.toContain("short break");
   });
 
   it("keeps already rendered billing copy classified as billing", () => {
