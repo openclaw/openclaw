@@ -1,11 +1,35 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { collectOption } from "../program/helpers.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
 import type { CapabilityEnvelope } from "./result-types.js";
+
+function stripProviderScopedMemoryDefaults(cfg: OpenClawConfig): OpenClawConfig {
+  const search = cfg.memory?.search;
+  if (!search) {
+    return cfg;
+  }
+  const {
+    provider: _provider,
+    remote: _remote,
+    fallback: _fallback,
+    model: _model,
+    inputFormat: _inputFormat,
+    inputType: _inputType,
+    queryInputType: _queryInputType,
+    queryInstruction: _queryInstruction,
+    documentInputType: _documentInputType,
+    outputDimensionality: _outputDimensionality,
+    local: _local,
+    multimodal: _multimodal,
+    ...shared
+  } = search;
+  return { ...cfg, memory: { ...cfg.memory, search: shared } };
+}
 
 export function registerEmbeddingCapabilityCommands(capability: Command): void {
   const embeddingCommand = capability
@@ -55,6 +79,7 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         }
         const explicitProvider = flagProvider ?? modelRef?.provider;
         let memorySearch: typeof import("../../agents/memory-search.js") | undefined;
+        let memoryConfig = cfg;
         if (!modelRef && !flagProvider) {
           memorySearch = await import("../../agents/memory-search.js");
         } else if (!modelRef && flagProvider) {
@@ -63,6 +88,21 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
               import("../../plugins/memory-embedding-provider-runtime.js"),
               import("../../plugins/embedding-provider-config.js"),
             ]);
+          const normalizeProviderRoute = (provider: string) => provider.trim().toLowerCase();
+          const sameEmbeddingRoute = (left: string, right: string) => {
+            if (normalizeProviderRoute(left) === normalizeProviderRoute(right)) {
+              return true;
+            }
+            const leftAdapter = getMemoryEmbeddingProvider(left, cfg);
+            const rightAdapter = getMemoryEmbeddingProvider(right, cfg);
+            if (
+              leftAdapter?.id === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
+              rightAdapter?.id === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID
+            ) {
+              return false;
+            }
+            return Boolean(leftAdapter && rightAdapter && leftAdapter.id === rightAdapter.id);
+          };
           const resolvedProvider = flagProvider.toLowerCase() === "auto" ? "openai" : flagProvider;
           const requestedAdapter = getMemoryEmbeddingProvider(resolvedProvider, cfg);
           if (
@@ -77,13 +117,19 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             );
             if (
               selectedProvider !== "none" &&
-              selectedProvider.trim().toLowerCase() === flagProvider.trim().toLowerCase()
+              normalizeProviderRoute(selectedProvider) === normalizeProviderRoute(flagProvider)
             ) {
               memorySearch = candidate;
+              const defaultProvider = candidate.resolveMemorySearchProviderId(
+                cfg.memory?.search?.provider,
+              );
+              if (overrides?.provider && !sameEmbeddingRoute(selectedProvider, defaultProvider)) {
+                memoryConfig = stripProviderScopedMemoryDefaults(cfg);
+              }
             }
           }
         }
-        const memory = memorySearch?.resolveMemorySearchConfig(cfg, agentId);
+        const memory = memorySearch?.resolveMemorySearchConfig(memoryConfig, agentId);
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
         const result = await createEmbeddingProvider({
           config: cfg,
