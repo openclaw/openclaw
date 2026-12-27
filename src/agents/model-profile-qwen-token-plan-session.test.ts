@@ -153,8 +153,8 @@ function captureCompletion(
   return { host, send, checkCopiedClear };
 }
 
-it.each(["same", "shallow", "deep"])(
-  "keeps SDK reconciliation for edits in place when the hook returns a %s object",
+it.each(["same", "shallow", "deep", "explicit reset"])(
+  "respects provider reconciliation for %s",
   async (style) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "nested-only",
@@ -176,9 +176,14 @@ it.each(["same", "shallow", "deep"])(
             delete payload.reasoning_effort;
             payload.reasoning = { enabled: true };
           },
-          () => {
+          (payload, restore) => {
             edits++;
+            if (style === "explicit reset") {
+              expect(payload.reasoning_effort).toBeNull();
+              restore();
+            }
           },
+          style === "explicit reset" ? { preserveCopiedClear: true } : undefined,
         ),
       [{ extra_body: { reasoning_effort: null } }],
     );
@@ -194,7 +199,7 @@ it.each(["same", "shallow", "deep"])(
     if (style !== "same") {
       expect(wire).not.toHaveProperty("reasoning_effort");
     }
-    expect(edits).toBe(style === "same" ? 1 : 0);
+    expect(edits).toBe(style === "same" || style === "explicit reset" ? 1 : 0);
   },
 );
 
@@ -534,6 +539,41 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each([
+  ["qwen", "extra_body", "high", false],
+  ["qwen", "extraBody", "off", true],
+  ["qwen-token-plan", "extraBody", "high", false],
+  ["qwen-token-plan", "extra_body", "off", true],
+] as const)(
+  "keeps the %s switch inside the template when copying %s at %s",
+  async (providerId, key, level, configured) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const body = { ...clearEffort, enable_thinking: configured };
+    const stream = configuredTransport(model, level, { [key]: body });
+    const { send } = captureCompletion(model, level);
+    expect(await send(stream)).toMatchObject(body);
+    for (const deep of [false, true]) {
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+      });
+      expect(sent).not.toHaveProperty("enable_thinking");
+      expect(sent).toMatchObject({
+        ...clearEffort,
+        chat_template_kwargs: { enable_thinking: level !== "off" },
+      });
+    }
+    expect(await send(stream)).toMatchObject(body);
+  },
+);
 
 it.each([
   ["off", "extraBody", explicitThinking, "disabled"],

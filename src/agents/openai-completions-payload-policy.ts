@@ -84,7 +84,9 @@ function prepareCopiedClear(
     : undefined;
   const restore = (original: Record<string, unknown>, checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
-    if (keepSwitch) {
+    // A template-only provider removes the top-level switch. Restoring
+    // it would send two potentially conflicting controls on a copy.
+    if (keepSwitch && Object.hasOwn(checked, "enable_thinking")) {
       checked.enable_thinking = payload.enable_thinking;
     }
     // A provider can strip or backfill replay while setting the mode. Never
