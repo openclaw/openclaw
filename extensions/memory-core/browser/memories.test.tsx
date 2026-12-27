@@ -83,6 +83,27 @@ async function openResult() {
   clickRow();
 }
 const waitMatch = (text: string) => waitForSolid(() => expect(match()).toBe(text));
+const providerRuntimeError = () =>
+  Object.assign(
+    new Error(
+      'memory plugin "memory-lancedb" uses the provider runtime; retry memory.search with version: 2',
+    ),
+    { code: "INVALID_REQUEST" },
+  );
+function providerSearchMock(hits: unknown[], detail: (params: Record<string, unknown>) => unknown) {
+  request.mockImplementation(async (method, params) => {
+    if (method === "memory.search") {
+      if (params.version !== 2) {
+        throw providerRuntimeError();
+      }
+      return { version: 2, agentId: "main", providerId: "knowledge", hits };
+    }
+    if (method === "memory.get") {
+      return detail(params);
+    }
+    throw new Error(`unexpected request ${method}`);
+  });
+}
 
 it("loads changed locales without replacing the search input or its draft", async () => {
   const originalInput = input();
@@ -98,43 +119,206 @@ it("loads changed locales without replacing the search input or its draft", asyn
   expect(request).not.toHaveBeenCalled();
 });
 
-it("searches native memory providers and opens results through memory.get", async () => {
-  const reference = { providerId: "memory-lancedb", id: "memory/native-record.md" };
-  request.mockImplementation(async (method) =>
-    method === "memory.search"
-      ? {
-          version: 2,
-          agentId: "main",
-          providerId: "memory-lancedb",
-          hits: [
-            {
-              reference,
-              excerpt: "A native provider hit.",
-              score: 0.91,
-              source: "memory",
-            },
-          ],
-        }
-      : {
-          version: 2,
-          agentId: "main",
-          providerId: "memory-lancedb",
-          status: "ok",
-          reference,
-          text: "Full native provider record.",
-        },
-  );
+it("falls back to provider search and opens results through memory.get", async () => {
+  const reference = {
+    providerId: "memory-lancedb",
+    id: "3582e630-80ec-49d1-8057-3146b765cdef",
+  };
+  request.mockImplementation(async (method, params) => {
+    if (method === "memory.search") {
+      if (params.version !== 2) {
+        throw providerRuntimeError();
+      }
+      return {
+        version: 2,
+        agentId: "main",
+        providerId: "memory-lancedb",
+        hits: [
+          {
+            reference,
+            excerpt: "A native provider hit.",
+            score: 0.91,
+            source: "memory",
+          },
+        ],
+      };
+    }
+    return {
+      version: 2,
+      agentId: "main",
+      providerId: "memory-lancedb",
+      status: "ok",
+      reference,
+      text: "Full native provider record.",
+      truncated: false,
+    };
+  });
+  const searchCalls = () => request.mock.calls.filter(([method]) => method === "memory.search");
+  const metaText = () =>
+    (element.querySelector(".memory-memories__meta")?.textContent ?? "").replaceAll("\u00a0", " ");
   search("native");
   await waitForSolid(() => expect(rows()).toHaveLength(1));
-  expect(request.mock.calls[0]).toEqual([
-    "memory.search",
-    { version: 2, query: "native", agentId: "main" },
+  expect(searchCalls()).toEqual([
+    ["memory.search", { query: "native", agentId: "main" }],
+    ["memory.search", { version: 2, query: "native", agentId: "main" }],
   ]);
   expect(element.textContent).toContain("A native provider hit.");
   expect(element.textContent).toContain(reference.id);
+  expect(metaText()).toContain("score 0.91");
+  expect(metaText()).toContain("memory");
+  expect(element.textContent).not.toContain("hybrid search");
   clickRow();
   await waitText("Full native provider record.");
-  expect(request.mock.calls[1]).toEqual(["memory.get", { agentId: "main", reference }]);
+  expect(request.mock.calls.find(([method]) => method === "memory.get")).toEqual([
+    "memory.get",
+    { agentId: "main", reference },
+  ]);
+  search("native");
+  await waitForSolid(() => expect(searchCalls()).toHaveLength(3));
+  expect(searchCalls()[2]).toEqual([
+    "memory.search",
+    { version: 2, query: "native", agentId: "main" },
+  ]);
+});
+
+it("keeps file-backed searches, recovery guidance, and previews on the legacy route", async () => {
+  request.mockImplementation(async (method, params) => {
+    if (method === "memory.search") {
+      expect(params).not.toHaveProperty("version");
+      return searchResponse([result], {
+        stale: true,
+        warning: "Memory index is stale.",
+        action: "Run: openclaw memory status --index --agent main.",
+      });
+    }
+    return memoryFileResponse("line one\nmatched two\nmatched three\nline four");
+  });
+  search("Ada");
+  await waitText("Memory index is stale.");
+  expect(element.textContent).toContain("openclaw memory status --index --agent main.");
+  expect(element.textContent).toContain("1 result");
+  expect(element.textContent).toContain("hybrid search");
+  expect(request.mock.calls[0]).toEqual(["memory.search", { query: "Ada", agentId: "main" }]);
+  await openResult();
+  await waitMatch("matched two\nmatched three");
+  expect(request.mock.calls[1]).toEqual([
+    "agents.workspace.get",
+    { agentId: "main", path: result.path },
+  ]);
+});
+
+it("omits mode, source, and score labels that provider hits do not supply", async () => {
+  providerSearchMock(
+    [
+      {
+        reference: { providerId: "knowledge", id: "notes/ada" },
+        excerpt: "Unscored sourceless hit",
+      },
+    ],
+    () => ({ version: 2, status: "ok", text: "Record body", truncated: false }),
+  );
+  search("Ada");
+  await waitText("Unscored sourceless hit");
+  const summary = element.querySelector(".memory-memories__summary")?.textContent ?? "";
+  const meta = element.querySelector(".memory-memories__meta")?.textContent ?? "";
+  expect(summary).toContain("1 result");
+  expect(summary).not.toContain("search");
+  expect(meta).toContain("notes/ada");
+  expect(meta).not.toContain("score");
+  expect(meta).not.toContain("memory");
+  expect(meta).not.toContain("chat history");
+});
+
+it("keys provider details by the full reference tuple", async () => {
+  const first = { providerId: "knowledge", id: "same", revision: "r:x", fragment: "y" };
+  const second = { providerId: "knowledge", id: "same", revision: "r", fragment: "x:y" };
+  providerSearchMock(
+    [
+      { reference: first, excerpt: "First record excerpt" },
+      { reference: second, excerpt: "Second record excerpt" },
+    ],
+    (params) => {
+      const reference = params.reference as { revision?: string };
+      return {
+        version: 2,
+        status: "ok",
+        text: reference.revision === "r:x" ? "First record body" : "Second record body",
+        truncated: false,
+      };
+    },
+  );
+  search("Ada");
+  await waitForSolid(() => expect(rows()).toHaveLength(2));
+  clickRow(0);
+  await waitText("First record body");
+  clickRow(1);
+  await waitText("Second record body");
+  const detailCalls = request.mock.calls.filter(([method]) => method === "memory.get");
+  expect(detailCalls).toHaveLength(2);
+  expect(detailCalls[0]?.[1]).toMatchObject({ reference: first });
+  expect(detailCalls[1]?.[1]).toMatchObject({ reference: second });
+});
+
+it("shows bounded provider detail and loads the next page", async () => {
+  const reference = { providerId: "knowledge", id: "record-1" };
+  providerSearchMock([{ reference, excerpt: "Long record excerpt" }], (params) =>
+    params.from === 3
+      ? { version: 2, status: "ok", text: "line 3", truncated: false }
+      : { version: 2, status: "ok", text: "line 1\nline 2", truncated: true, nextFrom: 3 },
+  );
+  search("Ada");
+  await openResult();
+  await waitText("line 1\nline 2");
+  expect(element.textContent).toContain("More of this record is available.");
+  const loadMore = findButton(element, /^Load more$/);
+  expect(loadMore).toBeDefined();
+  loadMore?.click();
+  await waitText("line 1\nline 2\nline 3");
+  expect(element.textContent).not.toContain("More of this record is available.");
+  const detailCalls = request.mock.calls.filter(([method]) => method === "memory.get");
+  expect(detailCalls.map(([, params]) => params)).toEqual([
+    { agentId: "main", reference },
+    { agentId: "main", reference, from: 3 },
+  ]);
+});
+
+it("shows a record-specific missing message and refresh action when a provider record is gone", async () => {
+  const reference = {
+    providerId: "memory-lancedb",
+    id: "3582e630-80ec-49d1-8057-3146b765cdef",
+  };
+  let searches = 0;
+  request.mockImplementation(async (method, params) => {
+    if (method === "memory.search") {
+      if (params.version !== 2) {
+        throw providerRuntimeError();
+      }
+      searches += 1;
+      return {
+        version: 2,
+        agentId: "main",
+        providerId: "memory-lancedb",
+        hits: searches === 1 ? [{ reference, excerpt: "Record that disappeared" }] : [],
+      };
+    }
+    return { version: 2, status: "not_found" };
+  });
+  search("Ada");
+  await openResult();
+  await waitText("This memory record is no longer available.");
+  expect(element.textContent).not.toContain("Couldn’t open this memory file.");
+  findButton(element, /^Search again$/)?.click();
+  await waitText("No memories matched");
+  expect(element.textContent).not.toContain("This memory record is no longer available.");
+});
+
+it("does not retry an unrelated invalid search request as a provider search", async () => {
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("query must be a non-empty string"), { code: "INVALID_REQUEST" }),
+  );
+  search("Ada");
+  await waitText("Couldn’t search memories.");
+  expect(request.mock.calls.filter(([method]) => method === "memory.search")).toHaveLength(1);
 });
 
 it.each(["search", "detail", "resolve", "reject"])(

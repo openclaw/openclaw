@@ -30,6 +30,12 @@ const en = {
       fileNotFound: "This memory file isn’t available to preview.",
       fileTooLarge: "This memory file is too large to preview.",
       fileUnsupported: "This memory file can’t be shown as text.",
+      recordLoading: "Loading the memory record…",
+      recordNotFound: "This memory record is no longer available.",
+      recordMoreAvailable: "More of this record is available.",
+      recordLoadMore: "Load more",
+      recordLoadFailed: "Couldn’t load more of this record.",
+      searchAgain: "Search again",
     },
     overview: {
       hero: {

@@ -15,8 +15,10 @@ import {
   For,
   isPending,
   Loading,
+  Match,
   onSettled,
   Show,
+  Switch,
 } from "solid-js";
 import { createTranslator } from "./i18n/index.ts";
 import { loadMessages } from "./i18n/locales.ts";
@@ -28,10 +30,29 @@ type MemoryProviderReference = {
   revision?: string;
   fragment?: string;
 };
-type SearchResult = MemorySearchResponse["results"][number] & {
+type SearchResult = Omit<MemorySearchResponse["results"][number], "score" | "source"> & {
+  score?: number;
+  source?: MemorySearchResponse["results"][number]["source"];
   providerReference?: MemoryProviderReference;
 };
-type SearchResultPage = MemorySearchResponse & { query: string };
+type SearchResponseData = {
+  agentId: string;
+  provider?: string;
+  searchMode?: MemorySearchResponse["searchMode"];
+  results: SearchResult[];
+  stale?: true;
+  warning?: string;
+  action?: string;
+};
+type SearchResultPage = SearchResponseData & { query: string };
+type DetailPage = {
+  status: "ok" | "not_found" | "unsupported";
+  text?: string;
+  truncated?: boolean;
+  nextFrom?: number;
+};
+type ResolvedDetail = DetailPage & { loadingMore?: boolean; loadMoreFailed?: boolean };
+type DetailEntry = ResolvedDetail | Promise<DetailPage | undefined>;
 
 type MemoryMemoriesProps = {
   context: ControlUiSettingsContext;
@@ -67,13 +88,21 @@ function readFragmentLineRange(
   return startLine > 0 && endLine >= startLine ? { startLine, endLine } : undefined;
 }
 
-function normalizeSearchResponse(
-  raw: unknown,
-  agentId: string,
-): MemorySearchResponse & { results: SearchResult[] } {
+function isProviderRuntimeSearchError(error: unknown): boolean {
+  const record = asNullableRecord(error);
+  const code = readStringField(record, "code") ?? readStringField(record, "gatewayCode");
+  const message = error instanceof Error ? error.message : readStringField(record, "message");
+  return (
+    code === "INVALID_REQUEST" &&
+    typeof message === "string" &&
+    message.includes("retry memory.search with version: 2")
+  );
+}
+
+function normalizeSearchResponse(raw: unknown, agentId: string): SearchResponseData {
   const record = asNullableRecord(raw);
   if (!Array.isArray(record?.hits)) {
-    return raw as MemorySearchResponse & { results: SearchResult[] };
+    return raw as SearchResponseData;
   }
   const results: SearchResult[] = [];
   for (const hit of record.hits) {
@@ -83,25 +112,58 @@ function normalizeSearchResponse(
       continue;
     }
     const score = hitRecord.score;
+    const rawSource = hitRecord.source;
     const lineRange = readFragmentLineRange(reference.fragment);
     results.push({
       path: reference.id,
       startLine: lineRange?.startLine ?? 1,
       endLine: lineRange?.endLine ?? 0,
-      score: typeof score === "number" && Number.isFinite(score) ? score : 0,
+      ...(typeof score === "number" && Number.isFinite(score) ? { score } : {}),
       snippet: readStringField(hitRecord, "excerpt") ?? "",
-      source: readStringField(hitRecord, "source") === "sessions" ? "sessions" : "memory",
+      ...(rawSource === "memory" || rawSource === "sessions" ? { source: rawSource } : {}),
       providerReference: reference,
     });
   }
+  const providerId = readStringField(record, "providerId");
+  const providerName = providerId ?? readStringField(record, "provider");
   const warning = readStringField(record, "warning");
   return {
     agentId: readStringField(record, "agentId") ?? agentId,
-    provider: readStringField(record, "providerId") ?? "memory",
-    searchMode: "hybrid",
+    ...(providerName ? { provider: providerName } : {}),
     results,
     ...(warning ? { warning } : {}),
   };
+}
+
+function parseProviderDetail(raw: unknown): DetailPage {
+  const record = asNullableRecord(raw);
+  const status = readStringField(record, "status");
+  if (status === "not_found") {
+    return { status: "not_found" };
+  }
+  if (status !== "ok") {
+    throw new Error("Memory record unavailable");
+  }
+  const text = readStringField(record, "text");
+  if (text === undefined) {
+    return { status: "unsupported" };
+  }
+  const nextFrom = record?.nextFrom;
+  const nextFromLine =
+    typeof nextFrom === "number" && Number.isInteger(nextFrom) && nextFrom > 0
+      ? nextFrom
+      : undefined;
+  const truncated = record?.truncated === true || nextFromLine !== undefined;
+  return {
+    status: "ok",
+    text,
+    truncated,
+    ...(nextFromLine !== undefined ? { nextFrom: nextFromLine } : {}),
+  };
+}
+
+function isResolvedDetail(entry: DetailEntry | undefined): entry is ResolvedDetail {
+  return entry !== undefined && !(entry instanceof Promise);
 }
 
 function resultKey(result: SearchResult, index: number): string {
@@ -113,7 +175,13 @@ function detailCacheKey(result: SearchResult): string {
   if (!reference) {
     return result.path;
   }
-  return `provider:${reference.providerId}:${reference.id}:${reference.revision ?? ""}:${reference.fragment ?? ""}`;
+  return JSON.stringify([
+    "provider",
+    reference.providerId,
+    reference.id,
+    reference.revision ?? null,
+    reference.fragment ?? null,
+  ]);
 }
 
 function isSafeWorkspaceMemoryPath(path: string): boolean {
@@ -130,8 +198,6 @@ function isSafeWorkspaceMemoryPath(path: string): boolean {
 
 function isExpandableWorkspaceResult(result: SearchResult): boolean {
   if (result.providerReference) {
-    // Legacy memory-core hits include session files that memory.get rejects; keep those rows
-    // non-expandable while native provider references stay provider-scoped and safe to open.
     return (
       result.providerReference.providerId !== "memory-core" ||
       (result.source === "memory" && isSafeWorkspaceMemoryPath(result.providerReference.id))
@@ -193,8 +259,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   }>();
   const searchResult = createMemo(() => searchRead()?.result);
   const [openResultKey, setOpenResultKey] = createSignal<string | null>(null);
+  const [detailRevision, setDetailRevision] = createSignal(0);
   let searchRequest: object | null = null;
-  const detailRequests = new Map<string, string | Promise<string | null | undefined>>();
+  let providerSearch = false;
+  const detailRequests = new Map<string, DetailEntry>();
 
   onSettled(() => () => {
     searchRequest = null;
@@ -216,22 +284,48 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const request = {};
     searchRequest = request;
     detailRequests.clear();
+    setDetailRevision((revision) => revision + 1);
     setQuery(normalizedQuery);
     setOpenResultKey(null);
-    const result = props.context
-      .request<unknown>("memory.search", {
-        version: 2,
-        query: normalizedQuery,
-        agentId,
-      })
-      .then((response) => {
-        if (searchRequest !== request || props.context.signal.aborted) {
+    const current = () => searchRequest === request && !props.context.signal.aborted;
+    const load = async (): Promise<SearchResponseData | undefined> => {
+      let response: unknown;
+      let loaded = false;
+      if (!providerSearch) {
+        try {
+          response = await props.context.request("memory.search", {
+            query: normalizedQuery,
+            agentId,
+          });
+          loaded = true;
+        } catch (error: unknown) {
+          if (!current() || !isProviderRuntimeSearchError(error)) {
+            throw error;
+          }
+          providerSearch = true;
+        }
+      }
+      if (!loaded) {
+        if (!current()) {
           return undefined;
         }
-        return { ...normalizeSearchResponse(response, agentId), query: normalizedQuery };
-      })
+        response = await props.context.request("memory.search", {
+          version: 2,
+          query: normalizedQuery,
+          agentId,
+        });
+      }
+      if (!current()) {
+        return undefined;
+      }
+      return normalizeSearchResponse(response, agentId);
+    };
+    const result = load()
+      .then((response) =>
+        response === undefined ? undefined : { ...response, query: normalizedQuery },
+      )
       .catch((error: unknown) => {
-        if (searchRequest !== request || props.context.signal.aborted) {
+        if (!current()) {
           return undefined;
         }
         throw error;
@@ -249,9 +343,32 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     }
   }
 
+  function requestDetailPage(
+    result: SearchResult,
+    agentId: string,
+    from?: number,
+  ): Promise<DetailPage> {
+    const { path, providerReference } = result;
+    if (!providerReference) {
+      return props.context
+        .request<AgentsWorkspaceGetResult>("agents.workspace.get", { agentId, path })
+        .then((response): DetailPage =>
+          response.file.encoding === "utf8"
+            ? { status: "ok", text: response.file.content, truncated: false }
+            : { status: "unsupported" },
+        );
+    }
+    return props.context
+      .request("memory.get", {
+        agentId,
+        reference: providerReference,
+        ...(from === undefined ? {} : { from }),
+      })
+      .then((response) => parseProviderDetail(response));
+  }
+
   function loadDetail(result: SearchResult) {
     const agentId = props.snapshot.agentId;
-    const { path, providerReference } = result;
     const detailKey = detailCacheKey(result);
     if (
       !props.snapshot.connected ||
@@ -261,53 +378,154 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     ) {
       return;
     }
-    const request = (
-      providerReference
-        ? props.context
-            .request<unknown>("memory.get", { agentId, reference: providerReference })
-            .then((response) => {
-              if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
-                return undefined;
-              }
-              const record = asNullableRecord(response);
-              if (readStringField(record, "status") !== "ok") {
-                throw new Error("Memory record unavailable");
-              }
-              const text = readStringField(record, "text");
-              if (text === undefined) {
-                detailRequests.delete(detailKey);
-                return null;
-              }
-              detailRequests.set(detailKey, text);
-              return text;
-            })
-        : props.context
-            .request<AgentsWorkspaceGetResult>("agents.workspace.get", { agentId, path })
-            .then((response) => {
-              if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
-                return undefined;
-              }
-              if (response.file.encoding !== "utf8") {
-                detailRequests.delete(detailKey);
-                return null;
-              }
-              detailRequests.set(detailKey, response.file.content);
-              return response.file.content;
-            })
-    ).catch((error: unknown) => {
-      if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
-        return undefined;
-      }
-      detailRequests.delete(detailKey);
-      throw error;
-    });
+    const request = requestDetailPage(result, agentId)
+      .then((page): DetailPage | undefined => {
+        if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
+          return undefined;
+        }
+        detailRequests.set(detailKey, page);
+        setDetailRevision((revision) => revision + 1);
+        return page;
+      })
+      .catch((error: unknown) => {
+        if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
+          return undefined;
+        }
+        detailRequests.delete(detailKey);
+        throw error;
+      });
     detailRequests.set(detailKey, request);
     void request.catch(() => undefined);
   }
 
+  function loadMoreDetail(result: SearchResult) {
+    const agentId = props.snapshot.agentId;
+    const detailKey = detailCacheKey(result);
+    const currentEntry = detailRequests.get(detailKey);
+    if (
+      !result.providerReference ||
+      !props.snapshot.connected ||
+      !agentId ||
+      !methodAdvertised() ||
+      props.context.signal.aborted ||
+      !isResolvedDetail(currentEntry) ||
+      currentEntry.status !== "ok" ||
+      currentEntry.loadingMore ||
+      currentEntry.nextFrom === undefined
+    ) {
+      return;
+    }
+    const pending: ResolvedDetail = {
+      ...currentEntry,
+      loadingMore: true,
+      loadMoreFailed: false,
+    };
+    detailRequests.set(detailKey, pending);
+    setDetailRevision((revision) => revision + 1);
+    void requestDetailPage(result, agentId, currentEntry.nextFrom)
+      .then((page) => {
+        if (detailRequests.get(detailKey) !== pending || props.context.signal.aborted) {
+          return;
+        }
+        if (page.status === "ok") {
+          detailRequests.set(detailKey, {
+            status: "ok",
+            text: [currentEntry.text ?? "", page.text ?? ""]
+              .filter((part) => part.length > 0)
+              .join("\n"),
+            truncated: page.truncated,
+            ...(page.nextFrom !== undefined ? { nextFrom: page.nextFrom } : {}),
+          });
+        } else {
+          detailRequests.set(detailKey, page);
+        }
+        setDetailRevision((revision) => revision + 1);
+      })
+      .catch(() => {
+        if (detailRequests.get(detailKey) !== pending || props.context.signal.aborted) {
+          return;
+        }
+        detailRequests.set(detailKey, {
+          ...currentEntry,
+          loadingMore: false,
+          loadMoreFailed: true,
+        });
+        setDetailRevision((revision) => revision + 1);
+      });
+  }
+
+  function DetailBody(detailBodyProps: { state: ResolvedDetail; result: SearchResult }) {
+    return (
+      <Switch>
+        <Match when={detailBodyProps.state.status === "not_found"}>
+          <div class="memory-memories__detail-missing">
+            <p class="memory-memories__detail-error" role="alert">
+              {t("memoryPage.memories.recordNotFound")}
+            </p>
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => search(searchRead()?.query ?? "")}
+            >
+              {t("memoryPage.memories.searchAgain")}
+            </button>
+          </div>
+        </Match>
+        <Match when={detailBodyProps.state.status === "unsupported"}>
+          <p class="memory-memories__detail-error" role="alert">
+            {t("memoryPage.memories.fileUnsupported")}
+          </p>
+        </Match>
+        <Match when={detailBodyProps.state.status === "ok"}>
+          <>
+            <FileContent
+              content={detailBodyProps.state.text ?? ""}
+              result={detailBodyProps.result}
+            />
+            <Show when={detailBodyProps.state.truncated}>
+              <div class="memory-memories__detail-more">
+                <p role="status">{t("memoryPage.memories.recordMoreAvailable")}</p>
+                <Show when={detailBodyProps.state.nextFrom !== undefined}>
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    disabled={detailBodyProps.state.loadingMore === true}
+                    onClick={() => loadMoreDetail(detailBodyProps.result)}
+                  >
+                    {t("memoryPage.memories.recordLoadMore")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={detailBodyProps.state.loadMoreFailed === true}>
+              <p class="memory-memories__detail-error" role="alert">
+                {t("memoryPage.memories.recordLoadFailed")}
+              </p>
+            </Show>
+          </>
+        </Match>
+      </Switch>
+    );
+  }
+
   function Detail(detailProps: { result: SearchResult; panelId: string }) {
-    const detail = createMemo(() => detailRequests.get(detailCacheKey(detailProps.result)));
-    const loading = () => <p role="status">{t("memoryPage.memories.fileLoading")}</p>;
+    const detail = createMemo(() => {
+      detailRevision();
+      return detailRequests.get(detailCacheKey(detailProps.result));
+    });
+    const resolved = createMemo(() => {
+      const entry = detail();
+      return isResolvedDetail(entry) ? entry : undefined;
+    });
+    const loading = () => (
+      <p role="status">
+        {t(
+          detailProps.result.providerReference
+            ? "memoryPage.memories.recordLoading"
+            : "memoryPage.memories.fileLoading",
+        )}
+      </p>
+    );
     return (
       <div id={detailProps.panelId} class="memory-memories__detail">
         <Loading fallback={loading()}>
@@ -330,14 +548,8 @@ function MemoryMemories(props: MemoryMemoriesProps) {
               );
             }}
           >
-            <Show when={detail() !== undefined} fallback={loading()}>
-              {detail() === null ? (
-                <p class="memory-memories__detail-error" role="alert">
-                  {t("memoryPage.memories.fileUnsupported")}
-                </p>
-              ) : (
-                <FileContent content={detail() ?? ""} result={detailProps.result} />
-              )}
+            <Show when={resolved()} fallback={loading()}>
+              {(state) => <DetailBody state={state()} result={detailProps.result} />}
             </Show>
           </Errored>
         </Loading>
@@ -349,25 +561,30 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = () => resultKey(rowProps.result, rowProps.index);
     const expandable = () => isExpandableWorkspaceResult(rowProps.result);
     const panelId = () => `memory-detail-${rowProps.index}`;
-    const details = () =>
-      [
-        ...(rowProps.result.endLine >= rowProps.result.startLine
-          ? [
-              t("memoryPage.memories.lineRange", {
-                start: String(rowProps.result.startLine),
-                end: String(rowProps.result.endLine),
-              }),
-            ]
-          : []),
-        t(
-          rowProps.result.source === "sessions"
-            ? "memoryPage.memories.sourceSessions"
-            : "memoryPage.memories.sourceMemory",
-        ),
-        t("memoryPage.memories.score", { score: rowProps.result.score.toFixed(2) }),
-      ]
-        .map((part) => part.replaceAll(" ", "\u00a0"))
-        .join(" · ");
+    const details = () => {
+      const parts: string[] = [];
+      if (rowProps.result.endLine >= rowProps.result.startLine) {
+        parts.push(
+          t("memoryPage.memories.lineRange", {
+            start: String(rowProps.result.startLine),
+            end: String(rowProps.result.endLine),
+          }),
+        );
+      }
+      if (rowProps.result.source) {
+        parts.push(
+          t(
+            rowProps.result.source === "sessions"
+              ? "memoryPage.memories.sourceSessions"
+              : "memoryPage.memories.sourceMemory",
+          ),
+        );
+      }
+      if (typeof rowProps.result.score === "number") {
+        parts.push(t("memoryPage.memories.score", { score: rowProps.result.score.toFixed(2) }));
+      }
+      return parts.map((part) => part.replaceAll(" ", "\u00a0")).join(" · ");
+    };
     function Summary() {
       return (
         <>
@@ -444,13 +661,19 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                   ? "memoryPage.memories.resultOne"
                   : "memoryPage.memories.results",
                 { count: String(resultsProps.ready.results.length) },
-              )}{" "}
-              ·{" "}
-              {t(
-                resultsProps.ready.searchMode === "hybrid"
-                  ? "memoryPage.memories.hybridSearch"
-                  : "memoryPage.memories.keywordSearch",
               )}
+              <Show when={resultsProps.ready.searchMode}>
+                {(mode) => (
+                  <>
+                    {" · "}
+                    {t(
+                      mode() === "hybrid"
+                        ? "memoryPage.memories.hybridSearch"
+                        : "memoryPage.memories.keywordSearch",
+                    )}
+                  </>
+                )}
+              </Show>
             </p>
             <div class="settings-group memory-memories__results">
               <For each={resultsProps.ready.results} keyed={(result) => result}>
