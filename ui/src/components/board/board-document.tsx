@@ -34,6 +34,7 @@ import type {
 } from "../../lib/sessions/session-capability.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { EmbeddedPluginPanel } from "../../pages/chat/chat-pane-plugin-panel.tsx";
+import { PluginContribution, PluginNavigation } from "../../plugins/control-ui-view.solid.tsx";
 import { HubTabs } from "../solid/hub-tabs.tsx";
 import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
@@ -443,7 +444,11 @@ function BoardDocumentContent(
   });
   const [selection, select] = createSignal<{ sessionKey: string; key: string } | undefined>(
     (previous) => {
-      const sessionKey = state().board?.session.sessionKey;
+      const session = state().board?.session;
+      const sessionKey =
+        session?.sessionKey === "global"
+          ? (props.sessionKey ?? session.sessionKey)
+          : session?.sessionKey;
       if (
         previous &&
         previous.sessionKey === sessionKey &&
@@ -456,7 +461,66 @@ function BoardDocumentContent(
     },
   );
   const activeTab = () => selection()?.key;
-  const panel = () => (activeTab() === "dashboard" ? undefined : activeTab());
+  const panel = () => (activeTab() === "dashboard" ? undefined : selection());
+  function sessionPanel(key: string, sessionKey: string, session: () => BoardGetParams) {
+    const [page, setPage] = createSignal<{
+      key: string;
+      params: Readonly<Record<string, string>>;
+    }>();
+    const pluginId = key.slice(0, key.lastIndexOf("/"));
+    const back = () => setPage(undefined);
+    return (
+      <PluginNavigation
+        value={{
+          sessionKey,
+          openPage(target) {
+            const entry = plugins
+              ?.read()
+              .registrations("pages")
+              .find((item) => item.pluginId === pluginId && item.value.id === target.id);
+            if (!entry) {
+              throw new Error("A plugin can open only its own registered page.");
+            }
+            setPage({ key: entry.key, params: target.params ?? {} });
+          },
+          openPanel(id, target) {
+            const next = pluginId + "/" + id;
+            if (
+              (target &&
+                target.sessionKey !== sessionKey &&
+                target.sessionKey !== session().sessionKey) ||
+              (target?.agentId && session().agentId && target.agentId !== session().agentId) ||
+              !tabs().some((tab) => tab.value === next)
+            ) {
+              throw new Error("A plugin can open only its own panel in the current session.");
+            }
+            back();
+            if (next !== key) {
+              select({ sessionKey, key: next });
+            }
+          },
+        }}
+      >
+        <div class="board-document__panel" hidden={Boolean(page())}>
+          <EmbeddedPluginPanel contributionKey={key} props={session()} presentation={!page()} />
+        </div>
+        <Show when={page()}>
+          {(target) => (
+            <div class="board-document__panel">
+              <button class="btn btn--ghost board-document__action" type="button" onClick={back}>
+                <Icon name="chevronLeft" /> {t("common.back")}
+              </button>
+              <PluginContribution
+                kind="pages"
+                contributionKey={target().key}
+                props={target().params}
+              />
+            </div>
+          )}
+        </Show>
+      </PluginNavigation>
+    );
+  }
   const statusText = () =>
     state().kind === "missing-session"
       ? t("dashboardDocument.missingSession")
@@ -489,7 +553,9 @@ function BoardDocumentContent(
           ariaLabel={t("board.label")}
           tabs={tabs()}
           active={activeTab() ?? null}
-          onSelect={(key) => select((current) => current && { ...current, key })}
+          onSelect={(key) =>
+            select((current) => (current && current.key !== key ? { ...current, key } : current))
+          }
           carapace
         />
       </Show>
@@ -548,15 +614,9 @@ function BoardDocumentContent(
           {(board) => (
             <>
               <Show when={panel()} keyed>
-                {(key) => (
-                  <div class="board-document__panel">
-                    <EmbeddedPluginPanel
-                      contributionKey={key}
-                      props={board().session}
-                      presentation={true}
-                    />
-                  </div>
-                )}
+                {({ key, sessionKey }) => {
+                  return sessionPanel(key, sessionKey, () => board().session);
+                }}
               </Show>
               <BoardView
                 active={!panel()}

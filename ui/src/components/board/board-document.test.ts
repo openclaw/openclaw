@@ -78,10 +78,12 @@ const selectOps = async (view: HTMLElementTagNameMap["openclaw-board-view"]) => 
   await waitForSolid(() => expect(view.activeTabId).toBe("ops"));
 };
 
+const describeGlobal = async () => ({
+  session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
+});
+
 it("binds an acknowledged conversation only while the dashboard document is mounted", async () => {
-  const describe = vi.fn(async () => ({
-    session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
-  }));
+  const describe = vi.fn(describeGlobal);
   const request = vi.fn(async () => ({
     sessionKey: "agent:work:global",
     revision: 1,
@@ -133,22 +135,45 @@ it("binds an acknowledged conversation only while the dashboard document is moun
   expect(request).toHaveBeenLastCalledWith("board.get", { sessionKey: "global", agentId: "work" });
 });
 
-it("opens a registered panel in the mobile session without a saved widget", async () => {
+it("opens a plugin page and returns to the same mobile panel without a saved widget", async () => {
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
   const signal = new AbortController().signal;
+  const host = createInertViewHost(signal);
+  host.navigation.openPage = vi.fn();
   const panel = {
     key: "example/inbox",
     pluginId: "example",
-    host: createInertViewHost(signal),
+    host,
     signal,
     value: {
       id: "inbox",
       label: "Inbox",
       mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
-        container.textContent = view.props.sessionKey;
+        const link = document.createElement("button");
+        link.textContent = view.props.sessionKey;
+        link.addEventListener("click", () =>
+          view.host.navigation.openPage({ id: "console", params: { tab: "commands" } }),
+        );
+        container.append(link);
+      },
+    },
+  };
+  const page = {
+    ...panel,
+    key: "example/console",
+    value: {
+      id: "console",
+      label: "Console",
+      mount(container: HTMLElement, view: ControlUiViewContext<Record<string, string>>) {
+        const back = document.createElement("button");
+        back.textContent = [view.props.tab, view.host.sessions.selectedKey].join(" ");
+        back.addEventListener("click", () =>
+          view.host.ui.openPanel("inbox", { sessionKey: view.host.sessions.selectedKey }),
+        );
+        container.append(back);
       },
     },
   };
@@ -157,12 +182,33 @@ it("opens a registered panel in the mobile session without a saved widget", asyn
   const provider = createApplicationContextProvider({
     gateway: createApplicationGateway(gatewaySnapshot).gateway,
     plugins: {
-      registrations: (kind: string) => (kind === "panels" ? [panel] : []),
+      registrations: (kind: string) =>
+        kind === "panels" ? [panel] : kind === "pages" ? [page] : [],
       subscribe: () => () => {},
     },
   } as unknown as ApplicationContext);
-  const element = mountDocument({ preparedSession, gatewaySnapshot }, provider);
-  await waitForSolid(() => expect(element.textContent).toContain(preparedSession.sessionKey));
+  const element = mountDocument(
+    {
+      sessions: {
+        ...createTestSessionCapability(createGatewayHarness(client).gateway),
+        describe: describeGlobal,
+      },
+      sessionKey: "agent:work:main",
+      gatewaySnapshot,
+    },
+    provider,
+  );
+  const button = (label: string) =>
+    waitForSolid(() => {
+      const match = Array.from(element.querySelectorAll("button")).find(
+        (node) => node.textContent === label && !node.closest("[hidden]"),
+      );
+      expect(match, label).toBeDefined();
+      return match!;
+    });
+  (await button("global")).click();
+  (await button("commands agent:work:main")).click();
+  await button("global");
 });
 
 it("uses a prepared gallery session without describing it again", async () => {
