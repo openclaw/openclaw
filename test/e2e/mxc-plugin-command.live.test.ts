@@ -1,6 +1,8 @@
-import { copyFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
@@ -19,12 +21,17 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
       prefix: "mxc-plugin-command-",
     });
     const helper = path.join(workspace.dir, "review helper.exe");
-    const script = path.join(workspace.dir, "read input.cjs");
-    await copyFile(process.execPath, helper);
-    await writeFile(
-      script,
-      'const input = require("node:fs").readFileSync(0); process.stdout.write(JSON.stringify({ args: process.argv.slice(2), stdin: input.toString("base64") }));',
-    );
+    const source = fileURLToPath(new URL("../fixtures/mxc-plugin-command.rs", import.meta.url));
+    const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+    // Exercise a headless console program. Node failed DLL initialization under
+    // the default MXC policy before it could receive the command or input.
+    await promisify(execFile)("rustc", [
+      source,
+      "--target",
+      `${arch}-pc-windows-msvc`,
+      "-o",
+      helper,
+    ]);
     mxc.register(
       createTestPluginApi({
         id: "mxc",
@@ -55,12 +62,13 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
     const command = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
     const args = ["two words", "冬", "", 'a"b', "c d\\"];
     const input = "first\r\nsecond λ\0final byte";
-    const result = await command.run({ argv: [helper, script, ...args], input });
+    const result = await command.run({ argv: [helper, ...args], input });
     expect(result.code, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({
-      args,
-      stdin: Buffer.from(input).toString("base64"),
-    });
+    expect(result.stdout.split("\n")).toEqual([
+      ...args.map((arg) => Buffer.from(arg).toString("hex")),
+      Buffer.from(input).toString("hex"),
+      "",
+    ]);
   },
   60_000,
 );
