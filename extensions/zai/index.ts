@@ -149,6 +149,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       disabled,
       override,
       clearsEffort,
+      prepareCopiedClear,
       configuredThinking,
       keepsThinking,
       configuredSwitch,
@@ -180,12 +181,19 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         !offTarget &&
         !effort &&
         (override === "none" || override === "off"));
+    // Without a native tier GLM uses a switch alone. A copy must not add
+    // even a null scalar where the provider deliberately omits the field.
+    const omitEffort = reasoningEffort !== undefined && !turnOff && !effort;
     return streamWithPayloadPatch(
       streamFn,
       model,
       context,
       options,
       (payload) => {
+        if (omitEffort) {
+          // Response edits still belong to this copy when the scalar is forbidden.
+          prepareCopiedClear(payload, options);
+        }
         const keepThinking = keepsThinking(payload, options);
         const applied = override && payload.reasoning_effort === override ? override : undefined;
         if (turnOff) {
@@ -259,11 +267,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         // A hook can disable the generated switch directly or through a
         // scalar. Only optional routes can honor that edit.
         const switchOnly =
-          reasoningEffort &&
-          !turnOff &&
-          !effort &&
-          configuredSwitch === undefined &&
-          configuredThinking === undefined;
+          omitEffort && configuredSwitch === undefined && configuredThinking === undefined;
         const switchOff =
           switchOnly &&
           ((admitted && scalarOff) ||
@@ -283,14 +287,17 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           restore();
           // Repairing the switch must not undo an independent body clear
           // or a proxy-specific effort admitted by the account.
-          if (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) {
+          if (
+            (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) &&
+            payload.reasoning_effort !== scalar
+          ) {
             payload.reasoning_effort = scalar;
           }
         } else if (configuredSwitch) {
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true },
+      { preserveCopiedClear: !omitEffort },
     );
   };
 }

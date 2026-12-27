@@ -84,10 +84,16 @@ function patchCopiedPayload(
   target: Record<string, unknown>,
   patchPayload: (payload: Record<string, unknown>) => void,
 ) {
-  const draft = Object.create(
-    Object.getPrototypeOf(target),
-    Object.getOwnPropertyDescriptors(target),
-  ) as Record<string, unknown>;
+  const descriptors = Object.getOwnPropertyDescriptors(target);
+  // A copied setter can share storage with the real request. Validate the
+  // confirmed null as plain data so a generated tier cannot escape the draft.
+  descriptors.reasoning_effort = {
+    value: null,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  };
+  const draft: Record<string, unknown> = Object.create(Object.getPrototypeOf(target), descriptors);
   patchPayload(draft);
   const updates = Object.getOwnPropertyDescriptors(draft);
   // The provider may delete a whole reasoning object. Only the retained

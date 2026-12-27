@@ -700,18 +700,19 @@ it.each([
 });
 
 it.each([
-  ["xiaomi", "mimo-v2.5"],
-  ["zai", "glm-5.2"],
+  ["xiaomi", "mimo-v2.5", ["high"]],
+  ["zai", "glm-5.2", ["high"]],
+  ["zai", "glm-5.2", []],
 ] as const)(
-  "preserves response edits before validating a copied %s switch",
-  async (providerId, id) => {
+  "preserves response edits before validating a copied %s/%s switch with %j",
+  async (providerId, id, tiers) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
       provider: providerId,
       api: "openai-completions",
       baseUrl: "https://proxy.example.invalid/v1",
       reasoning: true,
-      compat: { thinkingFormat: "together", supportedReasoningEfforts: ["high"] },
+      compat: { thinkingFormat: "together", supportedReasoningEfforts: [...tiers] },
     });
     const reasoning = { enabled: true, exclude: true };
     const stream = configuredTransport(model, "high", {
@@ -733,7 +734,11 @@ it.each([
         return body;
       });
       expect(result).toHaveProperty("reasoning", { enabled: true, exclude: style === "partial" });
-      expect(result).toHaveProperty("reasoning_effort", null);
+      if (tiers.length) {
+        expect(result).toHaveProperty("reasoning_effort", null);
+      } else {
+        expect(result).not.toHaveProperty("reasoning_effort");
+      }
       expect(await send(stream)).toHaveProperty("reasoning", { enabled: true, exclude: true });
       expect(reasoning).toEqual({ enabled: true, exclude: true });
     }
@@ -894,6 +899,112 @@ it.each(["qwen-chat-template", "qwen"] as const)(
   },
 );
 
+it.each([
+  ["deepseek", "deepseek-v4-pro"],
+  ["xiaomi", "mimo-v2.5"],
+  ["zai", "glm-5.2"],
+  ["qwen", "qwen4-max"],
+] as const)("keeps validation writes out of a copied %s setter", async (providerId, id) => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id,
+    provider: providerId,
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+  });
+  const stream = configuredTransport(model, "high", { extra_body: clearEffort });
+  const { send } = captureCompletion(model, "high");
+  const writes: unknown[] = [];
+  let value: unknown = null;
+  let reads = 0;
+  const sent = await send(stream, (body) => {
+    assert(body && typeof body === "object");
+    return {
+      ...body,
+      get reasoning_effort() {
+        return value;
+      },
+      set reasoning_effort(next: unknown) {
+        writes.push(next);
+        value = next;
+      },
+      get note() {
+        return ++reads;
+      },
+    };
+  });
+  expect(sent).toMatchObject({ reasoning_effort: null, note: 1 });
+  expect(writes).toEqual([]);
+  expect(reads).toBe(1);
+});
+
+it("skips a copied template getter when the configured value wins", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-5.2",
+    provider: "zai",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+    compat: { thinkingFormat: "qwen-chat-template", supportsReasoningEffort: false },
+  });
+  const template = { language: "en", formatting: { compact: true } };
+  const stream = configuredTransport(model, "high", {
+    extra_body: { ...clearEffort, chat_template_kwargs: template },
+  });
+  const { send } = captureCompletion(model, "high");
+  let reads = 0;
+  const sent = await send(stream, (input) => {
+    assert(input && typeof input === "object");
+    return {
+      ...input,
+      chat_template_kwargs: {
+        get language() {
+          return String(++reads);
+        },
+        formatting: { compact: false },
+      },
+    };
+  });
+  expect(reads).toBe(0);
+  expect(sent).not.toHaveProperty("reasoning_effort");
+  expect(sent).toHaveProperty("chat_template_kwargs", {
+    language: "en",
+    formatting: { compact: false },
+    enable_thinking: true,
+  });
+  expect(template.formatting.compact).toBe(true);
+});
+
+it.each(["glm-5.2", "glm-5.3"])(
+  "keeps copied %s requests switch-only when the route has no scalar tier",
+  async (id) => {
+    for (const compat of [{ supportsReasoningEffort: false }, { supportedReasoningEfforts: [] }]) {
+      const model = makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "zai",
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/v1",
+        reasoning: true,
+        compat,
+      });
+      const stream = configuredTransport(model, "high", { extra_body: clearEffort });
+      const { send } = captureCompletion(model, "high");
+      const original = await send(stream);
+      expect(original).toMatchObject({ ...clearEffort, thinking: { type: "enabled" } });
+      expect(await send(stream, (input) => input)).toEqual(original);
+      for (const deep of [false, true]) {
+        const sent = await send(stream, (body) => {
+          assert(body && typeof body === "object");
+          return deep ? Promise.resolve(structuredClone(body)) : { ...body };
+        });
+        expect(sent).toMatchObject({ thinking: { type: "enabled" } });
+        expect(sent).not.toHaveProperty("reasoning_effort");
+      }
+      expect(await send(stream)).toEqual(original);
+    }
+  },
+);
+
 it.each(["glm-5.2", "glm-5.3"])(
   "leaves %s template effort admission to the provider on copied clears",
   async (id) => {
@@ -916,7 +1027,13 @@ it.each(["glm-5.2", "glm-5.3"])(
           assert(input && typeof input === "object");
           return deep ? Promise.resolve(structuredClone(input)) : { ...input };
         });
-        expect(copied).toMatchObject({ ...clearEffort, ...templateOn });
+        expect(copied).toMatchObject(templateOn);
+        // Only GLM 5.3 admits low as a native tier. A proxy can still accept it in the template.
+        if (id === "glm-5.3" && supportedReasoningEfforts.length) {
+          expect(copied).toHaveProperty("reasoning_effort", null);
+        } else {
+          expect(copied).not.toHaveProperty("reasoning_effort");
+        }
         if (supportedReasoningEfforts.length) {
           expect(copied).toMatchObject(templateLow);
         } else {

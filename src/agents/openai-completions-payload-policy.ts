@@ -121,13 +121,11 @@ function captureCopiedEdits(
       const edited = { ...mergedTemplate };
       for (const key of Object.keys(configured)) {
         const option = asOptionalRecord(configured[key]);
+        if (!option || prior[key] !== mergedTemplate[key]) {
+          continue;
+        }
         const returned = asOptionalRecord(input[key]);
-        if (
-          option &&
-          returned &&
-          prior[key] === mergedTemplate[key] &&
-          retainsConfiguredKeys(option, returned)
-        ) {
+        if (returned && retainsConfiguredKeys(option, returned)) {
           edited[key] = returned;
         }
       }
@@ -157,6 +155,10 @@ function createCopiedClearPolicy(
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
+        // The copy already owns the clear. Reassigning even null can run a hook setter.
+        if (copies.has(payload)) {
+          delete original.body.reasoning_effort;
+        }
         return original;
       }
       // A returned copy can become the input of a later payload hook.

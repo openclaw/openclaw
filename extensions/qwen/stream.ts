@@ -260,12 +260,11 @@ function patchQwenEffortPayload(
       : effort === "xhigh" && allowed.includes(middle)
         ? middle
         : allowed[0];
-  if (selected) {
-    // A copied clear can suppress a generated tier. It must not introduce
-    // the field when this account has no native tier to send.
-    payload.reasoning_effort = override === null ? null : selected;
-  } else {
+  // An admitted clear is already on the copy. Reassigning it can invoke a hook setter.
+  if (!selected) {
     delete payload.reasoning_effort;
+  } else if (override !== null) {
+    payload.reasoning_effort = selected;
   }
 }
 
