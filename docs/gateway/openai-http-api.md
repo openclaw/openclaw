@@ -262,6 +262,8 @@ The response should list `openclaw/default`.
 
 The setup above works as-is, but Open WebUI starts a new OpenClaw session for every request, and it also asks the model to generate a chat title, tags, and follow-up suggestions. Each of those is a separate agent run, so a single question can leave several OpenClaw chats in the Control UI.
 
+The steps below were verified with Open WebUI v0.14.3 against Gateway 2026.12.24-beta.1, on saved chats. Older Open WebUI releases can forward `{{CHAT_ID}}` literally (v0.8.0 does), which puts every saved chat into one OpenClaw session, so confirm that your version expands chat-ID placeholders in connection headers before using this recipe. Setting names and menu locations also vary between releases; v0.11.4 keeps the generation switches under **Interface**.
+
 To keep one Open WebUI chat in one OpenClaw session and stop those extra runs, change two things in Open WebUI's admin settings:
 
 1. In **Connections**, edit the OpenClaw connection, open **Advanced**, and add this header:
@@ -274,7 +276,7 @@ To keep one Open WebUI chat in one OpenClaw session and stop those extra runs, c
 
 2. In **System Model**, turn off **Title Generation**, **Follow Up Generation**, and **Tags Generation**.
 
-Do both steps together. With the header alone, the title and tag requests still run and get recorded inside your own OpenClaw session. The three switches apply to all of Open WebUI, so it stops generating titles, tags, and follow-up suggestions for its other models too.
+Do both steps together. With the header alone, the title and tag requests still run and get recorded inside your own OpenClaw session. The switches matter for whichever of those tasks still routes to OpenClaw: on v0.14.3 an admin can point title, tag, and follow-up generation at a different model, and those requests then never reach the Gateway. The three switches apply to all of Open WebUI, so turning them off also stops title, tag, and follow-up generation for its other models.
 
 ## Examples
 
