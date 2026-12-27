@@ -69,6 +69,11 @@ extension OpenClawChatViewModel {
     }
 
     func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
+        #if os(iOS)
+        if let sessionSnapshot, !self.isCurrentSession(sessionSnapshot) { return }
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
+        #endif
         self.nextModelCatalogRequestID &+= 1
         await self.fetchModels(
             session: sessionSnapshot ?? self.currentSessionSnapshot(),

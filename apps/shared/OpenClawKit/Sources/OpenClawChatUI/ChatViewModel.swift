@@ -1245,7 +1245,7 @@ extension OpenClawChatViewModel {
             return
         }
         #if os(iOS)
-        let models = self.presentationModelCatalogRead(session: context.session)
+        _ = self.presentationModelCatalogRead(session: context.session)
         #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
@@ -1264,7 +1264,11 @@ extension OpenClawChatViewModel {
             fallbackEntry: activationEntry)
         guard self.isCurrentBootstrap(context) else { return }
         #if os(iOS)
-        await models.value
+        if let current = self.presentationModelCatalogRequest,
+           current.session == context.session, current.requestID == self.nextModelCatalogRequestID
+        {
+            await current.task.value
+        }
         #else
         await self.presentationModelCatalogRead(session: context.session).value
         #endif
@@ -1816,7 +1820,11 @@ extension OpenClawChatViewModel {
     }
 
     func syncSelectedModel() {
+        #if os(iOS)
+        let currentSession = self.activeSessionEntry()
+        #else
         let currentSession = currentSessionEntry()
+        #endif
         let target = currentModelPatchTarget()
         let explicitModelID = self.normalizedModelSelectionID(
             currentSession?.model,

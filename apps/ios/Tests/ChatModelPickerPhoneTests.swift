@@ -26,13 +26,21 @@ struct ChatModelPickerPhoneTests {
 
     private struct OpeningTransport: OpenClawChatTransport {
         var catalog: CatalogReads?
+        var olderChat = false
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
         let listing = AsyncTestGate()
         let publish = AsyncTestGate()
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
+            if self.olderChat {
+                let history = #"""
+                {"sessionKey":"agent:main:older","messages":[],"sessionInfo":{
+                  "key":"agent:main:older","model":"nova","modelProvider":"fixture"}}
+                """#
+                return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(history.utf8))
+            }
+            return .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
         }
 
         func requestHealth(timeoutMs _: Int) async throws -> Bool {
@@ -66,7 +74,12 @@ struct ChatModelPickerPhoneTests {
             self.listing.open()
             await self.publish.wait()
             let row = OpenClawChatSessionEntry(key: "agent:main:notes", modelProvider: "fixture", model: "nova")
-            return .init(ts: nil, path: nil, count: 1, defaults: nil, sessions: [row])
+            return .init(
+                ts: nil,
+                path: nil,
+                count: 1,
+                defaults: .init(modelProvider: "fixture", model: "atlas", contextTokens: nil),
+                sessions: [row])
         }
 
         func sendMessage(
@@ -116,6 +129,43 @@ struct ChatModelPickerPhoneTests {
         catalog.finishSecond.open()
         await replacement?.value
         #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+    }
+
+    @Test func `an older chat keeps its model outside the first page`() async {
+        let transport = OpeningTransport(olderChat: true)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:older", transport: transport)
+        defer { model.detachTransport() }
+        transport.release.open()
+        transport.publish.open()
+        model.load()
+        await model.bootstrapTask?.value
+        await model.presentationModelCatalogRequest?.task.value
+        #expect(model.currentSessionEntry() == nil)
+        #expect(model.activeSessionEntry()?.model == "nova")
+        #expect(model.composerInlineModelLabel == "Nova")
+        #expect(model.composerModelAvailabilityMessage == nil)
+    }
+
+    @Test func `a replacement retires the original opening read`() async throws {
+        let catalog = CatalogReads()
+        let transport = OpeningTransport(catalog: catalog)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await transport.checking.wait()
+        await catalog.first.wait()
+        let first = try #require(model.presentationModelCatalogRequest?.task)
+        let replacement = model.handleTransportEvent(.chatMetadataChanged())
+        await catalog.second.wait()
+        catalog.finishSecond.open()
+        await replacement?.value
+        #expect(first.isCancelled)
+        if !first.isCancelled { catalog.finishFirst.open() }
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(!model.isLoading)
         #expect(model.composerInlineModelLabel == "Nova")
     }
 
