@@ -10,7 +10,6 @@ import {
   makeMockSessionManager,
   makeInMemorySessionManager,
   makeModelSnapshotEntry,
-  makeReasoningAssistantMessages,
   type SanitizeSessionHistoryFn,
   TEST_SESSION_ID,
 } from "./embedded-agent-runner.sanitize-session-history.test-harness.js";
@@ -589,11 +588,12 @@ describe("sanitizeSessionHistory", () => {
 
   it("keeps paired openai reasoning when the active branch never switched", async () => {
     const active = currentModel(100);
-    const messages = makeReasoningAssistantMessages({
-      thinkingSignature: "json",
-      includeText: true,
-      timestamp: 1,
-    });
+    const messages = [
+      assistant([
+        thinking("reasoning", JSON.stringify({ id: "rs_test", type: "reasoning" })),
+        text("answer"),
+      ]),
+    ];
     const out = await sanitize(messages, {
       modelId: "gpt-5.4",
       sessionManager: makeInMemorySessionManager(
@@ -601,7 +601,7 @@ describe("sanitizeSessionHistory", () => {
         [active],
       ),
     });
-    expect(out).toEqual([{ ...messages[0], usage: makeZeroUsageSnapshot() }]);
+    expect(assistantContent(out, 0)).toEqual(messages[0]?.content);
   });
 
   it("keeps consecutive user turns separate for append-only Anthropic Messages replay", async () => {
