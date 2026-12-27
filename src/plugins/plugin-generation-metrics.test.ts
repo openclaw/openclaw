@@ -74,6 +74,19 @@ it.each(["host", "worker"] as const)(
                     hashReadBytes: bytes * 2,
                   }),
             });
+            const capturedEntry = artifact.resolve(path.join(root, "index.cjs"));
+            fs.writeFileSync(path.join(dependency, "data.txt"), "edited installed bytes");
+            expect(
+              fs.readFileSync(
+                path.join(
+                  path.dirname(capturedEntry),
+                  "node_modules",
+                  "fixture-dependency",
+                  "data.txt",
+                ),
+                "utf8",
+              ),
+            ).toBe("retained fixture bytes");
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);
               expect(metrics.hostMs).toBeGreaterThan(0);
