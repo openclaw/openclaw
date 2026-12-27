@@ -15,6 +15,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
+  modelOutputLimitSource,
   authoredModelThinking,
   hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
@@ -298,9 +299,7 @@ export function applyConfiguredProviderOverrides(params: {
     (source ? undefined : resolveConfiguredProviderConfig(params.cfg, params.provider));
   const discoveredModel = source
     ? attachModelProviderRequestRouteFacts<ProviderRuntimeModel>(
-        source.maxTokens === undefined || source.maxTokensSource !== undefined
-          ? source
-          : { ...source, maxTokensSource: "discovered" },
+        source,
         params.providerMetadataOwners,
       )
     : undefined;
@@ -552,6 +551,10 @@ export function applyConfiguredProviderOverrides(params: {
       ? discoveredModel
       : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
+  const configuredOutputLimit =
+    metadataOverrideModel?.maxTokens !== undefined
+      ? modelOutputLimitSource(metadataOverrideModel)
+      : modelOutputLimitSource(providerConfig);
   const resolvedMaxTokens =
     configuredMaxTokens ??
     discoveredModel?.maxTokens ??
@@ -732,8 +735,12 @@ export function applyConfiguredProviderOverrides(params: {
                 maxTokens: normalizedResolvedMaxTokens,
                 maxTokensSource:
                   configuredMaxTokens !== undefined
-                    ? "configured"
-                    : (discoveredModel?.maxTokensSource ?? "discovered"),
+                    ? configuredOutputLimit.maxTokens !== undefined
+                      ? (configuredOutputLimit.source ?? "configured")
+                      : undefined
+                    : discoveredModel?.maxTokens !== undefined
+                      ? discoveredModel.maxTokensSource
+                      : configuredStaticCatalogModel?.maxTokensSource,
               }
             : {}),
           ...(resolvedParams ? { params: resolvedParams } : {}),

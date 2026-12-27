@@ -170,6 +170,14 @@ export function bindsClaudeThinkingPrefix(ref: ClaudeModelRef): boolean {
   return id !== undefined && !CLAUDE_UNBOUND_THINKING.test(id);
 }
 
+export function usesAnthropicModelDefaultOutputLimit(ref: ClaudeModelRef): boolean {
+  const id = resolveClaudeContractId(ref);
+  return id !== undefined
+    ? !CLAUDE_BEFORE_5_CONTRACT.test(id)
+    : "maxTokensSource" in ref &&
+        (ref.maxTokensSource === "configured" || ref.maxTokensSource === "discovered");
+}
+
 export function usesClaude5RequestContract(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_BEFORE_5_CONTRACT.test(id);

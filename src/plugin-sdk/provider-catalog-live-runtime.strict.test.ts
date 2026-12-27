@@ -1,9 +1,16 @@
 import { createServer, type ServerResponse } from "node:http";
+import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
+import { AuthStorage } from "../agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../agents/sessions/model-registry.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   captureProfileDefaultSources,
+  prepareProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -50,6 +57,148 @@ afterEach(() => {
 });
 
 describe("strict catalog acquisition", () => {
+  it.each([
+    ["omitted", undefined, undefined, 32_768, [32_000, 32_768]],
+    ["prefix borrowed", 49_152, undefined, 49_152, [32_000, 48_384]],
+    ["listed", 49_152, 49_152, 49_152, [49_152, 49_152]],
+  ] as const)(
+    "preserves %s live budget through manifest decoration",
+    async (_kind, seedLimit, listedLimit, expectedModelLimit, expectedBudgets) => {
+      const providerId = "deepseek";
+      const id = "deepseek-v4-flash";
+      const api = "anthropic-messages" as const;
+      const baseUrl = "https://catalog.example/v1";
+      const catalog = normalizeModelCatalog(
+        {
+          providers: {
+            [providerId]: {
+              api,
+              baseUrl,
+              models: [
+                {
+                  id,
+                  name: id,
+                  input: ["text"],
+                  reasoning: true,
+                  contextWindow: 128_000,
+                  compat: { defaultThinkingLevel: "off" },
+                },
+              ],
+            },
+          },
+        },
+        { ownedProviders: new Set([providerId]) },
+      );
+      assert(catalog);
+      expect(catalog.providers?.[providerId]?.models[0]?.maxTokens).toBeUndefined();
+      const prepared = prepareProviderManifestModelDefaults({
+        pluginId: "deepseek",
+        origin: "bundled",
+        providerCatalogEntry: "./provider-discovery.ts",
+        providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+        modelCatalog: catalog,
+      });
+      const defaults = prepared.defaults?.[providerId];
+      assert(defaults);
+      expect(prepared.modelCatalog?.providers?.[providerId]?.models[0]?.maxTokens).toBeUndefined();
+      expect(defaults.models[0]).toMatchObject({ id, compat: { defaultThinkingLevel: "high" } });
+      fetchGuard.mockImplementation(async ({ url }) => ({
+        response: Response.json({
+          data: [
+            {
+              id,
+              object: "model",
+              ...(listedLimit === undefined ? {} : { max_tokens: listedLimit }),
+            },
+          ],
+        }),
+        finalUrl: url,
+        release: async () => {},
+      }));
+      const result = await buildOpenAICompatibleProviderCatalog({
+        providerId,
+        discoveryMode: "strict",
+        manifestModelDefaults: defaults,
+        buildProvider: () => ({
+          api,
+          baseUrl,
+          models:
+            seedLimit === undefined
+              ? []
+              : [
+                  buildCatalogModel("deepseek-v4", {
+                    maxTokens: seedLimit,
+                    contextWindow: 128_000,
+                    reasoning: true,
+                  }),
+                ],
+        }),
+        ctx: {
+          config: {},
+          env: {},
+          manifestModelDefaults: defaults,
+          resolveProviderApiKey: () => ({ apiKey: "synthetic-key", profileId: "account" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        },
+      });
+      assert(result && "provider" in result);
+      expect(result.outcomes).toEqual([
+        {
+          provider: providerId,
+          profileId: "account",
+          status: "ready",
+          modelIdCatalog: { baseUrl, modelIds: [id] },
+        },
+      ]);
+      const row = result.provider.models[0];
+      assert(row);
+      expect(row.maxTokens).toBe(expectedModelLimit);
+      expect(row.compat?.defaultThinkingLevel).toBe("high");
+      expect(captureProfileDefaultSources([row.compat])).toEqual(
+        captureProfileDefaultSources(defaults.models.map((model) => model.compat)),
+      );
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory(),
+        "/synthetic/models.json",
+        {
+          modelsJsonContents: null,
+          pluginCatalogs: [],
+          staticProviderConfigs: { [providerId]: result.provider },
+          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+            plugins: [
+              {
+                id: "deepseek",
+                providers: [providerId],
+                modelCatalog: prepared.modelCatalog,
+                manifestModelDefaults: prepared.defaults,
+              },
+            ],
+          }),
+        },
+      );
+      const model = registry.find(providerId, id);
+      assert(model);
+      expect(model.maxTokens).toBe(expectedModelLimit);
+      const budgets: number[] = [];
+      for (const reasoning of ["off", "max"] as const) {
+        const anthropic = { ...model, api };
+        const { params } = await buildAnthropicRequest(
+          anthropic,
+          { messages: [] },
+          resolveAnthropicTransportOptions(anthropic, { reasoning }),
+          "transport",
+          false,
+          false,
+        );
+        assert(params.max_tokens !== undefined);
+        budgets.push(params.max_tokens);
+      }
+      expect(budgets).toEqual(expectedBudgets);
+    },
+  );
+
   it("applies defaults after inference without changing the shared listing", async () => {
     const providerId = "tencent-tokenhub";
     const model = "hy4-flash";

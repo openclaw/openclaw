@@ -264,7 +264,10 @@ async function resolvePluginDynamicModelWithRegistry(
   }
   return normalizeConfiguredProviderModel({
     ...params,
-    discoveredModel: pluginDynamicModel,
+    discoveredModel:
+      pluginDynamicModel.maxTokens !== undefined && pluginDynamicModel.maxTokensSource === undefined
+        ? { ...pluginDynamicModel, maxTokensSource: "discovered" }
+        : pluginDynamicModel,
     providerConfig,
     providerMetadataOwners: modelRegistry.getProviderMetadataOwners(),
     runtimeHooks,

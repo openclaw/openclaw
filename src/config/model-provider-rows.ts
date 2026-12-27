@@ -19,6 +19,48 @@ type ThinkingSeed = {
   route: ModelTransportRoute;
 };
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
+type ModelOutputLimit = { maxTokens?: number };
+type ModelOutputLimitSource = ModelOutputLimit & { source?: "configured" | "discovered" };
+const outputLimitSources = new WeakMap<
+  object,
+  { source: Readonly<ModelOutputLimitSource>; materialized: ModelOutputLimit }
+>();
+
+function modelOutputLimit(row: object): ModelOutputLimit {
+  const value = asOptionalRecord(row)?.maxTokens;
+  return { maxTokens: typeof value === "number" ? value : undefined };
+}
+
+export function modelOutputLimitSource(row: object): Readonly<ModelOutputLimitSource> {
+  const current = modelOutputLimit(row);
+  const seed = outputLimitSources.get(row);
+  if (!seed) {
+    return current;
+  }
+  if (current.maxTokens === seed.materialized.maxTokens) {
+    return seed.source;
+  }
+  return current;
+}
+
+export function recordModelOutputLimit<T extends object>(
+  row: T,
+  source: ModelOutputLimitSource,
+): T {
+  outputLimitSources.set(row, {
+    source: { maxTokens: source.maxTokens, source: source.source },
+    materialized: modelOutputLimit(row),
+  });
+  return row;
+}
+
+export function copyModelOutputLimit(source: object, target: object): void {
+  const seed = outputLimitSources.get(source);
+  if (seed) {
+    outputLimitSources.set(target, seed);
+  }
+}
+
 const defaultedReasoningRows = new WeakSet<object>();
 const defaultedInputValues = new WeakMap<object, readonly string[]>();
 
@@ -167,6 +209,7 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
       if (!isRecord(row) || !isRecord(copy)) {
         return;
       }
+      copyModelOutputLimit(row, copy);
       copySelectedOmlxDefaults(row, copy);
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(copy);
@@ -197,7 +240,12 @@ export function mergeProviderModelRows<T extends { id: string }>(existing: T, in
       (defaulted && !hasDefaultedInput(incoming)));
   const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
   copyDefaultedInput(useIncoming ? incoming : existing, merged);
-  return merged;
+  return outputLimitSources.has(incoming) || outputLimitSources.has(existing)
+    ? recordModelOutputLimit(
+        merged,
+        modelOutputLimitSource(Object.hasOwn(existing, "maxTokens") ? existing : incoming),
+      )
+    : merged;
 }
 
 export function mergeNormalizedProviderModel(
@@ -249,6 +297,7 @@ export function materializeConfiguredProviderModelRows<
     const selected = selectedRows.get(id)!;
     const row = selected.id === id ? selected : { ...selected, id };
     if (row !== selected) {
+      copyModelOutputLimit(selected, row);
       if (defaultedReasoningRows.has(selected)) {
         defaultedReasoningRows.add(row);
       }
@@ -256,6 +305,7 @@ export function materializeConfiguredProviderModelRows<
     }
     const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
     if (projected !== row) {
+      copyModelOutputLimit(row, projected);
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(projected);
       }
