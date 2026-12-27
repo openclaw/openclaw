@@ -6,7 +6,6 @@ import {
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
 import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
 import {
@@ -279,17 +278,14 @@ export class GatewayPendingRequests {
         };
       }
       if (requestMs !== undefined && (deferUntilHello !== "cursor" || responseWindow === false)) {
-        armTimeout(
-          pending.startedAtMs,
-          responseWindow === "afterHello"
-            ? addSafeTimeoutDelayGraceMs(
-                this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-                requestMs,
-              )
-            : typeof responseWindow === "object"
-              ? resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 })
-              : requestMs,
-        );
+        let waitMs = requestMs;
+        if (responseWindow === "afterHello") {
+          const connectMs = this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
+          waitMs = addSafeTimeoutDelayGraceMs(connectMs, requestMs);
+        } else if (typeof responseWindow === "object") {
+          waitMs = resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 });
+        }
+        armTimeout(pending.startedAtMs, waitMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -389,10 +385,14 @@ export class GatewayPendingRequests {
       }
       return;
     }
+    const startupDetails = frame.error?.details;
     const startupRefusal =
       !frame.ok &&
       isRetryableGatewayStartupUnavailableError(frame.error) &&
-      asRecord(frame.error?.details).method === pending.method;
+      startupDetails !== null &&
+      typeof startupDetails === "object" &&
+      "method" in startupDetails &&
+      startupDetails.method === pending.method;
     if (startupRefusal && !pending.acceptedNotified) {
       if (pending.prepareRetry()) {
         pending.retryStartup?.(frame.error?.retryAfterMs);

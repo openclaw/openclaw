@@ -6,7 +6,7 @@ import {
   GatewayProtocolRequestTimeoutError,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewaySessionMessageRequestClient = {
   request<T = unknown>(
@@ -167,21 +167,21 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const now = performance.now();
     const joinDeadline = now + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     const timeout = () => openingTimeout(Math.max(0, (waiter.deadline ?? now) - now), waiter.sent);
-    const bounded = <T>(work: Promise<T>) =>
-      waiter.deadline === undefined
-        ? racePromiseWithAbortSignal(work, signal)
-        : raceWithTimeout(work, waiter.deadline - performance.now(), timeout, { signal });
+    const bounded = <T>(work: Promise<T>) => {
+      if (waiter.deadline === undefined) {
+        return racePromiseWithAbortSignal(work, signal);
+      }
+      const delay = resolveSafeTimeoutDelayMs(waiter.deadline - performance.now(), { minMs: 0 });
+      return raceWithTimeout(work, delay, timeout, { signal });
+    };
     const sharing = (entry: SessionMessageSubscriptionEntry) => {
       const pending = [...entry.pending];
       const owner = pending.find((listener) => listener.opening);
-      if (
-        !opening &&
-        (entry.approvalRequest?.ready === entry.ready ||
-          entry.plainFallback ||
-          owner ||
-          (signal && entry.earlyApproval?.signal === signal) ||
-          pending.some((listener) => listener.deadline !== undefined))
-      ) {
+      const replay = entry.approvalRequest;
+      const approval = replay && (includeApprovals || replay.ready === entry.ready);
+      const early = signal && entry.earlyApproval?.signal === signal;
+      const shared = owner || approval || early || entry.plainFallback;
+      if (!opening && (shared || pending.some((listener) => listener.deadline !== undefined))) {
         waiter.deadline = joinDeadline;
       }
       return owner;

@@ -89,16 +89,38 @@ it.each([false, true])(
 );
 
 const subscribe = "sessions.messages.subscribe";
-it("times out public bundled history without a compensating request", async () => {
+it.each([undefined, false, true])("budgets shared history (%s)", async (includeApprovals) => {
   vi.useFakeTimers();
   const { client, request } = createStalledRequestClient(subscribe, "main");
-  const timeoutMs = 30_000;
-  const opening = new Coordinator(client).acquire("main", { initialHistory: { limit: 10 } });
-  const failed = expect(opening).rejects.toMatchObject({ requestSent: true, timeoutMs });
-  expect(request.mock.calls[0]?.[2]).toEqual({ timeoutMs, initialHistoryResponseWindow: true });
-  await vi.advanceTimersByTimeAsync(timeoutMs);
-  await failed;
-  expect(request).toHaveBeenCalledTimes(1);
+  const coordinator = new Coordinator(client);
+  const standalone = includeApprovals === undefined;
+  const timeoutMs = standalone ? 30_000 : 45_000;
+  const opening = coordinator.acquire("main", {
+    initialHistory: { limit: standalone ? 10 : 8 },
+    includeApprovals,
+    opening: standalone ? undefined : { timeoutMs },
+  });
+  const expired = expect(opening).rejects.toMatchObject({ timeoutMs, requestSent: true });
+  if (standalone) {
+    expect(request.mock.calls[0]?.[2]).toEqual({ timeoutMs, initialHistoryResponseWindow: true });
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    await expired;
+    return expect(request).toHaveBeenCalledTimes(1);
+  }
+  await vi.advanceTimersByTimeAsync(20_000);
+  request.mockImplementation(async (_method, params) => ({
+    key: params.key,
+    approvalReplay: params.includeApprovals ? ["pending"] : undefined,
+  }));
+  const joining = coordinator.acquire("main", { includeApprovals });
+  const admitted = expect(joining).resolves.toMatchObject({ key: "main" });
+  await Promise.all([expired, admitted, vi.advanceTimersByTimeAsync(25_000)]);
+  expect(request.mock.lastCall?.[1].initialHistory).toBeUndefined();
+  expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 5_000 });
+  expect((await joining).approvalReplay).toEqual(includeApprovals ? ["pending"] : undefined);
+  await coordinator.release(await joining);
+  expect(request.mock.calls.filter(([, params]) => params.initialHistory)).toHaveLength(1);
+  expect(request.mock.lastCall?.[0]).toBe("sessions.messages.unsubscribe");
 });
 
 it("unsubscribes when the only provisional owner leaves before admission", async () => {
@@ -610,35 +632,6 @@ it("lets concurrent plain observers recover when the first approval request is u
   expect(request).toHaveBeenCalledTimes(2);
   expectWireCalls(request, "subscribe", [{ includeApprovals: true }, {}]);
 });
-it.each([false, true])(
-  "keeps a later listener when opening expires (approvals: %s)",
-  async (includeApprovals) => {
-    vi.useFakeTimers();
-    const { client, request } = createStalledRequestClient(subscribe, "main");
-    const coordinator = new Coordinator(client);
-    const opening = coordinator.acquire("main", {
-      initialHistory: { limit: 8 },
-      includeApprovals,
-      opening: { timeoutMs: 45_000 },
-    });
-    const expired = expect(opening).rejects.toMatchObject({ timeoutMs: 45_000, requestSent: true });
-    await vi.advanceTimersByTimeAsync(20_000);
-    request.mockImplementation(async (_method, params) => ({
-      key: params.key,
-      approvalReplay: params.includeApprovals ? ["pending"] : undefined,
-    }));
-    const joining = coordinator.acquire("main", { includeApprovals });
-    const admitted = expect(joining).resolves.toMatchObject({ key: "main" });
-    await Promise.all([expired, admitted, vi.advanceTimersByTimeAsync(25_000)]);
-    expect(request.mock.lastCall?.[1].initialHistory).toBeUndefined();
-    expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 5_000 });
-    expect((await joining).approvalReplay).toEqual(includeApprovals ? ["pending"] : undefined);
-    await coordinator.release(await joining);
-    expect(request.mock.calls.filter(([, params]) => params.initialHistory)).toHaveLength(1);
-    expect(request.mock.lastCall?.[0]).toBe("sessions.messages.unsubscribe");
-  },
-);
-
 it("releases the last plain owner after its provisional approval upgrade fails", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");
