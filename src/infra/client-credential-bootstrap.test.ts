@@ -3,7 +3,10 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { bindFreshClientCredentialStore } from "./client-credential-migration.js";
+import {
+  bindFreshClientCredentialStore,
+  hasMissingClientCredentialDatabase,
+} from "./client-credential-migration.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   readClientCredentialReceipt,
@@ -142,7 +145,11 @@ function expectSqliteRebindRefused(f: ReturnType<typeof fixture>) {
   fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
   using source = openNodeSqliteDatabase(f.sourcePath);
   createSqliteSource(source, 23);
-  expect(() => bind(source, f)).toThrow(/previous shared database/);
+  expect(() => bind(source, f)).toThrow(
+    previous.receipt?.receipt.source?.engine === "postgres"
+      ? /previous shared database.*Restore their matched backup/
+      : /previous shared database.*[Rr]estore.*matching.*full backup/,
+  );
   expect(localSnapshot(f.env)).toEqual(previous);
   expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
 }
@@ -340,7 +347,9 @@ describe("fresh PostgreSQL client credential binding", () => {
     bind(source, f);
     const previous = localSnapshot(f.env);
     source.prepare("UPDATE openclaw_engine_anchor SET store_id = ?").run("another-store");
-    expect(() => bind(source, f)).toThrow(/previous shared database/);
+    expect(() => bind(source, f)).toThrow(
+      "Existing client credentials belong to a previous shared database. Restore their matched backup.",
+    );
     expect(localSnapshot(f.env)).toEqual(previous);
   });
 
@@ -708,6 +717,26 @@ describe("fresh SQLite client credential binding", () => {
     using first = openNodeSqliteDatabase(previousPath);
     expect(first.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 17 });
     expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
+  });
+
+  it("recognizes the missing database while another connection holds the credential write lock", () => {
+    const f = fixture();
+    {
+      using source = openNodeSqliteDatabase(f.sourcePath);
+      createSqliteSource(source, 17);
+      bind(source, f);
+    }
+    fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
+    using writer = openNodeSqliteDatabase(resolveClientCredentialStorePath(f.env));
+    runSqliteImmediateTransactionSync(writer, () => {
+      expect(hasMissingClientCredentialDatabase(f.env)).toBe(true);
+    });
+  });
+
+  it("does not prescribe a backup restore for a missing pristine bootstrap", () => {
+    const f = sqliteFixture();
+    fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
+    expect(hasMissingClientCredentialDatabase(f.env)).toBe(false);
   });
 
   it.each(["identities", "tokens", "origins", "sockets"] as const)(

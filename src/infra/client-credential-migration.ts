@@ -2,6 +2,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./client-credential-migration-data.js";
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
 import {
+  ClientCredentialDatabaseMismatchError,
   readClientCredentialReceipt,
   writeClientCredentialReceipt,
 } from "./client-credential-readiness.js";
@@ -149,6 +151,27 @@ function isPristineSqliteBootstrap(
   );
 }
 
+export function hasMissingClientCredentialDatabase(env: NodeJS.ProcessEnv): boolean {
+  if (readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env))) {
+    return false;
+  }
+  using owner = openClientCredentialCustody(env, { inspect: true, migration: true });
+  if (!owner) {
+    return false;
+  }
+  return owner.transaction(() => {
+    const stored = readClientCredentialReceipt(owner.database);
+    return (
+      stored?.phase === "complete" &&
+      stored.receipt.sharedFile !== null &&
+      // Legacy bootstraps recorded the shared file before they recorded provenance.
+      stored.receipt.source?.kind !== "independent" &&
+      stored.receipt.source?.engine !== "postgres" &&
+      !isPristineSqliteBootstrap(owner.database, stored)
+    );
+  });
+}
+
 export async function prepareClientCredentialMigrationCustody(options: {
   path: string;
   env: NodeJS.ProcessEnv;
@@ -252,9 +275,12 @@ export function bindFreshClientCredentialStore(
       (previousSource && !samePostgresBootstrap && !pristineSqliteBootstrap) ||
       (previousFile && !sameSharedFile && !pristineSqliteBootstrap)
     ) {
-      throw new Error(
-        "Existing client credentials belong to a previous shared database; run openclaw doctor --fix.",
-      );
+      if (postgres || previousSource?.engine === "postgres") {
+        throw new Error(
+          "Existing client credentials belong to a previous shared database. Restore their matched backup.",
+        );
+      }
+      throw new ClientCredentialDatabaseMismatchError();
     }
     const receipt: ClientCredentialReceipt = {
       format: 1,

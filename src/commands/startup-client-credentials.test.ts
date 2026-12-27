@@ -34,7 +34,12 @@ import {
   acquireGatewayStateOwner,
   GatewayStateOwnerContentionError,
 } from "../infra/gateway-state-owner.js";
-import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
+import {
+  createLegacyStateMigrationStepReceipt,
+  DoctorStateMigrationRefusalError,
+  readStartupMigrationWarning,
+} from "../infra/state-migrations.messages.js";
+import { createStateSchemaMigrationStep } from "../infra/state-migrations.state-schema.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -538,6 +543,62 @@ describe("automatic client credential preparation", () => {
     expect(process.env.OPENCLAW_STATE_DIR).toBe(other.root);
     const bytes = fs.readFileSync(fixture.local);
     await fixture.prepare();
+    expect(fs.readFileSync(fixture.local)).toEqual(bytes);
+  });
+
+  it.each(["missing", "legacy", "native-v0", "empty", "replaced"] as const)(
+    "keeps the recovery advice when the shared database is %s",
+    async (state) => {
+      const fixture = await bootstrap();
+      if (state === "legacy") {
+        restoreLegacyBootstrapReceipt(fixture.env);
+      } else if (state === "native-v0") {
+        editReceipt(fixture.env, (receipt) => {
+          receipt.source!.engine = "native-v0";
+        });
+      }
+      const bytes = fs.readFileSync(fixture.local);
+      fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
+      if (state === "empty") {
+        fs.writeFileSync(fixture.shared, "");
+      } else if (state === "replaced") {
+        const replacement = await bootstrap();
+        fs.copyFileSync(replacement.shared, fixture.shared);
+      }
+
+      const refusal = fixture.prepare({ prepareRuntimePins: true });
+      await expect(refusal).rejects.toThrow(
+        /Restore the matching database and local credentials from a trusted full backup/,
+      );
+      await expect(refusal).rejects.toThrow("OPENCLAW_STATE_DIR to the restored state directory");
+      await expect(refusal).rejects.toThrow("OPENCLAW_CONFIG_PATH to the restored config");
+      expect(fs.readFileSync(fixture.local)).toEqual(bytes);
+      if (state !== "empty" && state !== "replaced") {
+        expect(fs.existsSync(fixture.shared)).toBe(false);
+      }
+    },
+  );
+
+  it("directs full Doctor to the restored state after a database replacement", async () => {
+    const fixture = await bootstrap();
+    const replacement = await bootstrap();
+    fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
+    fs.copyFileSync(replacement.shared, fixture.shared);
+    const bytes = fs.readFileSync(fixture.local);
+    const step = createStateSchemaMigrationStep({
+      stateDir: fixture.root,
+      env: fixture.env,
+      mode: "doctor",
+      requiredness: "required",
+    });
+    const result = await step.run();
+    const refusal = new DoctorStateMigrationRefusalError([
+      createLegacyStateMigrationStepReceipt(step, result),
+    ]);
+    expect(refusal.message).toContain("openclaw backup restore");
+    expect(refusal.message).toContain("OPENCLAW_STATE_DIR");
+    expect(refusal.message).toContain("OPENCLAW_CONFIG_PATH to the restored config");
+    expect(refusal.message).not.toContain("against the same state/config");
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
 
