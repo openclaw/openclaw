@@ -9,6 +9,9 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
+import { cronScriptFailureOutcome } from "../script-failure.js";
+import { withCronStore } from "../store.worker.test-support.js";
+import { createCronScriptRuntime } from "../trigger-script.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -62,6 +65,59 @@ async function executeAndApply(
 }
 
 describe("resolveTransientCronRetryDecision", () => {
+  it.each(["trigger", "payload"] as const)(
+    "asks the owner to renew a blocked script %s without running a repair",
+    async (source) => {
+      await withCronStore("cron-script-owner", async ({ workspaceDir }) => {
+        const runtime = createCronScriptRuntime({
+          config: { agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } } },
+        });
+        const job = makeJob("every");
+        const ownerSessionKey = "agent:main:telegram:work:direct:123";
+        job.agentId = "main";
+        job.owner = { agentId: "main", sessionKey: ownerSessionKey, accountId: "work" };
+        job.scheduledToolPolicy = {
+          version: 1,
+          mode: "account",
+          ownerSessionKey,
+          ownerAccountId: "work",
+        };
+        job.payload = {
+          kind: "script",
+          script: 'return { notify: "done" };',
+          toolsAllow: ["read"],
+        };
+        job.delivery = { mode: "none" };
+        job.failureAlert = { after: 1 };
+        if (source === "trigger") {
+          job.trigger = { script: "return { fire: false };" };
+        }
+        const run = vi.fn<NonNullable<CronServiceDeps["runScriptJob"]>>(async (params) => {
+          const result = await runtime.executePayload(params);
+          if (result.kind !== "error") {
+            throw new Error("Unexpected script execution");
+          }
+          return cronScriptFailureOutcome("payload", result);
+        });
+        const notices = await executeAndApply(job, {
+          admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+          evaluateCronTrigger: runtime.evaluateTrigger,
+          runScriptJob: run,
+        });
+        expect(run).toHaveBeenCalledTimes(source === "payload" ? 1 : 0);
+        expect(job.state.lastError).toContain("no recorded creator channel");
+        expect(job.enabled).toBe(true);
+        expect(notices).toMatchObject([
+          {
+            kind: "auto-disabled",
+            noticeMode: "owner-post",
+            text: expect.stringContaining('toolsAllowMode to "exact"'),
+          },
+        ]);
+      });
+    },
+  );
+
   it.each(["at", "every"] as const)(
     "keeps the overload cause and emits a plain warning after possible writes for %s jobs",
     async (scheduleKind) => {

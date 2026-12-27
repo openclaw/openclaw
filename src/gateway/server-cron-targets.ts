@@ -1024,8 +1024,6 @@ export function createGatewayCronTargetResolver(
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
-      // System events enter the next model prompt. Instructions for the owner
-      // must stay in the transcript or report the failed post.
       if (noticeMode === "owner-post") {
         return postFailed;
       }

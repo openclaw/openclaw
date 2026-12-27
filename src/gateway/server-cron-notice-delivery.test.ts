@@ -6,8 +6,10 @@ import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-e
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readCronRunHistoryPageForTests } from "../cron/run-history.test-support.js";
 import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
+import { cronStoreKey } from "../cron/store/key.js";
 import * as fetchGuard from "../infra/net/fetch-guard.js";
 import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -243,6 +245,7 @@ it.each(["unavailable", "not delivered"] as const)(
 it.each([
   { route: "owner", failedPost: false },
   { route: "owner", failedPost: true },
+  { route: "owner with Gateway", failedPost: true },
   { route: "channel", failedPost: false },
   { route: "channel", failedPost: true },
   { route: "webhook", failedPost: false },
@@ -262,8 +265,7 @@ it.each([
       { sessionKey: dashboard },
       { sessionId: "dashboard-session", updatedAt: 1 },
     );
-    const requiresGatewayAuthorization =
-      route === "disabled with Gateway" || route === "below threshold with Gateway";
+    const requiresGatewayAuthorization = route.endsWith("with Gateway");
     const detail = { kind: "missing-creator-channel", requiresGatewayAuthorization } as const;
     const error = requiresGatewayAuthorization
       ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
@@ -313,6 +315,7 @@ it.each([
     const belowThreshold = route === "below threshold" || route === "below threshold with Gateway";
     const failureAlert = {
       owner: { after: 1 },
+      "owner with Gateway": { after: 1 },
       channel: { after: 1, channel: "whatsapp", to: "owner" },
       webhook: { after: 1, mode: "webhook", to: webhookUrl },
       unavailable: { after: 1, channel: "whatsapp", to: "owner" },
@@ -354,6 +357,19 @@ it.each([
           failureNotificationDetail: detail,
         }),
       );
+      const oneTimeStep = requiresGatewayAuthorization
+        ? "Leave the original disabled and choose a future time for the replacement one-time automation."
+        : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
+      const checkHistory = () => {
+        const { entries } = readCronRunHistoryPageForTests({
+          storeKey: cronStoreKey(context.cronStorePath),
+          jobId: job.id,
+        });
+        expect(entries).toHaveLength(1);
+        expect(entries[0]?.error).toBe(error);
+        expect(entries[0]?.summary).toBe(belowThreshold ? undefined : oneTimeStep);
+        expect(context.cron.getJob(job.id)?.state.lastError).toBe(error);
+      };
       const suppressed = belowThreshold || failureAlert[route] === false;
       if (suppressed) {
         await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
@@ -369,19 +385,14 @@ it.each([
                 "The creator's channel is missing.",
                 'In the creator\'s conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.',
               ]),
-          ...(belowThreshold
-            ? []
-            : [
-                requiresGatewayAuthorization
-                  ? "Leave the original disabled and choose a future time for the replacement one-time automation."
-                  : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.",
-              ]),
+          ...(belowThreshold ? [] : [oneTimeStep]),
         ].join("\n");
         expect(await readProjectedMessages(SESSION)).toMatchObject([
           { role: "assistant", content: [{ type: "text", text }] },
         ]);
         expect(handoff).not.toHaveBeenCalled();
         expect(peekSystemEvents(SESSION)).toEqual([]);
+        checkHistory();
         return;
       }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
@@ -408,8 +419,12 @@ it.each([
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
-      expect(text).toContain('toolsAllowMode to "exact"');
-      expect(text).toContain("enable this one-time automation again for one fresh attempt");
+      expect(text).toContain(
+        requiresGatewayAuthorization
+          ? 'toolsAllowMode set to "exact"'
+          : 'toolsAllowMode to "exact"',
+      );
+      expect(text).toContain(oneTimeStep);
       expect(
         await drainFormattedSystemEvents({
           cfg: getRuntimeConfigSnapshot()!,
@@ -424,7 +439,7 @@ it.each([
           ? { ok: false, error: "The notice writer could not post to the original conversation." }
           : { ok: true },
       );
-      expect(context.cron.getJob(job.id)?.state.lastError).toBe(error);
+      checkHistory();
       expect(peekSystemEvents(SESSION)).toEqual([]);
       expect(peekSystemEvents(dashboard)).toEqual([]);
       expect(await readProjectedMessages(dashboard)).toEqual([]);

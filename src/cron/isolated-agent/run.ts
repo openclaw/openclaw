@@ -18,7 +18,6 @@ import {
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -53,7 +52,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
-import { CronOperatorSourceError } from "../operator-source-error.js";
+import { cronCreatorChannelRefusal, CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -62,7 +61,6 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { MissingCronCreatorChannelError } from "../scheduled-tool-policy.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -606,26 +604,20 @@ async function runCronIsolatedAgentTurnInTrace(
               const isCronLaneTimeout =
                 isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
               const recoveryClassification = resolveRecoveryClassification();
-              const missingCreatorChannel =
-                err instanceof MissingCronCreatorChannelError &&
+              const channelRefusal =
                 !executionStarted &&
                 !isCronLaneTimeout &&
                 !interruptedByRestart &&
                 !lifecycleAbortController.signal.aborted
-                  ? ({
-                      kind: "missing-creator-channel",
-                      requiresGatewayAuthorization:
-                        params.job.operatorSource?.source.kind === "gateway",
-                    } as const)
+                  ? cronCreatorChannelRefusal(err, params.job)
                   : undefined;
+              const missingCreatorChannel = channelRefusal?.errorClassification;
               const error =
                 recoveryClassification?.trim() && !interruptedByRestart
                   ? resolveRecoveryClassification(true)
                   : isCronLaneTimeout
                     ? abortReason()
-                    : missingCreatorChannel?.requiresGatewayAuthorization
-                      ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
-                      : normalizeCronRunErrorText(err);
+                    : (channelRefusal?.error ?? normalizeCronRunErrorText(err));
               const failover = findErrorProperty(err, (candidate) =>
                 isFailoverError(candidate) ? candidate : undefined,
               );

@@ -93,6 +93,12 @@ const SCRIPT_FAILURE_COPY = {
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
+export function oneTimeRenewalStep(replace: boolean) {
+  return replace
+    ? "Leave the original disabled and choose a future time for the replacement one-time automation."
+    : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.";
+}
+
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
@@ -165,11 +171,7 @@ export function cronFailureDetailLines(
       ? [operatorRefusalGuidance("automation-channel-and-gateway")]
       : ["The creator's channel is missing.", CRON_CREATOR_CHANNEL_RECOVERY];
     if (options.endedOneTime) {
-      lines.push(
-        replace
-          ? "Leave the original disabled and choose a future time for the replacement one-time automation."
-          : "After saving, enable this one-time automation again for one fresh attempt. To run it later, choose a future time before enabling it.",
-      );
+      lines.push(oneTimeRenewalStep(replace));
     }
     return lines;
   }

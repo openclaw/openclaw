@@ -352,6 +352,13 @@ export type CronTriggerFailureCode =
   | "plugin_reload_failed"
   | "tool_budget_exceeded";
 
+export type CronScriptFailure = {
+  kind: "error";
+  code: CronTriggerFailureCode;
+  error: string;
+  errorClassification?: MissingCreatorChannel;
+};
+
 export type CronTriggerEvaluationResult =
   | {
       kind: "evaluated";
@@ -360,7 +367,7 @@ export type CronTriggerEvaluationResult =
       state?: unknown;
       checks?: AutomationChecks;
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 export type CronJob = CronJobBase<
   CronSchedule,
