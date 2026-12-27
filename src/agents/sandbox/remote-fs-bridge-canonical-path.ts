@@ -83,6 +83,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       'if [ ! -e "$1" ]; then',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
+      '  if [ ! -d "${parent:-/}" ]; then printf notdir; exit 0; fi',
       '  if [ -x "${parent:-/}" ]; then printf missing; else printf denied; fi',
       "  exit 0",
       "fi",
@@ -105,6 +106,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   const output = result.stdout.toString("utf8");
   if (result.code === 0 && output === "link") {
     return null;
+  }
+  if (result.code === 0 && output === "notdir") {
+    throw new Error("Not a directory");
   }
   if (result.code === 0 && output === "missing") {
     throw new Error("No such file or directory");

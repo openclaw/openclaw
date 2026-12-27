@@ -178,6 +178,10 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
 
   it("rejects a final symlink with trailing slashes and redacts missing paths", async () => {
     const { bridge, at } = await createFixture(true);
+    await fs.writeFile(at("notes"), "file");
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "notes/weekly" }),
+    ).rejects.toThrow(/^Not a directory$/);
     await fs.symlink(".", at("alias"));
     await expect(
       bridge.resolveDirectoryReadPolicyPath!({ filePath: at("alias") + "///" }),

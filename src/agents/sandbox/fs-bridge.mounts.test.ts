@@ -41,6 +41,27 @@ function mountedSandbox(
 describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
+  it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
+    await withTempDir("openclaw-directory-mappings-", async (root) => {
+      const workspace = path.join(root, "workspace");
+      const shared = path.join(workspace, "shared");
+      const other = path.join(root, "other");
+      await fs.mkdir(shared, { recursive: true });
+      await fs.mkdir(other);
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, {
+          binds: [`${shared}:/data:ro`, `${workspace}:/mirror:ro`, `${other}:/mirror/shared:ro`],
+        }),
+      });
+      mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/data\n"));
+      await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "/data" })).resolves.toEqual({
+        policyPath: "/data",
+        pinnedPath: "/data",
+        additionalPolicyPaths: ["/workspace/shared"],
+      });
+    });
+  });
+
   it.runIf(process.platform !== "win32")(
     "authorizes mounted directories with shell builtins and rejects links and mount escapes",
     async () => {
@@ -68,6 +89,8 @@ describe("sandbox effective filesystem mounts", () => {
         await expect(resolve("alias/")).resolves.toBeNull();
         await promisify(execFile)("mkfifo", [path.join(workspace, "pipe")]);
         await expect(resolve("pipe")).resolves.toBeNull();
+        await fs.writeFile(path.join(workspace, "notes"), "file");
+        await expect(resolve("notes/weekly")).rejects.toThrow(/^Not a directory$/);
         await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
         await expect(resolve("outside/private")).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,

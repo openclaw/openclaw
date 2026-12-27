@@ -349,6 +349,7 @@ it("does not authorize a final guest symlink as a directory", async () => {
 it.each([
   [44, "No such file or directory"],
   [45, "Permission denied"],
+  [46, "Not a directory"],
 ] as const)("reports guest status %i", async (code, message) => {
   await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
 });

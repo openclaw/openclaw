@@ -212,6 +212,7 @@ export class SandboxFsPathGuard {
       'elif [ ! -e "$1" ]; then',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
+      '  if [ ! -d "${parent:-/}" ]; then printf notdir; exit 0; fi',
       '  if [ -x "${parent:-/}" ]; then printf missing; else printf denied; fi',
       'elif [ ! -d "$1" ]; then printf link',
       'elif [ ! -r "$1" ]; then printf denied',
@@ -230,6 +231,9 @@ export class SandboxFsPathGuard {
     if (physical === "link") {
       return null;
     }
+    if (physical === "notdir") {
+      throw new Error("Not a directory");
+    }
     if (physical === "missing") {
       throw new Error("No such file or directory");
     }
@@ -241,11 +245,29 @@ export class SandboxFsPathGuard {
       throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
-    const policyPath = this.policyPathForCanonicalHostIdentity(
-      { ...target, containerPath: resolved.containerPath },
+    const identity = normalizeSandboxHostPath(
       await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
-      target.containerPath,
     );
+    const paths = new Set<string>();
+    for (const mount of this.mountsByContainer) {
+      if (!isPathInside(mount.canonicalHostRoot, identity)) {
+        continue;
+      }
+      const relative = path.relative(mount.canonicalHostRoot, identity);
+      const candidate = path.posix.join(mount.containerRoot, ...relative.split(path.sep));
+      // Nested binds and container-only mounts can hide this host projection.
+      if (this.mapCanonicalEndpoint(candidate, true).mount === mount) {
+        paths.add(candidate);
+      }
+    }
+    const policyPath = paths.has(physical) ? physical : paths.values().next().value;
+    if (!policyPath) {
+      throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+    }
+    paths.delete(policyPath);
+    if (paths.size) {
+      return { policyPath, pinnedPath: physical, additionalPolicyPaths: [...paths] };
+    }
     return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
   }
 

@@ -76,6 +76,18 @@ Host-backed bridges can also expose `resolveReadPolicyPath()` to map an existing
 read target into the container namespace. If you do, `readFile()` and `stat()`
 must reject an `expectedPolicyPath` that no longer names the file they opened.
 
+For restricted directory listings, including recursive copy, Codex calls the
+optional `resolveDirectoryReadPolicyPath()` after checking the requested path.
+Return a string when one path identifies both the policy target and the physical
+guest directory. Otherwise return `policyPath` and `pinnedPath`, with any other
+visible mappings of the same directory in `additionalPolicyPaths`. Codex checks
+read access to every policy path before listing and verifies the guest working
+directory against `pinnedPath` before returning entries.
+
+Return `null` for a final symlink or non-directory that must not be followed.
+Throw on resolution errors. Without this hook, Codex keeps the requested-path
+check but skips canonical directory admission. Unrestricted reads skip the hook.
+
 ## Directory listing metadata
 
 `SandboxContext.fsBridge.readDirectory` returns directory entries. Include

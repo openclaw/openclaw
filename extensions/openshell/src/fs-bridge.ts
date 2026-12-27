@@ -63,6 +63,7 @@ else
   if [ ! -e "$1" ]; then
     parent=\${1%/*}
     while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=\${parent%/*}; done
+    if [ ! -d "\${parent:-/}" ]; then exit 46; fi
     if [ -x "\${parent:-/}" ]; then exit 44; fi
     exit 45
   fi
@@ -74,6 +75,9 @@ fi`,
       signal: params.signal,
       allowFailure: true,
     });
+    if (result.code === 46) {
+      throw new Error("Not a directory");
+    }
     if (result.code === 44 || result.code === 45) {
       throw new Error(result.code === 44 ? "No such file or directory" : "Permission denied");
     }

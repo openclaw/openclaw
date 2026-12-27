@@ -267,7 +267,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
-  it.each(["No such file or directory", "Permission denied"])(
+  it.each(["No such file or directory", "Permission denied", "Not a directory"])(
     "reports %s without exposing guest paths",
     async (reason) => {
       const socket = await connect({

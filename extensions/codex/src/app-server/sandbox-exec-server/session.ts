@@ -98,6 +98,7 @@ function directoryFailure(message: string, filePath: string): Error {
     [
       "Sandbox path escapes allowed mounts",
       "No such file or directory",
+      "Not a directory",
       "Permission denied",
       "Sandbox directory changed after authorization",
     ].find((label) => message.includes(label)) ?? "Sandbox path could not be resolved";
