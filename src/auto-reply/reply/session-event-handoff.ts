@@ -14,7 +14,6 @@ import {
   isAgentRunRestartAbortReason,
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
-import { resolveCurrentSessionPrimaryConversation } from "../../config/sessions/conversation-registry.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -745,6 +744,8 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
+    const { resolveCurrentSessionPrimaryConversation } =
+      await import("../../config/sessions/conversation-registry.js");
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
       resolveSessionKeyConversationScope(sessionKey)
