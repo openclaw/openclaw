@@ -44,21 +44,21 @@ export class ScheduledTaskInspectionError extends ServiceInspectionError {
   }
 }
 
-const READ_TASK = [
-  "function Read-Task($task) {",
-  "$result=@{taskPath=[string]$task.Path;state=$null}",
+const READ_TASK_RUNTIME = [
   "try { $result.state=[int]$task.State } catch {}",
   "try { $enabled=$task.Enabled; if($enabled -is [bool]) { $result.enabled=$enabled } } catch {}",
   "try { $result.lastRunResult=[int]$task.LastTaskResult } catch {}",
   "try { $result.lastRunTime=$task.LastRunTime.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) } catch {}",
-  "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
-  "$result }",
-].join("; ");
+];
 
 function queryTaskScheduler(
   taskName: string | undefined,
   timeoutMs?: number,
-  { checkUpdateAccess, deadline }: { checkUpdateAccess?: boolean; deadline?: number } = {},
+  {
+    checkUpdateAccess,
+    deadline,
+    definitionsOnly,
+  }: { checkUpdateAccess?: boolean; deadline?: number; definitionsOnly?: boolean } = {},
 ): { status: "ok"; value: unknown } | Exclude<ScheduledTaskStateProbe, { status: "found" }> {
   const expired = {
     status: "unknown",
@@ -90,7 +90,11 @@ function queryTaskScheduler(
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$taskName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTaskName}'))`,
     "$lookup=$false",
-    READ_TASK,
+    "function Read-Task($task) {",
+    "$result=@{taskPath=[string]$task.Path;state=$null}",
+    ...(definitionsOnly ? [] : READ_TASK_RUNTIME),
+    "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
+    "$result }",
     "try { $service=New-Object -ComObject 'Schedule.Service'; $service.Connect() } catch { Write-Output $_.Exception.HResult; exit 2 }",
     taskName === undefined
       ? "function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ConvertTo-Json -InputObject $tasks -Depth 4 -Compress; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }"
@@ -310,8 +314,11 @@ export async function isScheduledTaskDefinitionAbsent({
   return current.status === "missing" && !expired();
 }
 
-export function listScheduledTasks(timeoutMs?: number): ScheduledTaskSnapshot[] {
-  const result = queryTaskScheduler(undefined, timeoutMs);
+export function listScheduledTasks(
+  timeoutMs?: number,
+  options?: { deadline?: number; definitionsOnly?: boolean },
+): ScheduledTaskSnapshot[] {
+  const result = queryTaskScheduler(undefined, timeoutMs, options);
   if (result.status === "ok" && Array.isArray(result.value)) {
     const tasks = result.value.map(readTaskSnapshot);
     if (tasks.every((task) => task?.taskPath)) {

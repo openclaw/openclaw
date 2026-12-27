@@ -454,7 +454,10 @@ it.each(["foreign launcher", "wrapped gateway", "runtime version"])(
         taskSnapshot(taskName, "C:\\Windows\\System32\\cmd.exe", `/d /c "${gateway}"`).actions[0]!,
       );
     }
-    mockTask(task);
+    const scheduler = mockTask(task);
+    if (!version) {
+      scheduler.mockReturnValueOnce(nativeResult(JSON.stringify([task])));
+    }
     vi.spyOn(fs, "readFile").mockImplementation(async (pathname) => {
       if (pathname === gateway && wrapped) {
         return Buffer.from(
@@ -484,6 +487,116 @@ it.each(["foreign launcher", "wrapped gateway", "runtime version"])(
       await expect(
         readTaskCommand({ ...env, OPENCLAW_WINDOWS_TASK_NAME: taskName }, effective),
       ).rejects.toThrow(inspectionError);
+    }
+  },
+);
+
+it.each([
+  "stable",
+  "state advanced",
+  "added",
+  "removed",
+  "duplicate",
+  "changed arguments",
+  "changed action order",
+  "script changed",
+  "wrapper changed",
+  "script unreadable",
+  "optional launcher appeared",
+  "second list denied",
+  "second list timed out",
+] as const)(
+  "checks complete registered launcher inventory with two bounded lists: %s",
+  async (scenario) => {
+    const env = { ...account, APPDATA: tempDirs.make("observed-scheduler-") };
+    const name = "\\Group\\Review";
+    const wrapper = "C:\\Fixtures\\review.vbs";
+    const scriptPath = "C:\\Fixtures\\review.cmd";
+    const optional = "C:\\Fixtures\\maintenance.cmd";
+    const command = taskSnapshot(name, wrapper);
+    const foreign = taskSnapshot("\\Other\\Service", optional);
+    const multi = taskSnapshot("\\Other\\Native", [
+      action("C:\\A.exe", ""),
+      action("C:\\B.exe", ""),
+    ]);
+    const initial = [command, foreign, multi];
+    const current = structuredClone(initial).reverse();
+    if (scenario === "state advanced") current[2]!.state = 4;
+    if (scenario === "added") current.push(taskSnapshot("\\Late", "C:\\C.exe"));
+    if (scenario === "removed") current.pop();
+    if (scenario === "duplicate") current.push({ ...command, taskPath: name.toLowerCase() });
+    if (scenario === "changed arguments") current[2]!.actions[0]!.arguments = "changed";
+    if (scenario === "changed action order") current[0]!.actions.reverse();
+    let calls = 0;
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(spawnSync).mockImplementation((_exe, args, options) => {
+      calls++;
+      const native = Buffer.from(String(args?.at(-1)), "base64").toString("utf16le");
+      expect(native).toContain("$folder.GetTasks(1)");
+      expect(native).not.toContain("$task.LastRunTime");
+      expect(options?.timeout).toBe(calls === 1 ? 60_000 : 40_000);
+      if (calls === 2 && scenario === "second list denied") {
+        return nativeResult("-2147024891", { status: 2 });
+      }
+      if (calls === 2 && scenario === "second list timed out") {
+        now += 40_000;
+        return nativeResult("", {
+          status: null,
+          error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+        });
+      }
+      now += 20_000;
+      return nativeResult(JSON.stringify(calls === 1 ? initial : current));
+    });
+    const reads = new Map<string, number>();
+    const readFile = fs.readFile.bind(fs);
+    vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      const file = String(args[0]);
+      if (![wrapper, scriptPath, optional].includes(file)) return readFile(...args);
+      const count = (reads.get(file) ?? 0) + 1;
+      reads.set(file, count);
+      if (file === optional) {
+        if (count === 2 && scenario === "optional launcher appeared")
+          return Buffer.from(registeredScript(name));
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      }
+      if (file === wrapper) {
+        const comment = count === 2 && scenario === "wrapper changed" ? "' changed\r\n" : "";
+        return Buffer.from(
+          comment +
+            `Set shell = CreateObject("WScript.Shell")\r\nWScript.Quit shell.Run("""${scriptPath}""", 0, True)`,
+        );
+      }
+      if (count === 2 && scenario === "script unreadable") {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      const contents = registeredScript(name);
+      return Buffer.from(
+        count === 2 && scenario === "script changed" ? contents + "\r\nrem changed" : contents,
+      );
+    });
+    const result = await listManagedOpenClawGatewayServices(env);
+    expect(calls).toBe(2);
+    const verifiedFiles = [
+      "stable",
+      "state advanced",
+      "script changed",
+      "wrapper changed",
+      "script unreadable",
+      "optional launcher appeared",
+    ].includes(scenario);
+    expect([...reads.values()]).toEqual(verifiedFiles ? [2, 2, 2] : [1, 1, 1]);
+    if (scenario === "stable" || scenario === "state advanced") {
+      expect(result.errors).toEqual([]);
+      expect(result.services.map(({ label }) => label)).toEqual([name]);
+    } else {
+      expect(result.errors).toContainEqual({
+        source: "schtasks",
+        message: expect.stringMatching(
+          scenario === "second list timed out" ? /deadline expired/ : /could not be revalidated/,
+        ),
+      });
     }
   },
 );

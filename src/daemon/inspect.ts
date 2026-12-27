@@ -490,8 +490,15 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
-    const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
-      await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
+    const [
+      { readScheduledTaskCommand, resolveTaskName },
+      { listScheduledTasks },
+      { observeScheduledTaskInventory },
+    ] = await Promise.all([
+      import("./schtasks-layout.js"),
+      import("./schtasks-state-probe.js"),
+      import("./schtasks-inventory.js"),
+    ]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
@@ -505,7 +512,10 @@ async function scanGatewayServices(
     };
     let tasks: ReturnType<typeof listScheduledTasks>;
     try {
-      tasks = listScheduledTasks(deadline - performance.now());
+      tasks = listScheduledTasks(deadline - performance.now(), {
+        deadline,
+        definitionsOnly: requireComplete,
+      });
     } catch (error) {
       observeWindowsFailure?.("scheduler-list", error);
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
@@ -515,6 +525,11 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
+    // A complete inventory checks all observed registrations together. Doctor's
+    // best-effort scan can report each completed named look-up on a partial read.
+    const registrations = requireComplete
+      ? observeScheduledTaskInventory(tasks, deadline)
+      : undefined;
     for (const task of tasks) {
       if (expired()) {
         recordDeadline();
@@ -578,18 +593,19 @@ async function scanGatewayServices(
       let recognizableLauncher = launcherReference;
       if (launcherReference || hasLauncherAction) {
         try {
-          const command = await readScheduledTaskCommand(
-            { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined },
-            {
-              requireEffective: true,
-              requireLoaded: true,
-              profileScope: "registered",
-              deadline,
-              onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
-              },
-            },
-          );
+          const taskEnv = { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined };
+          const onLauncherContent = (content: string) => {
+            recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
+          };
+          const command = registrations
+            ? await registrations.readCommand(taskEnv, task, onLauncherContent)
+            : await readScheduledTaskCommand(taskEnv, {
+                requireEffective: true,
+                requireLoaded: true,
+                profileScope: "registered",
+                deadline,
+                onLauncherContent,
+              });
           if (!command && (knownTask || recognizableLauncher)) {
             throw new Error("Registered launcher disappeared during inspection.");
           }
@@ -679,6 +695,19 @@ async function scanGatewayServices(
     }
     for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
       push(service);
+    }
+    try {
+      await registrations?.verify();
+    } catch (error) {
+      observeWindowsFailure?.("scheduler-list", error);
+      if (expired()) {
+        recordDeadline();
+      } else {
+        errors.push({
+          source: "schtasks",
+          message: "Scheduled Task inventory could not be revalidated.",
+        });
+      }
     }
     return inventory;
   }
