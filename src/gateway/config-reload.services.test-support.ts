@@ -421,7 +421,10 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
                 { cause: drainSignal.reason },
               );
             }
-            if (instance.retainedWorkCount && !(turnHandover && plan.handOverTurns)) {
+            if (
+              instance.retainedWorkCount &&
+              !(turnHandover && plan.drainedPluginInstances?.has(instance))
+            ) {
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
                 { ...codexRuntime("held"), phase: "drain", committed: false },
@@ -550,6 +553,61 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           });
         } finally {
           await test.close();
+        }
+      });
+
+      it("hands over only the plugins that were busy when a shared change was deferred", async () => {
+        const settings = (first: string, second: string) =>
+          pluginConfig({
+            first: { enabled: true, config: { mode: first } },
+            second: { enabled: true, config: { mode: second } },
+          });
+        const config = settings("new", "new");
+        const builder = createTestPluginRegistry();
+        const instances = ["first", "second"].map((id) => {
+          const record = createPluginRecord({
+            id,
+            source: `/synthetic/${id}.ts`,
+            turnHandover: true,
+          });
+          builder.registry.plugins.push(record);
+          builder.createApi(record, { config: {} });
+          const instance = getPluginInstance(record);
+          assert(instance);
+          return instance;
+        });
+        setActivePluginRegistry(builder.registry);
+        const owner = createPluginRegistryOwner(builder.registry);
+        const [first, second] = instances;
+        assert(first && second);
+        const release = first.retainWork("prepared-generation-lease");
+        let releaseSecond = () => {};
+        const harness = await createReadyReloader(async () => snapshotOf(config), {
+          initialConfig: settings("old", "old"),
+          onHotReload: async () => {
+            if (first.retainedWorkCount) {
+              throw new PluginRuntimeApplicationError(
+                "busy",
+                { ...codexRuntime("settled"), phase: "prepare", committed: false },
+                { cause: new PluginAdmittedWorkDeferredError("busy", instances) },
+              );
+            }
+            return "applied";
+          },
+        });
+        try {
+          await flushWatcherChange(harness);
+          releaseSecond = second.retainWork("prepared-generation-lease");
+          release();
+          await flushReload(harness.reloader, 1_000);
+          const plan = harness.onHotReload.mock.lastCall?.[0];
+          expect(plan?.drainedPluginInstances?.has(first)).toBe(true);
+          expect(plan?.drainedPluginInstances?.has(second)).toBe(false);
+        } finally {
+          release();
+          releaseSecond();
+          await harness.reloader.stop();
+          await owner.close();
         }
       });
 

@@ -526,16 +526,17 @@ export function registerPluginRetainedWorkReloadTests(
     }
   });
   it.each([
-    { work: "turn", turnHandover: true, drains: true },
-    { work: "turn", turnHandover: false, drains: false },
-    { work: "turn call", turnHandover: true, drains: true },
-    { work: "call", turnHandover: true, drains: false },
+    { work: "turn", turnHandover: true, drainSettled: true, drains: true },
+    { work: "turn", turnHandover: true, drainSettled: false, drains: false },
+    { work: "turn", turnHandover: false, drainSettled: true, drains: false },
+    { work: "turn call", turnHandover: true, drainSettled: true, drains: true },
+    { work: "call", turnHandover: true, drainSettled: true, drains: false },
   ])(
-    "settled automatic retry with a held $work and turnHandover=$turnHandover drains: $drains",
-    async ({ work, turnHandover, drains }) => {
+    "automatic reload with a held $work, turnHandover=$turnHandover, drainSettled=$drainSettled drains: $drains",
+    async ({ work, turnHandover, drainSettled, drains }) => {
       const fixture = await createRecoveryFixture({
         automatic: true,
-        handOverTurns: true,
+        drainSettled,
         turnHandover,
         abortOnCandidateStart: false,
       });

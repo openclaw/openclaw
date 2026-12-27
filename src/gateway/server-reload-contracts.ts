@@ -150,7 +150,7 @@ export type GatewayReloadHandlerParams = {
     sourceConfig: OpenClawConfig;
     changedPaths: readonly string[];
     reloadPluginIds?: ReadonlySet<string>;
-    handOverTurns?: boolean;
+    drainedPluginInstances?: GatewayReloadPlan["drainedPluginInstances"];
     restartServiceIds?: ReadonlySet<string>;
     pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
     prepareConfigEffects: (replacement: {

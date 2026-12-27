@@ -468,7 +468,7 @@ export function createGatewayReloadHandlers(
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
           changedPaths: resolveRuntimeReloadPaths(plan),
           reloadPluginIds: plan.reloadPluginIds,
-          handOverTurns: plan.handOverTurns,
+          drainedPluginInstances: plan.drainedPluginInstances,
           restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
           prepareConfigEffects,

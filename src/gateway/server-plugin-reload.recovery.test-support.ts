@@ -76,7 +76,7 @@ export async function createPluginReloadRecoveryFixture(
     waitForDrain?: boolean;
     automatic?: boolean;
     turnHandover?: boolean;
-    handOverTurns?: boolean;
+    drainSettled?: boolean;
     drainSignal?: AbortSignal;
     checkpoint?: Parameters<typeof reloadGatewayPlugins>[1]["checkpoint"];
     prepareAttached?: () => Promise<void>;
@@ -337,7 +337,11 @@ export async function createPluginReloadRecoveryFixture(
           nextConfig,
           sourceConfig: nextConfig,
           changedPaths,
-          handOverTurns: options.handOverTurns,
+          drainedPluginInstances: options.drainSettled
+            ? new Set(
+                previous.registry.plugins.flatMap((record) => getPluginInstance(record) ?? []),
+              )
+            : undefined,
           checkpoint: ownership?.checkpoint ?? options.checkpoint,
           prepareConfigEffects:
             options.prepareConfigEffects ??

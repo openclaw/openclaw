@@ -545,7 +545,7 @@ export function createPluginReloadCleanup({
     assertResourceHandoff: (
       pluginIds: ReadonlySet<string>,
       automatic = false,
-      handOverTurns = false,
+      drainedPluginInstances?: ReadonlySet<PluginInstanceHandle>,
     ) => {
       const releases: Array<() => void> = [];
       const heldInstances = new Set(pluginInvocationContext.getStore()?.retainedInstances);
@@ -558,7 +558,7 @@ export function createPluginReloadCleanup({
         automatic &&
         (predecessors.length ||
           instances.some((instance) =>
-            handOverTurns && pluginHandsOverTurns(instance.owner?.record)
+            drainedPluginInstances?.has(instance) && pluginHandsOverTurns(instance.owner?.record)
               ? instance.standaloneCallCount
               : instance.retainedWorkCount || instance.ordinaryCallCount,
           ))

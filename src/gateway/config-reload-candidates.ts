@@ -7,6 +7,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorStackWithMessage, readErrorCause } from "../infra/errors.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
+import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { pluginHandsOverTurns } from "../plugins/plugin-turn-handover-eligibility.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
@@ -73,7 +74,7 @@ export function reportConfigReloadFailure(params: {
   candidate: GatewayConfigReloadCandidate | null;
   retry: AbortController | undefined;
   signal: AbortSignal;
-  onIdle: () => void;
+  onIdle: (instances: readonly PluginInstanceHandle[]) => void;
   log: GatewayConfigReloaderOptions["log"];
 }): AbortController | undefined {
   const { error, candidate, retry, signal, onIdle, log } = params;
@@ -94,6 +95,9 @@ export function reportConfigReloadFailure(params: {
   }
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
+  const busy = deferred.instances.filter(
+    (instance) => instance.retainedWorkCount || instance.ordinaryCallCount,
+  );
   void Promise.all([
     ...deferred.instances.map((instance) =>
       pluginHandsOverTurns(instance.owner?.record)
@@ -106,7 +110,7 @@ export function reportConfigReloadFailure(params: {
   ]).then(
     () => {
       if (!retrySignal.aborted) {
-        onIdle();
+        onIdle(busy);
       }
     },
     () => {},
