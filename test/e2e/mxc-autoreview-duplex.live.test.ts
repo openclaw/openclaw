@@ -275,7 +275,7 @@ it.runIf(enabled)(
         };
         const content = JSON.stringify(report);
         if (body.stream) {
-          writeReply(api, res, { text: content }, calls, { model: String(body.model) });
+          writeReply(api, res, { text: content }, calls, { model: body.model });
         } else {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
