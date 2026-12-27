@@ -73,7 +73,7 @@ it.each<
     {
       participants: senders,
       expandedParticipants: Array.from({ length: 30 }, (_, index) =>
-        telegramSender(`${2001 + index}`),
+        telegramSender(`${1001 + index}`),
       ),
     },
     false,
@@ -98,7 +98,7 @@ it.each<
     {
       participants: senders,
       expandedParticipants: Array.from({ length: 31 }, (_, index) =>
-        telegramSender(`${2001 + index}`),
+        telegramSender(`${1001 + index}`),
       ),
     },
     true,

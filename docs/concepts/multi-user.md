@@ -113,7 +113,7 @@ Use the **Owners** section in the sidebar's session filter:
 - A person or agent shows the sessions they own now.
 - **Involving me** shows sessions that you own, wrote in, or were mentioned in. You must be signed in.
 
-If you are the only signed-in user, the sidebar shows a plain **Sessions** title instead, even when channel chats have other participants. The menu stays while an agent owns a session, another signed-in person took part, or **Involving me** is still selected; choose **All owners** to clear it.
+If you are the only signed-in user, the sidebar shows a plain **Sessions** title instead, even when channel chats have other participants. The menu stays while an agent owns a session, another signed-in person took part, a chat has 31 or more participants, or **Involving me** is still selected; choose **All owners** to clear it.
 
 **Hide from Involving me** in the session menu hides a session only from your list. A new mention brings it back, and so does **Show in Involving me** under **All owners**.
 
