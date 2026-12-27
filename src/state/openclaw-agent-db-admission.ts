@@ -211,7 +211,11 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     options: OpenClawAgentDatabaseOptions,
     transactionOptions: Pick<
       SqliteTransactionOptions,
-      "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs" | "diagnosticContext"
+      | "busyTimeoutMs"
+      | "operationLabel"
+      | "slowTransactionHoldMs"
+      | "diagnosticContext"
+      | "postgresSessionKey"
     > & {
       repairAdmission?: OpenClawAgentDatabaseRepairAdmission;
       singleStatement?: boolean;

@@ -134,6 +134,7 @@ async function rewritePreparedTranscriptMessage<T>(
     database,
     agentId: scope.agentId,
     candidateKind: "session-message-rewrite",
+    chatKeys: "modelPromptProjection" in params ? [scope.sessionKey] : undefined,
     assertCurrent: () => params.assertCurrent?.(),
     prepareWorker:
       selection.target.kind === "terminal-assistant"

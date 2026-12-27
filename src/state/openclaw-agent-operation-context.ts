@@ -8,6 +8,7 @@ import type {
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 
 export type AgentWorkerOperationContext = {
+  postgresWriter?: number;
   open: () => OpenClawAgentDatabase;
   options: OpenClawAgentDatabaseOptions & { path: string };
   admit: (
@@ -21,6 +22,7 @@ export type AgentWorkerOperationContext = {
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement?: boolean,
+    postgresSessionKey?: string | readonly string[],
   ) => T;
   writeSharedTransaction?: <T>(
     source: DatabasePathIdentity,

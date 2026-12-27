@@ -132,15 +132,21 @@ export async function withWorkerAdmission<T>(
         }, binding.attachment),
       }),
     };
-    await runOpenClawAgentWorkerWrite(options, () => execution.prepare(source, signal));
-    assertAdmission();
-    publishAlias?.(
-      execution.captureGenerationClaim().identity,
-      getOpenClawAgentDatabaseValidationForTransfer({
-        agentId,
-        path: identity.canonicalPath,
-        canonicalPath: identity.canonicalPath,
-      }),
+    await runOpenClawAgentWorkerWrite(
+      { admissionScope: { resource: "preparation" }, ...options },
+      async () => {
+        await execution.prepare(source, signal);
+        assertAdmission();
+        // Resolve the generation while the writer that prepared it is still selected.
+        publishAlias?.(
+          execution.captureGenerationClaim().identity,
+          getOpenClawAgentDatabaseValidationForTransfer({
+            agentId,
+            path: identity.canonicalPath,
+            canonicalPath: identity.canonicalPath,
+          }),
+        );
+      },
     );
     return await run("worker");
   } finally {

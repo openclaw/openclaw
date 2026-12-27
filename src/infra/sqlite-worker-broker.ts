@@ -197,10 +197,13 @@ export class SqliteWorkerBroker {
       : undefined;
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
-    const { databasePath, inputHash, identity, key } = preparation?.identity.key.startsWith("file:")
+    const { databasePath, inputHash, identity } = preparation?.identity.key.startsWith("file:")
       ? preparation
       : await prepareSqliteWorkerDatabaseAdmission(options);
     options.assertCurrent?.();
+    const actorKey = (id: string) =>
+      options.postgresWriter === undefined ? id : `${id}:pg:${options.postgresWriter}`;
+    const key = actorKey(identity.key);
     if (reusable && this.actors.get(key) !== reusable.actor) {
       return undefined;
     }
@@ -316,7 +319,7 @@ export class SqliteWorkerBroker {
             : options.createOpenAdmission
               ? { openAdmission: "identity" as const }
               : {}),
-          ...(options.existingOnly ? { existingIdentity: key } : {}),
+          ...(options.existingOnly ? { existingIdentity: identity.key } : {}),
           input,
           ...(options.preparation ? { preparation: options.preparation } : {}),
           ...(runtimeNeedsTypeScriptLoader(modulePath)
@@ -338,15 +341,15 @@ export class SqliteWorkerBroker {
           databasePath,
           opening.createdIdentity ?? identity,
           (id) => {
-            const existing = this.actors.get(id);
+            const existing = this.actors.get(actorKey(id));
             return existing !== undefined && existing !== opening;
           },
         );
         opening.identity = opening.createdIdentity ?? physical;
-        if (physical.key !== key) {
+        if (physical.key !== identity.key) {
           this.actors.delete(key);
-          opening.key = physical.key;
-          this.actors.set(physical.key, opening);
+          opening.key = actorKey(physical.key);
+          this.actors.set(opening.key, opening);
         }
       });
     }

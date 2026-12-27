@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { sqlPublicationAnchor } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -402,6 +402,7 @@ function openAgentDatabaseBackend(
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
+    postgresSessionKey?: string | readonly string[],
   ): T => {
     const opened = openWriter(false, !singleStatement);
     if (!singleStatement) {
@@ -415,7 +416,7 @@ function openAgentDatabaseBackend(
         return write(current);
       },
       options,
-      { operationLabel, diagnosticContext, singleStatement },
+      { operationLabel, diagnosticContext, singleStatement, postgresSessionKey },
     );
   };
   const maintenance = createAgentDatabaseMaintenanceOwner({
@@ -429,6 +430,7 @@ function openAgentDatabaseBackend(
     keyof RegisteredAgentWorkerOperations
   >(createAgentWorkerOperationLoaders(maintenance.operations));
   const context: AgentWorkerOperationContext = {
+    postgresWriter: input.postgresWriter,
     open: openWriter,
     options,
     admit,
@@ -667,6 +669,9 @@ function openAgentDatabaseBackend(
         assertTransactionUsable(database.db);
         if (!identity || !database.db.isOpen || database.db.isTransaction) {
           throw new Error("Agent database command left an unsettled native connection");
+        }
+        if (isPostgresSqlConnection(database.db)) {
+          database.db.releaseIdleTransport();
         }
       }
     },

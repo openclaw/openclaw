@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -16,18 +17,26 @@ export type AgentDatabaseWriteTiming = StoreWriterTiming & {
   holderAtEnqueue?: { operation: string; threadId?: number; heldMs: number };
 };
 
+export const postgresWriterIndices = [0, 1, 2] as const;
+
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseWriteAdmission"),
   (): {
     queues: Map<
       string,
       StoreWriterQueue & {
-        holders?: { timing: AgentDatabaseWriteTiming }[];
+        holders?: { timing: AgentDatabaseWriteTiming; keys?: readonly string[] }[];
       }
     >;
     acquisition?: Promise<void>;
+    writer: AsyncLocalStorage<{ index: number; active: boolean }>;
+    available: number[];
+    waiting: Array<{ required?: number; grant: (index: number) => void }>;
   } => ({
     queues: new Map(),
+    writer: new AsyncLocalStorage(),
+    available: [...postgresWriterIndices],
+    waiting: [],
   }),
 );
 

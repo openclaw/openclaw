@@ -1,6 +1,7 @@
 import type { SubsystemLogger } from "../logging/subsystem.js";
 
 export type SqliteTransactionOptions = {
+  postgresSessionKey?: string | readonly string[];
   beginDeadlineNs?: bigint;
   beginLockFailureReporting?: "suppress";
   busyTimeoutMs?: number;

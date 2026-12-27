@@ -72,7 +72,10 @@ export type AgentDatabaseNativeGeneration = {
   isPrepared(): boolean;
   getPendingNativeOpen(): Promise<void> | undefined;
   getPendingPreparation(): Promise<void> | undefined;
-  captureClaim(assertBorrowed: () => void): AgentDatabaseGenerationClaim;
+  captureClaim(
+    assertBorrowed: () => void,
+    previous?: AgentDatabaseGenerationClaim,
+  ): AgentDatabaseGenerationClaim;
   run<T>(
     source: AgentDatabaseRequestExecutionSource,
     operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
@@ -85,6 +88,7 @@ export type AgentDatabaseNativeGeneration = {
 
 export type AgentDatabaseFileExecutionOpen = {
   kind?: "file";
+  postgresWriter?: number;
   leaseId: string;
   agentId: string;
   databasePath: string;

@@ -346,10 +346,17 @@ function* openOpenClawAgentDatabaseSteps(
             },
           );
         }
-        selected = openAgentEngineStore(db, agentId, pathname, false, (connection, error) => {
-          selected = openedDb = connection;
-          throw error;
-        });
+        selected = openAgentEngineStore(
+          db,
+          agentId,
+          pathname,
+          false,
+          (connection, error) => {
+            selected = openedDb = connection;
+            throw error;
+          },
+          Boolean(preparedLease && !isMainThread),
+        );
         openedDb = selected;
         walMaintenance = {
           checkpoint: () => false,

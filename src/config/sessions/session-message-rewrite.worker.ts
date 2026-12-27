@@ -705,5 +705,8 @@ export function applySessionMessageRewrite<T>(
       };
       return publish(database, candidate, current);
     },
+    undefined,
+    false,
+    "modelPromptProjection" in input ? input.scope.sessionKey : undefined,
   );
 }

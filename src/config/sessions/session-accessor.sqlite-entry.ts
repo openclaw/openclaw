@@ -418,6 +418,11 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
+  const chatKeys = useWorker
+    ? params.selection.kind === "entry"
+      ? [sessionKey]
+      : [sessionKey, ...params.selection.target.storeKeys]
+    : undefined;
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -436,6 +441,7 @@ async function patchSqliteSessionEntrySnapshot(
   let queuedExecution = creatingExecution;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
+      chatKeys,
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
       databaseIdentity:
@@ -615,6 +621,7 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
+    chatKeys,
   );
   let committed: SessionEntry | null;
   try {

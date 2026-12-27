@@ -72,7 +72,10 @@ export async function persistCompactionBoundaryWithSessionEntryAsync(
     initialWriter?.assertActive();
   };
   const memory = captureSessionManagerIncognitoBinding(captured);
-  const options = memory?.database ?? toDatabaseOptions(resolveSqliteTranscriptScope(captured));
+  const options = memory?.database ?? {
+    ...toDatabaseOptions(resolveSqliteTranscriptScope(captured)),
+    admissionScope: captured.sessionKey ? { chatKeys: [captured.sessionKey] } : undefined,
+  };
   const transcriptByteCompactionLatch = params.transcriptByteCompactionLatch
     ? { ...params.transcriptByteCompactionLatch }
     : params.transcriptByteCompactionLatch;

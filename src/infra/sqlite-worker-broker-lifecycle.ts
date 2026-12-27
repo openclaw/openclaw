@@ -127,9 +127,16 @@ export function createSqliteWorkerLifecycle({
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
     const shareWorkers = explicitSqliteCloseReleasesNativeResources;
-    const pool = [...slots].filter((slot) => slot.carrierClass === options.carrierClass);
+    const pool = [...slots].filter(
+      (slot) =>
+        slot.carrierClass === options.carrierClass &&
+        slot.postgresWriter === options.postgresWriter,
+    );
     const maxWorkers =
-      options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
+      options.postgresWriter !== undefined ||
+      (options.carrierClass && options.carrierClass !== "agent")
+        ? 1
+        : limits.maxWorkers;
     const available = pool.filter(
       (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
     );
@@ -201,7 +208,12 @@ export function createSqliteWorkerLifecycle({
   function createSlot(
     options: Pick<
       PreparedSqliteWorkerOpen,
-      "carrierUrl" | "runtimeGeneration" | "assertCurrent" | "signal" | "carrierClass"
+      | "carrierUrl"
+      | "runtimeGeneration"
+      | "assertCurrent"
+      | "signal"
+      | "carrierClass"
+      | "postgresWriter"
     >,
     borrowedGenerationSlot: boolean,
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
@@ -245,6 +257,7 @@ export function createSqliteWorkerLifecycle({
       trackSqliteDatabaseAdmissionWorker(worker);
     }
     const slot: Slot = {
+      postgresWriter: options.postgresWriter,
       carrierClass: options.carrierClass,
       postgresPoolSent: postgresPool !== undefined,
       custody: new SqliteWorkerSlotCustody(),

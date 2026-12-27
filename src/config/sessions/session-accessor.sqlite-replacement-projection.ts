@@ -301,6 +301,26 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     admission ??
     (isMainThread ? await prepareSqliteScope(target, params.signal) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
+  const absentCreation =
+    creation &&
+    creation.creationSnapshot.existingEntry === undefined &&
+    creation.creationSnapshot.targetEntry === undefined &&
+    creation.creationSnapshot.legacyKeys.length === 0;
+  const selected = uniqueStrings(params.sessionKeys ?? []);
+  let chatKeys: string[] | undefined;
+  if (selected.length === 1 && !params.includeSessionWindowOwner) {
+    if (
+      absentCreation &&
+      params.skipMaintenance !== false &&
+      !params.creationOperation &&
+      !params.labelClaim
+    ) {
+      chatKeys = selected;
+    } else if (!creation && params.skipMaintenance && params.includeLabelOwners) {
+      // A label claim must serialize with both its chat and competitors for that label.
+      chatKeys = [selected[0]!, "label:" + params.includeLabelOwners];
+    }
+  }
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
     async (preparedScope) => {
@@ -317,6 +337,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
       const resolved = { ...preparedScope, env };
       const databaseOptions = {
         ...toDatabaseOptions(resolved),
+        ...(chatKeys ? { admissionScope: { chatKeys } } : {}),
         path: resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
       };
       const useWorker =
@@ -328,11 +349,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
           ...readSessionEntryReplacementState(database, params),
           databaseIdentity: readOpenClawAgentDatabaseIdentity(database).identity,
         }));
-      const absentCreation =
-        creation &&
-        creation.creationSnapshot.existingEntry === undefined &&
-        creation.creationSnapshot.targetEntry === undefined &&
-        creation.creationSnapshot.legacyKeys.length === 0;
       const snapshot: SessionEntryReplacementState & {
         databaseIdentity?: OpenClawAgentDatabaseIdentity;
       } = absentCreation
@@ -493,6 +509,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               },
             );
             const input: SessionEntryReplacementCommit = {
+              ...(chatKeys ? { postgresKeys: chatKeys } : {}),
               memberSourceRoleImport: params.memberSourceRoleImport,
               creationOperation: params.creationOperation,
               fieldPatch: params.fieldPatch,
@@ -552,7 +569,10 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
                           };
                         },
                         databaseOptions,
-                        { operationLabel: "session.entry-replacements" },
+                        {
+                          operationLabel: "session.entry-replacements",
+                          postgresSessionKey: chatKeys,
+                        },
                       );
                       committed.publish();
                       return {
@@ -601,6 +621,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     admission ? () => prepareSqliteScope(target, params.signal) : undefined,
     params.fieldPatch ? "worker" : "foreground",
     params.signal,
+    chatKeys,
   );
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(

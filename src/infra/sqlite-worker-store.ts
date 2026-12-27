@@ -217,6 +217,7 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   options: SqliteWorkerStoreOptions,
   custody: {
     startupPreparation?: boolean;
+    postgresWriter?: number;
     stateContext?: SqliteWorkerStateContext;
     stateDatabasePath?: string;
     onNativeLost?: SqliteWorkerOpenCustody["onNativeLost"];
@@ -238,6 +239,7 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
       custody.stateContext,
       () => custody.assertCurrent(),
       {
+        postgresWriter: custody.postgresWriter,
         databaseEngine:
           (custody.stateContext?.databaseEngineSelection ?? getDatabaseEngineSelection())
             ?.effectiveEngines.agent ?? "sqlite",

@@ -134,8 +134,9 @@ export async function loadSessionEntryForAdmission(
       async (target, owner) => {
         const options = { ...target.database, env };
         const observed = await readDatabasePathIdentity(options.path);
+        const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
         return await runOpenClawAgentWorkerWrite(
-          options,
+          { ...options, admissionScope: { chatKeys: [sessionKey] } },
           async () => {
             const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {
               ...toAgentExecutionConstraints(observed),
@@ -162,7 +163,6 @@ export async function loadSessionEntryForAdmission(
               await owner.refreshBeforeDispatch(() => execution.assertCurrent());
               assertSourceCurrent();
               await execution.prepare(source, preparation.signal);
-              const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
               assertSourceCurrent();
               const nativeOwner = execution.captureGenerationClaim();
               const request = { sessionKeys: [sessionKey] };
@@ -193,8 +193,9 @@ export async function loadSessionEntryForAdmission(
               const createClaim = (
                 borrowed: OpenClawAgentDatabaseExecution,
                 admittedEntry: SessionAdmissionEntryIdentity | undefined,
+                predecessor = nativeOwner,
               ): ActorSessionAdmissionClaim => {
-                const generation = borrowed.captureGenerationClaim();
+                const generation = borrowed.captureGenerationClaim(predecessor);
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
                   throw new Error("Session admission requires its captured physical identity");
@@ -283,10 +284,14 @@ export async function loadSessionEntryForAdmission(
                     try {
                       generation.assertCurrent();
                       assertOwnerCurrent();
-                      return createClaim(successor, {
-                        sessionId: current.sessionId,
-                        lifecycleRevision: current.lifecycleRevision,
-                      });
+                      return createClaim(
+                        successor,
+                        {
+                          sessionId: current.sessionId,
+                          lifecycleRevision: current.lifecycleRevision,
+                        },
+                        generation,
+                      );
                     } catch (error) {
                       await successor.release();
                       throw error;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
@@ -170,10 +171,7 @@ export async function appendSessionTurnInWorker(
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
   let outcome = await (async () => {
-    const restore = async () => {
-      if (memory) {
-        return undefined;
-      }
+    const resolveTarget = async () => {
       if (!actor && options.resolveRuntimeTarget) {
         selectRuntimeTarget(
           await resolveSessionTranscriptRuntimeTarget(
@@ -183,6 +181,15 @@ export async function appendSessionTurnInWorker(
           ),
         );
       }
+    };
+    if (options.resolveRuntimeTarget && getDatabaseEngineInput("agent")) {
+      await resolveTarget();
+    }
+    const restore = async () => {
+      if (memory) {
+        return undefined;
+      }
+      await resolveTarget();
       return restoreSessionTurnColdTranscript(
         scope,
         options,
@@ -201,6 +208,7 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
+      chatKeys: custody || options.initialSessionEntry ? undefined : [scope.sessionKey],
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,

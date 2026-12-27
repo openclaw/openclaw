@@ -69,6 +69,7 @@ export type SessionActorTransport = {
     ) => void,
     concurrentBoardReads?: "transcript-only",
     source?: Pick<SessionActorAuthority, "readCustody" | "workspaceEvidence">,
+    postgresWriter?: number,
   ): Promise<T>;
   afterCommitted?<Value extends SessionActorPhaseResults[SessionActorPhase]>(
     outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
@@ -548,6 +549,7 @@ export function createSqliteSessionActorExecutor(
           ? "transcript-only"
           : undefined,
         authority,
+        captured.expected?.postgresWriter,
       );
     } catch (error) {
       if (running) {

@@ -25,6 +25,7 @@ export async function runPreparedSqliteSessionWrite<T>(
   prepareScope?: () => Promise<ResolvedSqliteReadScope>,
   scheduling: "foreground" | "worker" = "foreground",
   signal?: AbortSignal,
+  chatKeys?: readonly string[],
 ): Promise<{ deletedEntries: number; result: Awaited<T>; scope: ResolvedSqliteReadScope }> {
   let scope = initialScope;
   const prepareWrite = async () => {
@@ -53,6 +54,7 @@ export async function runPreparedSqliteSessionWrite<T>(
           undefined,
           "foreground",
           signal,
+          chatKeys,
         );
   if (!prepared.write) {
     return { deletedEntries: 0, result: prepared.result, scope };
@@ -77,6 +79,7 @@ export async function runPreparedSqliteSessionWrite<T>(
             undefined,
             "foreground",
             signal,
+            chatKeys,
           );
     };
     return withCommit ? await withCommit(runCommit) : await runCommit();

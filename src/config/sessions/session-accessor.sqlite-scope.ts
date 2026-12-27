@@ -159,6 +159,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     | "background-worker"
     | AgentBackgroundWriteBudget = "foreground",
   signal?: AbortSignal,
+  chatKeys?: readonly string[],
 ): Promise<T> {
   const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
@@ -208,6 +209,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
   });
   let completedAt = startedAt;
   let outcome: "ok" | "error" = "ok";
+  const reservation = chatKeys
+    ? { ...databaseOptions, admissionScope: { chatKeys } }
+    : databaseOptions;
   const admitted = () => {
     assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
     return fn();
@@ -218,7 +222,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
       () =>
         writer === "worker"
           ? runOpenClawAgentWorkerWrite(
-              databaseOptions,
+              reservation,
               admitted,
               timing,
               signal,
@@ -229,7 +233,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
                   : undefined,
             )
           : runOpenClawAgentWriteAdmission(
-              databaseOptions,
+              reservation,
               admitted,
               writer === "foreground-reentrant",
               timing,

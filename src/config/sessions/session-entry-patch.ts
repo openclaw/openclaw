@@ -71,6 +71,7 @@ type SessionEntryPatchResult = {
 };
 
 export async function patchSessionEntryInWorker(params: {
+  chatKeys?: readonly string[];
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
   expectedCreationIdentity?: DatabasePathIdentity;
@@ -206,7 +207,11 @@ export async function patchSessionEntryInWorker(params: {
             params.assertCurrent();
             params.guard?.assertCurrent?.();
             source?.assertCurrent();
-            const snapshot = await runOpenClawAgentWorkerWrite(params.database, async () => {
+            const reservation = {
+              ...params.database,
+              admissionScope: params.chatKeys ? { chatKeys: params.chatKeys } : undefined,
+            };
+            const snapshot = await runOpenClawAgentWorkerWrite(reservation, async () => {
               const generation = execution.capturePreparedGenerationClaim();
               const selection = params.selection;
               const sessionKey =
@@ -386,6 +391,7 @@ export async function runSessionEntryWorkerOperation<
   },
   Result,
 >(params: {
+  chatKeys?: readonly string[];
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"];
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   database: OpenClawAgentDatabaseOptions & { path: string };
@@ -649,5 +655,6 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
+    params.chatKeys,
   );
 }

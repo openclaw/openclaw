@@ -90,7 +90,7 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
   );
   try {
     const fields = await runOpenClawAgentWorkerWrite(
-      options,
+      { ...options, admissionScope: { chatKeys: [input.sessionKey] } },
       async () => {
         const acquired = await captured;
         if (!acquired.ok) {

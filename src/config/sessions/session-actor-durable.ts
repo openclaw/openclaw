@@ -66,7 +66,7 @@ function bindDurableSessionActor(
     }),
     transport: {
       agentId: database.agentId,
-      run: (operation, authorize, concurrentBoardReads, source) => {
+      run: (operation, authorize, concurrentBoardReads, source, postgresWriter) => {
         const prepared = concurrentBoardReads
           ? execution.capturePreparedGenerationClaim()
           : undefined;
@@ -111,6 +111,8 @@ function bindDurableSessionActor(
           prepared ? concurrentBoardReads : undefined,
           source?.workspaceEvidence,
           source?.readCustody,
+          [params.target.sessionKey],
+          postgresWriter,
         );
       },
       release: () => execution.release(),
