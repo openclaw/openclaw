@@ -1013,6 +1013,23 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "explains the Docker trace exclusion for an executable alias",
+  async () => {
+    const cwd = path.dirname(configPath);
+    const docker = path.join(cwd, "docker");
+    const command = path.join(cwd, "mcp-server");
+    await writeExecutable(docker);
+    await fs.symlink(docker, command);
+    await writeMcpServers({ local: { command, args: ["run", "-i", "example/mcp"] } });
+    const failure = await readJsonFailure("show", "local", "--trace-target");
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/Docker.*local MCP spans/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(cwd);
+  },
+);
+
 it.each(["probe.cmd", "probe.bat", "probe.js", "npm"])(
   "explains the Windows trace-sharing exclusion for %s",
   async (name) => {

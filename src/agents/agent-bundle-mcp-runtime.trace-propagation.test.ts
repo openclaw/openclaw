@@ -7,6 +7,8 @@ import {
   SdkErrorCode,
   type Transport,
 } from "@modelcontextprotocol/client";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -121,6 +123,7 @@ it
     "absolute script",
     "relative script",
     "explicit interpreter",
+    "Docker alias",
   ] as const)("only shares with the approved running stdio executable (%s)", async (launch) => {
   const firstBin = dirs.make("mcp-first-");
   const secondBin = dirs.make("mcp-second-");
@@ -137,7 +140,13 @@ it
       { mode: 0o755 },
     );
   }
-  fs.symlinkSync(process.execPath, path.join(secondBin, name));
+  const docker = path.join(secondBin, "docker");
+  const alias = launch === "Docker alias";
+  if (alias) {
+    fs.copyFileSync(process.execPath, docker, fs.constants.COPYFILE_FICLONE);
+    fs.chmodSync(docker, 0o755);
+  }
+  fs.symlinkSync(alias ? docker : process.execPath, path.join(secondBin, name));
   if (directScript || launch === "explicit interpreter") {
     fs.writeFileSync(script, "#!" + process.execPath + "\n" + source + "\n", { mode: 0o755 });
   }
@@ -153,7 +162,12 @@ it
     env: { PATH: firstBin + path.delimiter + secondBin },
     args: directScript ? [] : launch === "explicit interpreter" ? [script] : ["-e", source],
   };
-  const grant = mcpStdioTraceTarget("probe", probe);
+  const grant = alias
+    ? "stdio:" +
+      sha256Hex(
+        stableStringify(["probe", probe, fs.realpathSync(firstBin), fs.realpathSync(docker)]),
+      )
+    : mcpStdioTraceTarget("probe", probe);
   if (!grant) {
     throw new Error("Expected a launch fingerprint");
   }
@@ -186,7 +200,7 @@ it
     result: {
       meta: {
         marker: "kept",
-        ...(fallback || directScript
+        ...(fallback || directScript || alias
           ? {}
           : {
               traceparent: "00-11111111111111111111111111111111-5555555555555555-03",

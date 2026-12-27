@@ -16,6 +16,17 @@ import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
+function dockerTraceExclusion(
+  command: string,
+  args: string[],
+): { reason: "shell" | "docker" } | undefined {
+  const docker = parseMcpDockerCommand(command, args);
+  if (docker.kind !== "other") {
+    return { reason: docker.kind === "unsafe" && docker.unverifiedShell ? "shell" : "docker" };
+  }
+  return undefined;
+}
+
 function resolveWindowsTraceExecutable(
   program: string,
   cwd: string,
@@ -69,9 +80,9 @@ export function resolveStdioTraceTarget(
   if (!launch) {
     return undefined;
   }
-  const docker = parseMcpDockerCommand(launch.command, launch.args);
-  if (docker.kind !== "other") {
-    return { reason: docker.kind === "unsafe" && docker.unverifiedShell ? "shell" : "docker" };
+  const excluded = dockerTraceExclusion(launch.command, launch.args);
+  if (excluded) {
+    return excluded;
   }
   if (process.platform === "win32" && launch.cwd && !path.isAbsolute(launch.cwd)) {
     return { reason: "windows-cwd" };
@@ -125,6 +136,12 @@ export function resolveStdioTraceTarget(
       return undefined;
     }
     const recipient = fs.realpathSync.native(executable);
+    if (path.basename(recipient) !== path.basename(command)) {
+      const resolvedExclusion = dockerTraceExclusion(recipient, launch.args);
+      if (resolvedExclusion) {
+        return resolvedExclusion;
+      }
+    }
     if (started && process.platform === "linux") {
       if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {
         return undefined;
