@@ -15,6 +15,7 @@ import {
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
+import { CRON_CREATOR_CHANNEL_RECOVERY } from "../scheduled-tool-policy.js";
 import { declarativeFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
@@ -538,7 +539,7 @@ export function planCronJobMutation(
           !cronJobNeedsCreatorReauthorization({ job: previousJob }))
       ) {
         throw new TypeError(
-          "This automation needs its creator channel. In the creator's conversation, retry this edit from the original signed-in account with an explicit toolsAllow list. No changes were saved.",
+          `This automation needs its creator channel. No changes were saved. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
         );
       }
       if (

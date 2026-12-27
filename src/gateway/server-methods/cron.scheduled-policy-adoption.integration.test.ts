@@ -520,6 +520,7 @@ it.each([false, true])("renews the Telegram owner's tool list (MCP=%s)", async (
   );
   expect((await loadCronStore(storePath)).jobs[0]?.toolsAllowProvenance).toBeUndefined();
   if (configuredMcp) {
+    setRuntimeConfigSnapshot({ ...cfg, cron: { defaultTools: ["notes__search"] } });
     await expect(
       service.update(created.id, { payload: { kind: "agentTurn", toolsAllow } }),
     ).rejects.toThrow(/creator.s conversation/i);

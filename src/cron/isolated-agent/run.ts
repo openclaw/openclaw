@@ -638,15 +638,21 @@ async function runCronIsolatedAgentTurnInTrace(
                 !executionStarted &&
                 !isCronLaneTimeout &&
                 !interruptedByRestart &&
-                !lifecycleAbortController.signal.aborted;
+                !lifecycleAbortController.signal.aborted
+                  ? ({ kind: "missing-creator-channel" } as const)
+                  : undefined;
               const errorClassification: CronRunErrorClassification | undefined =
-                err instanceof CronOperatorSourceError || missingCreatorChannel
+                err instanceof CronOperatorSourceError
                   ? { kind: "permanent" }
                   : err instanceof CronSessionLifecycleClaimError
                     ? { kind: "session-conflict" }
                     : interruptedByRestart || lifecycleAbortController.signal.aborted
                       ? { kind: "aborted" }
-                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+                      : resolveCronAgentErrorClassification(
+                          terminalOutcome,
+                          failover?.reason,
+                          missingCreatorChannel,
+                        );
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||
@@ -663,11 +669,10 @@ async function runCronIsolatedAgentTurnInTrace(
                 status: "error",
                 error,
                 ...(missingCreatorChannel ? { delivered: false, deliveryAttempted: false } : {}),
-                failureNotificationDetail: missingCreatorChannel
-                  ? { kind: "missing-creator-channel" }
-                  : interruptedByRestart
-                    ? undefined
-                    : resolveCronRecoveryFailureDetail(recoveryClassification),
+                failureNotificationDetail: interruptedByRestart
+                  ? undefined
+                  : (missingCreatorChannel ??
+                    resolveCronRecoveryFailureDetail(recoveryClassification)),
                 agentTerminal:
                   !isCronLaneTimeout &&
                   !interruptedByRestart &&

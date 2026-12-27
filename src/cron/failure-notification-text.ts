@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { CRON_CREATOR_CHANNEL_RECOVERY } from "./scheduled-tool-policy.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -159,7 +160,7 @@ export function cronFailureDetailLines(
   if (failureNotificationDetail.kind === "missing-creator-channel") {
     return [
       "The automation couldn't start because its creator's channel is missing.",
-      "In the creator's conversation, ask the agent to save the same tool list again.",
+      CRON_CREATOR_CHANNEL_RECOVERY,
     ];
   }
   if (failureNotificationDetail.kind === "command-exit") {

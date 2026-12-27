@@ -77,7 +77,8 @@ it.each<AccountCase>([
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
-  ["private topic missing its creator channel", "work", ["read"], true, { privateTopic: true }],
+  // The account name must not turn a missing channel into a transient network failure.
+  ["private topic missing its creator channel", "network", ["read"], true, { privateTopic: true }],
 ])(
   "records %s through scheduler and history",
   async (name, accountId, toolsAllow, fails, options = {}) => {
@@ -193,7 +194,10 @@ it.each<AccountCase>([
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         if (options.privateTopic) {
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
+          expect(persisted?.enabled).toBe(false);
+          expect(persisted?.state.nextRunAtMs).toBeUndefined();
           expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
+          expect(alerts[0]).toContain('toolsAllowMode to "exact" to exclude default tools');
           expect(alerts[0]).not.toContain("couldn't confirm");
         }
       } else {

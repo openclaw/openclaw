@@ -156,8 +156,11 @@ export type CronRunDiagnostic = CronRunDiagnostics["entries"][number];
 
 export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>;
 
+type MissingCreatorChannel = { kind: "missing-creator-channel" };
+
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
+  | MissingCreatorChannel
   | { kind: "permanent"; recovery?: "schedule" | "enable" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
@@ -165,7 +168,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
-  | { kind: "missing-creator-channel" }
+  | MissingCreatorChannel
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
