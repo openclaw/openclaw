@@ -459,7 +459,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           completed: Awaited<ReturnType<typeof python>>,
           engineFailure?: ReviewerFailure,
           model?: string,
-          releasedPythonStartup = false,
+          startup?: "python" | "native",
         ) => {
           context.assertInvocationCurrent();
           const invalidFinal =
@@ -489,16 +489,32 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             return fail(invalidFinal);
           }
           if (
-            releasedPythonStartup &&
+            startup &&
             completed.code === 2 &&
             isRecord(result) &&
             result.code === 2 &&
             result.report === null &&
-            result.status === null &&
-            completed.stderr.startsWith("autoreview incomplete: Git preflight failed (")
+            result.status === null
           ) {
+            if (startup === "python") {
+              const diagnostic = completed.stderr.slice(0, 8192);
+              if (diagnostic.startsWith("autoreview incomplete: Git preflight failed (")) {
+                throw new Error(
+                  "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry.",
+                );
+              }
+              if (
+                diagnostic.includes(
+                  "\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY:",
+                )
+              ) {
+                throw new Error(
+                  "Supply maxPriority from P0 through P3, or correct AUTOREVIEW_MAX_PRIORITY in the sandbox, then retry.",
+                );
+              }
+            }
             throw new Error(
-              "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry.",
+              "Auto Review stopped before preparing a review. Check the Git target, review options and sandbox defaults. If they are correct, verify the installed skill and retry.",
             );
           }
           // Startup and incomplete outcomes can precede model work. A completed verdict
@@ -552,7 +568,12 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           const first = await readRequest(1, callerSignal);
           stalledPhase = "waiting for the helper to deliver the final report";
           if (!first) {
-            return completeResult(await finish(), undefined, undefined, releasedPython);
+            return completeResult(
+              await finish(),
+              undefined,
+              undefined,
+              releasedPython ? "python" : "native",
+            );
           }
           return await modelExecution.run(
             { model: first.model, explicit: params.model !== undefined },
