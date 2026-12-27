@@ -84,12 +84,6 @@
   box-shadow: 0 0 0 1.5px var(--details-subagent-surface);
 }
 
-.chat-details-subagents:not(.chat-details-subagents--mobile)
-  .chat-details-subagents__badge
-  > .chat-details-subagents__spinner {
-  corner-shape: round;
-}
-
 .chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__check {
   stroke-width: 2.5;
 }

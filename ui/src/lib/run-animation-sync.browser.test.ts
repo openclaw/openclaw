@@ -70,10 +70,21 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     const states = () => claw.getAnimations({ subtree: true }).map((mark) => mark.playState);
     focus(false);
     await expect.poll(states).toEqual(["paused", "paused", "paused", "paused"]);
+    const cancelled = vi.fn();
+    claw.addEventListener("animationcancel", cancelled);
     claw.classList.remove("chat-reading-indicator--flurry");
+    await expect.poll(() => cancelled.mock.calls.length).toBe(2);
     await expect.poll(states).toEqual(["paused", "paused"]);
     focus(true);
     await expect.poll(states).toEqual(["running", "running"]);
+    for (const variant of ["southpaw", "shadowbox"]) {
+      claw.className = `chat-reading-indicator chat-reading-indicator--${variant}`;
+      focus(false);
+      const pseudo = variant === "shadowbox" ? "::after" : null;
+      expect(getComputedStyle(claw, pseudo).animationPlayState).toBe("paused");
+      focus(true);
+      expect(getComputedStyle(claw, pseudo).animationPlayState).toBe("running");
+    }
   });
 
   it("resumes a scrolled mark only when both visible and focused", async () => {

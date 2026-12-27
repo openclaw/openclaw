@@ -16,6 +16,10 @@ const MARKS = new Set([
   "text-shimmer",
 ]);
 
+function motionTarget(element: Element) {
+  return element.closest(".chat-reading-indicator") ?? element;
+}
+
 export function installRunAnimationSync(): () => void {
   const root = document.documentElement;
   const syncWindow = () => {
@@ -37,19 +41,20 @@ export function installRunAnimationSync(): () => void {
     listen(document, "visibilitychange", syncWindow),
     listen(document, "animationstart", ({ animationName, target }) => {
       if (MARKS.has(animationName) && target instanceof Element) {
-        observer.observe(target);
+        observer.observe(motionTarget(target));
       }
     }),
     listen(document, "animationcancel", ({ animationName, target }) => {
       if (MARKS.has(animationName) && target instanceof Element) {
-        const stillWorking = target
-          .getAnimations()
+        const owner = motionTarget(target);
+        const stillWorking = owner
+          .getAnimations({ subtree: owner.matches(".chat-reading-indicator") })
           .some((mark) => mark instanceof CSSAnimation && MARKS.has(mark.animationName));
         if (stillWorking) {
           return;
         }
-        observer.unobserve(target);
-        target.removeAttribute("data-run-motion");
+        observer.unobserve(owner);
+        owner.removeAttribute("data-run-motion");
       }
     }),
   ];
@@ -62,8 +67,8 @@ export function installRunAnimationSync(): () => void {
     root.removeAttribute("data-window-blurred");
     root.removeAttribute("data-page-hidden");
     for (const { effect } of document.getAnimations()) {
-      if (effect instanceof KeyframeEffect) {
-        effect.target?.removeAttribute("data-run-motion");
+      if (effect instanceof KeyframeEffect && effect.target) {
+        motionTarget(effect.target).removeAttribute("data-run-motion");
       }
     }
   };
