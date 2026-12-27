@@ -189,9 +189,22 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
   setQuery("managed");
   flush();
   expect(text(action("llama-cpp"))).toBe("Set up model");
+  expect(
+    container.querySelector(".model-providers__catalog-heading .settings-status--ok"),
+  ).toBeNull();
+  expect(manageBrand()).toBeUndefined();
   action("llama-cpp").click();
   expect(onConnect).toHaveBeenCalledOnce();
   expect(onManage).toHaveBeenCalledOnce();
+  setQuery("existing");
+  flush();
+  expect(text(action("llama-cpp-existing-server"))).toBe("Manage");
+  expect(
+    text(container.querySelector(".model-providers__catalog-heading .settings-status--ok")),
+  ).toBe("1 connected");
+  setQuery("");
+  flush();
+  expectChoices("Manage");
 });
 
 it("opens Manage, not Connect, for a connected provider in the Settings catalog", async () => {

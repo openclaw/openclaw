@@ -411,47 +411,45 @@ export function LocalCatalog(props: {
     ),
   );
   const connections = createMemo(() => {
+    const visible = new Set(local().map((option) => option.id));
     const choices = new Set<string>();
-    const shared = new Set<string>();
+    const shared: string[] = [];
+    let count = 0;
     for (const [brand, options] of Map.groupBy(props.providers, (option) =>
       normalizeProviderId(option.brandId),
     )) {
       if (!props.connected.has(brand)) {
         continue;
       }
-      if (options.length > 1) {
-        shared.add(brand);
-      }
       const matches = options.length === 1 ? options : options.filter((option) => option.prepared);
-      const [match] = matches;
-      if (match && matches.length === 1) {
+      const match = matches.length === 1 ? matches[0] : undefined;
+      const included = match
+        ? visible.has(match.id)
+        : options.some((option) => visible.has(option.id));
+      if (!included) {
+        continue;
+      }
+      if (match) {
         choices.add(match.id);
       }
+      if (options.length > 1) {
+        shared.push(brand);
+      }
+      count++;
     }
-    return { choices, shared };
+    return { choices, shared, count };
   });
   const localConnected = (provider: LocalCatalogProvider) => connections().choices.has(provider.id);
-  const connectedBrands = createMemo(
-    () =>
-      new Set(
-        local()
-          .map((provider) => normalizeProviderId(provider.brandId))
-          .filter((brand) => props.connected.has(brand)),
-      ),
-  );
-  const sharedBrands = createMemo(() =>
-    Array.from(connectedBrands()).filter((brand) => connections().shared.has(brand)),
-  );
   return (
     <CatalogGroup
       visible={!props.query || local().length > 0}
       title={t("modelProviders.catalog.local")}
       count={local().length}
-      connected={connectedBrands().size}
+      connected={connections().count}
       query={props.query}
       actions={
         <>
-          <For each={sharedBrands()}>
+          <For each={connections().shared}>
             {(brand) => (
               <button
                 type="button"
