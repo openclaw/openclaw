@@ -118,7 +118,11 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
         if (mode === "orphan") {
           // The finite timer also retires this fixture if an older supervisor leaves it alive.
           const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {stdio:"ignore"});
-          child.once("spawn", () => { writeFileSync(process.argv[6], String(child.pid)); child.unref(); });
+          child.once("spawn", () => {
+            writeFileSync(process.argv[6], String(child.pid));
+            child.unref();
+            process.send({type:"openclaw.agent-exec.terminal", token:start.token, code:0, drained:true});
+          });
         } else if (mode === "worker-interrupted") {
           process.once("SIGTERM", () => {
             process.exitCode = 143;
@@ -133,8 +137,9 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
           if (mode === "natural-status") process.exitCode = 2;
           process.send({type:"openclaw.agent-exec.terminal", token: start.token,
             code: mode === "held-terminal" ? 2 : 0, drained: mode !== "undelivered"});
-        } else {
+        } else if (mode !== "no-terminal") {
           process.exitCode = Number(mode);
+          process.send({type:"openclaw.agent-exec.terminal", token:start.token, code:process.exitCode, drained:true});
         }
         process.channel.unref();
       });
@@ -167,13 +172,30 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
   expect(performance.now() - held).toBeLessThan(8_000);
   expect(isPidDefinitelyDead(Number(await fs.readFile(receipt, "utf8")))).toBe(true);
   await expect(run("undelivered")).rejects.toThrow("could not confirm delivery");
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
+    expect(
+      await runStandaloneAgentExec([
+        process.execPath,
+        script,
+        "agent",
+        "exec",
+        "no-terminal",
+        receipt,
+        "--json",
+      ]),
+    ).toBe(1);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(
+      stderr.mock.calls.some(([line]) => String(line).includes("before confirming completion")),
+    ).toBe(true);
     expect(await run("worker-interrupted")).toBe(143);
     expect(stderr.mock.calls.filter(([line]) => line === `Retained state: ${root}\n`)).toHaveLength(
       1,
     );
   } finally {
+    stdout.mockRestore();
     stderr.mockRestore();
   }
 }, 30_000);
