@@ -19,21 +19,19 @@ export function buildGoogleLiveFunctionResponse(params: {
     name,
     response: wrapsResult ? { output: result } : result,
   };
-  if (consult) {
-    const status = wrapsResult ? undefined : result.status;
-    functionResponse.scheduling =
-      status === "already_delivered" ||
-      (status === "working" && consult.interim && consult.spokeInCallingTurn)
-        ? FunctionResponseScheduling.SILENT
-        : FunctionResponseScheduling.WHEN_IDLE;
-    if (consult.interim) {
-      functionResponse.willContinue = true;
-    }
-  }
-  const serialized = JSON.stringify(functionResponse);
-  const payload: FunctionResponse = JSON.parse(serialized);
+  const snapshot = JSON.stringify(functionResponse);
+  const payload: FunctionResponse = JSON.parse(snapshot);
   if (!isRecord(payload.response) || (wrapsResult && !Object.hasOwn(payload.response, "output"))) {
     throw new Error("Google Live function response is missing required JSON output");
   }
-  return { payload, serialized };
+  if (consult) {
+    payload.scheduling =
+      consult.interim && consult.spokeInCallingTurn && payload.response.status === "working"
+        ? FunctionResponseScheduling.SILENT
+        : FunctionResponseScheduling.WHEN_IDLE;
+    if (consult.interim) {
+      payload.willContinue = true;
+    }
+  }
+  return { payload, serialized: JSON.stringify(payload) };
 }

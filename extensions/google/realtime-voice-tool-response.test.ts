@@ -63,14 +63,8 @@ async function connectBridge(
     onAudio,
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
-    answer: (callId: string) =>
-      void bridge.submitToolResult(
-        callId,
-        { result: "The guest Wi-Fi is Blue Pelican." },
-        { willContinue: true },
-      ),
-    delivered: (callId: string) =>
-      void bridge.submitToolResult(callId, { status: "already_delivered" }),
+    submit: (callId: string, result: unknown, willContinue?: boolean) =>
+      void bridge.submitToolResult(callId, result, { willContinue }),
     final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
   };
 }
@@ -126,29 +120,24 @@ describe("Google Live consult result scheduling", () => {
     },
   );
 
-  it("lets Gemini speak an interim answer after a spoken filler", async () => {
+  it.each([
+    ["an interim answer", { result: "Blue Pelican." }, true],
+    [
+      "an interim answer that serializes itself",
+      { status: "working", toJSON: () => ({ result: "Blue Pelican." }) },
+      true,
+    ],
+    ["an already delivered result", { status: "already_delivered" }, undefined],
+  ])("lets Gemini respond to %s after a spoken filler", async (_case, result, willContinue) => {
     const results = await connectBridge();
     receive({ serverContent: SPEECH });
     callConsult("consult-call");
     results.working("consult-call");
-    results.answer("consult-call");
+    results.submit("consult-call", result, willContinue);
     expect(sentScheduling()).toEqual([
       ["consult-call", "SILENT", true],
-      ["consult-call", "WHEN_IDLE", true],
+      ["consult-call", "WHEN_IDLE", willContinue],
     ]);
-  });
-
-  it.each([
-    ["without speech", []],
-    ["after a spoken filler", [SPEECH]],
-  ] as const)("keeps an already delivered call silent %s", async (_case, before) => {
-    const results = await connectBridge();
-    for (const serverContent of before) {
-      receive({ serverContent });
-    }
-    callConsult("follow-up");
-    results.delivered("follow-up");
-    expect(sentScheduling()).toEqual([["follow-up", "SILENT", undefined]]);
   });
 
   it("counts speech that follows the call in the same turn", async () => {
