@@ -481,7 +481,7 @@ it("answers the next message as before when the provider counts the output again
   expect(off).toEqual({
     ahead: [],
     paused: 0,
-    next: ["answer", "summary", "answer"],
+    next: ["summary", "answer"],
     compactions: 1,
   });
   expect(on).toEqual({ ...off, ahead: ["summary"], paused: 1 });
