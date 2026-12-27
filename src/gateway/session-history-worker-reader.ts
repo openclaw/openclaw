@@ -52,14 +52,17 @@ export async function readSessionHistoryRequest(
       }
       const state = readTarget.stateDatabase;
       const source = state ? { path: state.path, env: state.environment } : undefined;
-      const { readUserChannelDisplayFactsNative } =
+      const { readUserChannelDisplayFactsInDatabase, createUserChannelDisplayLookup } =
         await import("../state/user-channel-identities.js");
-      const { profiles, readLink } = readUserChannelDisplayFactsNative(candidates, source);
+      const facts = withExistingOpenClawStateDatabaseReadOnly(
+        ({ db }) => readUserChannelDisplayFactsInDatabase(db, candidates),
+        source,
+      );
       return createPreparedLinkedChannelSenderDisplayResolver(
-        await prepareLinkedChannelSenderDisplaySnapshot(candidates, {
-          resolveDisplay: (id) => resolveCurrentUserProfileDisplay(id, (key) => profiles.get(key)),
-          readLink,
-        }),
+        await prepareLinkedChannelSenderDisplaySnapshot(
+          candidates,
+          createUserChannelDisplayLookup(facts),
+        ),
       );
     },
   };

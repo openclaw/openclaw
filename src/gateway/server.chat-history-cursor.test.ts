@@ -17,6 +17,8 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
+import * as stateReads from "../state/openclaw-state-db-readonly.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import * as userProfileList from "../state/user-profile-list.js";
 import { setAvatar } from "../state/user-profile-writes.worker.js";
 import * as userProfiles from "../state/user-profiles.js";
@@ -361,6 +363,55 @@ describe("chat.history cursor catch-up", () => {
     const composed = composeTranscriptDisplay([...projection.messages]);
     expect(renderedMessages(composed)).toEqual(renderedMessages(fresh.payload?.messages ?? []));
     expect(messageIds(composed)).toEqual(["cached", "exec", "first", "second", "wait", "later"]);
+  });
+
+  test("batches adjacent linked creators in one cursor delta without authority reads", async () => {
+    await prepareProfileCatalog();
+    const { context, storePath } = await createCursorSession();
+    const profiles = ["alex", "sam"].map((senderId) => {
+      const { id } = userProfiles.ensureProfileForEmail(senderId + "@example.test");
+      linkUserChannelIdentity(id, { channelId: "telegram", accountId: "default", senderId });
+      return { senderId, id };
+    });
+    const cached = await callChat<History>(context, "chat.history");
+    expect(cached.payload?.deltaCursor).toEqual(expect.any(String));
+    let parent = "cached";
+    for (const { senderId, id } of profiles) {
+      await appendMessage(storePath, senderId, parent, {
+        role: "user",
+        content: senderId,
+        __openclaw: {
+          senderIdentity: {
+            type: "observation",
+            senderKind: "human",
+            pluginId: "telegram",
+            accountId: "default",
+            id: senderId,
+          },
+          requesterOrigin: { sessionKey, operatorProfileId: id },
+        },
+      });
+      parent = senderId;
+    }
+    using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+    const delta = await callChat<Delta>(context, "chat.history", {
+      cursor: cached.payload?.deltaCursor,
+    });
+    expect(delta).toMatchObject({
+      ok: true,
+      payload: {
+        kind: "delta",
+        messages: profiles.map(({ senderId, id }) => ({
+          messageId: senderId,
+          message: { __openclaw: { senderDisplayProfileId: id } },
+        })),
+      },
+    });
+    expect(
+      reads.mock.calls
+        .map(([, command]) => command.type)
+        .filter((type) => type.startsWith("userProfiles.channelIdentity.")),
+    ).toEqual(["userProfiles.channelIdentity.displays"]);
   });
 
   test("refreshes sender display across transferred history pages and cursor deltas", async () => {

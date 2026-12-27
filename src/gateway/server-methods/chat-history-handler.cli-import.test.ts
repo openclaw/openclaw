@@ -17,11 +17,11 @@ import { readLoggingConfig } from "../../logging/config.js";
 import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
 } from "../../state/user-channel-identities.js";
-import * as linkReads from "../../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
@@ -416,7 +416,25 @@ it("displays the linked local sender in process-held CLI history", async () => {
           requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
         },
       });
+      const other = await ensureCanonicalUserProfileForEmail("another-sender@example.test");
+      linkUserChannelIdentity(other.id, { ...identity, senderId: "other" });
+      const adjacent = await append("user", "Adjacent linked message", timestamp + 5, {
+        __openclaw: {
+          senderIdentity: { ...senderIdentity, id: "other" },
+          requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: other.id },
+        },
+      });
+      using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
       const page = await read({ limit: 10 });
+      expect(messageWithId(page, adjacent.messageId)).toHaveProperty(
+        "__openclaw.senderDisplayProfileId",
+        other.id,
+      );
+      expect(
+        reads.mock.calls
+          .map(([, command]) => command.type)
+          .filter((type) => type.startsWith("userProfiles.channelIdentity.")),
+      ).toEqual(["userProfiles.channelIdentity.displays"]);
       const shown = messageWithId(page, local.messageId);
       expect(shown).toMatchObject({
         __openclaw: { senderIdentity, senderDisplayProfileId: profile.id },
@@ -456,18 +474,28 @@ it.each([3, 80])(
             requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
           },
         });
-        const reads = vi.spyOn(linkReads, "readCanonicalUserChannelIdentityProfileId");
+        const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
         try {
           const latest = await read({ limit: 1 });
           expect(latest.messages).toHaveLength(1);
           expect(ids(latest)).not.toContain(local.messageId);
-          expect(reads).not.toHaveBeenCalledWith(identity);
+          expect(
+            reads.mock.calls.some(([, command]) =>
+              command.type.startsWith("userProfiles.channelIdentity."),
+            ),
+          ).toBe(false);
           const anchored = await read({ messageId: local.messageId, limit: 1 });
           expect(messageWithId(anchored, local.messageId)).toHaveProperty(
             "__openclaw.senderDisplayProfileId",
             profile.id,
           );
-          expect(reads).toHaveBeenCalledWith(identity);
+          expect(reads).toHaveBeenCalledWith(
+            {},
+            {
+              type: "userProfiles.channelIdentity.displays",
+              candidates: [{ identity, profileId: profile.id }],
+            },
+          );
         } finally {
           reads.mockRestore();
         }

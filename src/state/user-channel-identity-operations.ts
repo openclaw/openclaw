@@ -10,6 +10,7 @@ import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-conte
 import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
 import {
   UserChannelIdentityConflictError,
+  createUserChannelDisplayLookup,
   userChannelIdentitySubject,
   resolveUserChannelAuthorizationPolicy,
   configuredCommandOwnerPolicyFingerprint,
@@ -59,6 +60,20 @@ function unwrapIdentityResult<T>(result: UserChannelIdentityResult<T>, profileId
   }
   result satisfies never;
   throw new Error("Unsupported channel identity result");
+}
+
+/** One admitted read per history batch, independent of the number of linked senders. */
+export async function readCanonicalUserChannelDisplayFacts(
+  candidates: readonly UserChannelIdentityLink[],
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    {
+      type: "userProfiles.channelIdentity.displays",
+      candidates,
+    },
+  );
+  return createUserChannelDisplayLookup(reply?.facts);
 }
 
 /** A presentation lookup: the returned profile ID is not an authority lease. */

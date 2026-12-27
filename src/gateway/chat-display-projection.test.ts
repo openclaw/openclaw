@@ -421,17 +421,20 @@ it("requires exact attestation and historical requester agreement for channel pr
     { ...row(), provenance: { kind: "internal_system" } },
   ];
   const before = structuredClone(messages);
-  const readLink = vi.fn((source: { channelId: string; accountId: string }) =>
-    source.channelId === "telegram" && source.accountId === "default" ? "canonical" : undefined,
-  );
   const resolveLinkedChannelSenderDisplay = await prepareLinkedChannelSenderDisplay(messages, {
-    readLink,
-    resolveDisplay: (id) => ({
-      kind: "resolved",
-      profileId: id === "old-profile" ? "canonical" : id,
-      avatarUrl: "/api/users/canonical/avatar?v=1",
-      label: "Current name",
-    }),
+    readLink: (source) =>
+      source.channelId === "telegram" && source.accountId === "default" ? "canonical" : undefined,
+    profiles: new Map(
+      ["old-profile", "other"].map((id) => [
+        id,
+        {
+          id: id === "old-profile" ? "canonical" : id,
+          avatarRevision: "1",
+          hasAvatar: true,
+          displayName: "Current name",
+        },
+      ]),
+    ),
   });
   const result = projectChatDisplayMessages(messages, { resolveLinkedChannelSenderDisplay });
   expect(result[0]).toMatchObject({
@@ -454,7 +457,6 @@ it("requires exact attestation and historical requester agreement for channel pr
   expect(
     projectChatDisplayMessages(copied, { resolveLinkedChannelSenderDisplay })[0]?.["__openclaw"],
   ).not.toHaveProperty("senderDisplayProfileId");
-  expect(readLink).toHaveBeenCalledTimes(3);
   expect(messages).toEqual(before);
 });
 

@@ -129,7 +129,11 @@ it("batches exact linked senders on a cold history page without reading login gr
     const alex = person("alex");
     const sam = person("sam");
     const { transcript } = target;
-    const row = (accountId: string, operatorProfileId: string, replyToId?: string) => ({
+    const row = (
+      accountId: string,
+      delegatedCreatorProfileId: string | null,
+      replyToId?: string,
+    ) => ({
       role: "user",
       content: accountId,
       __openclaw: {
@@ -141,7 +145,11 @@ it("batches exact linked senders on a cold history page without reading login gr
           accountId,
           id: "42",
         },
-        requesterOrigin: { sessionKey: transcript.sessionKey, operatorProfileId },
+        requesterOrigin: {
+          sessionKey: transcript.sessionKey,
+          delegatedCreatorProfileId,
+          ...(accountId === "sam" ? { operatorProfileId: sam } : {}),
+        },
       },
     });
     await replaceTranscriptEvents(transcript, [
@@ -149,7 +157,7 @@ it("batches exact linked senders on a cold history page without reading login gr
       messageEvent("a", row("alex", alex)),
       messageEvent("b", row("alex", alex, "a"), "a"),
       messageEvent("c", row("sam", alex), "b"),
-      messageEvent("d", row("other", alex), "c"),
+      messageEvent("d", row("sam", null), "c"),
       messageEvent("one", row("alex", alex, "a"), "d"),
       messageEvent("two", row("sam", sam, "b"), "one"),
       messageEvent("reassigned", row("sam", alex, "c"), "two"),

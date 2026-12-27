@@ -355,17 +355,14 @@ export function listUserChannelIdentitiesInDatabase(
   });
 }
 
-/** History workers need exact display associations, never login grants or email bindings. */
-export function readUserChannelDisplayFactsNative(
+/** Both history and shared-state workers read display associations, never login grants. */
+export function readUserChannelDisplayFactsInDatabase(
+  db: EngineConnection,
   candidates: readonly UserChannelIdentityLink[],
-  options: OpenClawStateDatabaseOptions = {},
 ) {
   const links = new Map<string, string>();
   const profiles = new Map<string, UserProfileDisplay>();
-  withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
-    if (!hasIdentityTables(db)) {
-      return;
-    }
+  if (candidates.length && hasIdentityTables(db)) {
     runSqliteReadSnapshotSync(db, () => {
       const subjects = new Set(
         candidates.map(({ identity }) => userChannelIdentitySubject(identity)),
@@ -395,12 +392,19 @@ export function readUserChannelDisplayFactsNative(
         }
       }
     });
-  }, options);
+  }
+  return { profiles, links };
+}
+
+/** Reconstitute the page-local lookup only after the maps cross the worker boundary. */
+export function createUserChannelDisplayLookup(
+  facts: ReturnType<typeof readUserChannelDisplayFactsInDatabase> | undefined,
+) {
   return {
-    profiles,
+    profiles: facts?.profiles ?? new Map<string, UserProfileDisplay>(),
     readLink: (identity: UserChannelIdentity) => {
-      const id = links.get(userChannelIdentitySubject(identity));
-      return id ? profiles.get(id)?.id : undefined;
+      const id = facts?.links.get(userChannelIdentitySubject(identity));
+      return id ? facts?.profiles.get(id)?.id : undefined;
     },
   };
 }

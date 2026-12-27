@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { decodeRequesterOrigin } from "../agents/requester-origin.js";
+import { decodeRequesterOrigin, requesterCreatorProfileId } from "../agents/requester-origin.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { CurrentUserProfileDisplay } from "./current-user-profile-display.js";
 
@@ -24,7 +24,7 @@ export function readLinkedChannelSenderCandidate(value: unknown) {
   const message = asOptionalRecord(value);
   const metadata = asOptionalRecord(message?.["__openclaw"]);
   const identity = readTranscriptSenderIdentity(metadata?.senderIdentity);
-  const origin = decodeRequesterOrigin(metadata?.requesterOrigin);
+  const profileId = requesterCreatorProfileId(decodeRequesterOrigin(metadata?.requesterOrigin));
   const provenance = asOptionalRecord(message?.provenance);
   if (
     message?.role !== "user" ||
@@ -34,13 +34,13 @@ export function readLinkedChannelSenderCandidate(value: unknown) {
     identity.senderKind !== "human" ||
     !identity.pluginId ||
     !identity.accountId ||
-    !origin?.operatorProfileId ||
-    origin.operatorProfileId === GATEWAY_OWNER_PROFILE_ID
+    !profileId ||
+    profileId === GATEWAY_OWNER_PROFILE_ID
   ) {
     return undefined;
   }
   return {
-    profileId: origin.operatorProfileId,
+    profileId,
     identity: {
       channelId: identity.pluginId,
       accountId: identity.accountId,
@@ -60,10 +60,17 @@ export function hasProfileDependentHistorySender(value: unknown): boolean {
 }
 
 export function readLinkedChannelSenderCandidates(messages: readonly unknown[]) {
-  return messages.flatMap((message) => {
+  const candidates = new Map<
+    string,
+    NonNullable<ReturnType<typeof readLinkedChannelSenderCandidate>>
+  >();
+  for (const message of messages) {
     const candidate = readLinkedChannelSenderCandidate(message);
-    return candidate ? [candidate] : [];
-  });
+    if (candidate) {
+      candidates.set(JSON.stringify(candidate), candidate);
+    }
+  }
+  return [...candidates.values()];
 }
 
 export function createPreparedLinkedChannelSenderDisplayResolver(

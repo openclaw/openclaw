@@ -143,6 +143,7 @@ export async function prepareChatHistoryReplyMessages(
           requesterOrigin: {
             sessionKey: origin?.sessionKey,
             operatorProfileId: origin?.operatorProfileId,
+            delegatedCreatorProfileId: origin?.delegatedCreatorProfileId,
           },
         },
       });
