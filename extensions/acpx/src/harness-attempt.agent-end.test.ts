@@ -3826,6 +3826,25 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
+  it.each(["q", "qu", "quo", "quot"])(
+    "keeps a usage split after %s inside the quoted word",
+    async (prefix) => {
+      const { result, onPartialReply } = await streamNotice([
+        invalid.replace(
+          /Request contains an invalid argument\.$/,
+          "Example: RESOURCE_EXHAUSTED (code 429): " + prefix,
+        ),
+        "quota".slice(prefix.length),
+      ]);
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { code: "INVALID_ARGUMENT", status: 400 },
+      });
+      expect(result.assistantTexts).toEqual([]);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
   function startUnavailableTurn(read = false) {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
@@ -3850,9 +3869,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
   }
 
-  it.each(["NO_REPLY", ""])("preserves a wrapped 503 when continue returns %j", async (reply) => {
+  it.each([
+    "NO_REPLY",
+    "",
+    "<final>NO_REPLY</final>",
+    "<think>Done.</think><final>NO_REPLY</final>",
+  ])("preserves a wrapped 503 when continue returns %j", async (reply) => {
     startUnavailableTurn();
-    const { result } = await streamNotice(reply);
+    const { result, onPartialReply } = await streamNotice(reply);
+    expect(onPartialReply).not.toHaveBeenCalled();
     expect(streamMock.consume).toHaveBeenCalledTimes(2);
     expect(result.terminal).toMatchObject({
       kind: "failed",

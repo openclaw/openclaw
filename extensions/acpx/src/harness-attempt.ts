@@ -32,6 +32,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -164,7 +165,9 @@ function parseAgyBackendError(body: string) {
       code,
       status: Number(status),
       wrapped: true,
-      complete: outer === detail || (!outer.startsWith(detail) && !partialQuote),
+      complete:
+        outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
+      wordOnly: !partialQuote && !outer.startsWith(detail),
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -637,10 +640,14 @@ export async function runAcpHarnessAttempt(params: {
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   let terminalNotice: RegExpExecArray | null = null;
-  let heldNotice: { match: RegExpExecArray; messageId?: string } | null = null;
+  let heldNotice: { match: RegExpExecArray; messageId?: string; wordOnly?: boolean } | null = null;
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
-    if (!heldNotice || (direct && segmentText.trim())) {
+    if (
+      !heldNotice ||
+      (direct && segmentText.trim()) ||
+      (heldNotice.wordOnly && !/^[a-z]+[.!?]?$/u.test(segmentText))
+    ) {
       return direct;
     }
     const continued = AGY_NOTICE.exec(heldNotice.match[0] + segmentText);
@@ -676,7 +683,12 @@ export async function runAcpHarnessAttempt(params: {
     return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(plainSilentLine(segmentText))) {
+    if (
+      isSilentReplyText(plainSilentLine(segmentText)) ||
+      (executorFailure &&
+        prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
+          "silent")
+    ) {
       sawSilentSegment = true;
       heldNotice = null;
     } else if (segmentText.trim() || (segmentText && heldNotice)) {
@@ -692,7 +704,11 @@ export async function runAcpHarnessAttempt(params: {
       }
       heldNotice =
         terminalNotice && !exhausted && !backend?.complete
-          ? { match: terminalNotice, messageId: segmentMessageId ?? heldNotice?.messageId }
+          ? {
+              match: terminalNotice,
+              messageId: segmentMessageId ?? heldNotice?.messageId,
+              wordOnly: backend?.wordOnly,
+            }
           : null;
     }
     segmentText = "";
@@ -1931,7 +1947,9 @@ export async function runAcpHarnessAttempt(params: {
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
-              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+              segmentMayBeSilent =
+                mayBecomeAcpSilentText(segmentText) ||
+                Boolean(executorFailure && segmentText.trimStart().startsWith("<"));
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
