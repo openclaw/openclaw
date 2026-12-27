@@ -112,6 +112,7 @@ export function createGatewayChatMetadataRuntime(params: {
   ) => Promise<ChatStartupProjectionResult | undefined>;
 } {
   let current: PreparedMetadataGeneration | undefined;
+  let publishedScopes = new Map<(config: OpenClawConfig) => boolean, string>();
   let hasPublished = false;
   let lastError: Error | undefined;
   let replacement: Deferred | undefined;
@@ -321,6 +322,9 @@ export function createGatewayChatMetadataRuntime(params: {
       };
       assertOpen();
       current = generation;
+      publishedScopes = new Map(
+        facts.agents.map((agent) => [agent.authScope.publish, agent.agentId]),
+      );
       hasPublished ||= facts.agents.length > 0;
       notifyChanged(facts, options.notifyIfUnchanged);
     } else if (options.notifyIfUnchanged) {
@@ -720,9 +724,10 @@ export function createGatewayChatMetadataRuntime(params: {
     invalidate,
     publishModelListConfig(config) {
       const retired = new Set<string>();
-      const publications = new Map(
-        [...publishedModelLists.values()].map((list) => [list.publishConfig, list.source.agentId]),
-      );
+      const publications = new Map(publishedScopes);
+      for (const list of publishedModelLists.values()) {
+        publications.set(list.publishConfig, list.source.agentId);
+      }
       for (const [publish, id] of publications) {
         if (publish(config)) {
           retired.add(id);

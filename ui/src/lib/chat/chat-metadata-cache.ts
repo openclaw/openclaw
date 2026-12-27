@@ -107,9 +107,7 @@ export function invalidateChatMetadataStore(
   }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
   let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
-  if (catalogInvalidation === "clear" && scope?.agentId && !commandsChanged) {
-    invalidateModelCatalogCache(client, { agentId: scope.agentId, catalogChanged: "retire" });
-  } else if (catalogInvalidation === "clear") {
+  if (catalogInvalidation === "clear") {
     clearModelCatalogCache(client, { requireSnapshot: true });
   } else if (catalogInvalidation === "pending") {
     matchesCatalog = invalidateModelCatalogCache(
