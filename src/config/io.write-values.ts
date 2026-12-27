@@ -92,6 +92,9 @@ export function prepareProjectedConfigWriteValues(
     if (!snapshot.includeProvenance?.length) {
       return true;
     }
+    if (snapshot.includeProvenance.some((entry) => entry.shadowedMcpTraceTargets?.includes(name))) {
+      return false;
+    }
     writePath ??=
       resolveIncludeWriteBoundary({
         provenance: snapshot.includeProvenance,

@@ -305,7 +305,7 @@ it.each(["included", "mixed", "root"] as const)(
   },
 );
 
-it.each(["fallback", "empty", "nested"] as const)(
+it.each(["fallback", "empty", "nested", "shadowed"] as const)(
   "keeps the grant-map include when removing the last root override (%s)",
   async (layout) => {
     const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
@@ -315,7 +315,16 @@ it.each(["fallback", "empty", "nested"] as const)(
     await writeMcpServers({ local });
     const grant: string = await readJson("show", "local", "--trace-target");
     const file = path.join(path.dirname(configPath), "targets.json");
-    const included = layout === "empty" ? {} : { local: grant };
+    const { mcpStdioTraceTarget } = await import("../agents/mcp-trace-target.test-support.js");
+    const shadowed = layout === "shadowed";
+    const included =
+      layout === "empty"
+        ? {}
+        : { local: shadowed ? mcpStdioTraceTarget("local", replacement) : grant };
+    if (shadowed) {
+      expect(included.local).toMatch(/^stdio:/);
+      expect(included.local).not.toBe(grant);
+    }
     const outer = path.join(path.dirname(configPath), "outer.json");
     const outerContents = JSON.stringify({ logging: { level: "info" } });
     if (layout === "nested") {
@@ -336,16 +345,16 @@ it.each(["fallback", "empty", "nested"] as const)(
       expect(root.$include).toBe("./outer.json");
       expect(root.logging).toBeUndefined();
     }
-    expect(root.mcp).toEqual({
-      servers: { local: replacement },
-      traceContextTargets: directive,
-    });
     const saved = await listConfiguredMcpServers();
     if (!saved.ok) {
       throw new Error(saved.error);
     }
-    expect(saved.config.mcp?.traceContextTargets).toEqual(included);
     expect(resolveMcpTraceTarget(saved.config.mcp, "local", replacement)).toBeUndefined();
+    expect(saved.config.mcp?.traceContextTargets).toEqual(shadowed ? { local: grant } : included);
+    expect(root.mcp).toEqual({
+      servers: { local: replacement },
+      traceContextTargets: shadowed ? { ...directive, local: grant } : directive,
+    });
   },
 );
 
