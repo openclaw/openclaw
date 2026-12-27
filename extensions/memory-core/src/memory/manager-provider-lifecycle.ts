@@ -49,6 +49,14 @@ import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 const EMBEDDING_PROBE_CACHE_TTL_MS = 30_000;
 const log = createSubsystemLogger("memory");
 
+export function isOlderFormat(
+  state: MemoryIndexIdentityState,
+): state is Extract<MemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> {
+  return (
+    state.status === "mismatched" && state.owner === "openclaw" && state.versionOrder === "older"
+  );
+}
+
 export function resolveEffectiveMemorySearchSettings(
   settings: ResolvedMemorySearchConfig,
 ): ResolvedMemorySearchConfig {
@@ -104,6 +112,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
   protected abstract readonly purpose: MemoryIndexManagerPurpose;
   protected providerInitPromise: Promise<void> | null = null;
   protected embeddingBootstrapFailure?: MemoryEmbeddingBootstrapDebug;
+  protected formatUpgradePending = false;
   protected providerRetirementPromise: Promise<void> = Promise.resolve();
   protected providersPendingRetirement = new Set<MemoryEmbeddingProvider>();
   protected indexIdentityDirty = false;
@@ -206,6 +215,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
     const keywordOnlyIndex =
+      this.formatUpgradePending &&
       this.purpose === "default" &&
       this.fts.enabled &&
       this.fts.available &&
@@ -255,9 +265,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   protected isKeywordCompatibleFormatUpgrade(state: MemoryIndexIdentityState): boolean {
     return (
-      state.status === "mismatched" &&
-      state.owner === "openclaw" &&
-      state.versionOrder === "older" &&
+      isOlderFormat(state) &&
       (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
       this.fts.enabled &&
       this.fts.available
@@ -673,6 +681,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       };
     }
     this.indexIdentityState = state;
+    if (isOlderFormat(state)) {
+      this.formatUpgradePending = true;
+    } else if (state.status === "valid" && this.provider && !this.embeddingBootstrapFailure) {
+      this.formatUpgradePending = false;
+    }
     this.indexIdentityDirty =
       state.status === "mismatched" ||
       (state.status === "missing" &&

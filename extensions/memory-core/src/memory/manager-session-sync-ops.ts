@@ -437,6 +437,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         sessions: this.sources.has("sessions"),
       });
     }
+    this.sessionsDirty ||= !this.sources.has("memory");
     if (this.sessionRetryAt === Infinity) {
       this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
     }
@@ -534,7 +535,6 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
-          this.sessionsDirty ||= !this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });

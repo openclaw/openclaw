@@ -212,6 +212,20 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(1);
   });
 
+  it("skips maintenance for an unchanged sessions-only index", async () => {
+    await append("unchanged");
+    await advanceSessionTime(30_000);
+    harness.syncCalls.length = 0;
+    harness["sessionsDirty"] = false;
+    harness["markSessionStartupCatchupDirtyFiles"] = async () => [];
+    await advanceSessionTime(900_000);
+    expect(harness.syncCalls).toEqual([]);
+
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
   it("lets a search restart the rebuild after automatic retries stop", async () => {
     await append("stopped");
     harness["sessionRetryAt"] = Infinity;
