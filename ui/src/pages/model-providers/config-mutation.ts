@@ -248,6 +248,7 @@ export function runModelProviderDefaultsMutation(
               : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+            ...(params.voice !== undefined ? { voice: params.voice } : {}),
             ...(params.subagentModel !== undefined
               ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
               : {}),
