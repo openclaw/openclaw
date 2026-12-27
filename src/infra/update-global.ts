@@ -337,7 +337,9 @@ async function collectInstalledPackageDistErrors(params: {
   let actualFiles: string[] | null = null;
   let inventoryErrors: string[] = [];
   if (inventoryFiles !== null) {
-    actualFiles = await collectPackageDistInventory(params.packageRoot);
+    actualFiles = await collectPackageDistInventory(params.packageRoot, {
+      declaredPaths: new Set(inventoryFiles),
+    });
     inventoryErrors = await collectInstalledPathErrors({
       packageRoot: params.packageRoot,
       expectedFiles: inventoryFiles,
