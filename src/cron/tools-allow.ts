@@ -1,5 +1,6 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
+import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
@@ -98,15 +99,20 @@ export function cronJobNeedsCreatorReauthorization(params: {
     scheduledToolPolicy: job.scheduledToolPolicy,
     owner: job.owner,
   });
-  if (policy?.mode !== "account") {
+  if (policy?.mode !== "account" || policy.ownerAccountId === DEFAULT_ACCOUNT_ID) {
     return false;
   }
-  if (normalizeAccountId(job.owner?.accountId) === DEFAULT_ACCOUNT_ID) {
-    return false;
-  }
-  const origin = normalizeCronScheduledToolCallerOrigin(job.toolsAllowProvenance?.callerOrigin);
-  if (origin.kind !== "unknown") {
-    return false;
-  }
-  return parseRawSessionConversationRef(job.owner?.sessionKey)?.channel === undefined;
+  const ownerOrigin = normalizeCronScheduledToolCallerOrigin(
+    job.toolsAllowProvenance?.callerOrigin,
+  );
+  const caller = resolveScheduledToolCallerContext({
+    scheduledToolPolicy: { ...policy, ownerOrigin },
+  });
+  // A dashboard origin can authorize reads without supplying a named account's
+  // channel. In that case only a group session can supply it at execution.
+  return (
+    !caller.local &&
+    !caller.channel &&
+    parseRawSessionConversationRef(policy.ownerSessionKey)?.channel === undefined
+  );
 }

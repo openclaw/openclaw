@@ -60,7 +60,12 @@ type AccountCase = [
   accountId: string | undefined,
   toolsAllow: string[] | undefined,
   fails: boolean,
-  options?: { manual?: boolean; channel?: string; privateTopic?: "at" | "every" },
+  options?: {
+    manual?: boolean;
+    channel?: string;
+    controlUi?: "direct" | "group";
+    privateTopic?: "at" | "every";
+  },
 ];
 it.each<AccountCase>([
   ["removed named account", "removed", ["read"], true],
@@ -75,6 +80,9 @@ it.each<AccountCase>([
   ["legacy capless job", undefined, undefined, false],
   ["intentional no-tool job", "work", [], false],
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
+  ["Control UI named DM account", "work", ["read"], true, { controlUi: "direct" }],
+  ["Control UI default DM account", "default", ["read"], false, { controlUi: "direct" }],
+  ["Control UI named group account", "work", ["read"], false, { controlUi: "group" }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
   [
@@ -96,7 +104,7 @@ it.each<AccountCase>([
   async (name, accountId, toolsAllow, fails, options = {}) => {
     const ownerSessionKey = options.privateTopic
       ? "agent:main:main:thread:report"
-      : `agent:main:whatsapp:${options.channel !== undefined ? "direct:sender" : "group:team"}`;
+      : `agent:main:whatsapp:${options.channel !== undefined || options.controlUi === "direct" ? "direct:sender" : "group:team"}`;
     const { storePath } = fixtures.makeStorePath();
     const sessionRoot = join(dirname(storePath), basename(storePath, ".jobs.json"));
     const sessionStorePath = join(sessionRoot, "sessions.json");
@@ -135,13 +143,16 @@ it.each<AccountCase>([
         ownerAccountId: accountId ?? "removed",
       },
       toolsAllowProvenance:
-        options.channel === undefined
-          ? undefined
-          : {
+        options.channel !== undefined || options.controlUi
+          ? {
               version: 1,
               source: "final-executable-surface",
-              callerOrigin: { kind: "external", channel: options.channel },
-            },
+              callerOrigin:
+                options.channel !== undefined
+                  ? { kind: "external", channel: options.channel }
+                  : { kind: "control-ui" },
+            }
+          : undefined,
     };
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const events: CronEvent[] = [];

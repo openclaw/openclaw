@@ -26,10 +26,16 @@ import {
 import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "../plugins/runtime.js";
+import {
   getActiveGatewayRootWorkCount,
   waitForGatewayRootWorkIdle,
 } from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
 import { operatorRefusalText } from "./operator-refusal.js";
@@ -628,6 +634,9 @@ it.each([
   "partial",
   "retained",
   "sent before rebound",
+  "suppressed before rebound",
+  "identityless before rebound",
+  "prior receipt before rebound",
 ] as const)("settles owner renewal notices when the first post is %s", async (first) => {
   const detail = {
     kind: "missing-creator-channel",
@@ -658,7 +667,15 @@ it.each([
   const orderedRead = vi.fn();
   using post = vi.spyOn(sessionNotice, "postSessionNotice");
   using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
+  const sendBatch = messageRuntime.sendDurableMessageBatchCore;
   using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+  const rebound = first.endsWith("before rebound");
+  const sendText = vi.fn(async () => ({
+    channel: "telegram",
+    messageId:
+      first === "sent before rebound" || first === "prior receipt before rebound" ? "sent" : "",
+    ...(first === "suppressed before rebound" ? { outcome: "not_sent" as const } : {}),
+  }));
   using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
   const append = transcript.appendAssistantMessageToSessionTranscript;
   using receipt = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
@@ -702,24 +719,35 @@ it.each([
       deliveryContext: { channel: "telegram", to: "123" },
       threadId: undefined,
     });
-    if (first === "sent before rebound") {
+    if (rebound) {
       receipt.mockImplementationOnce((params) =>
         append({ ...params, expectedSessionId: "replaced" }),
       );
-    }
-    const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
-      cause: new Error("channel not ready"),
-    });
-    const held = new OutboundDeliveryError("queued", { cause: refusal });
-    held.queueCustody = "held";
-    batch.mockResolvedValue(
-      first === "sent before rebound"
-        ? {
-            status: "sent",
-            results: [{ channel: "telegram", messageId: "sent" }],
-            receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
-          }
-        : first === "partial"
+      batch.mockImplementationOnce(async (...args) => {
+        const previous = captureActivePluginRegistrySnapshot();
+        using _ = { [Symbol.dispose]: () => rollbackStagedPluginRegistry(previous) };
+        const plugin = createOutboundTestPlugin({
+          id: "telegram",
+          outbound: { deliveryMode: "direct", sendText },
+        });
+        stageActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", plugin, source: "test" }]),
+          null,
+          "default",
+        );
+        if (first === "prior receipt before rebound") {
+          await expect(sendBatch(...args)).resolves.toMatchObject({ status: "sent" });
+        }
+        return await sendBatch(...args);
+      });
+    } else {
+      const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
+        cause: new Error("channel not ready"),
+      });
+      const held = new OutboundDeliveryError("queued", { cause: refusal });
+      held.queueCustody = "held";
+      batch.mockResolvedValue(
+        first === "partial"
           ? {
               status: "partial_failed",
               error: refusal,
@@ -736,7 +764,8 @@ it.each([
                     ? new Error("lost response")
                     : refusal,
             },
-    );
+      );
+    }
   }
   const run = async () => {
     expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
@@ -761,7 +790,21 @@ it.each([
     expect(await readProjectedMessages(SESSION)).toEqual([]);
   }
   route.mockRestore();
-  if (first === "sent before rebound") {
+  if (rebound) {
+    await expect(batch.mock.results[0]?.value).resolves.toMatchObject(
+      first === "sent before rebound"
+        ? { status: "sent" }
+        : {
+            status: "suppressed",
+            reason:
+              first === "suppressed before rebound"
+                ? "adapter_returned_no_send"
+                : first === "identityless before rebound"
+                  ? "adapter_returned_no_identity"
+                  : "no_visible_result",
+          },
+    );
+    expect(sendText).toHaveBeenCalledOnce();
     await expect(receipt.mock.results[0]?.value).resolves.toMatchObject({
       ok: false,
       code: "session-rebound",
@@ -771,7 +814,7 @@ it.each([
     first === "uncertain" ||
     first === "partial" ||
     first === "retained" ||
-    first === "sent before rebound"
+    (rebound && first !== "suppressed before rebound")
   ) {
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
       deliveryUnknown: true,

@@ -239,6 +239,48 @@ it("keeps the requester of a job created disabled", async () => {
   expect(await readJob()).toMatchObject({ enabled: false, toolsAllowProvenance: nativeProvenance });
 });
 
+it("refuses to enable a named-account DM from the Control UI without a creator channel", async () => {
+  const sessionKey = "agent:ops:discord:work:direct:sender";
+  const owner = { ...requesterOwner, sessionKey };
+  const scheduledToolPolicy = { ...requesterPolicy, ownerSessionKey: sessionKey };
+  const toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "control-ui" },
+  } satisfies CronToolsAllowProvenance;
+  const created = await cron.add(
+    requesterDeclaration({ enabled: false, owner, sessionKey, sessionTarget: "isolated" }),
+    { scheduledToolPolicy, toolsAllowProvenance },
+  );
+  const before = await readJob();
+  expect(before).toMatchObject({
+    enabled: false,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance,
+  });
+  await expect(cron.update(created.id, { enabled: true })).rejects.toThrow(
+    /creator.s conversation/i,
+  );
+  expect(await readJob()).toEqual(before);
+
+  const renewed = {
+    ...toolsAllowProvenance,
+    callerOrigin: { kind: "external", channel: "discord" },
+  } satisfies CronToolsAllowProvenance;
+  await cron.update(
+    created.id,
+    { enabled: true, payload: { kind: "agentTurn", toolsAllow: ["message"] } },
+    { toolsAllowProvenance: renewed },
+  );
+  expect(await readJob()).toMatchObject({
+    enabled: true,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance: renewed,
+  });
+});
+
 it("requires the creator channel before moving a running account job to its own session", async () => {
   const sessionKey = "agent:ops:main:thread:report";
   const owner = { ...requesterOwner, sessionKey };

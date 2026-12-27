@@ -201,6 +201,7 @@ export async function postSessionNotice(
           assertDirectAdapterHandoff: assertCurrent,
         } satisfies Parameters<typeof sendDurableMessageBatchCore>[0];
         const sessionGeneration = chatRef(generation);
+        const unsentBeforeDelivery = retryableNoSend;
         retryableNoSend = false;
         const send = await sendDurableMessageBatchCore(
           request,
@@ -208,16 +209,21 @@ export async function postSessionNotice(
           undefined,
           sessionGeneration,
         );
+        if (
+          params.onRetryableNoSend &&
+          unsentBeforeDelivery &&
+          !durableMessageBatchMayHaveReachedRecipient(send)
+        ) {
+          // A reused pending or completed intent can return no visible result. Only
+          // explicit suppression or an unowned pre-send failure permits another post.
+          retryableNoSend =
+            send.status === "suppressed"
+              ? send.reason !== "no_visible_result"
+              : send.status === "failed" &&
+                isRetryableDeliveryNotSentError(send.error) &&
+                !isDeliveryRecoveryOwnedRetry(send.error);
+        }
         if (send.status === "failed" || send.status === "partial_failed") {
-          if (
-            params.onRetryableNoSend &&
-            !params.systemEvent &&
-            !durableMessageBatchMayHaveReachedRecipient(send) &&
-            isRetryableDeliveryNotSentError(send.error) &&
-            !isDeliveryRecoveryOwnedRetry(send.error)
-          ) {
-            retryableNoSend = true;
-          }
           throw send.error;
         }
       } catch (error) {
