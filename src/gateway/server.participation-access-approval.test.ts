@@ -16,18 +16,6 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { waitForTestChatRun } from "./test-helpers.e2e.js";
 
-const timing = vi.hoisted(() => ({ approvalTimeoutMs: 120_000 }));
-
-vi.mock("../infra/plugin-approvals.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/plugin-approvals.js")>();
-  return {
-    ...actual,
-    get DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS() {
-      return timing.approvalTimeoutMs;
-    },
-  };
-});
-
 type GatewayEvent = { event?: string; payload?: unknown };
 
 const RELEASED_ANDROID_PLUGIN_PRESENTATION_KEYS = new Set([
@@ -405,10 +393,10 @@ it("holds a participant's call outside their access for the session creator", as
       ).rejects.toThrow();
       await expect(fs.access(fileB)).rejects.toThrow();
 
-      timing.approvalTimeoutMs = 1_500;
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "approvals.plugin": 1_500 }));
       script = [(response) => writeToolCall(response, "write", { path: fileB, content: "LATE" })];
       const timedOut = participantTurn("access-timeout");
-      const timeoutCard = await nextRequest(6, timedOut);
+      const timeoutCard = await nextRequest(6, timedOut).finally(() => vi.unstubAllEnvs());
       await expect(timedOut).resolves.toMatchObject({ status: "ok" });
       expect(outputs.at(-1)).toMatch(/there was no response, so the call did not run/);
       await expect(
